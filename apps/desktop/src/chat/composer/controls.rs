@@ -1,5 +1,6 @@
 //! The row under the input: CLI mark, model and effort pickers, Auto pill and stats.
 
+use egui::class::HasClasses as _;
 use egui::RichText;
 use xade_core::{Effort, ModelOption, ProviderId, SessionStatus};
 use xade_runtime::ManagerCmd;
@@ -159,9 +160,10 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
         } else {
             (t.composer_auto_off, theme::bg_button(), theme::text_muted())
         };
-        let pill = egui::Button::new(pill_label(ui, icons::AUTO, Some(label), fg))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE);
+        let mut pill = egui::Button::new(pill_label(ui, icons::AUTO, Some(label), fg)).fill(fill);
+        if on {
+            pill = pill.with_class(theme::TINTED_CLASS);
+        }
         if ui.add(pill).clicked() {
             vm.session.auto_mode = !on;
             let _ = env.cmd_tx.send(ManagerCmd::SetAutoMode {
@@ -205,7 +207,10 @@ fn computer_pill(ui: &mut egui::Ui, vm: &SessionVm) {
     } else {
         t.computer_pill_tip.to_string()
     };
-    let pill = egui::Button::new(job).fill(fill).stroke(egui::Stroke::NONE);
+    let mut pill = egui::Button::new(job).fill(fill);
+    if vm.computer_on {
+        pill = pill.with_class(theme::TINTED_CLASS);
+    }
     if ui.add(pill).on_hover_text(tip).clicked() {
         crate::agents::computer::request_open(ui.ctx(), vm.session.id);
     }

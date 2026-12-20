@@ -293,26 +293,32 @@ pub fn pane_bottom_radius() -> CornerRadius {
     }
 }
 
-/// Class of a button drawn as a list row: square, with a faint fill when selected.
+/// Class of a button drawn as a list row: square, with a faint fill when selected and no outline.
 pub const ROW_CLASS: ClassName = ClassName::from_static("xade::row");
 
 /// Class of a ghost icon button: no fill at rest, the hover fill under the pointer and the active
-/// fill while pressed.
+/// fill while pressed, without an outline.
 pub const GHOST_CLASS: ClassName = ClassName::from_static("xade::ghost");
 
-/// Class of a Stop button: a faint danger tint, without an outline.
+/// Class of a Stop button: a faint danger tint, with a soft danger border on hover and press.
 pub const STOP_CLASS: ClassName = ClassName::from_static("xade::stop");
 
-/// Class of a guest-review Stop button: a faint warn tint, without an outline.
+/// Class of a guest-review Stop button: a faint warn tint, with a soft warn border on hover and
+/// press.
 pub const WARN_STOP_CLASS: ClassName = ClassName::from_static("xade::warn_stop");
 
 /// Class of a secondary action button (Fork, Continue as multi-session): the neutral button
-/// fill at rest and the hover fill under the pointer, without an outline.
+/// fill at rest and the hover fill under the pointer, with a resting outline and a stronger one
+/// on hover.
 pub const SECONDARY_CLASS: ClassName = ClassName::from_static("xade::secondary");
 
-/// egui's button look, rounded. Text buttons are filled chips at rest; the light preset and
-/// modals add an outline where the fill would vanish. Buttons are styled here, not through the
-/// widget visuals, which text inputs and menus share.
+/// Class of a button with its own fill: no outline at rest, a stronger outline on hover and press.
+pub const TINTED_CLASS: ClassName = ClassName::from_static("xade::tinted");
+
+/// egui's button look, rounded. Neutral text buttons are filled chips with a faint outline at
+/// rest and a stronger one on hover; buttons with their own fill wear [`TINTED_CLASS`] and show
+/// an outline only on hover or press. Menus, rows and ghost chrome stay borderless. Buttons are
+/// styled here, not through the widget visuals, which text inputs and menus share.
 struct ButtonLook;
 
 impl StyleProvider<ButtonStyle> for ButtonLook {
@@ -332,28 +338,34 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
             .stack
             .iter()
             .any(|node| matches!(node.kind(), Some(UiKind::Menu | UiKind::Popup)));
-        let in_modal = !in_menu
-            && args
-                .stack
-                .iter()
-                .any(|node| node.kind() == Some(UiKind::Modal));
-        if idle {
+        let tinted = args.classes.has_class(TINTED_CLASS.as_str());
+        if tinted {
+            frame.stroke.color = match args.state {
+                WidgetState::Inactive | WidgetState::Noninteractive => Color32::TRANSPARENT,
+                WidgetState::Hovered | WidgetState::Active => border_strong(),
+            };
+        } else if !in_menu {
             // Only the color: the width keeps the layout still on hover.
-            // A button at rest has no fill to stand out with where it sits on `bg_raised` (a
-            // modal in the dark preset) or on a light window (the light preset's white): an
-            // outline keeps it visible.
-            let outline = match (mode(), in_modal) {
-                (Mode::Dark, true) => border_strong(),
-                (Mode::Light, _) => border(),
-                (Mode::Dark, false) => Color32::TRANSPARENT,
+            // `Button::selectable` and frame-less buttons hide their frame at rest with a
+            // transparent fill; keep them borderless. egui also reports an `add_enabled(false, _)`
+            // button as `Inactive`, so it keeps the resting border, dimmed by egui.
+            frame.stroke.color = match args.state {
+                WidgetState::Noninteractive => Color32::TRANSPARENT,
+                WidgetState::Inactive => {
+                    if frame.fill == bg_button() {
+                        border()
+                    } else {
+                        Color32::TRANSPARENT
+                    }
+                }
+                WidgetState::Hovered | WidgetState::Active => border_strong(),
             };
-            frame.stroke.color = if !in_menu && frame.fill == bg_button() {
-                outline
-            } else {
-                Color32::TRANSPARENT
-            };
+        } else if idle {
+            // Menu items stay borderless at rest; their hover look is egui's own.
+            frame.stroke.color = Color32::TRANSPARENT;
         }
         if args.classes.has_class(ROW_CLASS.as_str()) {
+            frame.stroke.color = Color32::TRANSPARENT;
             frame.corner_radius = CornerRadius::same(BUTTON_RADIUS);
             if args.classes.has_class(Button::CLASS_SELECTED.as_str()) {
                 frame.fill = bg_row_selected();
@@ -374,15 +386,27 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
             frame.corner_radius = CornerRadius::same(BUTTON_RADIUS);
         }
         if args.classes.has_class(STOP_CLASS.as_str()) {
-            frame.stroke.color = Color32::TRANSPARENT;
+            frame.stroke.color = if idle {
+                Color32::TRANSPARENT
+            } else {
+                danger().gamma_multiply(0.5)
+            };
             frame.fill = danger().gamma_multiply(if idle { 0.12 } else { 0.2 });
         }
         if args.classes.has_class(WARN_STOP_CLASS.as_str()) {
-            frame.stroke.color = Color32::TRANSPARENT;
+            frame.stroke.color = if idle {
+                Color32::TRANSPARENT
+            } else {
+                warn().gamma_multiply(0.5)
+            };
             frame.fill = warn().gamma_multiply(if idle { 0.12 } else { 0.2 });
         }
         if args.classes.has_class(SECONDARY_CLASS.as_str()) {
-            frame.stroke.color = Color32::TRANSPARENT;
+            frame.stroke.color = match args.state {
+                WidgetState::Noninteractive => Color32::TRANSPARENT,
+                WidgetState::Inactive => border(),
+                WidgetState::Hovered | WidgetState::Active => border_strong(),
+            };
             frame.fill = if idle { bg_button() } else { bg_hover() };
         }
         style
@@ -658,6 +682,115 @@ mod button_font_tests {
         assert!(
             families.iter().all(|f| *f != config::chat_family()),
             "a button label used the chat font: {families:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod button_stroke_tests {
+    use super::*;
+
+    /// The stroke color of the button `build` paints once its state has settled.
+    fn stroke_color(build: impl Fn(&mut egui::Ui) -> egui::Response, hovered: bool) -> Color32 {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut rect = None;
+        let mut last = Color32::TRANSPARENT;
+        // The style provider reads the previous pass's response, so settle a few frames.
+        for pass in 0..4 {
+            let events = if hovered && pass > 0 {
+                rect.map(|r: egui::Rect| vec![egui::Event::PointerMoved(r.center())])
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let mut full = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 120.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = build(ui);
+                    rect = Some(response.rect);
+                },
+            );
+            let Some(rect) = rect else {
+                panic!("the button drew no response");
+            };
+            fn walk(shape: &egui::Shape, rect: egui::Rect, colors: &mut Vec<Color32>) {
+                match shape {
+                    egui::Shape::Rect(r) if r.rect == rect => colors.push(r.stroke.color),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, rect, colors)),
+                    _ => {}
+                }
+            }
+            let mut colors = Vec::new();
+            full.shapes
+                .iter()
+                .for_each(|c| walk(&c.shape, rect, &mut colors));
+            assert_eq!(colors.len(), 1, "expected one button frame: {colors:?}");
+            last = colors[0];
+            full.textures_delta.clear();
+        }
+        last
+    }
+
+    #[test]
+    fn button_borders_show_at_rest_and_stay_clean_for_tinted_and_menus() {
+        assert_eq!(stroke_color(|ui| ui.button("Neutral"), false), border());
+        assert_eq!(
+            stroke_color(|ui| ui.button("Neutral"), true),
+            border_strong()
+        );
+        assert_eq!(
+            stroke_color(
+                |ui| {
+                    ui.add(
+                        egui::Button::new("Tinted")
+                            .fill(ok_bg())
+                            .with_class(TINTED_CLASS),
+                    )
+                },
+                false
+            ),
+            Color32::TRANSPARENT
+        );
+        assert_eq!(
+            stroke_color(
+                |ui| {
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Menu)),
+                        |ui| ui.button("Menu item"),
+                    )
+                    .inner
+                },
+                false
+            ),
+            Color32::TRANSPARENT
+        );
+        for selected in [false, true] {
+            assert_eq!(
+                stroke_color(
+                    |ui| ui.add(egui::Button::selectable(selected, "Selectable")),
+                    false
+                ),
+                Color32::TRANSPARENT,
+                "selectable selected={selected}"
+            );
+        }
+        let rest = stroke_color(|ui| ui.button("Neutral"), false);
+        let disabled = stroke_color(
+            |ui| ui.add_enabled(false, egui::Button::new("Disabled")),
+            false,
+        );
+        assert!(
+            disabled.a() < rest.a() && disabled.a() > 0,
+            "disabled stroke {disabled:?} is not fainter than resting {rest:?}"
         );
     }
 }

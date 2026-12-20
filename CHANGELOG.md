@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.46.0
+
+- **Sharper dialogs**: dialogs are now square floating sheets with a deeper shadow, a thin colored strip along the top edge that marks destructive confirmations and warnings, and an icon Close button. The main button now sits on the right, with Cancel to its left.
+- **Buttons read as clickable**: neutral buttons across the app show a faint outline at rest and a clearer one on hover; tinted and filled buttons stay clean until hovered.
+
 ## 0.45.0
 
 - **Instructions per member**: a team's instructions have a part for everyone and a block for each member, picked with the chips above the editor. Each member is sent the common part and only its own block.

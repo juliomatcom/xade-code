@@ -109,7 +109,6 @@ pub const PL: Strings = Strings {
         local_starting: "Uruchamianie…",
         local_no_gguf: |owner, repo| format!("Nie znaleziono modeli GGUF w {owner}/{repo}"),
         local_title: "Modele lokalne",
-        local_close: "Zamknij",
         local_unavailable: "Modele lokalne są niedostępne.",
         local_detecting_hardware: "Wykrywanie sprzętu…",
         local_tab_installed: "Zainstalowane",

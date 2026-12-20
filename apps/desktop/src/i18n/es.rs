@@ -98,7 +98,6 @@ pub const ES: Strings = Strings {
         local_starting: "Iniciando…",
         local_no_gguf: |owner, repo| format!("No se encontraron modelos GGUF en {owner}/{repo}"),
         local_title: "Modelos locales",
-        local_close: "Cerrar",
         local_unavailable: "Los modelos locales no están disponibles.",
         local_detecting_hardware: "Detectando hardware…",
         local_tab_installed: "Instalados",

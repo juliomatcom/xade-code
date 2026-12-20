@@ -171,7 +171,9 @@ pub fn paint_message_box_skeleton(ui: &egui::Ui, rect: egui::Rect, text: &str) {
 
 /// A button for the main action: filled, with `on_accent` text.
 pub fn primary_button<'a>(text: impl Into<RichText>) -> egui::Button<'a> {
-    egui::Button::new(text.into().color(theme::on_accent())).fill(theme::accent_fill())
+    egui::Button::new(text.into().color(theme::on_accent()))
+        .fill(theme::accent_fill())
+        .with_class(theme::TINTED_CLASS)
 }
 
 /// Paints `glyph` at `size` points centered in `rect` by its drawn ink, not its advance box
@@ -391,6 +393,14 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         if resp.clicked() {
             clicked = Some(i);
         }
+    }
+    if ui.is_enabled() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            egui::Stroke::new(1.0, theme::border()),
+            egui::StrokeKind::Inside,
+        );
     }
     clicked
 }

@@ -70,45 +70,47 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .then(|| files.get(st.selected - sessions).map(|f| f.0))
         .flatten();
     let mut changed = false;
-    let resp = crate::ui::modal(ctx, egui::Id::unique("session_picker")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.label(theme::title(t.picker_title, 16.0));
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut st.query)
-                .hint_text(t.picker_search_hint)
-                .desired_width(f32::INFINITY),
-        );
-        if !edit.has_focus() {
-            edit.request_focus();
-        }
-        changed = edit.changed();
-        ui.add_space(4.0);
-        if st.results.is_empty() && files.is_empty() {
-            ui.label(RichText::new(t.picker_none).color(theme::text_muted()));
-        }
-        crate::ui::result_list().show(ui, |ui| {
-            for (i, card) in st.results.iter().enumerate() {
-                let selected = i == st.selected;
-                let r = row(app, ui, card, selected);
-                if selected && moved {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked() {
-                    open = Some(card.clone());
-                }
+    let resp = crate::ui::modal(ctx, egui::Id::unique("session_picker"))
+        .plain()
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(theme::title(t.picker_title, 16.0));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut st.query)
+                    .hint_text(t.picker_search_hint)
+                    .desired_width(f32::INFINITY),
+            );
+            if !edit.has_focus() {
+                edit.request_focus();
             }
-            for (i, (id, name)) in files.iter().enumerate() {
-                let selected = sessions + i == st.selected;
-                let r = file_row(ui, name, selected);
-                if selected && moved {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked() {
-                    open_file = Some(*id);
-                }
+            changed = edit.changed();
+            ui.add_space(4.0);
+            if st.results.is_empty() && files.is_empty() {
+                ui.label(RichText::new(t.picker_none).color(theme::text_muted()));
             }
+            crate::ui::result_list().show(ui, |ui| {
+                for (i, card) in st.results.iter().enumerate() {
+                    let selected = i == st.selected;
+                    let r = row(app, ui, card, selected);
+                    if selected && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        open = Some(card.clone());
+                    }
+                }
+                for (i, (id, name)) in files.iter().enumerate() {
+                    let selected = sessions + i == st.selected;
+                    let r = file_row(ui, name, selected);
+                    if selected && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        open_file = Some(*id);
+                    }
+                }
+            });
         });
-    });
     if open.is_some() || open_file.is_some() || resp.should_close() {
         if let Some(card) = open {
             app.request_open(&card, false);
@@ -130,7 +132,7 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
     let fill = if selected {
         theme::bg_hover()
     } else {
-        theme::bg_raised()
+        egui::Color32::TRANSPARENT
     };
     egui::Frame::new()
         .fill(fill)
@@ -152,7 +154,7 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui
     let fill = if selected {
         theme::bg_hover()
     } else {
-        theme::bg_raised()
+        egui::Color32::TRANSPARENT
     };
     let inner = egui::Frame::new()
         .fill(fill)

@@ -73,8 +73,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         PendingImport::Confirm(p) => {
             let lines = confirm_lines(p);
             let (mut import, mut cancel) = (false, false);
-            let resp =
-                crate::ui::modal(ctx, egui::Id::unique("confirm_import_backup")).show(ctx, |ui| {
+            let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_import_backup"))
+                .strip(theme::warn())
+                .show(ctx, |ui| {
                     ui.set_min_width(MIN_WIDTH);
                     ui.label(theme::title(t.backup_confirm_title, 18.0));
                     ui.add_space(6.0);

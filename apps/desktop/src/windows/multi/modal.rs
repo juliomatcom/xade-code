@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use egui::class::HasClasses as _;
 use egui::{Align, Layout, RichText};
 use xade_core::{
     assign_named_handles, Effort, MultiMemberSpec, ProviderId, SavedTeam, SavedTeamMember,
@@ -276,10 +277,12 @@ pub(crate) fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
         } else {
             &ui.visuals().widgets.noninteractive
         };
-        let stroke = if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
-            visuals.bg_stroke
-        } else {
+        let stroke = if !enabled {
+            egui::Stroke::NONE
+        } else if resp.hovered() || resp.is_pointer_button_down_on() {
             egui::Stroke::new(1.0, theme::border_strong())
+        } else {
+            egui::Stroke::new(1.0, theme::border())
         };
         ui.painter().rect(
             rect,
@@ -331,10 +334,12 @@ pub(crate) fn auto_toggle_button(ui: &mut egui::Ui, on: &mut bool) {
             theme::text_muted(),
         )
     };
-    let btn = egui::Button::new(RichText::new(text).small().color(fg))
+    let mut btn = egui::Button::new(RichText::new(text).small().color(fg))
         .fill(fill)
-        .stroke(egui::Stroke::NONE)
         .min_size(egui::vec2(COL_AUTO, ROW_HEIGHT));
+    if *on {
+        btn = btn.with_class(theme::TINTED_CLASS);
+    }
     if ui.add(btn).on_hover_text(tw.mm_auto_tip).clicked() {
         *on = !*on;
     }

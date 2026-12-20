@@ -169,8 +169,6 @@ pub struct Strings {
     pub local_no_gguf: fn(&str, &str) -> String,
     /// Local Models dialog title.
     pub local_title: &'static str,
-    /// Local Models close button.
-    pub local_close: &'static str,
     /// Shown when Local AI cannot run.
     pub local_unavailable: &'static str,
     /// Shown while hardware is detected.
@@ -403,7 +401,6 @@ pub const EN: Strings = Strings {
     local_starting: "Starting…",
     local_no_gguf: |owner, repo| format!("No GGUF models found in {owner}/{repo}"),
     local_title: "Local Models",
-    local_close: "Close",
     local_unavailable: "Local models are unavailable.",
     local_detecting_hardware: "Detecting hardware…",
     local_tab_installed: "Installed",

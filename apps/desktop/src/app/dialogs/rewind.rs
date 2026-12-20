@@ -26,71 +26,73 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         rel.display().to_string()
     };
     let (mut confirm, mut cancel) = (false, false);
-    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_rewind")).show(ctx, |ui| {
-        ui.set_min_width(MIN_WIDTH);
-        ui.label(theme::title(t.rewind_title, 18.0));
-        ui.add_space(6.0);
-        ui.label((t.rewind_body)(p.erased));
-        if p.replanned {
+    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_rewind"))
+        .strip(theme::danger())
+        .show(ctx, |ui| {
+            ui.set_min_width(MIN_WIDTH);
+            ui.label(theme::title(t.rewind_title, 18.0));
             ui.add_space(6.0);
-            ui.label(RichText::new(t.rewind_replanned).color(theme::warn()));
-        }
-        ui.add_space(8.0);
-        let external = p.plan.external_edits();
-        egui::ScrollArea::vertical()
-            .max_height(LIST_HEIGHT)
-            .show(ui, |ui| {
-                if p.plan.entries.is_empty() {
-                    ui.label(RichText::new(t.rewind_no_files).color(theme::text_muted()));
-                } else {
-                    ui.label(t.rewind_files_intro);
-                    for e in &p.plan.entries {
-                        let label = match e.action {
-                            RewindAction::Delete => (t.rewind_file_delete)(&name(&e.path)),
-                            RewindAction::Recreate => (t.rewind_file_recreate)(&name(&e.path)),
-                            RewindAction::Restore => (t.rewind_file_restore)(&name(&e.path)),
-                        };
-                        ui.label(RichText::new(label).monospace().small());
+            ui.label((t.rewind_body)(p.erased));
+            if p.replanned {
+                ui.add_space(6.0);
+                ui.label(RichText::new(t.rewind_replanned).color(theme::warn()));
+            }
+            ui.add_space(8.0);
+            let external = p.plan.external_edits();
+            egui::ScrollArea::vertical()
+                .max_height(LIST_HEIGHT)
+                .show(ui, |ui| {
+                    if p.plan.entries.is_empty() {
+                        ui.label(RichText::new(t.rewind_no_files).color(theme::text_muted()));
+                    } else {
+                        ui.label(t.rewind_files_intro);
+                        for e in &p.plan.entries {
+                            let label = match e.action {
+                                RewindAction::Delete => (t.rewind_file_delete)(&name(&e.path)),
+                                RewindAction::Recreate => (t.rewind_file_recreate)(&name(&e.path)),
+                                RewindAction::Restore => (t.rewind_file_restore)(&name(&e.path)),
+                            };
+                            ui.label(RichText::new(label).monospace().small());
+                        }
                     }
-                }
-                if !external.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new((t.rewind_external_warning)(external.len()))
-                            .color(theme::warn()),
-                    );
-                    for path in &external {
-                        ui.label(RichText::new(name(path)).monospace().small());
+                    if !external.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new((t.rewind_external_warning)(external.len()))
+                                .color(theme::warn()),
+                        );
+                        for path in &external {
+                            ui.label(RichText::new(name(path)).monospace().small());
+                        }
                     }
-                }
-                if !p.plan.skipped_unreadable.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new((t.rewind_unreadable)(p.plan.skipped_unreadable.len()))
-                            .color(theme::warn()),
-                    );
-                    for path in &p.plan.skipped_unreadable {
-                        ui.label(RichText::new(name(path)).monospace().small());
+                    if !p.plan.skipped_unreadable.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new((t.rewind_unreadable)(p.plan.skipped_unreadable.len()))
+                                .color(theme::warn()),
+                        );
+                        for path in &p.plan.skipped_unreadable {
+                            ui.label(RichText::new(name(path)).monospace().small());
+                        }
                     }
-                }
+                });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(t.rewind_note)
+                    .small()
+                    .color(theme::text_muted()),
+            );
+            ui.add_space(12.0);
+            crate::ui::modal_actions(ui, |ui| {
+                confirm = ui
+                    .add(
+                        egui::Button::new(RichText::new(t.rewind_button).color(theme::on_accent()))
+                            .fill(theme::danger()),
+                    )
+                    .clicked();
+                cancel = ui.button(t.dialog_cancel).clicked();
             });
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(t.rewind_note)
-                .small()
-                .color(theme::text_muted()),
-        );
-        ui.add_space(12.0);
-        crate::ui::modal_actions(ui, |ui| {
-            confirm = ui
-                .add(
-                    egui::Button::new(RichText::new(t.rewind_button).color(theme::on_accent()))
-                        .fill(theme::danger()),
-                )
-                .clicked();
-            cancel = ui.button(t.dialog_cancel).clicked();
         });
-    });
     if confirm {
         app.confirm_rewind();
     } else if cancel || resp.should_close() {

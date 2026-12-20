@@ -21,22 +21,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         n => (t.quit_many_running)(n),
     };
     let (mut quit, mut cancel) = (false, false);
-    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_quit")).show(ctx, |ui| {
-        ui.set_min_width(MIN_WIDTH);
-        ui.label(theme::title(t.quit_title, 18.0));
-        ui.add_space(6.0);
-        ui.label(body);
-        ui.add_space(12.0);
-        crate::ui::modal_actions(ui, |ui| {
-            quit = ui
-                .add(
-                    egui::Button::new(RichText::new(t.quit_button).color(theme::bg_app()))
-                        .fill(theme::danger()),
-                )
-                .clicked();
-            cancel = ui.button(t.dialog_cancel).clicked();
+    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_quit"))
+        .strip(theme::danger())
+        .show(ctx, |ui| {
+            ui.set_min_width(MIN_WIDTH);
+            ui.label(theme::title(t.quit_title, 18.0));
+            ui.add_space(6.0);
+            ui.label(body);
+            ui.add_space(12.0);
+            crate::ui::modal_actions(ui, |ui| {
+                quit = ui
+                    .add(
+                        egui::Button::new(RichText::new(t.quit_button).color(theme::bg_app()))
+                            .fill(theme::danger()),
+                    )
+                    .clicked();
+                cancel = ui.button(t.dialog_cancel).clicked();
+            });
         });
-    });
     if quit {
         app.confirm_quit(ctx);
     } else if cancel || resp.should_close() {
@@ -57,22 +59,26 @@ pub fn show_close_busy(app: &mut App, ctx: &egui::Context) {
         n => (t.close_busy_many)(n),
     };
     let (mut confirm, mut cancel) = (false, false);
-    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_close_busy")).show(ctx, |ui| {
-        ui.set_min_width(MIN_WIDTH);
-        ui.label(theme::title(t.close_busy_title, 18.0));
-        ui.add_space(6.0);
-        ui.label(body);
-        ui.add_space(12.0);
-        crate::ui::modal_actions(ui, |ui| {
-            confirm = ui
-                .add(
-                    egui::Button::new(RichText::new(t.close_busy_button).color(theme::bg_app()))
+    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_close_busy"))
+        .strip(theme::danger())
+        .show(ctx, |ui| {
+            ui.set_min_width(MIN_WIDTH);
+            ui.label(theme::title(t.close_busy_title, 18.0));
+            ui.add_space(6.0);
+            ui.label(body);
+            ui.add_space(12.0);
+            crate::ui::modal_actions(ui, |ui| {
+                confirm = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(t.close_busy_button).color(theme::bg_app()),
+                        )
                         .fill(theme::danger()),
-                )
-                .clicked();
-            cancel = ui.button(t.dialog_cancel).clicked();
+                    )
+                    .clicked();
+                cancel = ui.button(t.dialog_cancel).clicked();
+            });
         });
-    });
     if confirm {
         app.confirm_close_tabs();
     } else if cancel || resp.should_close() {

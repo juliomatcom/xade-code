@@ -363,7 +363,6 @@ fn draw_math(ui: &mut egui::Ui, media: &MediaCache, id: egui::Id, tex: &str, has
 
 fn secondary_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).color(theme::text()))
-        .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
 }
 
@@ -713,74 +712,76 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     let room = ctx.content_rect().size() * LIGHTBOX_SHARE - margins;
     let room = room - egui::vec2(0.0, LIGHTBOX_HEADER);
     let mut close = false;
-    let modal = crate::ui::modal(ctx, egui::Id::unique("media_lightbox")).show(ctx, |ui| {
-        let sized = match (&shown, known) {
-            (Some(MediaState::Ready { size, vector, .. }), _) => Some((*size, *vector)),
-            (None | Some(MediaState::Loading), known) => known,
-            _ => None,
-        };
-        let (fitted, around) = match sized {
-            Some((size, vector)) => {
-                let around = padding(vector);
-                (fit(size, room - around), around)
-            }
-            None => (SKELETON, Vec2::ZERO),
-        };
-        ui.set_width((fitted.x + around.x).max(LIGHTBOX_MIN_WIDTH).min(room.x));
-        let header = ui
-            .scope(|ui| {
-                egui::Sides::new().shrink_left().truncate().show(
-                    ui,
-                    |ui| {
-                        ui.label(RichText::new(&zoom.title).strong());
-                    },
-                    |ui| close = ui.button(t.rich_close).clicked(),
-                );
-            })
-            .response
-            .rect;
-        if upgrading {
-            // At the top center, so the Close button never moves. egui's own spinner repaints
-            // every frame, so it turns smoothly.
-            // A backing keeps it clear of a long title running under it.
-            ui.painter().rect_filled(
-                egui::Rect::from_center_size(header.center(), egui::vec2(22.0, 18.0)),
-                egui::CornerRadius::ZERO,
-                theme::bg_raised(),
-            );
-            egui::Spinner::new()
-                .size(14.0)
-                .color(theme::accent())
-                .paint_at(
-                    ui,
-                    egui::Rect::from_center_size(header.center(), egui::vec2(14.0, 14.0)),
-                );
-        }
-        ui.vertical_centered(|ui| match &shown {
-            Some(MediaState::Ready {
-                texture, vector, ..
-            }) => {
-                framed(ui, *vector, |ui| {
-                    ui.add(
-                        egui::Image::new((texture.id(), fitted))
-                            .fit_to_exact_size(fitted)
-                            .alt_text(&zoom.title),
+    let modal = crate::ui::modal(ctx, egui::Id::unique("media_lightbox"))
+        .plain()
+        .show(ctx, |ui| {
+            let sized = match (&shown, known) {
+                (Some(MediaState::Ready { size, vector, .. }), _) => Some((*size, *vector)),
+                (None | Some(MediaState::Loading), known) => known,
+                _ => None,
+            };
+            let (fitted, around) = match sized {
+                Some((size, vector)) => {
+                    let around = padding(vector);
+                    (fit(size, room - around), around)
+                }
+                None => (SKELETON, Vec2::ZERO),
+            };
+            ui.set_width((fitted.x + around.x).max(LIGHTBOX_MIN_WIDTH).min(room.x));
+            let header = ui
+                .scope(|ui| {
+                    egui::Sides::new().shrink_left().truncate().show(
+                        ui,
+                        |ui| {
+                            ui.label(RichText::new(&zoom.title).strong());
+                        },
+                        |ui| close = ui.button(t.rich_close).clicked(),
                     );
-                });
-            }
-            Some(MediaState::Failed(reason)) => {
-                ui.colored_label(theme::danger(), (t.rich_image_failed)(reason));
-            }
-            None | Some(MediaState::Loading) => {
-                let size = ui.spacing().interact_size.y;
-                ui.allocate_ui_with_layout(
-                    fitted + around,
-                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                    |ui| crate::ui::spinner(ui, size),
+                })
+                .response
+                .rect;
+            if upgrading {
+                // At the top center, so the Close button never moves. egui's own spinner repaints
+                // every frame, so it turns smoothly.
+                // A backing keeps it clear of a long title running under it.
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(header.center(), egui::vec2(22.0, 18.0)),
+                    egui::CornerRadius::ZERO,
+                    theme::bg_raised(),
                 );
+                egui::Spinner::new()
+                    .size(14.0)
+                    .color(theme::accent())
+                    .paint_at(
+                        ui,
+                        egui::Rect::from_center_size(header.center(), egui::vec2(14.0, 14.0)),
+                    );
             }
+            ui.vertical_centered(|ui| match &shown {
+                Some(MediaState::Ready {
+                    texture, vector, ..
+                }) => {
+                    framed(ui, *vector, |ui| {
+                        ui.add(
+                            egui::Image::new((texture.id(), fitted))
+                                .fit_to_exact_size(fitted)
+                                .alt_text(&zoom.title),
+                        );
+                    });
+                }
+                Some(MediaState::Failed(reason)) => {
+                    ui.colored_label(theme::danger(), (t.rich_image_failed)(reason));
+                }
+                None | Some(MediaState::Loading) => {
+                    let size = ui.spacing().interact_size.y;
+                    ui.allocate_ui_with_layout(
+                        fitted + around,
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| crate::ui::spinner(ui, size),
+                    );
+                }
+            });
         });
-    });
     if close || modal.should_close() {
         media.close_zoom();
     }

@@ -357,7 +357,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
     let item_h = top_bar_item_height(ui);
     let inner_h = item_h - 6.0;
     let pad_y = ((inner_h - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).max(0.0);
-    egui::Frame::new()
+    let group = egui::Frame::new()
         .fill(theme::bg_button())
         .corner_radius(theme::BUTTON_RADIUS)
         .inner_margin(egui::Margin::same(3))
@@ -379,6 +379,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                         enabled,
                         egui::Button::new(icons::with(icons::NEW_SESSION, t.top_session))
                             .fill(theme::bg_active())
+                            .with_class(theme::TINTED_CLASS)
                             .min_size(egui::vec2(0.0, inner_h)),
                     )
                     .on_disabled_hover_text(t.top_select_workspace)
@@ -416,6 +417,12 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         });
+    ui.painter().rect_stroke(
+        group.response.rect,
+        egui::CornerRadius::same(theme::BUTTON_RADIUS),
+        egui::Stroke::new(1.0, theme::border()),
+        egui::StrokeKind::Inside,
+    );
     provider_dropdown(app, ui);
 }
 

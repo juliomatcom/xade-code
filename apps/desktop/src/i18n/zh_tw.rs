@@ -95,7 +95,6 @@ pub const ZH_TW: Strings = Strings {
         local_starting: "正在啟動…",
         local_no_gguf: |owner, repo| format!("在 {owner}/{repo} 中找不到 GGUF 模型"),
         local_title: "本機模型",
-        local_close: "關閉",
         local_unavailable: "本機模型無法使用。",
         local_detecting_hardware: "正在偵測硬體…",
         local_tab_installed: "已安裝",
