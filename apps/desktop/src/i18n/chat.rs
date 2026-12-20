@@ -70,10 +70,16 @@ pub struct Strings {
     pub composer_placeholder_send: fn(&str) -> String,
     /// Input hint while the model streams (the keys hint).
     pub composer_placeholder_streaming: fn(&str) -> String,
-    /// One queued message (its first line).
-    pub composer_queued_line: fn(&str) -> String,
+    /// Title of the messages waiting above the input.
+    pub composer_queued: &'static str,
     /// Accessible name of the send button.
     pub composer_send: &'static str,
+    /// Button of a queued message: send it into the running turn now.
+    pub composer_steer: &'static str,
+    /// Hover text of a queued message's Steer button.
+    pub composer_steer_tip: &'static str,
+    /// Hover text of Steer while the turn is not reading messages.
+    pub composer_steer_waiting: &'static str,
     /// Hover text of the stop button.
     pub composer_stop: &'static str,
     pub composer_stop_review: fn(&str) -> String,
@@ -252,8 +258,12 @@ pub const EN: Strings = Strings {
     composer_placeholder_queue: |key| format!("Message ({key} to queue)"),
     composer_placeholder_send: |key| format!("Message ({key} to send)"),
     composer_placeholder_streaming: |keys| format!("Message ({keys})"),
-    composer_queued_line: |line| format!("Queued: {line}"),
+    composer_queued: "Queued",
     composer_send: "Send",
+    composer_steer: "Steer",
+    composer_steer_tip: "Send into the running turn now, without waiting for it to end",
+    composer_steer_waiting:
+        "The turn is not reading messages right now; this one is sent when it ends",
     composer_stop: "Stop",
     composer_stop_review: |name| format!("Stop review from {name}"),
     composer_thinking_tip: "Thinking",
