@@ -1125,7 +1125,9 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
                 )),
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| sidebar(&mut app, ui));
+            let mut out = ctx.run_ui(input, |ui| {
+                sidebar(&mut app, ui);
+            });
             out.textures_delta.clear();
             fills.clear();
             texts.clear();
@@ -1187,7 +1189,9 @@ fn sidebar_renders_an_expanded_tree() {
             )),
             ..Default::default()
         };
-        let mut full = ctx.run_ui(input, |ui| sidebar(&mut app, ui));
+        let mut full = ctx.run_ui(input, |ui| {
+            sidebar(&mut app, ui);
+        });
         full.textures_delta.clear();
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1241,7 +1245,11 @@ fn a_workspace_menu_starts_with_new_session_and_it_starts_one_there() {
         is_open: true,
     };
     app.home.workspaces = vec![ws(other, "alpha"), ws(id, "bravo")];
-    let side = |app: &mut App, ctx: &egui::Context, events| texts_at(app, ctx, events, sidebar);
+    let side = |app: &mut App, ctx: &egui::Context, events| {
+        texts_at(app, ctx, events, |app, ui| {
+            sidebar(app, ui);
+        })
+    };
     side(&mut app, &ctx, vec![]);
     let row = side(&mut app, &ctx, vec![])
         .into_iter()
@@ -1637,7 +1645,9 @@ fn render_sidebar_paths(app: &mut App, ctx: &egui::Context) -> (Vec<String>, usi
     };
     let mut full = None;
     for _ in 0..2 {
-        let mut pass = ctx.run_ui(input(), |ui| sidebar(app, ui));
+        let mut pass = ctx.run_ui(input(), |ui| {
+            sidebar(app, ui);
+        });
         pass.textures_delta.clear();
         full = Some(pass);
     }
@@ -1646,7 +1656,9 @@ fn render_sidebar_paths(app: &mut App, ctx: &egui::Context) -> (Vec<String>, usi
         match s {
             egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
             egui::Shape::Path(p)
-                if p.stroke.color == egui::epaint::ColorMode::Solid(theme::ok()) =>
+                if !p.closed
+                    && p.stroke.width >= 1.4
+                    && p.stroke.color == egui::epaint::ColorMode::Solid(theme::ok()) =>
             {
                 *spinners += 1;
             }
@@ -1738,4 +1750,119 @@ fn sidebar_dates_format_cleanly() {
         sidebar::sidebar_date(t, now - time::Duration::days(3), now),
         "Dec 17"
     );
+}
+
+#[test]
+fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    app.sidebar_visible = false;
+    app.home.sidebar_tab = SidebarTab::Files;
+
+    let input = |events| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(240.0, 600.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut render = |app: &mut App, events: Vec<egui::Event>| {
+        let mut out = ctx.run_ui(input(events), |ui| sidebar_collapsed(app, ui));
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        fn walk(
+            s: &egui::Shape,
+            texts: &mut Vec<(String, egui::Rect)>,
+            min_x: &mut f32,
+            max_x: &mut f32,
+        ) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    texts.push((t.galley.text().to_string(), rect));
+                    *min_x = min_x.min(rect.min.x);
+                    *max_x = max_x.max(rect.max.x);
+                }
+                egui::Shape::Rect(r) => {
+                    *min_x = min_x.min(r.rect.min.x);
+                    *max_x = max_x.max(r.rect.max.x);
+                }
+                egui::Shape::Path(p) => {
+                    for point in &p.points {
+                        *min_x = min_x.min(point.x);
+                        *max_x = max_x.max(point.x);
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, texts, min_x, max_x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut texts, &mut min_x, &mut max_x);
+        }
+        out.drop_without_applying_deltas();
+        (texts, min_x, max_x)
+    };
+
+    let (texts, min_x, max_x) = render(&mut app, vec![]);
+    assert!(
+        min_x >= 11.0 && max_x <= 51.0,
+        "collapsed rail clipped: {min_x}..{max_x}"
+    );
+    let sessions_at = texts
+        .iter()
+        .find(|(text, _)| text == icons::OPEN_SESSION)
+        .expect("Sessions rail icon")
+        .1
+        .center();
+    let click = |app: &mut App,
+                 render: &mut dyn FnMut(
+        &mut App,
+        Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Rect)>, f32, f32),
+                 at: egui::Pos2| {
+        render(app, vec![egui::Event::PointerMoved(at)]);
+        render(
+            app,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        render(
+            app,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+    click(&mut app, &mut render, sessions_at);
+    assert!(app.sidebar_visible);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+
+    app.sidebar_visible = false;
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    let (texts, _, _) = render(&mut app, vec![]);
+    let files_at = texts
+        .iter()
+        .find(|(text, _)| text == icons::FOLDER)
+        .expect("Files rail icon")
+        .1
+        .center();
+    click(&mut app, &mut render, files_at);
+    assert!(app.sidebar_visible);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    let _ = std::fs::remove_dir_all(&dir);
 }

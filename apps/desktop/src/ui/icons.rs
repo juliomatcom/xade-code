@@ -60,6 +60,7 @@ pub const MEMORY: &str = GUIDE;
 pub const COLLAPSED: &str = NEXT;
 pub const EXPANDED: &str = "\u{10E136}"; // caret-down
 pub const COLLAPSE_TREE: &str = "\u{10ED4C}"; // minus-square
+pub const ARCHIVE: &str = COLLAPSE_TREE;
 pub const SUPPORT: &str = "\u{10E2A8}"; // heart
 pub const REMOTE_RELAY: &str = "\u{10E1E0}"; // device-mobile
 pub const SECURE: &str = "\u{10E40C}"; // shield-check

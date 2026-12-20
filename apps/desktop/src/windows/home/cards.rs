@@ -278,7 +278,7 @@ pub(super) fn card_ui(
         }
         if card.archived {
             if ui
-                .button(icons::with(icons::HOME, t.sidebar_unarchive))
+                .button(icons::with(icons::ARCHIVE, t.sidebar_unarchive))
                 .clicked()
             {
                 menu_click = Some(CardClick::Unarchive);

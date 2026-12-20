@@ -175,7 +175,7 @@ impl App {
                     self.raise = Some(id);
                 }
             }
-            Action::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            Action::ToggleSidebar => self.set_sidebar_visible(!self.sidebar_visible),
             Action::Retile => self.retile(),
             Action::ToggleView => {
                 if in_workspace {

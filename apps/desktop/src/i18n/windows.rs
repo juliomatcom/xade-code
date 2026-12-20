@@ -297,6 +297,10 @@ pub struct Strings {
     pub sidebar_tab_sessions: &'static str,
     /// Sidebar tab: files.
     pub sidebar_tab_files: &'static str,
+    /// Sidebar session section: open sessions.
+    pub sidebar_section_open: &'static str,
+    /// Sidebar session section: recent closed sessions.
+    pub sidebar_section_recent: &'static str,
     /// Sidebar project button: start a new session.
     pub sidebar_new_session_short: &'static str,
     /// Sidebar session row: needs approval.
@@ -1104,6 +1108,8 @@ pub const EN: Strings = Strings {
     sidebar_refresh_tip: "Re-read the sessions of every provider now",
     sidebar_tab_sessions: "Sessions",
     sidebar_tab_files: "Files",
+    sidebar_section_open: "OPEN",
+    sidebar_section_recent: "RECENT",
     sidebar_new_session_short: "New",
     sidebar_approval: "Needs approval",
     sidebar_open: "Open",

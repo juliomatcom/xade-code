@@ -7,17 +7,18 @@ use super::*;
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
-const NEW_BUTTON_RESERVE: f32 = 68.0;
+const NEW_BUTTON_RESERVE: f32 = 32.0;
 const COLLAPSE_BUTTON_RESERVE: f32 = 36.0;
 
-pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
+pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     let frame = panel_frame(12);
-    egui::Panel::left("sidebar")
+    let max_w = (ui.available_width() * 0.4).max(SIDEBAR_MIN);
+    let width = app.sidebar_width.clamp(SIDEBAR_MIN, max_w);
+    let response = egui::Panel::left("sidebar")
         .frame(frame)
         .show_separator_line(false)
-        .default_size(SIDEBAR_DEFAULT)
-        .size_range(SIDEBAR_MIN..=(ui.available_width() * 0.4).max(SIDEBAR_MIN))
-        .resizable(true)
+        .resizable(false)
+        .exact_size(width)
         .show(ui, |ui| {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -73,6 +74,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         });
+    response.response.rect
 }
 
 /// Row 1: the Sessions | Files pill on the left, add folder and hide arrow on the right,
@@ -182,6 +184,31 @@ fn sidebar_tab_pill(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     rect
 }
 
+/// A crisp isometric workspace cube: a hexagon with a Y from its center to the two top
+/// corners and the bottom corner.
+fn paint_workspace_cube(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.5 - 0.75).max(1.0);
+    let dx = radius * 0.866;
+    let dy = radius * 0.5;
+    let top = egui::pos2(center.x, center.y - radius);
+    let top_right = egui::pos2(center.x + dx, center.y - dy);
+    let bottom_right = egui::pos2(center.x + dx, center.y + dy);
+    let bottom = egui::pos2(center.x, center.y + radius);
+    let bottom_left = egui::pos2(center.x - dx, center.y + dy);
+    let top_left = egui::pos2(center.x - dx, center.y - dy);
+    painter.add(egui::Shape::closed_line(
+        vec![top, top_right, bottom_right, bottom, bottom_left, top_left],
+        egui::Stroke::new(1.25, color),
+    ));
+    for end in [top_left, top_right, bottom] {
+        painter.add(egui::Shape::line(
+            vec![center, end],
+            egui::Stroke::new(1.1, color),
+        ));
+    }
+}
+
 /// A crisp rotating jade arc spinner; asks for the next frame while spinning.
 fn paint_arc_spinner(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
     let stroke_w = (rect.height() * 0.16).clamp(1.5, 2.0);
@@ -247,27 +274,34 @@ fn truncated_galley(
     painter.layout_job(job)
 }
 
-fn small_ghost_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    a11y_label: &str,
-    color: egui::Color32,
-) -> egui::Response {
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let size = egui::vec2((galley.size().x + 14.0).max(24.0), 22.0);
+fn row_icon_button(ui: &mut egui::Ui, glyph: &str, tip: &str, a11y_label: &str) -> egui::Response {
+    let size = egui::Vec2::splat(22.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(theme::BUTTON_RADIUS),
-                theme::bg_hover(),
-            );
+        let hovered = resp.hovered() || resp.is_pointer_button_down_on();
+        if hovered {
+            let fill = if resp.is_pointer_button_down_on() {
+                theme::bg_selected()
+            } else {
+                theme::bg_hover()
+            };
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(theme::BUTTON_RADIUS), fill);
         }
-        ui.painter()
-            .galley(rect.center() - galley.size() / 2.0, galley, color);
+        let color = if hovered {
+            theme::ok()
+        } else {
+            theme::text_muted()
+        };
+        controls::paint_centered_glyph(
+            ui,
+            rect,
+            glyph,
+            crate::settings::config::DEFAULT_FONT_SIZE,
+            color,
+        );
     }
+    let resp = resp.on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y_label));
     resp
 }
@@ -313,11 +347,6 @@ fn project_header(
             egui::CornerRadius::same(theme::BUTTON_RADIUS),
             theme::bg_row_selected(),
         );
-        let bar = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + 3.0),
-            egui::pos2(rect.left() + 2.5, rect.bottom() - 3.0),
-        );
-        painter.rect_filled(bar, egui::CornerRadius::same(1), theme::accent_hover());
     } else if resp.hovered() {
         painter.rect_filled(
             rect,
@@ -338,13 +367,27 @@ fn project_header(
     );
     controls::paint_centered_glyph(ui, chevron_rect, chevron, icon_size, theme::text_muted());
     let mut x = rect.left() + 25.0;
-    if tab == SidebarTab::Sessions && app.workspace_has_running(id) {
-        let spinner_rect = egui::Rect::from_center_size(
-            egui::pos2(x + 4.5, rect.center().y),
-            egui::vec2(9.0, 9.0),
-        );
-        paint_arc_spinner(&painter, spinner_rect, theme::ok());
-        x += 9.0 + 6.0;
+    if tab == SidebarTab::Sessions {
+        if app.workspace_has_running(id) {
+            let spinner_rect = egui::Rect::from_center_size(
+                egui::pos2(x + 4.5, rect.center().y),
+                egui::vec2(9.0, 9.0),
+            );
+            paint_arc_spinner(&painter, spinner_rect, theme::ok());
+            x += 9.0 + 6.0;
+        } else {
+            let cube_rect = egui::Rect::from_center_size(
+                egui::pos2(x + 7.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            );
+            let color = if highlighted {
+                theme::ok()
+            } else {
+                theme::text_muted()
+            };
+            paint_workspace_cube(&painter, cube_rect, color);
+            x += 14.0 + 6.0;
+        }
     } else {
         let folder = if expanded {
             icons::FOLDER_OPEN
@@ -390,9 +433,12 @@ fn project_header(
         child.add_space(6.0);
         match tab {
             SidebarTab::Sessions => {
-                let label = icons::with(icons::PLUS, t.sidebar_new_session_short);
-                let button =
-                    small_ghost_button(&mut child, &label, t.top_new_session, theme::accent());
+                let tip = format!(
+                    "{} ({})",
+                    t.top_new_session,
+                    keymap::shortcut_text(Action::NewSession)
+                );
+                let button = row_icon_button(&mut child, icons::PLUS, &tip, t.top_new_session);
                 if button.clicked() {
                     new_session_clicked = true;
                     control_clicked = true;
@@ -443,28 +489,30 @@ fn project_header(
             ui.close();
         }
         ui.separator();
-        if ui
-            .button(icons::with(icons::NEW_FILE, tree.tree_new_file))
-            .clicked()
-        {
-            menu_action = Some(ProjectMenu::Tree(TreeAction::NewFile(root.to_path_buf())));
-            ui.close();
+        if tab == SidebarTab::Files {
+            if ui
+                .button(icons::with(icons::NEW_FILE, tree.tree_new_file))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::NewFile(root.to_path_buf())));
+                ui.close();
+            }
+            if ui
+                .button(icons::with(icons::ADD_DIR, tree.tree_new_folder))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::NewFolder(root.to_path_buf())));
+                ui.close();
+            }
+            if ui
+                .button(icons::with(icons::PASTE, tree.tree_paste))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::Paste(root.to_path_buf())));
+                ui.close();
+            }
+            ui.separator();
         }
-        if ui
-            .button(icons::with(icons::ADD_DIR, tree.tree_new_folder))
-            .clicked()
-        {
-            menu_action = Some(ProjectMenu::Tree(TreeAction::NewFolder(root.to_path_buf())));
-            ui.close();
-        }
-        if ui
-            .button(icons::with(icons::PASTE, tree.tree_paste))
-            .clicked()
-        {
-            menu_action = Some(ProjectMenu::Tree(TreeAction::Paste(root.to_path_buf())));
-            ui.close();
-        }
-        ui.separator();
         if ui
             .button(icons::with(icons::FOLDER_OPEN, t.sidebar_view_in_explorer))
             .clicked()
@@ -669,11 +717,36 @@ fn rename_edit_id(target: xade_store::CardTarget) -> egui::Id {
     egui::Id::unique(("sidebar_rename", target.uuid()))
 }
 
+fn sidebar_section_header(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    if let Some(section) = job.sections.first_mut() {
+        section.format.extra_letter_spacing = 0.7;
+    }
+    let galley = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), galley.size().y),
+        egui::Sense::hover(),
+    );
+    ui.painter().galley(rect.left_top(), galley, color);
+}
+
+fn card_window_kind(card: &SessionCard) -> WindowKind {
+    match card.target {
+        xade_store::CardTarget::Session(id) => WindowKind::Session(id),
+        xade_store::CardTarget::Multi(id) => WindowKind::MultiSession(id),
+    }
+}
+
 pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId) {
+    let t = &crate::i18n::t().windows;
     let cards = sidebar_cards_for(app, ws_id);
     if cards.is_empty() {
         return;
     }
+    let (open_cards, recent_cards): (Vec<_>, Vec<_>) = cards
+        .into_iter()
+        .partition(|card| app.layout.pane_of(card_window_kind(card)).is_some());
     let top = ui.cursor().top();
     let left = ui.cursor().left();
     let now = sidebar_now();
@@ -686,7 +759,24 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            for card in &cards {
+            if !open_cards.is_empty() {
+                sidebar_section_header(ui, t.sidebar_section_open, theme::ok());
+                for card in &open_cards {
+                    session_row(app, ui, card, now);
+                }
+                if !recent_cards.is_empty() {
+                    ui.add_space(2.0);
+                    let (line, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
+                    ui.add_space(2.0);
+                    sidebar_section_header(ui, t.sidebar_section_recent, theme::text_muted());
+                }
+            }
+            for card in &recent_cards {
                 session_row(app, ui, card, now);
             }
         });
@@ -718,11 +808,9 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         egui::vec2(ui.available_width(), SESSION_ROW_HEIGHT),
         egui::Sense::click(),
     );
-    let kind = match card.target {
-        xade_store::CardTarget::Session(id) => WindowKind::Session(id),
-        xade_store::CardTarget::Multi(id) => WindowKind::MultiSession(id),
-    };
+    let kind = card_window_kind(card);
     let focused = app.focused() == Some(kind);
+    let is_open = app.layout.pane_of(kind).is_some();
     let painter = ui.painter().clone().with_clip_rect(rect);
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
     if focused {
@@ -733,8 +821,31 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
             egui::Stroke::new(1.0, theme::border()),
             egui::StrokeKind::Inside,
         );
+    } else if is_open {
+        let fill = if resp.hovered() {
+            theme::bg_hover()
+        } else {
+            theme::bg_active().gamma_multiply(0.55)
+        };
+        painter.rect_filled(rect, radius, fill);
     } else if resp.hovered() {
         painter.rect_filled(rect, radius, theme::bg_hover());
+    }
+    if focused || is_open {
+        let tick = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 6.0),
+            egui::pos2(rect.left() + 2.2, rect.bottom() - 6.0),
+        );
+        let tick_color = if focused {
+            if theme::mode() == theme::Mode::Light {
+                theme::accent_fill()
+            } else {
+                theme::accent_hover()
+            }
+        } else {
+            theme::border_strong()
+        };
+        painter.rect_filled(tick, egui::CornerRadius::same(1), tick_color);
     }
 
     let body_font = egui::TextStyle::Body.resolve(ui.style());
@@ -758,11 +869,11 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
     let mut title_x = inner_left;
     if streaming {
         let spinner_rect = egui::Rect::from_center_size(
-            egui::pos2(inner_left + 4.25, line1_y),
-            egui::vec2(8.5, 8.5),
+            egui::pos2(inner_left + 4.5, line1_y),
+            egui::vec2(9.0, 9.0),
         );
         paint_arc_spinner(&painter, spinner_rect, theme::ok());
-        title_x += 8.5 + 6.0;
+        title_x += 14.0;
     }
 
     let renaming = app
@@ -770,11 +881,12 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         .sidebar_renaming
         .as_ref()
         .is_some_and(|(target, _)| *target == card.target);
+    let line1_right = inner_right;
     if renaming {
         let edit_id = rename_edit_id(card.target);
         let edit_rect = egui::Rect::from_min_max(
             egui::pos2(title_x, line1_y - 10.0),
-            egui::pos2(inner_right, line1_y + 10.0),
+            egui::pos2(line1_right, line1_y + 10.0),
         );
         let mut cancel = false;
         let mut commit = None;
@@ -818,8 +930,12 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         } else {
             card.title.as_str()
         };
-        let color = theme::text();
-        let width = (inner_right - title_x).max(0.0);
+        let color = if streaming || focused || is_open {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        let width = (line1_right - title_x).max(0.0);
         if width > 4.0 {
             let galley = truncated_galley(&painter, title, body_font.clone(), color, width);
             painter.galley(
@@ -829,7 +945,6 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
             );
         }
     }
-
     // Line 2: provider icons, saved team or approval note, and the date on the right.
     let date_text = sidebar_date(t, card.updated_at, now);
     let date_galley = painter.layout_no_wrap(date_text, small_font.clone(), theme::text_muted());
@@ -875,7 +990,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         .map(|team| team.name.clone());
     if let Some(name) = team_name {
         if available > 8.0 {
-            let color = theme::cache_fresh();
+            let color = theme::text_muted();
             let galley = truncated_galley(&painter, &name, small_font.clone(), color, available);
             painter.galley(
                 egui::pos2(x, line2_y - galley.size().y / 2.0),
@@ -939,7 +1054,10 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         } else {
             t.sidebar_archive
         };
-        if ui.button(icons::with(icons::HOME, archive_label)).clicked() {
+        if ui
+            .button(icons::with(icons::ARCHIVE, archive_label))
+            .clicked()
+        {
             menu_action = Some(CardMenu::Archive);
             ui.close();
         }
@@ -1085,7 +1203,7 @@ pub(super) fn sidebar_toggle(
     let resp = icon_button(ui, arrow).on_hover_text(&tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     if resp.clicked() {
-        app.sidebar_visible = !app.sidebar_visible;
+        app.set_sidebar_visible(!app.sidebar_visible);
     }
     resp
 }
@@ -1105,17 +1223,93 @@ fn panel_frame(inner: i8) -> egui::Frame {
         })
 }
 
+fn rail_tab_button(ui: &mut egui::Ui, glyph: &str, tip: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(ICON_BUTTON), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+        if active {
+            ui.painter()
+                .rect_filled(rect, radius, theme::bg_row_selected());
+        } else if resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter().rect_filled(rect, radius, theme::bg_hover());
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.0, theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if active {
+            theme::accent()
+        } else {
+            theme::text()
+        };
+        crate::ui::controls::paint_centered_glyph(
+            ui,
+            rect,
+            glyph,
+            crate::settings::config::DEFAULT_FONT_SIZE,
+            color,
+        );
+    }
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    resp
+}
+
 /// The thin strip left of the central area while the sidebar is hidden, holding the arrow
-/// that brings it back.
+/// that brings it back, tab shortcuts and Add Directory.
 pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
-    let frame = panel_frame(9);
+    let t = &crate::i18n::t().windows;
+    let frame = egui::Frame::new()
+        .fill(theme::bg_sidebar())
+        .corner_radius(theme::PANE_RADIUS)
+        .stroke(egui::Stroke::new(1.0, theme::border()))
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 10,
+            bottom: 10,
+        })
+        .outer_margin(egui::Margin {
+            left: 12,
+            right: 0,
+            top: 4,
+            bottom: 10,
+        });
     egui::Panel::left("sidebar_collapsed")
         .frame(frame)
         .show_separator_line(false)
         .resizable(false)
-        .exact_size(44.0)
+        .exact_size(50.0)
         .show(ui, |ui| {
-            sidebar_toggle(app, ui, icons::NEXT, crate::i18n::t().windows.sidebar_show);
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                sidebar_toggle(app, ui, icons::NEXT, t.sidebar_show);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(22.0, 1.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
+                let sessions_active = app.home.sidebar_tab == SidebarTab::Sessions;
+                let sessions = rail_tab_button(
+                    ui,
+                    icons::OPEN_SESSION,
+                    t.sidebar_tab_sessions,
+                    sessions_active,
+                );
+                if sessions.clicked() {
+                    app.home.sidebar_tab = SidebarTab::Sessions;
+                    app.set_sidebar_visible(true);
+                }
+                let files_active = app.home.sidebar_tab == SidebarTab::Files;
+                let files = rail_tab_button(ui, icons::FOLDER, t.sidebar_tab_files, files_active);
+                if files.clicked() {
+                    app.home.sidebar_tab = SidebarTab::Files;
+                    app.set_sidebar_visible(true);
+                }
+                add_folder_button(app, ui);
+            });
         });
 }
 

@@ -248,7 +248,7 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> (egu
     resp.context_menu(|ui| {
         if card.archived
             && ui
-                .button(icons::with(icons::HOME, w.sidebar_unarchive))
+                .button(icons::with(icons::ARCHIVE, w.sidebar_unarchive))
                 .clicked()
         {
             unarchive = true;

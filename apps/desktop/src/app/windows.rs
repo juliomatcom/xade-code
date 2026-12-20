@@ -199,6 +199,49 @@ impl App {
         self.pending_new_window = Some((dir, Instant::now()));
     }
 
+    /// Shared vertical splitter in the gap right of the sidebar; dragging resizes the sidebar and
+    /// immediately re-tiles the workspace panes without debounce.
+    pub(crate) fn sidebar_splitter(
+        &mut self,
+        ctx: &egui::Context,
+        sidebar_rect: egui::Rect,
+        max_w: f32,
+    ) {
+        let gap_x = sidebar_rect.right() + 5.0;
+        let hit = egui::Rect::from_min_max(
+            egui::pos2(gap_x - 6.0, sidebar_rect.top() + 4.0),
+            egui::pos2(gap_x + 6.0, sidebar_rect.bottom() - 10.0),
+        );
+        let id = egui::Id::unique("sidebar_splitter");
+        let resp = egui::Area::new(id)
+            .order(egui::Order::Middle)
+            .fixed_pos(hit.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(hit.size(), egui::Sense::click_and_drag());
+                if resp.hovered() || resp.dragged() {
+                    let line = egui::Rect::from_min_max(
+                        egui::pos2(gap_x - 1.0, hit.top()),
+                        egui::pos2(gap_x + 1.0, hit.bottom()),
+                    );
+                    ui.painter().rect_filled(line, 1.0, theme::accent());
+                }
+                resp
+            })
+            .inner
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if resp.double_clicked() {
+            self.sidebar_width = home::SIDEBAR_DEFAULT;
+            self.tiling.retile_immediate(self.sidebar_width + 10.0);
+        } else if resp.dragged() {
+            if let Some(p) = ctx.pointer_interact_pos() {
+                self.sidebar_width = (p.x - 5.0).clamp(home::SIDEBAR_MIN, max_w);
+                self.tiling.retile_immediate(self.sidebar_width + 10.0);
+            }
+        }
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
+    }
+
     /// True when `kind` is a session or multi-session with a turn streaming or awaiting approval,
     /// or background agents still running (closing stops them too).
     pub(crate) fn is_kind_busy(&self, kind: WindowKind) -> bool {
@@ -732,6 +775,20 @@ impl App {
         {
             self.expand_dir(&root);
         }
+    }
+
+    /// Shows or hides the sidebar and immediately re-tiles workspace panes beside it.
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible == visible {
+            return;
+        }
+        self.sidebar_visible = visible;
+        let next_edge = if visible {
+            self.sidebar_width + 10.0
+        } else {
+            60.0
+        };
+        self.tiling.retile_immediate(next_edge);
     }
 
     /// Open sessions (standalone and multi-session) in the workspace.

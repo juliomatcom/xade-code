@@ -243,6 +243,8 @@ pub struct App {
     pub chord: Chord,
     pub fps: crate::windows::status_bar::FpsMeter,
     pub sidebar_visible: bool,
+    /// Width of the right sidebar panel, shared with the workspace splitter.
+    pub sidebar_width: f32,
     pub keymaps_open: bool,
     /// The Settings window, while it is open.
     pub settings_modal: Option<settings_modal::State>,
@@ -488,6 +490,7 @@ impl App {
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
             sidebar_visible: true,
+            sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
             about_open: false,
@@ -663,6 +666,7 @@ impl App {
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
             sidebar_visible: true,
+            sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
             about_open: false,

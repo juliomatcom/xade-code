@@ -44,8 +44,8 @@ pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_GAP: f32 = 12.0;
 const CARD_PAD: f32 = 12.0;
 const ROW_GAP: f32 = 4.0;
-const SIDEBAR_DEFAULT: f32 = 256.0;
-const SIDEBAR_MIN: f32 = 248.0;
+pub const SIDEBAR_DEFAULT: f32 = 256.0;
+pub const SIDEBAR_MIN: f32 = 248.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
