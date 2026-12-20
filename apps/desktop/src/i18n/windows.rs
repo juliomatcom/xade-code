@@ -321,16 +321,6 @@ pub struct Strings {
     pub sidebar_archived_badge: &'static str,
     /// Sidebar menu: delete.
     pub sidebar_delete: &'static str,
-    /// Sidebar date: under a minute ago.
-    pub sidebar_date_just_now: &'static str,
-    /// Sidebar date: minutes ago.
-    pub sidebar_date_minutes_ago: fn(i64) -> String,
-    /// Sidebar date: today, with the 24-hour time.
-    pub sidebar_date_today: fn(u32, u32) -> String,
-    /// Sidebar date: yesterday.
-    pub sidebar_date_yesterday: &'static str,
-    /// Sidebar date: month abbreviation and day.
-    pub sidebar_date_month_day: fn(&str, u32) -> String,
     /// App menu: add a directory.
     pub menu_add_directory: &'static str,
     /// App menu: Sessions submenu.
@@ -1122,11 +1112,6 @@ pub const EN: Strings = Strings {
     sidebar_unarchive: "Unarchive",
     sidebar_archived_badge: "Archived",
     sidebar_delete: "Delete",
-    sidebar_date_just_now: "Just now",
-    sidebar_date_minutes_ago: |n| format!("{n}m ago"),
-    sidebar_date_today: |h, m| format!("Today {h:02}:{m:02}"),
-    sidebar_date_yesterday: "Yesterday",
-    sidebar_date_month_day: |month, day| format!("{month} {day}"),
     menu_add_directory: "Add Directory",
     menu_sessions: "Sessions",
     menu_new_session: "New Session",

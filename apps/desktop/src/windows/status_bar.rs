@@ -157,7 +157,7 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
             left: 12,
             right: 12,
             top: 0,
-            bottom: 2,
+            bottom: 4,
         });
     // The panel adds 12 pt of inner margin on each side.
     let width = (ui.available_width() - 24.0).max(0.0);

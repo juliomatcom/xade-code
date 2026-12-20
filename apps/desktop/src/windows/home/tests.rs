@@ -1627,6 +1627,39 @@ fn focusing_a_window_syncs_its_project_without_changing_the_sidebar_tab() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_reopened_session_selects_its_workspace_once_it_has_loaded() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, _ctx, dir) = home_app(&rt, false);
+    let ws = |name: &str| Workspace {
+        id: WorkspaceId::new(),
+        root_path: dir.join(name),
+        display_name: name.into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.home.workspaces = vec![ws("alpha"), ws("bravo")];
+    let bravo = app.home.workspaces[1].id;
+    let session = test_session(bravo, "Reopened chat");
+
+    // The window opens at once; the session arrives from the store some frames later.
+    app.home.scope = None;
+    app.focus(WindowKind::Session(session.id));
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, None);
+    app.insert_vm(session, Vec::new());
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, Some(bravo));
+    assert!(app.home.sidebar_expanded.contains(&bravo));
+
+    // A workspace picked by hand stays while the same window has focus.
+    let alpha = app.home.workspaces[0].id;
+    app.home.scope = Some(alpha);
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, Some(alpha));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn render_sidebar_paths(app: &mut App, ctx: &egui::Context) -> (Vec<String>, usize) {
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -1800,33 +1833,12 @@ fn recent_sessions_page_by_three_then_five() {
 }
 
 #[test]
-fn sidebar_dates_format_cleanly() {
-    let t = &crate::i18n::EN.windows;
-    let now = time::Date::from_calendar_date(2026, time::Month::December, 20)
-        .unwrap()
-        .with_hms(15, 30, 0)
-        .unwrap()
-        .assume_utc();
-    assert_eq!(
-        sidebar::sidebar_date(t, now - time::Duration::seconds(20), now),
-        "Just now"
-    );
-    assert_eq!(
-        sidebar::sidebar_date(t, now - time::Duration::minutes(5), now),
-        "5m ago"
-    );
-    assert_eq!(
-        sidebar::sidebar_date(t, now - time::Duration::hours(2), now),
-        "Today 13:30"
-    );
-    assert_eq!(
-        sidebar::sidebar_date(t, now - time::Duration::hours(20), now),
-        "Yesterday"
-    );
-    assert_eq!(
-        sidebar::sidebar_date(t, now - time::Duration::days(3), now),
-        "Dec 17"
-    );
+fn session_times_read_as_how_long_ago() {
+    let ago = |d: time::Duration| relative_time(OffsetDateTime::now_utc() - d);
+    assert_eq!(ago(time::Duration::seconds(20)), "just now");
+    assert_eq!(ago(time::Duration::minutes(5)), "5m ago");
+    assert_eq!(ago(time::Duration::hours(20)), "20h ago");
+    assert_eq!(ago(time::Duration::days(2)), "2d ago");
 }
 
 /// Painted texts with their rects, then the min and max painted x.

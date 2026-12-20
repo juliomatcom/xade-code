@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.47.4
+
+- **Workspace selected at launch**: when Xade Code reopens your last session, its workspace is now selected in the top bar and expanded in the sidebar.
+- **Simpler session times**: sidebar sessions always show how long ago they were active, such as `5m ago` or `2d ago`, like the Sessions grid.
+- **Visual polish**: the bottom bar's content is vertically centered, and the sidebar's `OPEN` header matches `RECENT`.
+
 ## 0.47.3
 
 - **Clearer Remote Relay button**: the phone button in the top bar now matches the controls beside it, and shows how many devices are connected.

@@ -741,6 +741,8 @@ impl App {
             return;
         }
         let Some(ws_id) = self.workspace_of(focused) else {
+            // A reopened window has focus before it has loaded: look again next frame.
+            self.last_synced_focus = None;
             return;
         };
         if self.home.scope != Some(ws_id) {

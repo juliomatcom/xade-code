@@ -283,7 +283,7 @@ impl App {
                 left: 10,
                 right: 12,
                 top: 4,
-                bottom: 6,
+                bottom: 4,
             },
         };
         let frame = egui::Frame::new()

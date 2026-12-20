@@ -229,39 +229,6 @@ fn paint_arc_spinner(painter: &egui::Painter, rect: egui::Rect, color: egui::Col
     painter.ctx().request_repaint();
 }
 
-fn sidebar_now() -> OffsetDateTime {
-    OffsetDateTime::now_utc()
-}
-
-/// Last-message time: Just now, Xm ago, Today HH:MM, Yesterday, or Mon DD.
-pub(super) fn sidebar_date(
-    t: &crate::i18n::windows::Strings,
-    at: OffsetDateTime,
-    now: OffsetDateTime,
-) -> String {
-    let secs = (now - at).whole_seconds().max(0);
-    if secs < 60 {
-        return t.sidebar_date_just_now.into();
-    }
-    if secs < 3600 {
-        return (t.sidebar_date_minutes_ago)(secs / 60);
-    }
-    let local_now = now.to_offset(now.offset());
-    let local_at = at.to_offset(now.offset());
-    if local_at.date() == local_now.date() {
-        return (t.sidebar_date_today)(local_at.hour() as u32, local_at.minute() as u32);
-    }
-    let yesterday = (now - time::Duration::days(1)).date();
-    if local_at.date() == yesterday {
-        return t.sidebar_date_yesterday.into();
-    }
-    let months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = months[(local_at.month() as usize).saturating_sub(1)];
-    (t.sidebar_date_month_day)(month, local_at.day() as u32)
-}
-
 fn truncated_galley(
     painter: &egui::Painter,
     text: &str,
@@ -717,7 +684,8 @@ fn rename_edit_id(target: xade_store::CardTarget) -> egui::Id {
     egui::Id::unique(("sidebar_rename", target.uuid()))
 }
 
-fn sidebar_section_header(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+fn sidebar_section_header(ui: &mut egui::Ui, text: &str) {
+    let color = theme::text_muted();
     let font = egui::TextStyle::Small.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     if let Some(section) = job.sections.first_mut() {
@@ -756,7 +724,6 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
     recent_cards.truncate(shown);
     let top = ui.cursor().top();
     let left = ui.cursor().left();
-    let now = sidebar_now();
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 14,
@@ -767,9 +734,9 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             if !open_cards.is_empty() {
-                sidebar_section_header(ui, t.sidebar_section_open, theme::ok());
+                sidebar_section_header(ui, t.sidebar_section_open);
                 for card in &open_cards {
-                    session_row(app, ui, card, now);
+                    session_row(app, ui, card);
                 }
                 if !recent_cards.is_empty() {
                     ui.add_space(2.0);
@@ -780,11 +747,11 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
                     ui.painter()
                         .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
                     ui.add_space(2.0);
-                    sidebar_section_header(ui, t.sidebar_section_recent, theme::text_muted());
+                    sidebar_section_header(ui, t.sidebar_section_recent);
                 }
             }
             for card in &recent_cards {
-                session_row(app, ui, card, now);
+                session_row(app, ui, card);
             }
             if has_more {
                 let more = t.sidebar_show_more;
@@ -823,7 +790,7 @@ enum CardMenu {
     Delete,
 }
 
-fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: OffsetDateTime) {
+fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
     let t = &crate::i18n::t().windows;
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SESSION_ROW_HEIGHT),
@@ -967,7 +934,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         }
     }
     // Line 2: provider icons, saved team or approval note, and the date on the right.
-    let date_text = sidebar_date(t, card.updated_at, now);
+    let date_text = relative_time(card.updated_at);
     let date_galley = painter.layout_no_wrap(date_text, small_font.clone(), theme::text_muted());
     let date_left = inner_right - date_galley.size().x;
     painter.galley(
@@ -1240,7 +1207,7 @@ fn panel_frame(inner: i8) -> egui::Frame {
             left: 12,
             right: 0,
             top: 4,
-            bottom: 6,
+            bottom: 4,
         })
 }
 
@@ -1298,7 +1265,7 @@ pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
             left: 12,
             right: 0,
             top: 4,
-            bottom: 6,
+            bottom: 4,
         });
     egui::Panel::left("sidebar_collapsed")
         .frame(frame)
