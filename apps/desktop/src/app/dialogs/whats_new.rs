@@ -5,19 +5,20 @@ use std::path::PathBuf;
 
 use egui::RichText;
 
+use crate::app::dialogs::release_notes;
 use crate::app::App;
-use crate::chat::rich::markdown::markdown;
+use crate::settings::changelog::{self, Release};
 use crate::settings::{theme, upgrade};
 use crate::ui::icons;
 
-const WIDTH: f32 = 480.0;
-const NOTES_HEIGHT: f32 = 320.0;
+const WIDTH: f32 = 560.0;
+const NOTES_HEIGHT: f32 = 420.0;
 
 /// What the dialog shows.
 pub struct WhatsNew {
     pub open: bool,
-    /// Markdown.
-    pub notes: String,
+    /// Newest first.
+    pub releases: Vec<Release>,
     pub backup: Option<PathBuf>,
 }
 
@@ -26,7 +27,7 @@ impl WhatsNew {
     pub fn new(upgrade: upgrade::Upgrade) -> Self {
         WhatsNew {
             open: upgrade.announce.is_some(),
-            notes: upgrade.announce.unwrap_or_else(upgrade::current_notes),
+            releases: changelog::parse(&upgrade.announce.unwrap_or_else(upgrade::current_notes)),
             backup: upgrade.backup,
         }
     }
@@ -48,13 +49,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let resp = crate::ui::modal(ctx, egui::Id::unique("whats_new")).show(ctx, |ui| {
         ui.set_width(WIDTH);
         close = crate::ui::modal_header(ui, theme::title(t.whats_new_title, 20.0));
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         egui::ScrollArea::vertical()
             .max_height(NOTES_HEIGHT)
+            // A modal is measured with its text unwrapped, which is shorter than what is drawn.
+            .min_scrolled_height(NOTES_HEIGHT)
             .auto_shrink([false, true])
-            .show(ui, |ui| markdown(ui, md_cache, "notes", &whats_new.notes));
+            .show(ui, |ui| {
+                release_notes::show(ui, md_cache, "notes", &whats_new.releases);
+            });
         if let Some(path) = &whats_new.backup {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(t.whats_new_reset);
             let text = path.display().to_string();
             ui.add(egui::Label::new(RichText::new(&text).monospace()).wrap());
@@ -100,7 +105,10 @@ mod tests {
         let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("db"));
         let backup = dir.join("settings.json.pre-9.9.9.bak");
         app.whats_new = WhatsNew::new(upgrade::Upgrade {
-            announce: Some("## 9.9.9\n- Something new".into()),
+            announce: Some(
+                "## 9.9.9 - 2026-12-20\n### New ✨\n- Something new\n### Bug Fixes 🐛\n- Something fixed\n\n## 9.9.8\n- Something older"
+                    .into(),
+            ),
             backup: Some(backup.clone()),
             warning: None,
         });
@@ -127,7 +135,20 @@ mod tests {
         // A modal sizes itself on its first frame.
         frame(&mut app, vec![]);
         let drawn = frame(&mut app, vec![]);
-        assert!(drawn.contains("Something new"), "{drawn}");
+        for text in [
+            "Version 9.9.9",
+            "Sunday, December 20th, 2026",
+            "New",
+            "Something new",
+            "Bug Fixes",
+            "Something fixed",
+            // A release from before the sections: its entries alone.
+            "Version 9.9.8",
+            "Something older",
+        ] {
+            assert!(drawn.contains(text), "{text}: {drawn}");
+        }
+        assert!(!drawn.contains('✨'), "{drawn}");
         assert!(drawn.contains(&backup.display().to_string()), "{drawn}");
         frame(
             &mut app,

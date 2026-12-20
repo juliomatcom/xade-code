@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::settings::config;
 use crate::settings::update::parse_version;
+use crate::settings::{changelog, config};
 
 /// The appearance the settings are moved to; raising it resets everyone's font and colors again.
 const APPEARANCE: u64 = 2;
-/// The release notes shipped in the app: one `## <version>` section per release, newest first.
+/// The release notes shipped in the app: one `## <version>` section per release, newest first
+/// (`changelog.rs` has the format).
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
 /// What this launch has to show.
@@ -232,7 +233,7 @@ fn notes(changelog: &str, since: Option<(u64, u64, u64)>, current: &str) -> Stri
     let mut wanted = false;
     for line in changelog.lines() {
         if let Some(heading) = line.strip_prefix("## ") {
-            wanted = parse_version(heading).is_some_and(|v| match since {
+            wanted = changelog::heading_version(heading).is_some_and(|v| match since {
                 Some(since) => v > since && v <= current,
                 None => v == current,
             });
@@ -505,6 +506,11 @@ mod tests {
             "## 0.3.0\n- c\n\n## 0.2.0\n- b"
         );
         assert_eq!(notes(log, Some((0, 2, 0)), "0.2.0"), "");
+        let dated = "## 0.3.0 - 2026-12-20\n### New\n- c\n\n## 0.2.0\n- b\n";
+        assert_eq!(
+            notes(dated, Some((0, 2, 0)), "0.3.0"),
+            "## 0.3.0 - 2026-12-20\n### New\n- c"
+        );
     }
 
     #[test]
@@ -513,5 +519,35 @@ mod tests {
             current_notes().lines().count() > 1,
             "add a `## {VERSION}` section to CHANGELOG.md"
         );
+    }
+
+    /// The newest release written before releases had a date and sections.
+    const LAST_PLAIN: (u64, u64, u64) = (0, 46, 1);
+
+    #[test]
+    fn the_changelog_is_dated_and_in_sections_after_the_last_plain_release() {
+        let releases = changelog::parse(CHANGELOG);
+        let headings = CHANGELOG.lines().filter(|l| l.starts_with("## ")).count();
+        assert_eq!(releases.len(), headings, "a `## ` heading names no version");
+        for release in &releases {
+            let version = release.version.as_deref().unwrap();
+            if parse_version(version).unwrap() <= LAST_PLAIN {
+                continue;
+            }
+            assert!(
+                release.date.is_some(),
+                "write the heading as `## {version} - <YYYY-MM-DD>`"
+            );
+            let named = release.sections.iter().all(|s| {
+                matches!(
+                    s.kind,
+                    changelog::Kind::New | changelog::Kind::Improvements | changelog::Kind::Fixes
+                )
+            });
+            assert!(
+                named && !release.sections.is_empty(),
+                "{version}: put every entry under `### New ✨`, `### Improvements 🙌` or `### Bug Fixes 🐛`"
+            );
+        }
     }
 }

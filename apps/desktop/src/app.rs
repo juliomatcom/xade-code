@@ -679,7 +679,7 @@ impl App {
             help_open: false,
             whats_new: WhatsNew {
                 open: false,
-                notes: String::new(),
+                releases: Vec::new(),
                 backup: None,
             },
             find: None,

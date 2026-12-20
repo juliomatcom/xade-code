@@ -212,6 +212,11 @@ pub const ZH_TW: Strings = Strings {
         whats_new_reset: "你的字型與顏色已重設為新的預設值。你先前的設定已儲存於此：",
         whats_new_copy_path: "複製路徑",
         whats_new_open_backup: "開啟備份",
+        release_version: |version| format!("版本 {version}"),
+        release_date: full_date,
+        release_new: "新功能",
+        release_improvements: "改進",
+        release_fixes: "錯誤修正",
         status_not_installed: "未安裝",
         status_not_signed_in: "未登入",
         status_ok: "正常",
@@ -1094,3 +1099,24 @@ pub const ZH_TW: Strings = Strings {
     },
     ..EN
 };
+
+/// `2026年12月20日 星期日`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    const DAYS: [&str; 7] = [
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+        "星期日",
+    ];
+    format!(
+        "{}年{}月{}日 {}",
+        date.year(),
+        date.month(),
+        date.day(),
+        DAYS[date.weekday().num_days_from_monday() as usize]
+    )
+}

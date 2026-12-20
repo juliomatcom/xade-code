@@ -1174,7 +1174,7 @@ mod tests {
         app.fps.frame_end(t0 + Duration::from_millis(2));
         app.update_status = Some(update::UpdateStatus::Available(update::ReleaseInfo {
             version: "0.11.0".into(),
-            notes: String::new(),
+            notes: Vec::new(),
             url: update::INSTALL_URL.into(),
         }));
         let w = crate::MIN_WINDOW_SIZE[0];

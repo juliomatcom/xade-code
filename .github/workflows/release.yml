@@ -185,8 +185,11 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
           else
+            ./scripts/release-notes.sh "$VERSION" \
+              "Automated build of ${{ github.sha }}. Unsigned: on macOS, open Xade.app once then System Settings > Privacy & Security > Open Anyway (or use install.sh); on Windows, SmartScreen > More info > Run anyway." \
+              >"$RUNNER_TEMP/release-notes.md"
             gh release create "$TAG" release-assets/* \
               --target "${{ github.sha }}" \
               --title "Xade $VERSION" \
-              --notes "Automated build of ${{ github.sha }}. Unsigned: on macOS, open Xade.app once then System Settings > Privacy & Security > Open Anyway (or use install.sh); on Windows, SmartScreen > More info > Run anyway."
+              --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
