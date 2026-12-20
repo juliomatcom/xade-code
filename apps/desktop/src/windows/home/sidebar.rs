@@ -43,7 +43,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
                                 project_header(app, ui, *id, root, name, *live);
                                 match app.home.sidebar_tab {
                                     SidebarTab::Sessions => {
-                                        if app.home.sidebar_expanded == Some(*id) {
+                                        if app.home.sidebar_expanded.contains(id) {
                                             sessions_body(app, ui, *id);
                                         }
                                     }
@@ -334,12 +334,10 @@ fn project_header(
     );
     let tab = app.home.sidebar_tab;
     let expanded = match tab {
-        SidebarTab::Sessions => app.home.sidebar_expanded == Some(id),
+        SidebarTab::Sessions => app.home.sidebar_expanded.contains(&id),
         SidebarTab::Files => app.tree.is_expanded(root),
     };
-    let focused_project = app.view == View::Workspace
-        && app.focused().and_then(|kind| app.workspace_of(kind)) == Some(id);
-    let highlighted = expanded || focused_project;
+    let highlighted = app.home.scope == Some(id);
     let painter = ui.painter().clone().with_clip_rect(rect);
     if highlighted {
         painter.rect_filled(
@@ -548,7 +546,7 @@ fn project_header(
 
     if new_session_clicked {
         set_scope(app, Some(id));
-        app.home.sidebar_expanded = Some(id);
+        app.home.sidebar_expanded.insert(id);
         app.new_session_in(id);
         return;
     }
@@ -556,7 +554,7 @@ fn project_header(
         match action {
             ProjectMenu::NewSession => {
                 set_scope(app, Some(id));
-                app.home.sidebar_expanded = Some(id);
+                app.home.sidebar_expanded.insert(id);
                 app.new_session_in(id);
             }
             ProjectMenu::NewMulti => {
@@ -580,10 +578,10 @@ fn project_header(
         match tab {
             SidebarTab::Sessions => {
                 if expanded {
-                    app.home.sidebar_expanded = None;
+                    app.home.sidebar_expanded.remove(&id);
                     set_scope(app, Some(id));
                 } else {
-                    app.home.sidebar_expanded = Some(id);
+                    app.home.sidebar_expanded.insert(id);
                     set_scope(app, Some(id));
                     app.refresh_sidebar_sessions(id);
                 }
@@ -971,17 +969,17 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: Offset
         vec![card.provider_id]
     };
     for pid in providers {
-        if x + 12.0 > content_right {
+        if x + 10.5 > content_right {
             break;
         }
         let icon_rect =
-            egui::Rect::from_min_size(egui::pos2(x, line2_y - 6.0), egui::vec2(12.0, 12.0));
+            egui::Rect::from_min_size(egui::pos2(x, line2_y - 5.25), egui::vec2(10.5, 10.5));
         if let Some(tex) = crate::chat::conversation::cli_symbol(ui.ctx(), pid) {
             egui::Image::new(&tex)
                 .tint(crate::chat::conversation::symbol_tint(pid))
                 .paint_at(ui, icon_rect);
         }
-        x += 12.0 + 4.0;
+        x += 10.5 + 3.5;
     }
     let available = (content_right - x).max(0.0);
     let team_name = card
@@ -1660,11 +1658,70 @@ pub(super) fn origin_filter(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             refresh_button(app, ui);
+            home_search_box(app, ui);
         });
     });
     if let Some(origin) = picked.filter(|o| *o != app.home.origin) {
         app.home.origin = origin;
         app.home.page = 0;
         app.refresh_cards();
+    }
+}
+
+fn home_search_box(app: &mut App, ui: &mut egui::Ui) {
+    let t = &crate::i18n::t().windows;
+    let shortcut = keymap::shortcut_text(Action::SearchSessions);
+    let hint_w = if shortcut.is_empty() {
+        0.0
+    } else {
+        ui.painter()
+            .layout_no_wrap(
+                shortcut.clone(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                theme::text_muted(),
+            )
+            .size()
+            .x
+    };
+    let pad = 8.0;
+    let gap = 6.0;
+    let field_w = (ui.available_width() - 12.0).clamp(120.0, 260.0);
+    let edit_w = (field_w
+        - 2.0 * pad
+        - if shortcut.is_empty() {
+            0.0
+        } else {
+            hint_w + gap
+        })
+    .max(40.0);
+    let resp = egui::Frame::new()
+        .fill(theme::bg_raised())
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.home.search)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(t.top_search_hint)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .desired_width(edit_w),
+                    )
+                    .on_hover_text((t.top_search_tip)(&shortcut));
+                if !shortcut.is_empty() {
+                    ui.label(RichText::new(&shortcut).small().color(theme::text_muted()));
+                }
+                resp
+            })
+            .inner
+        })
+        .inner;
+    if std::mem::take(&mut app.home.focus_search) {
+        resp.request_focus();
+    }
+    if resp.changed() {
+        app.home.search_changed_at = Some(Instant::now());
     }
 }

@@ -971,7 +971,7 @@ impl App {
                 workspace_id,
                 cards,
             } => {
-                if generation == self.home.sidebar_sessions_gen {
+                if self.home.sidebar_sessions_gen.get(&workspace_id).copied() == Some(generation) {
                     self.home.sidebar_sessions.insert(workspace_id, cards);
                 }
             }

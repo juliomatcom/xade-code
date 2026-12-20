@@ -359,34 +359,27 @@ fn session_controls_group_open_new_and_provider_on_the_left() {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("missing {needle:?} in {texts:?}"))
     };
-    let open = find(icons::OPEN_SESSION);
-    let new = find(icons::NEW_SESSION);
-    let terminal = find(icons::TERMINAL);
-    let multi = find(icons::MULTI);
     let provider = find("Claude");
-    let search = find("Search sessions");
+    let new = find(icons::NEW_SESSION);
+    let multi = find(icons::MULTI);
+    let terminal = find(icons::TERMINAL);
+    let search = find(icons::SEARCH);
     let home = find(crate::i18n::EN.windows.top_home);
-    assert!(open.right() < new.left(), "{open:?} vs {new:?}");
-    assert!(new.right() < terminal.left(), "{new:?} vs {terminal:?}");
-    assert!(terminal.right() < multi.left(), "{terminal:?} vs {multi:?}");
-    assert!(multi.right() < provider.left(), "{multi:?} vs {provider:?}");
+    assert!(provider.right() < new.left(), "{provider:?} vs {new:?}");
+    assert!(new.right() < multi.left(), "{new:?} vs {multi:?}");
+    assert!(multi.right() < terminal.left(), "{multi:?} vs {terminal:?}");
     assert!(
-        provider.right() < search.left(),
-        "{provider:?} vs {search:?}"
+        terminal.right() < search.left(),
+        "{terminal:?} vs {search:?}"
     );
     assert!(search.right() < home.left(), "{search:?} vs {home:?}");
     assert!(
-        frames.iter().any(|f| [open, new, terminal, multi]
+        frames
             .iter()
-            .all(|r| f.contains_rect(*r))),
-        "no single container encloses the session buttons: {frames:?}"
-    );
-    assert!(
-        !frames.iter().any(|f| f.contains_rect(provider)
-            && [open, new, terminal, multi]
+            .any(|f| [provider, new, multi, terminal, search]
                 .iter()
                 .all(|r| f.contains_rect(*r))),
-        "the provider chip stands on its own: {frames:?}"
+        "no single container encloses the session buttons: {frames:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -398,7 +391,7 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
         .unwrap();
     let (mut app, ctx, dir) = home_app(&rt, false);
     app.view = View::Workspace;
-    let mut field = egui::Rect::NOTHING;
+    let mut button = egui::Rect::NOTHING;
     let mut frame = |app: &mut App, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -408,16 +401,21 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
             events,
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| top_bar(app, ui));
+        let mut out = ctx.run_ui(input, |ui| {
+            top_bar(app, ui);
+            if app.view == View::Home {
+                egui::CentralPanel::default().show(ui, |ui| origin_filter(app, ui));
+            }
+        });
         out.textures_delta.clear();
         for clipped in &out.shapes {
             if let egui::Shape::Text(t) = &clipped.shape {
-                if t.galley.text() == "Search sessions" {
-                    field = t.galley.rect.translate(t.pos.to_vec2());
+                if t.galley.text() == icons::SEARCH {
+                    button = t.galley.rect.translate(t.pos.to_vec2());
                 }
             }
         }
-        field.center()
+        button.center()
     };
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
@@ -434,14 +432,10 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
         frame(&mut app, vec![click]);
     }
     assert!(app.view == View::Home);
+    frame(&mut app, vec![]);
+    assert!(!app.home.focus_search);
     frame(&mut app, vec![egui::Event::Text("ab".into())]);
     assert_eq!(app.home.search, "ab");
-
-    // Back in the workspace with the field still focused, typing returns to the results.
-    app.view = View::Workspace;
-    frame(&mut app, vec![egui::Event::Text("c".into())]);
-    assert_eq!(app.home.search, "abc");
-    assert!(app.view == View::Home);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -463,12 +457,12 @@ fn search_sessions_shortcut_switches_to_home_and_focuses_search() {
         events,
         ..Default::default()
     };
-    ctx.run_ui(frame(Vec::new()), |ui| top_bar(&mut app, ui))
+    ctx.run_ui(frame(Vec::new()), |ui| origin_filter(&mut app, ui))
         .textures_delta
         .clear();
     assert!(!app.home.focus_search);
     ctx.run_ui(frame(vec![egui::Event::Text("abc".into())]), |ui| {
-        top_bar(&mut app, ui)
+        origin_filter(&mut app, ui)
     })
     .textures_delta
     .clear();
@@ -1594,22 +1588,21 @@ fn focusing_a_window_syncs_its_project_without_changing_the_sidebar_tab() {
     assert!(app.view == View::Workspace);
     assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
     assert_eq!(app.home.scope, Some(ws_a));
-    assert_eq!(app.home.sidebar_expanded, Some(ws_a));
-    assert!(app.tree.is_expanded(&root_a));
-    assert!(!app.tree.is_expanded(&root_b));
+    assert!(app.home.sidebar_expanded.contains(&ws_a));
+    assert!(!app.home.sidebar_expanded.contains(&ws_b));
 
     let session_b = test_session(ws_b, "Bravo chat");
     let id_b = session_b.id;
     app.insert_vm(session_b, Vec::new());
     app.sync_sidebar_focus();
+    // Switching to another project's session selects it without collapsing already-expanded projects.
     assert_eq!(app.home.scope, Some(ws_b));
-    assert_eq!(app.home.sidebar_expanded, Some(ws_b));
-    assert!(!app.tree.is_expanded(&root_a));
-    assert!(app.tree.is_expanded(&root_b));
+    assert!(app.home.sidebar_expanded.contains(&ws_a));
 
-    // A manual Files tab is not changed by focusing a window, and subfolders of the newly
-    // focused workspace stay as they were while the other workspace's root collapses.
+    // A manual Files tab and its expanded folders are not changed or collapsed when switching windows.
     app.home.sidebar_tab = SidebarTab::Files;
+    app.tree.toggle(&root_a);
+    app.tree.toggle(&root_b);
     let sub_b = root_b.join("sub");
     std::fs::create_dir_all(&sub_b).unwrap();
     app.tree.toggle(&sub_b);
@@ -1620,16 +1613,15 @@ fn focusing_a_window_syncs_its_project_without_changing_the_sidebar_tab() {
     app.sync_sidebar_focus();
     assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
     assert_eq!(app.home.scope, Some(ws_a));
-    assert_eq!(app.home.sidebar_expanded, Some(ws_a));
     assert!(app.tree.is_expanded(&root_a));
     assert!(app.tree.is_expanded(&sub_a));
-    assert!(!app.tree.is_expanded(&root_b));
-    assert!(!app.tree.is_expanded(&sub_b));
+    assert!(app.tree.is_expanded(&root_b));
+    assert!(app.tree.is_expanded(&sub_b));
 
     app.close_tabs(vec![WindowKind::Session(id_a), WindowKind::Session(id_b)]);
     app.sync_sidebar_focus();
     assert!(app.focused().is_none());
-    assert_eq!(app.home.sidebar_expanded, None);
+    assert!(app.home.sidebar_expanded.is_empty());
     assert!(!app.tree.has_expanded());
     assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1694,7 +1686,7 @@ fn streaming_shows_project_and_session_spinners_and_live_sessions_prepend() {
     let id = session.id;
     app.insert_vm(session, Vec::new());
     app.home.sidebar_tab = SidebarTab::Sessions;
-    app.home.sidebar_expanded = None;
+    app.home.sidebar_expanded.clear();
     app.home.sidebar_sessions.clear();
     app.sessions.get_mut(&id).unwrap().status = SessionStatus::Streaming;
 
@@ -1707,7 +1699,7 @@ fn streaming_shows_project_and_session_spinners_and_live_sessions_prepend() {
     );
 
     // The live zero-message session is not in the stored list and still appears expanded.
-    app.home.sidebar_expanded = Some(ws);
+    app.home.sidebar_expanded.insert(ws);
     let (texts, spinners) = render_sidebar_paths(&mut app, &ctx);
     assert_eq!(spinners, 2, "project and session spinners: {texts:?}");
     assert!(

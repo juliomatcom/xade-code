@@ -1061,7 +1061,7 @@ fn archiving_a_session_hides_it_from_sidebar_and_home_but_keeps_it_searchable() 
     app.writer.flush().unwrap();
     app.home.workspaces = vec![workspace];
     app.home.scope = Some(ws);
-    app.home.sidebar_expanded = Some(ws);
+    app.home.sidebar_expanded.insert(ws);
     app.refresh_cards();
 
     let wait = |app: &mut App, cond: &dyn Fn(&App) -> bool| {

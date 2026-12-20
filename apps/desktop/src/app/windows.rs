@@ -723,8 +723,8 @@ impl App {
         })
     }
 
-    /// Follows the focused window into its workspace's sidebar project and tree. Runs only
-    /// when the view or focused window changed, so manual sidebar clicks are preserved.
+    /// Selects the focused window's parent project without moving or collapsing any already-open
+    /// projects in the sidebar. When no windows are open, collapses all projects and trees.
     pub(crate) fn sync_sidebar_focus(&mut self) {
         let current = (self.view, self.focused());
         if self.last_synced_focus == Some(current) {
@@ -732,7 +732,7 @@ impl App {
         }
         self.last_synced_focus = Some(current);
         let Some(focused) = current.1 else {
-            self.home.sidebar_expanded = None;
+            self.home.sidebar_expanded.clear();
             self.collapse_file_tree();
             return;
         };
@@ -747,33 +747,11 @@ impl App {
             self.home.page = 0;
             self.refresh_cards();
         }
-        self.home.sidebar_expanded = Some(ws_id);
-        self.refresh_sidebar_sessions(ws_id);
-        self.sync_sidebar_tree(ws_id);
-    }
-
-    /// In the file tree, collapses every other workspace root and expands `ws_id`'s root
-    /// without closing its already-expanded subfolders.
-    fn sync_sidebar_tree(&mut self, ws_id: WorkspaceId) {
-        let roots: Vec<(WorkspaceId, PathBuf)> = self
-            .home
-            .workspaces
-            .iter()
-            .map(|w| (w.id, w.root_path.clone()))
-            .collect();
-        for (id, root) in roots {
-            if id != ws_id {
-                self.tree.collapse(&root);
-            }
+        if self.home.sidebar_expanded.is_empty() {
+            self.home.sidebar_expanded.insert(ws_id);
         }
-        if let Some(root) = self
-            .home
-            .workspaces
-            .iter()
-            .find(|w| w.id == ws_id)
-            .map(|w| w.root_path.clone())
-        {
-            self.expand_dir(&root);
+        if self.home.sidebar_expanded.contains(&ws_id) {
+            self.refresh_sidebar_sessions(ws_id);
         }
     }
 

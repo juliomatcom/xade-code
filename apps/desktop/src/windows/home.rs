@@ -44,8 +44,8 @@ pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_GAP: f32 = 12.0;
 const CARD_PAD: f32 = 12.0;
 const ROW_GAP: f32 = 4.0;
-pub const SIDEBAR_DEFAULT: f32 = 256.0;
-pub const SIDEBAR_MIN: f32 = 248.0;
+pub const SIDEBAR_DEFAULT: f32 = 276.0;
+pub const SIDEBAR_MIN: f32 = 268.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarTab {
@@ -57,11 +57,11 @@ pub enum SidebarTab {
 #[derive(Default)]
 pub struct HomeState {
     pub sidebar_tab: SidebarTab,
-    /// Which workspace is expanded in the Sessions tab.
-    pub sidebar_expanded: Option<WorkspaceId>,
+    /// Which workspaces are expanded in the Sessions tab.
+    pub sidebar_expanded: std::collections::HashSet<WorkspaceId>,
     /// Stored sessions per workspace, for the Sessions tab.
     pub sidebar_sessions: HashMap<WorkspaceId, Vec<SessionCard>>,
-    pub sidebar_sessions_gen: u64,
+    pub sidebar_sessions_gen: HashMap<WorkspaceId, u64>,
     /// Inline rename of a sidebar session or multi-session: target and draft title.
     pub sidebar_renaming: Option<(xade_store::CardTarget, String)>,
     pub workspaces: Vec<Workspace>,

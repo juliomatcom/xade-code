@@ -371,11 +371,13 @@ impl Xade {
         self.settle();
     }
 
-    /// Switches the sidebar to its Files tab; the focused workspace's tree is already expanded.
+    /// Switches the sidebar to its Files tab and expands its workspace tree.
     pub fn open_files(&mut self) {
         self.ui
             .get_by_label_contains(xade::i18n::EN.windows.sidebar_tab_files)
             .click();
+        self.settle();
+        self.ui.get_by_label_contains("workspace  (").click();
         self.settle();
     }
 

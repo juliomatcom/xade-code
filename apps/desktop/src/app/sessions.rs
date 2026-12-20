@@ -96,7 +96,8 @@ impl App {
                 Err(e) => read_failed(&bridge, crate::i18n::t().app.err_read_sessions, &e),
             }
         });
-        if let Some(ws_id) = self.home.sidebar_expanded {
+        let expanded: Vec<WorkspaceId> = self.home.sidebar_expanded.iter().copied().collect();
+        for ws_id in expanded {
             self.refresh_sidebar_sessions(ws_id);
         }
     }
@@ -104,8 +105,13 @@ impl App {
     /// Lists the stored standalone sessions and multi-sessions of `workspace_id` for the
     /// sidebar's Sessions tab.
     pub fn refresh_sidebar_sessions(&mut self, workspace_id: WorkspaceId) {
-        self.home.sidebar_sessions_gen += 1;
-        let generation = self.home.sidebar_sessions_gen;
+        let entry = self
+            .home
+            .sidebar_sessions_gen
+            .entry(workspace_id)
+            .or_insert(0);
+        *entry += 1;
+        let generation = *entry;
         let (writer, reader, bridge) = (
             self.writer.clone(),
             self.reader.clone(),
@@ -301,7 +307,8 @@ impl App {
         }
         if changed {
             self.refresh_cards();
-            if let Some(ws_id) = self.home.sidebar_expanded {
+            let expanded: Vec<WorkspaceId> = self.home.sidebar_expanded.iter().copied().collect();
+            for ws_id in expanded {
                 self.refresh_sidebar_sessions(ws_id);
             }
         }
