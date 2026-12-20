@@ -5,6 +5,11 @@ use egui::RichText;
 
 use crate::settings::theme;
 
+/// Room between a message box's border and what it holds, at the sides and at the top and
+/// bottom. The row under the box and the skeleton over it follow these.
+pub const MESSAGE_BOX_PAD_X: i8 = 16;
+pub const MESSAGE_BOX_PAD_Y: i8 = 12;
+
 /// The frame of a chat's message box, the same in single and multi-session windows: a faint
 /// border at rest and a stronger neutral one while its input has focus (no accent: the caret
 /// already shows focus). The width is the same either way, so focusing never moves the text.
@@ -18,7 +23,10 @@ pub fn message_box(focused: bool) -> egui::Frame {
         .fill(theme::bg_raised())
         .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(theme::MESSAGE_BOX_RADIUS)
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .inner_margin(egui::Margin::symmetric(
+            MESSAGE_BOX_PAD_X,
+            MESSAGE_BOX_PAD_Y,
+        ))
 }
 
 /// A cheap deterministic mix of three integers into `0.0..1.0`.
@@ -158,12 +166,13 @@ pub fn paint_message_box_skeleton(ui: &egui::Ui, rect: egui::Rect, text: &str) {
         theme::MESSAGE_BOX_RADIUS,
         theme::bg_raised().gamma_multiply(0.92),
     );
-    let inset = 8.0;
+    // Where the box's text sits: inside its padding.
+    let pad = egui::vec2(f32::from(MESSAGE_BOX_PAD_X), f32::from(MESSAGE_BOX_PAD_Y));
     let area = egui::Rect::from_min_max(
-        rect.min + egui::vec2(inset, inset),
+        rect.min + pad,
         egui::pos2(
-            rect.min.x + inset + (rect.width() - 72.0).max(0.0),
-            rect.max.y - inset,
+            rect.min.x + pad.x + (rect.width() - 72.0).max(0.0),
+            rect.max.y - pad.y,
         ),
     );
     paint_text_skeleton(ui, area, text);

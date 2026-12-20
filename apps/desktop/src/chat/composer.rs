@@ -49,8 +49,11 @@ const BUTTON_PADDING: f32 = 6.0;
 /// Side of the square on a Stop button, and the gap between it and the label.
 const STOP_SQUARE: f32 = 12.0;
 const STOP_GAP: f32 = 8.0;
-/// Space left and right of the row under the input box.
-const CONTROLS_INSET: i8 = 8;
+/// Space left and right of the row under the input box: the box's side padding plus its border,
+/// so the row starts where the text in the box does.
+const CONTROLS_INSET: i8 = crate::ui::controls::MESSAGE_BOX_PAD_X + 1;
+/// Space between the input box and the row under it, on top of the item gap.
+const CONTROLS_GAP: i8 = 4;
 
 /// What the composer asks of the app after drawing.
 #[derive(Default)]
@@ -414,14 +417,18 @@ pub(crate) fn cost_notes(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) {
     }
 }
 
-/// The row under the input box, inset from the box's sides rather than reaching the panel edge.
+/// The row under the input box, inset like the box's own content rather than reaching the panel
+/// edge, and `CONTROLS_GAP` below the box: the same in single and multi-session windows.
 pub(crate) fn controls_row<R>(
     ui: &mut egui::Ui,
     box_width: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(CONTROLS_INSET, 0))
+        .inner_margin(egui::Margin {
+            top: CONTROLS_GAP,
+            ..egui::Margin::symmetric(CONTROLS_INSET, 0)
+        })
         .show(ui, |ui| {
             ui.set_max_width(box_width - 2.0 * f32::from(CONTROLS_INSET));
             add(ui)
@@ -822,5 +829,39 @@ mod tests {
         let (queued, sent) = run_key(SendMode::Steer, egui::Modifiers::COMMAND);
         assert_eq!(queued, 1);
         assert!(sent.is_none());
+    }
+
+    #[test]
+    fn the_row_under_the_box_starts_where_the_text_in_the_box_does() {
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        let (mut inside, mut under, mut gap) = (0.0, f32::MAX, 0.0);
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                let frame = crate::ui::controls::message_box(false).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label("in the box").rect.left()
+                });
+                inside = frame.inner;
+                let row = controls_row(ui, frame.response.rect.width(), |ui| {
+                    ui.label("under the box").rect
+                });
+                under = row.left();
+                gap = row.top() - frame.response.rect.bottom();
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(
+            (inside - under).abs() < 0.5,
+            "{inside} in the box, {under} under it"
+        );
+        assert!(gap >= f32::from(CONTROLS_GAP), "{gap} under the box");
     }
 }
