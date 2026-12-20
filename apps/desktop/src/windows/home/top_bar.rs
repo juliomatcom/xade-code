@@ -51,11 +51,17 @@ pub(super) fn view_toggle(app: &mut App, ui: &mut egui::Ui, area: egui::Rect) {
             } else if picked == Some(1) && !app.layout.is_empty() {
                 app.view = View::Workspace;
             }
-            // Lit while a phone is being paired or connected.
+            let devices = app.remote.connected_devices();
+            let tip = if devices > 0 {
+                t.remote_connected
+            } else {
+                t.top_remote_relay_tip
+            };
             let sharing = app.remote.phase().is_sharing();
-            let resp = ghost_icon(ui, icons::REMOTE_RELAY, icons::REMOTE_RELAY, sharing)
-                .on_hover_text(t.top_remote_relay_tip);
-            if resp.clicked() {
+            if remote_button(ui, sharing, devices)
+                .on_hover_text(tip)
+                .clicked()
+            {
                 app.remote.open = true;
             }
         })
@@ -63,6 +69,77 @@ pub(super) fn view_toggle(app: &mut App, ui: &mut egui::Ui, area: egui::Rect) {
         .rect
         .width();
     ui.data_mut(|d| d.insert_temp(id, used));
+}
+
+/// The Remote Relay button: a chip like the toggle beside it, lit while a phone is being paired
+/// or connected, with the number of connected devices after the glyph.
+pub(super) fn remote_button(ui: &mut egui::Ui, sharing: bool, devices: usize) -> egui::Response {
+    const PAD_X: f32 = 8.0;
+    const GAP: f32 = 5.0;
+    let side = top_bar_item_height(ui);
+    let color = if sharing {
+        theme::accent()
+    } else {
+        theme::text_muted()
+    };
+    let count = (devices > 0).then(|| {
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        ui.painter()
+            .layout_no_wrap(devices.to_string(), font, theme::text())
+    });
+    let glyph_w = crate::settings::config::DEFAULT_FONT_SIZE;
+    let width = count.as_ref().map_or(side, |g| {
+        (2.0 * PAD_X + glyph_w + GAP + g.size().x).max(side)
+    });
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, side), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+        let down = resp.is_pointer_button_down_on();
+        let fill = if down {
+            theme::bg_active()
+        } else if resp.hovered() {
+            theme::bg_hover()
+        } else {
+            theme::bg_button()
+        };
+        let border = if resp.has_focus() {
+            theme::accent()
+        } else {
+            theme::border()
+        };
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let glyph_color = if !sharing && (resp.hovered() || down || resp.has_focus()) {
+            theme::text()
+        } else {
+            color
+        };
+        let glyph_rect = if count.is_some() {
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + PAD_X, rect.top()),
+                egui::vec2(glyph_w, side),
+            )
+        } else {
+            rect
+        };
+        controls::paint_centered_glyph(ui, glyph_rect, icons::REMOTE_RELAY, glyph_w, glyph_color);
+        if let Some(galley) = count {
+            let pos = egui::pos2(
+                glyph_rect.right() + GAP,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            ui.painter().galley(pos, galley, theme::text());
+        }
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), icons::REMOTE_RELAY)
+    });
+    resp
 }
 
 /// A ghost icon button for the top bar, one top-bar item tall.

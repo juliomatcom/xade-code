@@ -247,38 +247,39 @@ fn overview(ui: &mut egui::Ui, v: &View) {
             ),
         ],
     );
-    side_by_side(ui, 2, |ui, i| {
+    cards(ui, [tokens_title(v), t.cost_by_provider], |ui, i| {
         if i == 0 {
             tokens_chart(ui, v);
         } else {
-            provider_cost_chart(ui, v, t.cost_by_provider);
+            provider_cost_chart(ui, v);
         }
     });
     let all = now.tokens() as f64;
-    side_by_side(ui, 3, |ui, i| match i {
-        0 => card(ui, t.by_provider, |ui| {
-            tokens_pie(ui, v);
+    cards(ui, [t.by_provider, t.by_workspace], |ui, i| {
+        if i == 0 {
             let rows = v.s.providers.iter().map(|(p, totals)| {
                 let value = totals.tokens();
                 ((v.name)(*p).into(), color(*p), value as f64, compact(value))
             });
             bars(ui, [t.col_provider, t.col_tokens], all, rows);
-        }),
-        1 => card(ui, t.prompts_5_weeks, |ui| month_calendar(ui, v.s)),
-        _ => {
-            card(ui, t.by_workspace, |ui| {
-                let rows = v.s.workspaces.iter().take(TOP).map(|(id, w)| {
-                    let value = w.totals.tokens();
-                    (
-                        v.workspace(*id),
-                        theme::accent(),
-                        value as f64,
-                        compact(value),
-                    )
-                });
-                bars(ui, [t.col_workspace, t.col_tokens], all, rows);
+        } else {
+            let rows = v.s.workspaces.iter().take(TOP).map(|(id, w)| {
+                let value = w.totals.tokens();
+                (
+                    v.workspace(*id),
+                    theme::accent(),
+                    value as f64,
+                    compact(value),
+                )
             });
-            card(ui, t.cache_by_provider, |ui| cache_table(ui, v));
+            bars(ui, [t.col_workspace, t.col_tokens], all, rows);
+        }
+    });
+    cards(ui, [t.cache_by_provider, t.prompts_5_weeks], |ui, i| {
+        if i == 0 {
+            cache_table(ui, v);
+        } else {
+            month_calendar(ui, v.s);
         }
     });
     ui.label(RichText::new(t.how_title).small().strong());
@@ -325,8 +326,8 @@ fn cost(ui: &mut egui::Ui, v: &View) {
         Period::Year => t.cost_per_week,
         _ => t.cost_per_day,
     };
-    provider_cost_chart(ui, v, title);
-    side_by_side(ui, 2, |ui, i| {
+    card(ui, title, |ui| provider_cost_chart(ui, v));
+    cards(ui, [t.by_model, t.by_workspace], |ui, i| {
         if i == 0 {
             let mut rows: Vec<_> = s
                 .models
@@ -335,10 +336,8 @@ fn cost(ui: &mut egui::Ui, v: &View) {
                     Some((model.clone(), color(*p), totals.known_cost()?))
                 })
                 .collect();
-            card(ui, t.by_model, |ui| {
-                cost_pie(ui, s);
-                cost_bars(ui, t.col_model, total, &mut rows);
-            });
+            cost_pie(ui, s);
+            cost_bars(ui, t.col_model, total, &mut rows);
         } else {
             let mut rows: Vec<_> = s
                 .workspaces
@@ -352,9 +351,7 @@ fn cost(ui: &mut egui::Ui, v: &View) {
                     ))
                 })
                 .collect();
-            card(ui, t.by_workspace, |ui| {
-                cost_bars(ui, t.col_workspace, total, &mut rows);
-            });
+            cost_bars(ui, t.col_workspace, total, &mut rows);
         }
     });
     note(ui, t.cost_note);
@@ -373,13 +370,11 @@ fn providers(ui: &mut egui::Ui, v: &View) {
     };
     let max = |totals: &mut dyn Iterator<Item = u64>| totals.max().unwrap_or(0).max(1) as f32;
 
-    side_by_side(ui, 2, |ui, i| {
+    cards(ui, [t.tokens, t.prompts], |ui, i| {
         if i == 0 {
-            card(ui, t.tokens, |ui| tokens_pie(ui, v));
+            provider_pie(ui, v, Totals::tokens, compact);
         } else {
-            card(ui, t.prompts, |ui| {
-                provider_pie(ui, v, |totals| totals.prompts, thousands);
-            });
+            provider_pie(ui, v, |totals| totals.prompts, thousands);
         }
     });
 
@@ -578,40 +573,39 @@ fn prompts_on(s: &Summary, day: i64) -> Option<u64> {
     (day <= s.today).then(|| s.prompts.get(&day).copied().unwrap_or(0))
 }
 
-fn tokens_chart(ui: &mut egui::Ui, v: &View) {
+fn tokens_title(v: &View) -> &'static str {
     let t = &crate::i18n::t().usage;
-    let title = match v.period {
+    match v.period {
         Period::Year => t.tokens_per_week,
         _ => t.tokens_per_day,
-    };
-    card(ui, title, |ui| {
-        legend(ui, v, |totals| totals.tokens() > 0);
-        if v.s.bins.iter().any(|b| b.estimated) {
-            note(ui, t.estimated_note);
-        }
-        provider_columns(
-            ui,
-            v,
-            |b| b.estimated,
-            |b| b.tokens.map(|n| n as f64),
-            |n| compact(n as u64),
-        );
-    });
+    }
 }
 
-fn provider_cost_chart(ui: &mut egui::Ui, v: &View, title: &str) {
+fn tokens_chart(ui: &mut egui::Ui, v: &View) {
+    legend(ui, v, |totals| totals.tokens() > 0);
+    if v.s.bins.iter().any(|b| b.estimated) {
+        note(ui, crate::i18n::t().usage.estimated_note);
+    }
+    provider_columns(
+        ui,
+        v,
+        |b| b.estimated,
+        |b| b.tokens.map(|n| n as f64),
+        |n| compact(n as u64),
+    );
+}
+
+fn provider_cost_chart(ui: &mut egui::Ui, v: &View) {
     let t = &crate::i18n::t().usage;
-    card(ui, title, |ui| {
-        if v.s.totals.known_cost().is_none() {
-            note(ui, t.cost_empty);
-            return;
-        }
-        legend(ui, v, |totals| totals.known_cost().is_some());
-        if let Some(day) = v.s.tracked_since {
-            note(ui, &(t.counted_since)(&date(day)));
-        }
-        provider_columns(ui, v, |_| false, |b| b.cost, usd);
-    });
+    if v.s.totals.known_cost().is_none() {
+        note(ui, t.cost_empty);
+        return;
+    }
+    legend(ui, v, |totals| totals.known_cost().is_some());
+    if let Some(day) = v.s.tracked_since {
+        note(ui, &(t.counted_since)(&date(day)));
+    }
+    provider_columns(ui, v, |_| false, |b| b.cost, usd);
 }
 
 /// The period's columns, stacked by provider; `estimated` tells which hold estimates.
@@ -672,38 +666,74 @@ fn key(ui: &mut egui::Ui, color: Color32, label: &str) {
 }
 
 fn frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let rect = padded(ui, add);
+    ui.painter().set(background, surface(rect));
+}
+
+/// A card's content without its background; returns the card's rectangle.
+fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
     egui::Frame::new()
-        .fill(theme::bg_sidebar())
-        .stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::same(11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
-        });
+        })
+        .response
+        .rect
+}
+
+fn surface(rect: egui::Rect) -> egui::epaint::RectShape {
+    egui::epaint::RectShape::new(
+        rect,
+        CornerRadius::same(theme::CARD_RADIUS),
+        theme::bg_sidebar(),
+        Stroke::new(1.0, theme::border()),
+        egui::StrokeKind::Inside,
+    )
+}
+
+fn card_title(ui: &mut egui::Ui, title: &str) {
+    ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
 }
 
 fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     frame(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+        card_title(ui, title);
         add(ui);
     });
 }
 
-/// `count` equal columns, or a stack when the window is narrow.
-fn side_by_side(ui: &mut egui::Ui, count: usize, mut add: impl FnMut(&mut egui::Ui, usize)) {
+/// A card per title in equal columns, all as tall as the tallest; a stack when the window is
+/// narrow.
+fn cards<const N: usize>(
+    ui: &mut egui::Ui,
+    titles: [&str; N],
+    mut add: impl FnMut(&mut egui::Ui, usize),
+) {
     if ui.available_width() < NARROW {
-        for i in 0..count {
-            add(ui, i);
+        for (i, title) in titles.iter().enumerate() {
+            card(ui, title, |ui| add(ui, i));
         }
         return;
     }
     ui.spacing_mut().item_spacing.x = SPACING;
-    ui.columns(count, |columns| {
+    // Painted once every height is known, under the content.
+    let backgrounds = titles.map(|_| ui.painter().add(egui::Shape::Noop));
+    let mut rects = [egui::Rect::NOTHING; N];
+    ui.columns(N, |columns| {
         for (i, ui) in columns.iter_mut().enumerate() {
-            add(ui, i);
+            rects[i] = padded(ui, |ui| {
+                card_title(ui, titles[i]);
+                add(ui, i);
+            });
         }
     });
+    let bottom = rects.iter().fold(f32::MIN, |y, r| y.max(r.bottom()));
+    for (background, rect) in backgrounds.into_iter().zip(rects) {
+        ui.painter()
+            .set(background, surface(rect.with_max_y(bottom)));
+    }
 }
 
 /// Headline figures: a label, a value and a line under it.
@@ -792,10 +822,6 @@ fn provider_pie(
         })
         .collect();
     charts::pie(ui, &slices, theme::bg_sidebar());
-}
-
-fn tokens_pie(ui: &mut egui::Ui, v: &View) {
-    provider_pie(ui, v, Totals::tokens, compact);
 }
 
 /// The dearest models, and the rest as one slice. Models of a provider share its color, each

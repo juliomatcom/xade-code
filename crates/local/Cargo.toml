@@ -1,15 +1,15 @@
 [package]
 name = "xade-local"
-version = "0.47.2"
+version = "0.47.3"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 publish = false
 
 [dependencies]
-xade-core = { version = "0.47.2", path = "../core" }
-xade-acp = { version = "0.47.2", path = "../acp" }
-xade-opencode = { version = "0.47.2", path = "../opencode" }
+xade-core = { version = "0.47.3", path = "../core" }
+xade-acp = { version = "0.47.3", path = "../acp" }
+xade-opencode = { version = "0.47.3", path = "../opencode" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 thiserror = "=2.0.21"

@@ -153,7 +153,12 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
     let mut clicked = Click::None;
     let frame = egui::Frame::new()
         .fill(theme::bg_status())
-        .inner_margin(egui::Margin::symmetric(12, 4));
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 0,
+            bottom: 2,
+        });
     // The panel adds 12 pt of inner margin on each side.
     let width = (ui.available_width() - 24.0).max(0.0);
     let view = repo_view(app, t);
@@ -344,6 +349,8 @@ fn update_badge(ui: &mut egui::Ui, version: &str, restart: bool) -> bool {
     } else {
         (t.bar_update_available)(version)
     };
+    // The bar is thinner than a standard button.
+    ui.spacing_mut().button_padding.y = 1.0;
     let btn = egui::Button::new(RichText::new(&label).small().color(theme::text()))
         .fill(theme::bg_button())
         .stroke(egui::Stroke::new(1.0, theme::border_strong()))
@@ -560,7 +567,7 @@ fn repo_chip(ui: &mut egui::Ui, view: &RepoView, change_cap: Option<f32>) -> boo
     let clickable = matches!(view.detail, RepoDetail::Repo { .. });
     let mut prepared = egui::Frame::new()
         .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
-        .inner_margin(egui::Margin::symmetric(8, 2))
+        .inner_margin(egui::Margin::symmetric(8, 1))
         .begin(ui);
     prepared.content_ui.spacing_mut().item_spacing.x = 0.0;
     let row_h = prepared.content_ui.spacing().interact_size.y;

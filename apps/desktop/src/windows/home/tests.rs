@@ -1943,3 +1943,34 @@ fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
     assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_remote_button_counts_connected_devices_only_when_there_are_some() {
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let draw = |devices: usize| {
+        let mut size = egui::Vec2::ZERO;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            size = super::top_bar::remote_button(ui, devices > 0, devices)
+                .rect
+                .size();
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        (size, texts)
+    };
+    let (idle, texts) = draw(0);
+    assert_eq!(idle.x, idle.y);
+    assert_eq!(texts, vec![icons::REMOTE_RELAY]);
+    let (one, texts) = draw(1);
+    assert!(one.x > idle.x);
+    assert_eq!(one.y, idle.y);
+    assert_eq!(texts, vec![icons::REMOTE_RELAY, "1"]);
+}

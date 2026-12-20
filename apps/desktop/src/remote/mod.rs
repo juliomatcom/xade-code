@@ -132,6 +132,11 @@ impl Remote {
         matches!(self.phase(), Phase::Connected { .. })
     }
 
+    /// How many devices are connected now; a relay pairs one at a time today.
+    pub fn connected_devices(&self) -> usize {
+        usize::from(self.is_connected())
+    }
+
     /// Starts sharing: pairs one phone, then relays until it leaves or `stop`.
     #[allow(clippy::too_many_arguments)]
     pub fn start(

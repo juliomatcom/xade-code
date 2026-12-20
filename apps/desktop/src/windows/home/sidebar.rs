@@ -1240,7 +1240,7 @@ fn panel_frame(inner: i8) -> egui::Frame {
             left: 12,
             right: 0,
             top: 4,
-            bottom: 10,
+            bottom: 6,
         })
 }
 
@@ -1298,7 +1298,7 @@ pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
             left: 12,
             right: 0,
             top: 4,
-            bottom: 10,
+            bottom: 6,
         });
     egui::Panel::left("sidebar_collapsed")
         .frame(frame)

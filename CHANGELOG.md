@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.47.3
+
+- **Clearer Remote Relay button**: the phone button in the top bar now matches the controls beside it, and shows how many devices are connected.
+- **Thinner bottom bar**: the status bar takes less height, with the same text and icon sizes, leaving more room for your sessions.
+- **Tidier Usage overview**: the cards line up in two even columns, without the pie chart that repeated the provider table. The pie is still in the Providers tab.
+
 ## 0.47.2
 
 - **Shorter session lists**: each project in the sidebar shows its 3 latest recent sessions, and the arrow below them adds 5 at a time.

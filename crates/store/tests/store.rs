@@ -2364,6 +2364,7 @@ fn archived_sessions_and_multi_sessions_hide_from_listings_but_stay_searchable()
     let f = Fixture::new();
     let solo = f.add_session("Archivable shelf", 20);
     f.add_message(solo, 1, Role::User, "archived prompt text");
+    f.writer.flush().unwrap();
     let session_before = block_on(f.reader.load_session(solo)).unwrap().0;
 
     let mid = MultiSessionId::new();

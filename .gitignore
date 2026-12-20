@@ -2,6 +2,7 @@
 .env
 /dist
 /plans
+apps/desktop/target
 
 .local
 .DS_Store
