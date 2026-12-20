@@ -1,5 +1,6 @@
 //! The one markdown helper every message text goes through.
 
+use std::borrow::Cow;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::{Arc, LazyLock};
@@ -479,17 +480,103 @@ fn preview_estimate(block: &Block, width: f32) -> f32 {
     }
 }
 
+/// Holds the place of a line break `break_list_blocks` adds. Invisible, and dropped from copies.
+pub const BREAK_MARK: char = '\u{2063}';
+
+#[derive(Default)]
+struct ListBreaker;
+
+impl egui::cache::ComputerMut<&str, Arc<str>> for ListBreaker {
+    fn compute(&mut self, text: &str) -> Arc<str> {
+        break_list_blocks(text).into()
+    }
+}
+
+/// Texts ready for the viewer, kept while drawn.
+type ListBreaks = egui::cache::FrameCache<Arc<str>, ListBreaker>;
+
+/// What the viewer is given for `text`. Inside a list item it lays out a quote or a second
+/// paragraph right after what precedes it, on the same line, so each gets a hard line break
+/// first. A search must run on this text too: its matches are byte ranges of it.
+pub fn break_list_blocks(text: &str) -> Cow<'_, str> {
+    struct Container {
+        quote: bool,
+        /// Something was drawn before that does not end its own line.
+        open_line: bool,
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    let mut stack: Vec<Container> = Vec::new();
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        let after_block = stack.last().is_some_and(|c| c.open_line);
+        let in_quote = stack.iter().any(|c| c.quote);
+        let in_item = stack.iter().any(|c| !c.quote);
+        match &event {
+            Event::Start(Tag::Paragraph) if after_block && in_item => {
+                out.push_str(&text[at..range.start]);
+                out.push(BREAK_MARK);
+                out.push_str("  \n");
+                at = range.start;
+            }
+            Event::Start(Tag::BlockQuote(_)) if after_block && !in_quote => {
+                // A paragraph of its own, so it joins neither the text before nor a nested list.
+                let line = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                let indent = &text[line..range.start];
+                if indent.chars().all(|c| c == ' ' || c == '\t') {
+                    out.push_str(&text[at..range.start]);
+                    out.push_str(&format!(
+                        "\n{indent}{BREAK_MARK}  \n{indent}{BREAK_MARK}\n{indent}"
+                    ));
+                    at = range.start;
+                }
+            }
+            _ => {}
+        }
+        match event {
+            Event::Start(Tag::Item) => stack.push(Container {
+                quote: false,
+                open_line: false,
+            }),
+            Event::Start(Tag::BlockQuote(_)) => stack.push(Container {
+                quote: true,
+                open_line: false,
+            }),
+            Event::End(tag) => {
+                if matches!(tag, TagEnd::Item | TagEnd::BlockQuote(_)) {
+                    stack.pop();
+                }
+                if let Some(c) = stack.last_mut() {
+                    // The viewer ends the line of a code block and a table itself.
+                    c.open_line = !matches!(tag, TagEnd::CodeBlock | TagEnd::Table);
+                }
+            }
+            Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) => {
+                if let Some(c) = stack.last_mut() {
+                    c.open_line = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if at == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[at..]);
+    Cow::Owned(out)
+}
+
 fn search_viewer(ui: &mut egui::Ui, cache: &mut CommonMarkCache, id: egui::Id, text: &str) {
     if text.trim().is_empty() {
         return;
     }
+    let shown = ui.memory_mut(|m| m.caches.cache::<ListBreaks>().get(text).clone());
     let from = crate::workspace::find::next_shape(ui);
     CommonMarkViewer::new()
         .syntax_theme_dark(CODE_THEME)
         .syntax_theme_light(CODE_THEME_LIGHT)
         .search_match_color(crate::settings::theme::find_match())
         .search_active_match_color(crate::settings::theme::find_current())
-        .show_with_id(id, ui, cache, text);
+        .show_with_id(id, ui, cache, &shown);
     tidy_selection(ui, from);
     crate::ui::image_placeholder::explain_on_hover(ui, from);
     crate::ui::selection_menu::note_markdown_link(ui, text, from);
@@ -499,6 +586,7 @@ fn viewer(ui: &mut egui::Ui, cache: &mut CommonMarkCache, id: impl Hash + Debug,
     if text.trim().is_empty() {
         return;
     }
+    let shown = ui.memory_mut(|m| m.caches.cache::<ListBreaks>().get(text).clone());
     let from = crate::workspace::find::next_shape(ui);
     ui.push_id(id, |ui| {
         // Its own id keeps the viewer's layout cache: under the shared default one, every block
@@ -507,7 +595,7 @@ fn viewer(ui: &mut egui::Ui, cache: &mut CommonMarkCache, id: impl Hash + Debug,
         CommonMarkViewer::new()
             .syntax_theme_dark(CODE_THEME)
             .syntax_theme_light(CODE_THEME_LIGHT)
-            .show_with_id(id, ui, cache, text);
+            .show_with_id(id, ui, cache, &shown);
     });
     tidy_selection(ui, from);
     crate::ui::image_placeholder::explain_on_hover(ui, from);
@@ -1282,5 +1370,145 @@ mod tests {
             }
             assert!(joined > 20, "only {joined} labels share a line");
         }
+    }
+
+    /// Where each word of `text` is drawn, by the label that starts with it.
+    fn places(text: &str) -> Vec<(String, egui::Pos2)> {
+        let ctx = egui::Context::default();
+        let mut cache = CommonMarkCache::default();
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| markdown(ui, &mut cache, 1, text));
+            found.clear();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    let shown = t.galley.text().replace(BREAK_MARK, "");
+                    if !shown.trim().is_empty() {
+                        // A wrapped label's box starts at the margin; its first glyph tells.
+                        let row = t.galley.rows[0].rect_without_leading_space();
+                        found.push((shown.trim().to_owned(), t.pos + row.min.to_vec2()));
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        found
+    }
+
+    #[test]
+    fn blocks_inside_a_list_item_start_on_their_own_line() {
+        for (text, order) in [
+            (
+                "- alpha:\n  > quote\n- next",
+                vec!["alpha:", "quote", "next"],
+            ),
+            (
+                "1. alpha:\n   > quote\n2. next",
+                vec!["alpha:", "quote", "next"],
+            ),
+            (
+                "- alpha:\n\n  > quote\n\n  omega\n- next",
+                vec!["alpha:", "quote", "omega", "next"],
+            ),
+            (
+                "- **alpha**\n  > quote\n  >\n  > more\n- next",
+                vec!["alpha", "quote", "more", "next"],
+            ),
+            ("- alpha\n\n  beta\n- next", vec!["alpha", "beta", "next"]),
+            (
+                "- alpha\n  - sub\n\n  beta\n- next",
+                vec!["alpha", "sub", "beta", "next"],
+            ),
+            (
+                "- alpha\n  - sub\n\n  > quote\n- next",
+                vec!["alpha", "sub", "quote", "next"],
+            ),
+            (
+                "- alpha\n  - sub\n    > quote\n- next",
+                vec!["alpha", "sub", "quote", "next"],
+            ),
+            (
+                "- alpha\n  ```\n  code\n  ```\n\n  beta\n- next",
+                vec!["alpha", "code", "beta", "next"],
+            ),
+            ("- > quote\n- next", vec!["quote", "next"]),
+        ] {
+            let drawn = places(text);
+            let at: Vec<egui::Pos2> = order
+                .iter()
+                .map(|word| {
+                    let hit = drawn.iter().find(|(shown, _)| shown == word);
+                    hit.unwrap_or_else(|| panic!("{word} not drawn in {text:?}: {drawn:?}"))
+                        .1
+                })
+                .collect();
+            for (pair, words) in at.windows(2).zip(order.windows(2)) {
+                let step = pair[1].y - pair[0].y;
+                assert!(
+                    (10.0..45.0).contains(&step),
+                    "{words:?} are {step} apart in {text:?}: {drawn:?}"
+                );
+            }
+            assert!(
+                at.iter().all(|p| p.x < 60.0),
+                "pushed to the right in {text:?}: {drawn:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_list_items_that_need_a_break_are_changed() {
+        for text in [
+            "plain\n\n> quote\n\nafter",
+            "- one\n- two\n  - three\n\n- four",
+            "- alpha\n  ```\n  code\n  ```",
+            "> - one\n> - two",
+            "",
+        ] {
+            assert!(matches!(break_list_blocks(text), Cow::Borrowed(t) if t == text));
+        }
+    }
+
+    #[test]
+    fn a_search_marks_the_right_words_after_a_list_break() {
+        use egui::epaint::text::ByteRangeExt as _;
+        let text = "- alpha:\n  > some quote here\n\n  another quote\n- last quote";
+        let ctx = egui::Context::default();
+        let mut cache = CommonMarkCache::default();
+        let mut marked = Vec::new();
+        for _ in 0..3 {
+            let mut find = ChatFind {
+                query: "quote".into(),
+                len: 5,
+                nth: 1,
+                seen: 0,
+                jump: false,
+            };
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                markdown_with_find(ui, &mut cache, 1, text, Some(&mut find));
+            });
+            assert_eq!(find.seen, 3);
+            marked.clear();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    for section in &t.galley.job.sections {
+                        if section.format.background != Color32::TRANSPARENT {
+                            let range = section.byte_range.as_usize();
+                            marked.push(t.galley.text()[range].to_owned());
+                        }
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        // Three matches; the current one is drawn again in black.
+        assert_eq!(marked, ["quote"; 4]);
     }
 }

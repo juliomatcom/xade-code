@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.46.1
+
+- **Fix**: a quote or a second paragraph inside a list item now starts on its own line in chats, instead of being squeezed in beside the text before it.
+
 ## 0.46.0
 
 - **Sharper dialogs**: dialogs are now square floating sheets with a deeper shadow, a thin colored strip along the top edge that marks destructive confirmations and warnings, and an icon Close button. The main button now sits on the right, with Cancel to its left.

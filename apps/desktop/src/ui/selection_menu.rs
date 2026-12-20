@@ -219,8 +219,14 @@ impl egui::Plugin for SelectionWatcher {
         }
     }
 
-    /// Takes what egui copied for a right click, which must not reach the clipboard.
+    /// Drops the chat's invisible break marks from copies, and takes what egui copied for a right
+    /// click, which must not reach the clipboard.
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        for command in &mut output.platform_output.commands {
+            if let OutputCommand::CopyText(copied) = command {
+                copied.retain(|c| c != crate::chat::rich::markdown::BREAK_MARK);
+            }
+        }
         let Some(pos) = ctx.data_mut(|d| d.remove_temp::<Pos2>(Id::unique(READING))) else {
             return;
         };
@@ -953,5 +959,21 @@ mod tests {
             !click(&ctx, rect_a.center()),
             "no selection, nothing to read"
         );
+    }
+
+    #[test]
+    fn copies_leave_out_the_chat_break_marks() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SelectionWatcher::default());
+        let mark = crate::chat::rich::markdown::BREAK_MARK;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().copy_text(format!("alpha:\n{mark}quote"));
+        });
+        let copied = out.platform_output.commands.iter().find_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+        assert_eq!(copied.as_deref(), Some("alpha:\nquote"));
     }
 }
