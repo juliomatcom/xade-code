@@ -3,12 +3,15 @@
 // device's public address; no session data goes through any server.
 
 import { formatSas, packAnswerBytes, b64urlEncode, sasCode } from "./codec.ts";
-import type { Offer } from "./codec.ts";
+import type { Candidate, Offer } from "./codec.ts";
 import { Chunker, Reassembler } from "./chunk.ts";
 import { offerToSdp, parseAnswerSdp } from "./sdp.ts";
 import type { ClientMsg, HostMsg } from "./types.ts";
 
 const GATHER_CAP_MS = 1500;
+/// A reconnect waits this long for the phone's public address: a mobile radio that just took over
+/// needs longer, and without that address the desktop has nowhere to dial.
+const GATHER_PUBLIC_CAP_MS = 6_000;
 const BUFFER_HIGH = 1 << 20;
 /// How long the desktop has to answer before the pairing is given up.
 const OPEN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -182,6 +185,8 @@ export interface Prepared {
   sas: string;
   /// True when the DTLS certificate was persisted to IndexedDB and will survive a tab kill.
   certPersisted: boolean;
+  /// True when the next connection from this tab can present the same certificate.
+  certReusable: boolean;
   iceUfrag: string;
   icePwd: string;
   /// True when the answer SDP reused saved ICE credentials so the browser is dialing back on its own.
@@ -196,19 +201,32 @@ function replaceIceCreds(sdp: string, creds: IceCreds): string {
     .replace(/^a=ice-pwd:[^\r\n]*/gm, `a=ice-pwd:${creds.pwd}`);
 }
 
-function iceGathered(pc: RTCPeerConnection): Promise<void> {
+const hasPublicAddress = (pc: RTCPeerConnection): boolean => / typ srflx/.test(pc.localDescription?.sdp ?? "");
+
+/** Resolves when gathering ends or its cap passes; with `needPublic`, the cap stretches until a public address is known. */
+export function iceGathered(pc: RTCPeerConnection, needPublic: boolean): Promise<void> {
   return new Promise((resolve) => {
     if (pc.iceGatheringState === "complete") return resolve();
     const done = () => {
       clearTimeout(timer);
       pc.removeEventListener("icegatheringstatechange", onChange);
+      pc.removeEventListener("icecandidate", onCandidate);
       resolve();
     };
     const onChange = () => {
       if (pc.iceGatheringState === "complete") done();
     };
-    const timer = setTimeout(done, GATHER_CAP_MS);
+    let capped = false;
+    const onCandidate = () => {
+      if (capped && hasPublicAddress(pc)) done();
+    };
+    let timer = setTimeout(() => {
+      if (!needPublic || hasPublicAddress(pc)) return done();
+      capped = true;
+      timer = setTimeout(done, GATHER_PUBLIC_CAP_MS - GATHER_CAP_MS);
+    }, GATHER_CAP_MS);
     pc.addEventListener("icegatheringstatechange", onChange);
+    pc.addEventListener("icecandidate", onCandidate);
   });
 }
 
@@ -246,7 +264,7 @@ export async function prepare(offer: Offer, tokenOverride?: string, savedCreds?:
   } else {
     await pc.setLocalDescription(rawAnswer);
   }
-  await iceGathered(pc);
+  await iceGathered(pc, reconnecting);
   const sdp = pc.localDescription?.sdp;
   if (!sdp) throw new Error("no local description");
   const answer = parseAnswerSdp(sdp);
@@ -260,10 +278,23 @@ export async function prepare(offer: Offer, tokenOverride?: string, savedCreds?:
     answerBytes,
     sas,
     certPersisted,
+    certReusable: cert !== null,
     iceUfrag: answer.ufrag,
     icePwd: answer.pwd,
     autoDialing,
   };
+}
+
+/** Has the browser also try the desktop at `addrs`, where it is now rather than where the QR said. */
+export function addHostAddrs(pc: RTCPeerConnection, addrs: Candidate[]): void {
+  if (pc.signalingState === "closed") return;
+  addrs.forEach(({ ip, port }, i) => {
+    pc.addIceCandidate({
+      candidate: `candidate:${100 + i} 1 udp ${1_694_498_814 - i} ${ip} ${port} typ srflx raddr 0.0.0.0 rport 0`,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    }).catch((e: unknown) => console.warn("remote: the desktop's new address was not usable:", e));
+  });
 }
 
 /**

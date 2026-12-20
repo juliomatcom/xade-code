@@ -559,7 +559,7 @@
       },
       "n5": {
         "title": "Remote Relay（選用）",
-        "body": "Remote Relay 讓手機與 Xade Code 之間建立直接的端對端加密 WebRTC 連線。為了建立此連線，Xade Code 會透過位於 relay.xadecode.workers.dev（Cloudflare Worker）的小型中繼，傳送手機的連線資料（網路位址與 WebRTC 參數）。這些資料以只有手機與電腦持有的金鑰加密，因此中繼無法讀取；中繼最多保存 2 分鐘，且不記錄其內容。與任何網頁請求相同，Cloudflare 會看到這些請求的 IP 位址與時間。聊天、提示與工作階段資料永遠不會經過中繼。你可以在 settings.json 中設定 \"remote\": {\"worker_url\": \"\"} 來關閉中繼，或將 worker_url 指向你自己的部署（Worker 原始碼位於儲存庫的 worker/ 資料夾）。為了讓雙方找到彼此，電腦與手機都會向 stun.cloudflare.com:3478（Cloudflare）發送 STUN 請求，因此 Cloudflare 會看到雙方的 IP 位址。xadecode.com/remote 頁面為靜態頁面；與本站其他頁面相同，xadecode.com 會收到該頁面的一般網頁請求中繼資料。"
+        "body": "Remote Relay 讓手機與 Xade Code 之間建立直接的端對端加密 WebRTC 連線。為了建立此連線，Xade Code 會透過位於 relay.xadecode.workers.dev（Cloudflare Worker）的小型中繼，傳送手機的連線資料（網路位址與 WebRTC 參數），並在手機重新連線時傳送電腦目前的公開位址。這些資料以只有手機與電腦持有的金鑰加密，因此中繼無法讀取；中繼最多保存 2 分鐘，且不記錄其內容。與任何網頁請求相同，Cloudflare 會看到這些請求的 IP 位址與時間。聊天、提示與工作階段資料永遠不會經過中繼。你可以在 settings.json 中設定 \"remote\": {\"worker_url\": \"\"} 來關閉中繼，或將 worker_url 指向你自己的部署（Worker 原始碼位於儲存庫的 worker/ 資料夾）。為了讓雙方找到彼此，電腦與手機都會向 stun.cloudflare.com:3478（Cloudflare）發送 STUN 請求，因此 Cloudflare 會看到雙方的 IP 位址；手機在每次連線時發送，電腦則在分享期間每 20 秒發送一次，讓手機在切換網路後能再次找到電腦。xadecode.com/remote 頁面為靜態頁面；與本站其他頁面相同，xadecode.com 會收到該頁面的一般網頁請求中繼資料。"
       }
     },
     "verifyTitle": "自行驗證",

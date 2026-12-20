@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.46.2
+
+- **Fix**: a phone connected to Remote Relay comes back by itself after switching from Wi-Fi to mobile data. The phone waits until it knows its new address before sending it, and the computer answers with its own current address, so neither depends on what the QR code said.
+- **Fix**: reconnecting from the phone works again after the computer slept or changed network connection for a moment, and in browsers that cannot save the pairing (while the tab stays open).
+
 ## 0.46.1
 
 - **Fix**: a quote or a second paragraph inside a list item now starts on its own line in chats, instead of being squeezed in beside the text before it.

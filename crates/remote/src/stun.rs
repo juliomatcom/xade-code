@@ -84,7 +84,7 @@ fn address(value: &[u8], xored: bool) -> Option<SocketAddrV4> {
 }
 
 /// Whether `ip` can be a routable public address; a STUN answer that is not one is bogus.
-fn is_public(ip: Ipv4Addr) -> bool {
+pub(crate) fn is_public(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     let cgnat = a == 100 && (64..128).contains(&b);
     !(ip.is_private()

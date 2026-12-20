@@ -26,7 +26,8 @@ use crate::chunk::{Chunker, Reassembler};
 use crate::payload::{AnswerPayload, OfferPayload};
 use crate::proto::{ClientMsg, HostMsg};
 use crate::stun::{
-    binding_request, discover_srflx, parse_binding_response, random_txn, DEFAULT_STUN_SERVER,
+    binding_request, discover_srflx, is_public, parse_binding_response, random_txn,
+    DEFAULT_STUN_SERVER,
 };
 use crate::{sas_code, RemoteError};
 
@@ -40,8 +41,8 @@ pub const PAIR_TTL: Duration = Duration::from_secs(60);
 /// How long a pasted answer is accepted. Longer than the QR's [`PAIR_TTL`]: pairing over mobile
 /// data means copying the answer across devices, and a pasted answer carries no token.
 pub const MANUAL_TTL: Duration = Duration::from_secs(180);
-/// While waiting for an answer, the public address is re-asked this often so the router keeps
-/// the mapping the QR advertises.
+/// While waiting for an answer, and for as long as a phone may reconnect, the public address is
+/// re-asked this often so the router keeps the mapping and a change is noticed.
 const SRFLX_REFRESH: Duration = Duration::from_secs(20);
 /// Datagrams read while waiting for an answer are kept (up to this many) and handed to the
 /// connection once it exists: they are the phone's first checks, and with its LAN address hidden
@@ -270,6 +271,15 @@ pub struct NetOptions {
 }
 
 impl LocalRtc {
+    /// Every address a phone may try from outside: the advertised one (the router's forward or
+    /// the fixed port) and the mapping STUN reports, which is the working one when the router
+    /// changed the port and has no forward rule.
+    fn public_addrs(&self, stun: Option<SocketAddrV4>) -> Vec<SocketAddrV4> {
+        let mut out: Vec<SocketAddrV4> = self.srflx.into_iter().collect();
+        out.extend(stun.filter(|a| Some(*a) != self.srflx));
+        out
+    }
+
     fn net_info(&self) -> NetInfo {
         NetInfo {
             lan_ip: self.lan_ips[0],
@@ -610,7 +620,8 @@ impl PendingHost {
             }
         };
         drop(worker_guard);
-        connect(offer, answer, socket, local, early, worker)
+        let stun = AddressWatch::new(stun_target, stun_seen);
+        connect(offer, answer, socket, local, early, worker, stun)
     }
 
     /// Connects with an answer already in hand.
@@ -620,9 +631,30 @@ impl PendingHost {
             socket,
             local,
             worker,
+            stun_target,
+            stun_seen,
             ..
         } = self;
-        connect(offer, answer, socket, local, VecDeque::new(), worker)
+        let stun = AddressWatch::new(stun_target, stun_seen);
+        connect(offer, answer, socket, local, VecDeque::new(), worker, stun)
+    }
+}
+
+/// The computer's public address as a STUN server sees it, kept current while a phone may
+/// reconnect.
+struct AddressWatch {
+    target: Option<SocketAddr>,
+    seen: Option<SocketAddrV4>,
+    txn: crate::stun::Txn,
+}
+
+impl AddressWatch {
+    fn new(target: Option<SocketAddr>, seen: Option<SocketAddrV4>) -> Self {
+        Self {
+            target,
+            seen,
+            txn: random_txn(),
+        }
     }
 }
 
@@ -763,6 +795,7 @@ fn connect(
     local_rtc: LocalRtc,
     early: VecDeque<(SocketAddr, Vec<u8>)>,
     worker: Option<String>,
+    stun: AddressWatch,
 ) -> Result<RemoteHost, RemoteError> {
     let net = local_rtc.net_info();
     let local = socket.local_addr()?;
@@ -777,7 +810,10 @@ fn connect(
     let ice_disconnected = Arc::new(AtomicBool::new(false));
     let (ctl, ctl_rx) = mpsc::unbounded_channel();
     let (ev_tx, events) = mpsc::unbounded_channel();
+    let (addrs, _) = watch::channel(local_rtc.public_addrs(stun.seen));
     let driver = Driver {
+        stun,
+        addrs,
         rtc: Some((rtc, channel)),
         pending_rtc: None,
         last_transmit: None,
@@ -841,7 +877,12 @@ struct ReconnectHandle {
 }
 
 impl ReconnectHandle {
-    fn spawn(initial_token: [u8; 16], fingerprint: [u8; 32], worker: Option<String>) -> Self {
+    fn spawn(
+        initial_token: [u8; 16],
+        fingerprint: [u8; 32],
+        worker: Option<String>,
+        addrs: watch::Receiver<Vec<SocketAddrV4>>,
+    ) -> Self {
         let (token_tx, _) = watch::channel(ReconnectTokens {
             current: initial_token,
             previous: None,
@@ -849,7 +890,13 @@ impl ReconnectHandle {
         let (tx, rx) = mpsc::channel(4);
         // Answers posted from anywhere: the worker follows token rotations itself.
         let worker = worker.map(|url| {
-            crate::worker::spawn_reconnect(url, token_tx.subscribe(), fingerprint, tx.clone())
+            crate::worker::spawn_reconnect(
+                url,
+                token_tx.subscribe(),
+                fingerprint,
+                tx.clone(),
+                addrs,
+            )
         });
         Self {
             rx,
@@ -888,6 +935,9 @@ struct PendingPeer {
 }
 
 struct Driver {
+    stun: AddressWatch,
+    /// Where a phone can reach this computer from outside now; sent to a reconnecting phone.
+    addrs: watch::Sender<Vec<SocketAddrV4>>,
     rtc: Option<(Rtc, ChannelId)>,
     /// In-flight reconnect candidate; replaces `rtc` only once it reaches `Event::Connected`.
     pending_rtc: Option<PendingPeer>,
@@ -957,6 +1007,43 @@ impl Driver {
         self.last_stats_at = None;
     }
 
+    fn ask_public_address(&mut self) {
+        let Some(target) = self.stun.target else {
+            return;
+        };
+        self.stun.txn = random_txn();
+        if let Err(e) = self
+            .socket
+            .try_send_to(&binding_request(&self.stun.txn), target)
+        {
+            tracing::debug!("remote: public address refresh not sent: {e}");
+        }
+    }
+
+    /// Takes a STUN server's reply; a new public address reaches the phone on its next reconnect.
+    fn public_address_reply(&mut self, data: &[u8]) {
+        let Some(seen) = parse_binding_response(data, &self.stun.txn) else {
+            return;
+        };
+        if !is_public(*seen.ip()) || self.stun.seen == Some(seen) {
+            return;
+        }
+        tracing::info!("remote: this computer's public address changed");
+        self.stun.seen = Some(seen);
+        // A router forward names its own external address; otherwise the advertised one follows
+        // STUN, at the fixed port when there is one (the user's own forward rule).
+        if self.local_rtc._port_lease.is_none() {
+            let port = if self.local_rtc.fixed_port {
+                self.local_rtc.udp_port
+            } else {
+                seen.port()
+            };
+            self.local_rtc.srflx = Some(SocketAddrV4::new(*seen.ip(), port));
+        }
+        self.addrs
+            .send_replace(self.local_rtc.public_addrs(self.stun.seen));
+    }
+
     fn should_keepalive(&self) -> bool {
         self.reconnect.is_some()
             && self.active_source.is_some()
@@ -998,6 +1085,8 @@ impl Driver {
             KEEPALIVE_INTERVAL,
         );
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut refresh = tokio::time::interval(SRFLX_REFRESH);
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut rearm = tokio::time::interval(REARM_INTERVAL);
         rearm.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -1015,6 +1104,9 @@ impl Driver {
                     },
                     _ = keepalive.tick(), if self.should_keepalive() => {
                         self.send_keepalive();
+                    }
+                    _ = refresh.tick(), if self.stun.target.is_some() => {
+                        self.ask_public_address();
                     }
                     r = self.socket.recv_from(&mut buf) => {
                         if let Ok((n, source)) = r {
@@ -1099,6 +1191,9 @@ impl Driver {
                 _ = keepalive.tick(), if self.should_keepalive() => {
                     self.send_keepalive();
                 }
+                _ = refresh.tick(), if self.reconnect.is_some() && self.stun.target.is_some() => {
+                    self.ask_public_address();
+                }
                 _ = rearm.tick(), if self.suspended_at.is_some() => {
                     self.rearm_ice();
                 }
@@ -1128,6 +1223,8 @@ impl Driver {
     }
 
     fn start_pending_peer(&mut self, answer: AnswerPayload) {
+        // The phone moved, and this computer may have too: look now, for the second reply.
+        self.ask_public_address();
         self.start_pending_peer_with_source(answer, None, None);
     }
 
@@ -1220,15 +1317,21 @@ impl Driver {
     /// A new reconnect token for the phone, announced with `Reconnected` (the session re-sends
     /// `Hello` and the snapshot).
     fn rotate_token_and_announce(&mut self) {
-        let new_token = *Uuid::new_v4().as_bytes();
+        let mut new_token = *Uuid::new_v4().as_bytes();
         if let Some(rh) = &self.reconnect {
-            // Keep accepting the previous token until the phone sends its first message on the
-            // new link, so a tab kill before receiving Hello does not lock it out.
-            let prev = rh.token_tx.borrow().current;
-            rh.token_tx.send_replace(ReconnectTokens {
-                current: new_token,
-                previous: Some(prev),
-            });
+            let tokens = *rh.token_tx.borrow();
+            if tokens.previous.is_some() {
+                // The phone has not confirmed the current token (a frozen page answers ICE but
+                // reads nothing): rotating again would drop the one it may still hold.
+                new_token = tokens.current;
+            } else {
+                // Keep accepting the previous token until the phone sends its first message on
+                // the new link, so a tab kill before receiving Hello does not lock it out.
+                rh.token_tx.send_replace(ReconnectTokens {
+                    current: new_token,
+                    previous: Some(tokens.current),
+                });
+            }
         }
         let _ = self.events.send(HostEvent::Reconnected {
             reconnect_token: token_to_hex(new_token),
@@ -1265,6 +1368,10 @@ impl Driver {
     }
 
     fn receive(&mut self, data: &[u8], source: SocketAddr) {
+        if self.stun.target == Some(source) {
+            self.public_address_reply(data);
+            return;
+        }
         let recv = match Receive::new(Protocol::Udp, source, self.local, data) {
             Ok(r) => r,
             Err(e) => {
@@ -1437,6 +1544,7 @@ impl Driver {
                         token,
                         self.peer_fingerprint,
                         self.worker.clone(),
+                        self.addrs.subscribe(),
                     ));
                 }
             }
