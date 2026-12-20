@@ -25,7 +25,7 @@
 - On its own, Xade reads user files only inside the session folder or temp (`scope::may_read`); any other read can raise a macOS privacy prompt blamed on Xade. User actions (attach, open, tree expand) and config files are exempt.
 
 ## Code
-- Rust pinned in `rust-toolchain.toml`, edition 2021. `cargo fmt`; `cargo clippy --workspace -- -D warnings` clean.
+- Rust pinned in `rust-toolchain.toml`, edition 2021. `cargo fmt`; `cargo clippy --locked --workspace --all-targets -- -D warnings` clean.
 - Packages are `xade-*` for crates and `xade` for the app (a crate named `core` shadows Rust's `core`); directories stay `crates/<name>` and `apps/desktop`.
 - No `unwrap`/`expect` outside tests and startup wiring; errors via `thiserror` in libs.
 - No trait without two implementations (FakeProvider counts for AgentProvider).

@@ -733,6 +733,7 @@ impl App {
         self.last_synced_focus = Some(current);
         let Some(focused) = current.1 else {
             self.home.sidebar_expanded.clear();
+            self.home.sidebar_recent_shown.clear();
             self.collapse_file_tree();
             return;
         };

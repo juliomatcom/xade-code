@@ -242,7 +242,7 @@ impl Xade {
             std::fs::create_dir_all(&data).unwrap();
             std::fs::write(data.join("settings.json"), settings).unwrap();
             // Otherwise the first launch takes these for an older version's and shows its notes.
-            let seen = r#"{"appearance": 2, "seen_version": "999.0.0"}"#;
+            let seen = r#"{"appearance": 3, "seen_version": "999.0.0"}"#;
             std::fs::write(data.join("ui_state.json"), seen).unwrap();
         }
         let (rt, mut launch) =
@@ -288,9 +288,18 @@ impl Xade {
         &self.rt
     }
 
-    /// Frames until nothing asks for another one right away.
+    /// Frames until nothing asks for another one right away. A reply's text shows before its turn
+    /// ends, and the spinners repaint until then, so this waits in real time, not only in frames.
     pub fn settle(&mut self) {
-        self.ui.run();
+        let start = Instant::now();
+        while self.ui.run_ok().is_none() {
+            if start.elapsed() >= WAIT_LIMIT {
+                // Fails naming what keeps repainting.
+                self.ui.run();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Waits for something that arrives from a background task, such as the file list behind

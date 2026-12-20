@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.47.2
+
+- **Shorter session lists**: each project in the sidebar shows its 3 latest recent sessions, and the arrow below them adds 5 at a time.
+- **Darker sidebar**: the sidebar is now clearly darker than the session windows in both themes. A sidebar color you picked yourself stays.
+- **Clearer new session button**: the button on each sidebar project now has the same icon as Session in the top bar.
+
 ## 0.47.1
 
 - **Unified top-bar session pill**: grouped `[Provider | Session | Group Session | Terminal | Search]` into one container and moved the session search box into the Sessions view filter row.

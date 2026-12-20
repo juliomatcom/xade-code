@@ -794,6 +794,7 @@ pub const ES: Strings = Strings {
         sidebar_workspaces: "Directorios",
         sidebar_hide: "Ocultar barra lateral",
         sidebar_show: "Mostrar barra lateral",
+        sidebar_show_more: "Mostrar más",
         sidebar_view_in_explorer: "Ver en el explorador",
         sidebar_git_changes: "Cambios de git",
         sidebar_memory: "Memoria",

@@ -338,7 +338,7 @@ pub struct App {
     background: HashSet<SessionId>,
     /// Multi-sessions opened from Home with Cmd+click (no view switch).
     background_multi: HashSet<MultiSessionId>,
-    events_rx: Receiver<UiMsg>,
+    pub(crate) events_rx: Receiver<UiMsg>,
     pub(crate) bridge: Bridge,
     git_inflight: HashSet<PathBuf>,
     git_stale: HashSet<PathBuf>,

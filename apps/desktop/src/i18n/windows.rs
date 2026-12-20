@@ -301,6 +301,8 @@ pub struct Strings {
     pub sidebar_section_open: &'static str,
     /// Sidebar session section: recent closed sessions.
     pub sidebar_section_recent: &'static str,
+    /// Sidebar: lists more of a project's recent sessions.
+    pub sidebar_show_more: &'static str,
     /// Sidebar project button: start a new session.
     pub sidebar_new_session_short: &'static str,
     /// Sidebar session row: needs approval.
@@ -1110,6 +1112,7 @@ pub const EN: Strings = Strings {
     sidebar_tab_files: "Files",
     sidebar_section_open: "OPEN",
     sidebar_section_recent: "RECENT",
+    sidebar_show_more: "Show more",
     sidebar_new_session_short: "New",
     sidebar_approval: "Needs approval",
     sidebar_open: "Open",

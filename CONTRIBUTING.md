@@ -9,7 +9,7 @@ Thanks for helping. Xade is **simple, opinionated and really fast**; changes tha
 3. Read [`wiki-llm/index.md`](wiki-llm/index.md) and [`wiki-llm/conventions.md`](wiki-llm/conventions.md) for the architecture and the project rules.
 4. Before opening a pull request, make sure these pass:
    - `cargo fmt`
-   - `cargo clippy --workspace -- -D warnings`
+   - `cargo clippy --locked --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
    - `cargo test -p xade --test e2e`
 5. Open a pull request using the template. By contributing you agree your work is released under the [MITNC-1.0 license](LICENSE).

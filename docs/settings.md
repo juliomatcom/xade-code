@@ -136,7 +136,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | Key | Dark default | Light default | Used for |
 |---|---|---|---|
 | `bg_app` | `#0c0d0f` | `#e3e5e9` | The canvas behind the windows and the sidebar panel; also the top bar. |
-| `bg_sidebar` | `#131417` | `#eff1f3` | The sidebar panel. |
+| `bg_sidebar` | `#08090a` | `#e9ebee` | The sidebar panel. |
 | `bg_status` | `#0c0d0f` | `#e3e5e9` | Bottom status bar fill (the canvas). |
 | `bg_panel` | `#161a20` | `#d8dce1` | Main panel behind the Home grid. |
 | `bg_window` | `#17181b` | `#f7f8fa` | Session window frame and body. |

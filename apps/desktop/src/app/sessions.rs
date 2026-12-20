@@ -102,8 +102,8 @@ impl App {
         }
     }
 
-    /// Lists the stored standalone sessions and multi-sessions of `workspace_id` for the
-    /// sidebar's Sessions tab.
+    /// Lists the latest stored standalone sessions and multi-sessions of `workspace_id` for the
+    /// sidebar's Sessions tab: only what it shows plus the next Show more.
     pub fn refresh_sidebar_sessions(&mut self, workspace_id: WorkspaceId) {
         let entry = self
             .home
@@ -112,6 +112,27 @@ impl App {
             .or_insert(0);
         *entry += 1;
         let generation = *entry;
+        // Live and open ones may fill the first rows without counting as recent. One more row
+        // than the next step tells whether anything is left after it.
+        let live = self
+            .sessions
+            .values()
+            .filter(|vm| {
+                vm.session.workspace_id == workspace_id && vm.session.multi_session_id.is_none()
+            })
+            .count()
+            + self
+                .multi_sessions
+                .values()
+                .filter(|mvm| mvm.multi.workspace_id == workspace_id)
+                .count();
+        let open = self
+            .layout
+            .all_kinds()
+            .filter(|kind| matches!(kind, WindowKind::Session(_) | WindowKind::MultiSession(_)))
+            .count();
+        let rows = self.home.recent_shown(workspace_id) + home::SIDEBAR_RECENT_STEP + 1;
+        let limit = u32::try_from(rows + live + open).unwrap_or(u32::MAX);
         let (writer, reader, bridge) = (
             self.writer.clone(),
             self.reader.clone(),
@@ -119,7 +140,9 @@ impl App {
         );
         self.rt.spawn(async move {
             xade_runtime::flush(&writer).await;
-            let res = reader.list_sessions(Some(workspace_id), None, 0, 50).await;
+            let res = reader
+                .list_sessions(Some(workspace_id), None, 0, limit)
+                .await;
             match res {
                 Ok(page) => bridge.send(UiMsg::SidebarSessions {
                     generation,

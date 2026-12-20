@@ -436,7 +436,8 @@ fn project_header(
                     t.top_new_session,
                     keymap::shortcut_text(Action::NewSession)
                 );
-                let button = row_icon_button(&mut child, icons::PLUS, &tip, t.top_new_session);
+                let button =
+                    row_icon_button(&mut child, icons::NEW_SESSION, &tip, t.top_new_session);
                 if button.clicked() {
                     new_session_clicked = true;
                     control_clicked = true;
@@ -579,6 +580,7 @@ fn project_header(
             SidebarTab::Sessions => {
                 if expanded {
                     app.home.sidebar_expanded.remove(&id);
+                    app.home.sidebar_recent_shown.remove(&id);
                     set_scope(app, Some(id));
                 } else {
                     app.home.sidebar_expanded.insert(id);
@@ -742,9 +744,16 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
     if cards.is_empty() {
         return;
     }
-    let (open_cards, recent_cards): (Vec<_>, Vec<_>) = cards
+    let (open_cards, mut recent_cards): (Vec<_>, Vec<_>) = cards
         .into_iter()
         .partition(|card| app.layout.pane_of(card_window_kind(card)).is_some());
+    // A closed session that still works or waits for an approval is never behind Show more.
+    let busy = |card: &SessionCard| card_streaming(app, card) || card_needs_approval(app, card);
+    recent_cards.sort_by_cached_key(|card| (!busy(card), std::cmp::Reverse(card.updated_at)));
+    let busy_count = recent_cards.iter().take_while(|card| busy(card)).count();
+    let shown = app.home.recent_shown(ws_id).max(busy_count);
+    let has_more = recent_cards.len() > shown;
+    recent_cards.truncate(shown);
     let top = ui.cursor().top();
     let left = ui.cursor().left();
     let now = sidebar_now();
@@ -776,6 +785,20 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
             }
             for card in &recent_cards {
                 session_row(app, ui, card, now);
+            }
+            if has_more {
+                let more = t.sidebar_show_more;
+                let clicked = ui
+                    .vertical_centered(|ui| {
+                        row_icon_button(ui, icons::EXPANDED, more, more).clicked()
+                    })
+                    .inner;
+                if clicked {
+                    app.home
+                        .sidebar_recent_shown
+                        .insert(ws_id, shown + SIDEBAR_RECENT_STEP);
+                    app.refresh_sidebar_sessions(ws_id);
+                }
             }
         });
     let bottom = ui.cursor().top();

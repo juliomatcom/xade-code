@@ -183,8 +183,8 @@ macro_rules! palette {
 palette! {
     /// The canvas behind the panes, the sidebar panel, the top bar and the status bar.
     bg_app = "#0c0d0f", "#e3e5e9";
-    /// Left sidebar panel fill.
-    bg_sidebar = "#131417", "#eff1f3";
+    /// Left sidebar panel fill: darker than `bg_window` in both modes.
+    bg_sidebar = "#08090a", "#e9ebee";
     /// Bottom status bar fill: the canvas.
     bg_status = "#0c0d0f", "#e3e5e9";
     bg_panel = "#161a20", "#d8dce1";
@@ -843,7 +843,9 @@ mod palette_tests {
             assert!(map
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
-            assert_eq!(Palette::parse(mode, &map).unwrap(), Palette::preset(mode));
+            let preset = Palette::preset(mode);
+            assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
+            assert!(luminance(preset.bg_sidebar) < luminance(preset.bg_window));
         }
         let p = Palette::default();
         assert_eq!(p, Palette::preset(Mode::Dark));

@@ -1714,6 +1714,91 @@ fn streaming_shows_project_and_session_spinners_and_live_sessions_prepend() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Three recent sessions, then five more per page, read from the store only as far as needed; a
+/// closed one that still works stays listed however old it is.
+#[test]
+fn recent_sessions_page_by_three_then_five() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    let workspace = Workspace {
+        id: WorkspaceId::new(),
+        root_path: dir.join("proj"),
+        display_name: "proj".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    let ws = workspace.id;
+    app.writer
+        .send(xade_store::WriteOp::UpsertWorkspace(workspace.clone()))
+        .unwrap();
+    app.home.workspaces = vec![workspace];
+    let mut oldest = None;
+    for n in 0..10 {
+        let mut session = test_session(ws, &format!("Chat {n:02}"));
+        session.updated_at -= time::Duration::minutes(n);
+        oldest = Some(session.clone());
+        app.writer
+            .send(xade_store::WriteOp::InsertSession(session))
+            .unwrap();
+    }
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    app.home.sidebar_expanded.insert(ws);
+
+    let load = |app: &mut App| {
+        app.home.sidebar_sessions.clear();
+        app.refresh_sidebar_sessions(ws);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.home.sidebar_sessions.contains_key(&ws) {
+            assert!(Instant::now() < deadline, "timed out");
+            if let Ok(msg) = app.events_rx.recv_timeout(Duration::from_millis(100)) {
+                app.on_msg(msg);
+            }
+        }
+    };
+    let listed = |app: &mut App| {
+        let (texts, _) = render_sidebar_paths(app, &ctx);
+        let chats: Vec<String> = texts
+            .iter()
+            .filter(|t| t.starts_with("Chat "))
+            .cloned()
+            .collect();
+        // The expanded project's own arrow, then the one that loads more.
+        let arrows = texts.iter().filter(|t| *t == icons::EXPANDED).count();
+        (chats, arrows == 2)
+    };
+
+    load(&mut app);
+    assert_eq!(app.home.sidebar_sessions[&ws].len(), 9, "reads one page on");
+    let (chats, has_more) = listed(&mut app);
+    assert_eq!(chats, ["Chat 00", "Chat 01", "Chat 02"]);
+    assert!(has_more);
+
+    for (shown, left) in [(8, true), (13, false)] {
+        app.home.sidebar_recent_shown.insert(ws, shown);
+        load(&mut app);
+        let (chats, has_more) = listed(&mut app);
+        assert_eq!((chats.len(), has_more), (shown.min(10), left));
+    }
+
+    app.home.sidebar_recent_shown.clear();
+    let oldest = oldest.unwrap();
+    let id = oldest.id;
+    app.insert_vm(oldest, Vec::new());
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Streaming;
+    load(&mut app);
+    let (chats, _) = listed(&mut app);
+    assert_eq!(
+        chats,
+        ["Chat 09", "Chat 00", "Chat 01", "Chat 02"],
+        "an open one does not count as recent"
+    );
+    app.layout.panes.clear();
+    let (chats, has_more) = listed(&mut app);
+    assert_eq!(chats, ["Chat 09", "Chat 00", "Chat 01"]);
+    assert!(has_more);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sidebar_dates_format_cleanly() {
     let t = &crate::i18n::EN.windows;
@@ -1743,6 +1828,9 @@ fn sidebar_dates_format_cleanly() {
         "Dec 17"
     );
 }
+
+/// Painted texts with their rects, then the min and max painted x.
+type RailRender = (Vec<(String, egui::Rect)>, f32, f32);
 
 #[test]
 fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
@@ -1815,10 +1903,7 @@ fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
         .1
         .center();
     let click = |app: &mut App,
-                 render: &mut dyn FnMut(
-        &mut App,
-        Vec<egui::Event>,
-    ) -> (Vec<(String, egui::Rect)>, f32, f32),
+                 render: &mut dyn FnMut(&mut App, Vec<egui::Event>) -> RailRender,
                  at: egui::Pos2| {
         render(app, vec![egui::Event::PointerMoved(at)]);
         render(
