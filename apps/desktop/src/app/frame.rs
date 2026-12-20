@@ -17,7 +17,10 @@ impl eframe::App for App {
     /// Drains the bridge and runs timers; no painting here.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fps.frame_start(Instant::now());
-        self.guarded("frame update", |app| app.update(ctx));
+        self.guarded("frame update", |app| {
+            app.update(ctx);
+            app.sync_sidebar_focus();
+        });
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -263,7 +266,10 @@ impl App {
             status_bar::Click::Update => self.open_update_modal(),
         }
         if self.sidebar_visible {
-            home::sidebar(self, ui);
+            let sidebar_max_w = (ui.available_width() * 0.4).max(home::SIDEBAR_MIN);
+            let sidebar_rect = home::sidebar(self, ui);
+            let ctx = ui.ctx().clone();
+            self.sidebar_splitter(&ctx, sidebar_rect, sidebar_max_w);
         } else {
             home::sidebar_collapsed(self, ui);
         }

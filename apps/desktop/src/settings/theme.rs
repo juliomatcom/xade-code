@@ -203,9 +203,9 @@ palette! {
     bg_hover = "#26272c", "#dde1e6";
     /// Fill of a chip-like button at rest (dropdown triggers, toggles).
     bg_button = "#1d1e22", "#ffffff";
-    /// The active tab pill and the selected segment of a segmented control: a translucent lift
-    /// over whatever it sits on.
-    bg_active = "#ffffff14", "#0000000f";
+    /// The active tab pill and the selected segment of a segmented control: a lift over whatever
+    /// it sits on.
+    bg_active = "#ffffff14", "#ffffff";
     /// Faint fill behind inline code.
     bg_code_inline = "#ffffff12", "#0000000f";
     /// Tool and command cards and code blocks in the chat: darker than the window around them.

@@ -112,6 +112,11 @@ pub enum WriteOp {
         id: MultiSessionId,
         team_id: Option<TeamId>,
     },
+    /// Hides or restores a multi-session in default listings without touching `updated_at`.
+    SetMultiSessionArchived {
+        id: MultiSessionId,
+        archived: bool,
+    },
     /// Deletes the multi-session; member sessions, messages, team_messages and search rows cascade.
     DeleteMultiSession(MultiSessionId),
     /// Merges a backup into the database in one transaction: either all of it lands or none.
@@ -129,6 +134,11 @@ pub enum WriteOp {
     SetSessionScheduleStatus {
         session_id: SessionId,
         status: ScheduleStatus,
+    },
+    /// Hides or restores a standalone session in default listings without touching `updated_at`.
+    SetSessionArchived {
+        id: SessionId,
+        archived: bool,
     },
     /// Crash recovery on startup: a session still `running` cannot be, so it becomes `failed`.
     FailStaleScheduledSessions,
@@ -580,6 +590,12 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                 params![id.0.to_string(), team_id.map(|t| t.to_string())],
             )?;
         }
+        WriteOp::SetMultiSessionArchived { id, archived } => {
+            tx.execute(
+                "UPDATE multi_sessions SET archived = ?1 WHERE id = ?2",
+                params![archived, id.0.to_string()],
+            )?;
+        }
         WriteOp::DeleteMultiSession(id) => {
             tx.execute(
                 "DELETE FROM multi_sessions WHERE id = ?1",
@@ -593,6 +609,12 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                     params![session_id.0.to_string(), status.as_str()],
                 )?;
             }
+        }
+        WriteOp::SetSessionArchived { id, archived } => {
+            tx.execute(
+                "UPDATE sessions SET archived = ?1 WHERE id = ?2",
+                params![archived, id.0.to_string()],
+            )?;
         }
         WriteOp::FailStaleScheduledSessions => {
             tx.execute(
@@ -613,9 +635,10 @@ fn insert_session(tx: &Transaction, s: &Session, member_order: i64) -> rusqlite:
             preview_snippet, model_id, effort, auto_mode, context_tokens_used,
             context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
             created_at, updated_at, origin, sent_model_id, sent_effort,
-            multi_session_id, agent_handle, member_order, schedule_status, reported_cost_usd)
+            multi_session_id, agent_handle, member_order, schedule_status, reported_cost_usd,
+            archived)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END)",
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25)",
         params![
             s.id.0.to_string(),
             s.workspace_id.0.to_string(),
@@ -641,6 +664,7 @@ fn insert_session(tx: &Transaction, s: &Session, member_order: i64) -> rusqlite:
             s.agent_handle,
             member_order,
             s.schedule_status.map(ScheduleStatus::as_str),
+            s.archived,
         ],
     )?;
     Ok(())
@@ -888,8 +912,8 @@ fn import_backup(tx: &Transaction, backup: StoreBackup) -> rusqlite::Result<Back
         multi.workspace_id = workspace_id;
         tx.execute(
             "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-                created_at, updated_at, team_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                created_at, updated_at, team_id, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 multi.id.0.to_string(),
                 multi.workspace_id.0.to_string(),
@@ -898,6 +922,7 @@ fn import_backup(tx: &Transaction, backup: StoreBackup) -> rusqlite::Result<Back
                 fmt_ts(multi.created_at),
                 fmt_ts(multi.updated_at),
                 multi.team_id.map(|t| t.to_string()),
+                multi.archived,
             ],
         )?;
         inserted_multis.insert(multi.id);
@@ -1045,8 +1070,8 @@ fn insert_multi_session(
     }
     tx.execute(
         "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-            created_at, updated_at, team_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            created_at, updated_at, team_id, archived)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             multi.id.0.to_string(),
             multi.workspace_id.0.to_string(),
@@ -1055,6 +1080,7 @@ fn insert_multi_session(
             fmt_ts(multi.created_at),
             fmt_ts(multi.updated_at),
             multi.team_id.map(|t| t.to_string()),
+            multi.archived,
         ],
     )?;
     for (idx, (member, msgs)) in members.into_iter().enumerate() {

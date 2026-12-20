@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.47.1
+
+- **Unified top-bar session pill**: grouped `[Provider | Session | Group Session | Terminal | Search]` into one container and moved the session search box into the Sessions view filter row.
+- **Steady top-bar dropdowns**: fixed the workspace and provider dropdown widths so switching projects or providers never shifts top-bar items, and synced workspace dropdown changes with the sidebar selection.
+- **Sidebar polish**: replaced folder icons on `Sessions` projects with a workspace cube, split open vs. recent sessions under `OPEN` / `RECENT` headers, added a live shared sidebar splitter and compact collapsed rail, kept expanded projects open when switching between sessions, and brightened active pills in light mode.
+
+## 0.47.0
+
+- **Sidebar tabs (`Sessions` and `Files`)**: the left sidebar now opens on a `Sessions` tab by default, with a segmented pill at the top to switch between `Sessions` and `Files`.
+- **Synced project focus**: opening or focusing a window automatically expands its project in both `Sessions` and `Files` without changing the active sidebar tab, and closing the last window collapses all projects and trees.
+- **Live session indicators & provider icons**: active projects and running sessions show a spinner beside their names, and each session row displays its provider icon(s) side-by-side, saved team name when applicable, and last-message date.
+- **Session archive & context menu**: right-click any sidebar session to open, open in a new window, rename, archive (hidden from the sidebar and Sessions grid while staying searchable), or delete.
+
 ## 0.46.2
 
 - **Fix**: a phone connected to Remote Relay comes back by itself after switching from Wi-Fi to mobile data. The phone waits until it knows its new address before sending it, and the computer answers with its own current address, so neither depends on what the QR code said.

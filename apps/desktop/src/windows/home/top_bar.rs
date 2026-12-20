@@ -7,17 +7,6 @@ pub(super) fn top_bar_item_height(ui: &egui::Ui) -> f32 {
     ui.spacing().interact_size.y + 2.0 * ui.spacing().button_padding.y
 }
 
-/// Fallback room for the centered toggle plus the right-hand buttons, used until both have been
-/// measured (translations widen them).
-const TOP_BAR_RESERVED: f32 = 214.0 + 180.0;
-
-/// The search field shrinks into the space left of the toggle and right-hand buttons, measured
-/// the previous frame so longer translations never push them over it. A third narrower than the
-/// room left, so the field stays short and the bar breathes.
-pub(super) fn search_width(available: f32, reserved: Option<f32>) -> f32 {
-    (available - reserved.unwrap_or(TOP_BAR_RESERVED)).clamp(60.0, 320.0) * 2.0 / 3.0
-}
-
 /// The Home / Workspace toggle and Remote Relay, centered in the top bar.
 pub(super) fn view_toggle(app: &mut App, ui: &mut egui::Ui, area: egui::Rect) {
     let t = &crate::i18n::t().windows;
@@ -148,77 +137,10 @@ pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let area = ui.max_rect();
             view_toggle(app, ui, area);
-            let reserved = ui.data(|d| {
-                let toggle = d.get_temp::<f32>(egui::Id::unique("view_toggle_width"))?;
-                let buttons = d.get_temp::<f32>(egui::Id::unique("top_bar_buttons_width"))?;
-                Some(toggle + buttons + 48.0)
-            });
             ui.horizontal_centered(|ui| {
                 app_menu(app, ui);
                 scope_dropdown(app, ui);
                 session_controls(app, ui);
-                let shortcut = keymap::shortcut_text(Action::SearchSessions);
-                let hint_w = if shortcut.is_empty() {
-                    0.0
-                } else {
-                    ui.painter()
-                        .layout_no_wrap(
-                            shortcut.clone(),
-                            egui::TextStyle::Small.resolve(ui.style()),
-                            theme::text_muted(),
-                        )
-                        .size()
-                        .x
-                };
-                let pad = 8.0;
-                let gap = 6.0;
-                let field_w = search_width(ui.available_width(), reserved);
-                let edit_w = (field_w
-                    - 2.0 * pad
-                    - if shortcut.is_empty() {
-                        0.0
-                    } else {
-                        hint_w + gap
-                    })
-                .max(20.0);
-                let resp = egui::Frame::new()
-                    .fill(theme::bg_raised())
-                    .corner_radius(theme::CARD_RADIUS)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            let resp = ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut app.home.search)
-                                        .frame(egui::Frame::NONE)
-                                        .hint_text(t.top_search_hint)
-                                        .align(egui::Align2::LEFT_CENTER)
-                                        .desired_width(edit_w),
-                                )
-                                .on_hover_text((t.top_search_tip)(&keymap::shortcut_text(
-                                    Action::SearchSessions,
-                                )));
-                            if !shortcut.is_empty() {
-                                ui.label(
-                                    RichText::new(&shortcut).small().color(theme::text_muted()),
-                                );
-                            }
-                            resp
-                        })
-                        .inner
-                    })
-                    .inner;
-                if std::mem::take(&mut app.home.focus_search) {
-                    resp.request_focus();
-                }
-                // The results are in Home.
-                if resp.clicked() || resp.changed() {
-                    app.view = View::Home;
-                }
-                if resp.changed() {
-                    app.home.search_changed_at = Some(Instant::now());
-                }
                 let left_end = ui.min_rect().right();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     settings_button(app, ui);
@@ -302,6 +224,11 @@ pub(super) fn settings_button(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// Fixed width of the workspace scope dropdown so switching projects never shifts the top bar.
+const SCOPE_DROPDOWN_WIDTH: f32 = 136.0;
+/// Maximum width of the provider dropdown; sized to the widest available provider up to this cap.
+const PROVIDER_MAX_WIDTH: f32 = 136.0;
+
 pub(super) fn scope_dropdown(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     let current = app
@@ -312,26 +239,34 @@ pub(super) fn scope_dropdown(app: &mut App, ui: &mut egui::Ui) {
     let mut picked = None;
     let item_h = top_bar_item_height(ui);
     let interact = ui.spacing().interact_size.y;
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = item_h;
-        egui::ComboBox::from_id_salt("scope")
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                ui.spacing_mut().interact_size.y = interact;
-                if ui
-                    .selectable_label(app.home.scope.is_none(), t.top_all_workspaces)
-                    .clicked()
-                {
-                    picked = Some(None);
-                }
-                for w in app.home.workspaces.iter().filter(|w| w.is_open) {
-                    let sel = app.home.scope == Some(w.id);
-                    if ui.selectable_label(sel, &w.display_name).clicked() {
-                        picked = Some(Some(w.id));
+    ui.allocate_ui_with_layout(
+        egui::vec2(SCOPE_DROPDOWN_WIDTH, item_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_width(SCOPE_DROPDOWN_WIDTH);
+            ui.set_max_width(SCOPE_DROPDOWN_WIDTH);
+            ui.spacing_mut().interact_size.y = item_h;
+            egui::ComboBox::from_id_salt("scope")
+                .width(SCOPE_DROPDOWN_WIDTH)
+                .truncate()
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = interact;
+                    if ui
+                        .selectable_label(app.home.scope.is_none(), t.top_all_workspaces)
+                        .clicked()
+                    {
+                        picked = Some(None);
                     }
-                }
-            });
-    });
+                    for w in app.home.workspaces.iter().filter(|w| w.is_open) {
+                        let sel = app.home.scope == Some(w.id);
+                        if ui.selectable_label(sel, &w.display_name).clicked() {
+                            picked = Some(Some(w.id));
+                        }
+                    }
+                });
+        },
+    );
     if let Some(scope) = picked {
         set_scope(app, scope);
     }
@@ -366,13 +301,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.spacing_mut().button_padding.y = pad_y;
-                let open_tip = (t.top_open_session_tip)(&keymap::shortcut_text(Action::OpenPicker));
-                if ghost_icon_sized(ui, icons::OPEN_SESSION, icons::OPEN_SESSION, false, inner_h)
-                    .on_hover_text(open_tip)
-                    .clicked()
-                {
-                    app.run_action(Action::OpenPicker);
-                }
+                provider_dropdown(app, ui, inner_h);
                 let enabled = app.home.scope.is_some() && app.new_provider().is_some();
                 let new = ui
                     .add_enabled(
@@ -389,14 +318,6 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                 named(&new, enabled, t.top_new_session);
                 if new.clicked() {
                     app.new_session();
-                }
-                let terminal_tip =
-                    (t.top_new_terminal_tip)(&keymap::shortcut_text(Action::NewTerminal));
-                if ghost_icon_sized(ui, icons::TERMINAL, t.top_new_terminal, false, inner_h)
-                    .on_hover_text(terminal_tip)
-                    .clicked()
-                {
-                    app.open_terminal();
                 }
                 let disabled_tip = if app.home.scope.is_none() {
                     t.top_select_workspace
@@ -415,6 +336,22 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                 if multi_btn.clicked() {
                     app.open_multi_create();
                 }
+                let terminal_tip =
+                    (t.top_new_terminal_tip)(&keymap::shortcut_text(Action::NewTerminal));
+                if ghost_icon_sized(ui, icons::TERMINAL, t.top_new_terminal, false, inner_h)
+                    .on_hover_text(terminal_tip)
+                    .clicked()
+                {
+                    app.open_terminal();
+                }
+                let search_tip = (t.top_search_tip)(&keymap::shortcut_text(Action::SearchSessions));
+                let search_active = !app.home.search.trim().is_empty();
+                if ghost_icon_sized(ui, icons::SEARCH, t.top_search_hint, search_active, inner_h)
+                    .on_hover_text(search_tip)
+                    .clicked()
+                {
+                    app.run_action(Action::SearchSessions);
+                }
             });
         });
     ui.painter().rect_stroke(
@@ -423,7 +360,6 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
         egui::Stroke::new(1.0, theme::border()),
         egui::StrokeKind::Inside,
     );
-    provider_dropdown(app, ui);
 }
 
 /// A provider's CLI symbol sized for a text row, tinted like everywhere else.
@@ -441,7 +377,7 @@ pub(super) const PROVIDER_ICON_SIZE: f32 = 14.0;
 
 /// Picks the provider of new sessions; hidden unless two or more providers are available
 /// (including the Local setup entry when Local is not ready yet).
-pub(super) fn provider_dropdown(app: &mut App, ui: &mut egui::Ui) {
+pub(super) fn provider_dropdown(app: &mut App, ui: &mut egui::Ui, height: f32) {
     let ids = app.selectable_providers();
     let local_setup = app.local.is_some() && !ids.contains(&ProviderId::Local);
     let Some(current) = app
@@ -452,37 +388,69 @@ pub(super) fn provider_dropdown(app: &mut App, ui: &mut egui::Ui) {
     };
     let mut picked = None;
     let mut open_local = false;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let max_label_w = ids
+        .iter()
+        .copied()
+        .chain(local_setup.then_some(ProviderId::Local))
+        .map(|id| {
+            let text = format!("{} {}", app.provider_name(id), icons::EXPANDED);
+            ui.painter()
+                .layout_no_wrap(text, font.clone(), theme::text())
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let trigger_w = (max_label_w
+        + PROVIDER_ICON_SIZE
+        + ui.spacing().icon_spacing
+        + 2.0 * ui.spacing().button_padding.x
+        + 2.0)
+        .min(PROVIDER_MAX_WIDTH);
     let current_name = app.provider_name(current);
     let label = format!("{current_name} {}", icons::EXPANDED);
     let trigger = match provider_icon(ui.ctx(), current) {
         Some(icon) => egui::Button::new((icon, label)),
         None => egui::Button::new(label),
     }
-    .min_size(egui::vec2(0.0, top_bar_item_height(ui)));
-    let (btn, _) = egui::containers::menu::MenuButton::from_button(trigger).ui(ui, |ui| {
-        for id in ids {
-            let name = app.provider_name(id);
-            let row = match provider_icon(ui.ctx(), id) {
-                Some(icon) => egui::Button::selectable(id == current, (icon, name)),
-                None => egui::Button::selectable(id == current, name),
-            };
-            if ui.add(row).clicked() {
-                picked = Some(id);
-                ui.close();
-            }
-        }
-        if local_setup {
-            let name = app.provider_name(ProviderId::Local);
-            let row = match provider_icon(ui.ctx(), ProviderId::Local) {
-                Some(icon) => egui::Button::selectable(false, (icon, name)),
-                None => egui::Button::selectable(false, name),
-            };
-            if ui.add(row).clicked() {
-                open_local = true;
-                ui.close();
-            }
-        }
-    });
+    .truncate()
+    .fill(egui::Color32::TRANSPARENT)
+    .with_class(theme::TINTED_CLASS)
+    .min_size(egui::vec2(trigger_w, height));
+    let (btn, _) = ui
+        .allocate_ui_with_layout(
+            egui::vec2(trigger_w, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(trigger_w);
+                ui.set_max_width(trigger_w);
+                egui::containers::menu::MenuButton::from_button(trigger).ui(ui, |ui| {
+                    for id in ids {
+                        let name = app.provider_name(id);
+                        let row = match provider_icon(ui.ctx(), id) {
+                            Some(icon) => egui::Button::selectable(id == current, (icon, name)),
+                            None => egui::Button::selectable(id == current, name),
+                        };
+                        if ui.add(row).clicked() {
+                            picked = Some(id);
+                            ui.close();
+                        }
+                    }
+                    if local_setup {
+                        let name = app.provider_name(ProviderId::Local);
+                        let row = match provider_icon(ui.ctx(), ProviderId::Local) {
+                            Some(icon) => egui::Button::selectable(false, (icon, name)),
+                            None => egui::Button::selectable(false, name),
+                        };
+                        if ui.add(row).clicked() {
+                            open_local = true;
+                            ui.close();
+                        }
+                    }
+                })
+            },
+        )
+        .inner;
     btn.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "");
         info.current_text_value = Some(current_name.to_owned());

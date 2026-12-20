@@ -1,13 +1,13 @@
 [package]
 name = "xade-computer"
-version = "0.46.2"
+version = "0.47.1"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 publish = false
 
 [dependencies]
-xade-core = { version = "0.46.2", path = "../core" }
+xade-core = { version = "0.47.1", path = "../core" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 thiserror = "=2.0.21"

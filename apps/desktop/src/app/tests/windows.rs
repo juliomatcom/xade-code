@@ -768,6 +768,7 @@ fn promoting_a_single_session_opens_the_multi_window_and_closes_the_single_windo
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let mut m1 = new_session_row();
     m1.workspace_id = ws;

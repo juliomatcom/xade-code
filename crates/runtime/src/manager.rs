@@ -323,6 +323,7 @@ impl SessionManager {
                         multi_session_id: None,
                         agent_handle: None,
                         schedule_status: None,
+                        archived: false,
                     };
                     self.create(session, cwd).await;
                 }
@@ -1828,6 +1829,7 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             team_id: saved_team.as_ref().map(|t| t.id),
+            archived: false,
         };
         let named: Vec<(&str, &str)> = resolved
             .iter()
@@ -1863,6 +1865,7 @@ impl SessionManager {
                 multi_session_id: Some(multi_id),
                 agent_handle: Some(handle.clone()),
                 schedule_status: None,
+                archived: false,
             });
             team_members.push(TeamMember {
                 session_id: sid,
@@ -2044,6 +2047,7 @@ impl SessionManager {
             created_at: multi_created_at,
             updated_at: multi_created_at,
             team_id: saved_team.as_ref().map(|t| t.id),
+            archived: false,
         };
         let named: Vec<(&str, &str)> = resolved
             .iter()
@@ -2079,6 +2083,7 @@ impl SessionManager {
                 multi_session_id: Some(multi_id),
                 agent_handle: Some(handle.clone()),
                 schedule_status: None,
+                archived: false,
             };
             let msgs = if idx == 0 {
                 filtered
@@ -3218,6 +3223,7 @@ fn imported_rows(
         multi_session_id: None,
         agent_handle: None,
         schedule_status: None,
+        archived: false,
     };
     (session, messages, imp.cwd)
 }

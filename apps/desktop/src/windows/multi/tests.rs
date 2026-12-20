@@ -57,6 +57,7 @@ fn painted_with(
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_messages = team
         .into_iter()
@@ -193,6 +194,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_msg = |seq: i64, kind: TeamMessageKind, text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -382,6 +384,7 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_msg = |text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -482,6 +485,7 @@ fn bench_team_feed_3_members_150_messages() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team: Vec<_> = (0..50)
         .map(|i| TeamMessage {
@@ -548,6 +552,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         created_at: now,
         updated_at: now,
         team_id: Some(xade_core::TeamId::new()),
+        archived: false,
     };
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
     vm.saved_team = Some(TeamRef {

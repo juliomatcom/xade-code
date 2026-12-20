@@ -293,6 +293,42 @@ pub struct Strings {
     pub sidebar_refresh: &'static str,
     /// Tooltip of the refresh button.
     pub sidebar_refresh_tip: &'static str,
+    /// Sidebar tab: sessions.
+    pub sidebar_tab_sessions: &'static str,
+    /// Sidebar tab: files.
+    pub sidebar_tab_files: &'static str,
+    /// Sidebar session section: open sessions.
+    pub sidebar_section_open: &'static str,
+    /// Sidebar session section: recent closed sessions.
+    pub sidebar_section_recent: &'static str,
+    /// Sidebar project button: start a new session.
+    pub sidebar_new_session_short: &'static str,
+    /// Sidebar session row: needs approval.
+    pub sidebar_approval: &'static str,
+    /// Sidebar menu: open.
+    pub sidebar_open: &'static str,
+    /// Sidebar menu: open in a new window.
+    pub sidebar_open_in_new_window: &'static str,
+    /// Sidebar menu: rename.
+    pub sidebar_rename: &'static str,
+    /// Sidebar menu: archive.
+    pub sidebar_archive: &'static str,
+    /// Sidebar menu: unarchive.
+    pub sidebar_unarchive: &'static str,
+    /// Badge on an archived session card or search result.
+    pub sidebar_archived_badge: &'static str,
+    /// Sidebar menu: delete.
+    pub sidebar_delete: &'static str,
+    /// Sidebar date: under a minute ago.
+    pub sidebar_date_just_now: &'static str,
+    /// Sidebar date: minutes ago.
+    pub sidebar_date_minutes_ago: fn(i64) -> String,
+    /// Sidebar date: today, with the 24-hour time.
+    pub sidebar_date_today: fn(u32, u32) -> String,
+    /// Sidebar date: yesterday.
+    pub sidebar_date_yesterday: &'static str,
+    /// Sidebar date: month abbreviation and day.
+    pub sidebar_date_month_day: fn(&str, u32) -> String,
     /// App menu: add a directory.
     pub menu_add_directory: &'static str,
     /// App menu: Sessions submenu.
@@ -1070,6 +1106,24 @@ pub const EN: Strings = Strings {
     sidebar_refreshing: "Refreshing\u{2026}",
     sidebar_refresh: "Refresh sessions",
     sidebar_refresh_tip: "Re-read the sessions of every provider now",
+    sidebar_tab_sessions: "Sessions",
+    sidebar_tab_files: "Files",
+    sidebar_section_open: "OPEN",
+    sidebar_section_recent: "RECENT",
+    sidebar_new_session_short: "New",
+    sidebar_approval: "Needs approval",
+    sidebar_open: "Open",
+    sidebar_open_in_new_window: "Open in new window",
+    sidebar_rename: "Rename",
+    sidebar_archive: "Archive",
+    sidebar_unarchive: "Unarchive",
+    sidebar_archived_badge: "Archived",
+    sidebar_delete: "Delete",
+    sidebar_date_just_now: "Just now",
+    sidebar_date_minutes_ago: |n| format!("{n}m ago"),
+    sidebar_date_today: |h, m| format!("Today {h:02}:{m:02}"),
+    sidebar_date_yesterday: "Yesterday",
+    sidebar_date_month_day: |month, day| format!("{month} {day}"),
     menu_add_directory: "Add Directory",
     menu_sessions: "Sessions",
     menu_new_session: "New Session",

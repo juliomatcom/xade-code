@@ -1796,6 +1796,7 @@ mod tests {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: None,
+            archived: false,
         }
     }
 
@@ -1910,6 +1911,7 @@ mod tests {
             created_at: now,
             updated_at: now,
             team_id: Some(l.team),
+            archived: false,
         };
         let mid = multi.id;
         let out = l.relay.on_event(event(AppEventKind::MultiCreated {

@@ -50,6 +50,7 @@ fn vm() -> SessionVm {
         multi_session_id: None,
         agent_handle: None,
         schedule_status: None,
+        archived: false,
     };
     let edit = r#"{"file_path":"/tmp/nope/a.rs","old_string":"a","new_string":"b"}"#;
     let patch = r#"{"structuredPatch":[{"oldStart":3,"newStart":3,"lines":["-a","+b"]}]}"#;
@@ -1132,5 +1133,75 @@ fn windows_drag_only_by_left_dragging_the_top_bar() {
         "top-edge resize should heighten by ~60: widened={widened:?} taller={taller:?}"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sidebar_splitter_drag_resizes_and_retiles_immediately_without_debounce() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let (mut app, dir) = test_app(&rt, &ctx);
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let sidebar_rect = Rect::from_min_size(
+        egui::pos2(12.0, 4.0),
+        egui::vec2(crate::windows::home::SIDEBAR_DEFAULT, 700.0),
+    );
+    let max_w = (screen.width() * 0.4).max(crate::windows::home::SIDEBAR_MIN);
+    let gap_x = sidebar_rect.right() + 5.0;
+    let start = egui::pos2(gap_x, sidebar_rect.top() + 40.0);
+    let target = egui::pos2(340.0, start.y);
+    let frame = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.sidebar_splitter(&ctx, sidebar_rect, max_w);
+        })
+        .drop_without_applying_deltas();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![egui::Event::PointerMoved(start)]);
+    frame(&mut app, vec![button(start, true)]);
+    for step in 1..=6 {
+        let at = start + (target - start) * (step as f32 / 6.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    }
+    assert_eq!(app.sidebar_width, target.x - 5.0);
+    assert_eq!(app.tiling.sidebar_edge, Some(app.sidebar_width + 10.0));
+    assert!(app.tiling.sidebar_moved_at.is_none());
+    assert!(app.tiling.auto);
+    assert!(app.tiling.pane_ids.is_empty());
+    assert_eq!(
+        app.tiling
+            .poll_sidebar(app.sidebar_width + 10.0, Instant::now()),
+        SidebarRetile::Idle,
+        "a live splitter drag never enters the Waiting debounce"
+    );
+
+    // Clamped to the same min/max bounds as the sidebar panel.
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(5000.0, target.y))],
+    );
+    assert_eq!(app.sidebar_width, max_w);
+    frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(0.0, target.y))],
+    );
+    assert_eq!(app.sidebar_width, crate::windows::home::SIDEBAR_MIN);
+    frame(&mut app, vec![button(egui::pos2(0.0, target.y), false)]);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -371,6 +371,16 @@ impl Xade {
         self.settle();
     }
 
+    /// Switches the sidebar to its Files tab and expands its workspace tree.
+    pub fn open_files(&mut self) {
+        self.ui
+            .get_by_label_contains(xade::i18n::EN.windows.sidebar_tab_files)
+            .click();
+        self.settle();
+        self.ui.get_by_label_contains("workspace  (").click();
+        self.settle();
+    }
+
     /// Opens a file of the tree in a window of its own, beside the focused one, from its menu.
     pub fn open_in_new_window(&mut self, file: &str) {
         let row = self
@@ -587,7 +597,12 @@ pub fn in_content<'a>(
     label: &'a str,
 ) -> Vec<egui_kittest::Node<'a>> {
     ui.query_all_by_label(label)
-        .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::Tab)
+        .filter(|n| {
+            !matches!(
+                n.accesskit_node().role(),
+                egui::accesskit::Role::Tab | egui::accesskit::Role::Button
+            )
+        })
         .collect()
 }
 

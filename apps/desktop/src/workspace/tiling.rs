@@ -50,6 +50,14 @@ impl Tiling {
         self.sidebar_moved_at = None;
     }
 
+    /// Live sidebar splitter drag: re-tile at once without sideways debounce.
+    pub fn retile_immediate(&mut self, next_edge: f32) {
+        self.sidebar_edge = Some(next_edge);
+        self.sidebar_moved_at = None;
+        self.auto = true;
+        self.pane_ids.clear();
+    }
+
     /// Tracks `area_left` (the sidebar's right edge) and debounces re-tiling when it moves.
     pub(super) fn poll_sidebar(&mut self, area_left: f32, now: Instant) -> SidebarRetile {
         match self.sidebar_edge {

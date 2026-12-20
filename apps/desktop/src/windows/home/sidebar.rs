@@ -1,22 +1,28 @@
 //! The sidebar, the app menu and the origin filter.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use super::*;
 
-pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
-    let t = &crate::i18n::t().windows;
+const PROJECT_ROW_HEIGHT: f32 = 30.0;
+const SESSION_ROW_HEIGHT: f32 = 42.0;
+const NEW_BUTTON_RESERVE: f32 = 32.0;
+const COLLAPSE_BUTTON_RESERVE: f32 = 36.0;
+
+pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     let frame = panel_frame(12);
-    egui::Panel::left("sidebar")
+    let max_w = (ui.available_width() * 0.4).max(SIDEBAR_MIN);
+    let width = app.sidebar_width.clamp(SIDEBAR_MIN, max_w);
+    let response = egui::Panel::left("sidebar")
         .frame(frame)
         .show_separator_line(false)
-        .default_size(SIDEBAR_DEFAULT)
-        .size_range(SIDEBAR_MIN..=(ui.available_width() * 0.4).max(SIDEBAR_MIN))
-        .resizable(true)
+        .resizable(false)
+        .exact_size(width)
         .show(ui, |ui| {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    // Actions on their own row, the hide arrow at the far end.
-                    actions_row(app, ui);
-                    heading(ui, t.sidebar_workspaces);
+                    sidebar_header(app, ui);
                     let rows: Vec<(WorkspaceId, PathBuf, String, usize)> = app
                         .home
                         .workspaces
@@ -27,185 +33,1074 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) {
                             (w.id, w.root_path.clone(), name, app.live_count(w.id))
                         })
                         .collect();
-                    // Only expanded folders are walked and off-screen rows are not painted, so
-                    // uneven row heights rule out `show_rows`.
-                    let mut actions = Vec::new();
-                    let mut close = None;
-                    let mut new_session = None;
-                    let mut new_multi = None;
-                    let mut next_scope = None;
-                    let mut scrolled = false;
                     let selected_file = focused_file(app);
                     egui::ScrollArea::vertical()
                         .id_salt("workspaces")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             for (id, root, name, live) in &rows {
-                                let chevron = if app.tree.is_expanded(root) {
-                                    icons::EXPANDED
-                                } else {
-                                    icons::COLLAPSED
-                                };
-                                let name = if *live > 0 {
-                                    format!("{name}  ({live})")
-                                } else {
-                                    name.clone()
-                                };
-                                let selected = app.home.scope == Some(*id);
-                                let text = icons::with(chevron, &name);
-                                let row = egui::Button::selectable(selected, text)
-                                    .truncate()
-                                    // As wide as the tree's rows, its name on the left.
-                                    .right_text("")
-                                    .min_size(egui::vec2(ui.available_width(), 0.0))
-                                    .with_class(theme::ROW_CLASS);
-                                let resp = ui.add(row);
-                                if resp.clicked() {
-                                    next_scope = Some(*id);
-                                    actions.push(TreeAction::Toggle(root.clone()));
+                                project_header(app, ui, *id, root, name, *live);
+                                match app.home.sidebar_tab {
+                                    SidebarTab::Sessions => {
+                                        if app.home.sidebar_expanded.contains(id) {
+                                            sessions_body(app, ui, *id);
+                                        }
+                                    }
+                                    SidebarTab::Files => {
+                                        if app.tree.is_expanded(root) {
+                                            let mut actions = Vec::new();
+                                            let changed = app.git_changed.get(root);
+                                            let scrolled = file_tree::show(
+                                                ui,
+                                                &app.tree,
+                                                root,
+                                                1,
+                                                changed,
+                                                selected_file.as_deref(),
+                                                &mut actions,
+                                            );
+                                            if scrolled {
+                                                app.tree.clear_scroll();
+                                            }
+                                            for action in actions {
+                                                app.tree_action(action);
+                                            }
+                                        }
+                                    }
                                 }
-                                resp.context_menu(|ui| {
-                                    let can_start = app.new_provider().is_some();
-                                    let new = ui.add_enabled(
-                                        can_start,
-                                        egui::Button::new(icons::with(
-                                            icons::NEW_SESSION,
-                                            t.top_new_session,
-                                        ))
-                                        .shortcut_text(keymap::shortcut_text(Action::NewSession)),
-                                    );
-                                    if new.clicked() {
-                                        new_session = Some(*id);
-                                        ui.close();
-                                    }
-                                    let multi = ui.add_enabled(
-                                        !app.selectable_providers().is_empty(),
-                                        egui::Button::new(icons::with(
-                                            icons::MULTI,
-                                            t.menu_new_multi_session,
-                                        ))
-                                        .shortcut_text(
-                                            keymap::shortcut_text(Action::NewMultiSession),
-                                        ),
-                                    );
-                                    if multi.clicked() {
-                                        new_multi = Some(*id);
-                                        ui.close();
-                                    }
-                                    let tree = &crate::i18n::t().workspace;
-                                    if ui
-                                        .button(icons::with(
-                                            icons::TERMINAL,
-                                            tree.tree_open_terminal,
-                                        ))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::OpenTerminal(root.clone()));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui
-                                        .button(icons::with(icons::NEW_FILE, tree.tree_new_file))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::NewFile(root.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(icons::with(icons::ADD_DIR, tree.tree_new_folder))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::NewFolder(root.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(icons::with(icons::PASTE, tree.tree_paste))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::Paste(root.clone()));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui
-                                        .button(icons::with(
-                                            icons::FOLDER_OPEN,
-                                            t.sidebar_view_in_explorer,
-                                        ))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::Reveal(root.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(icons::with(
-                                            icons::DIFF_REVIEW,
-                                            t.sidebar_git_changes,
-                                        ))
-                                        .clicked()
-                                    {
-                                        actions.push(TreeAction::GitChanges(root.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(icons::with(icons::MEMORY, t.sidebar_memory))
-                                        .clicked()
-                                    {
-                                        let place = crate::agents::memory::Place {
-                                            workspace_id: *id,
-                                            cwd: root.clone(),
-                                            team: None,
-                                        };
-                                        app.open_memory(MemoryScope::Workspace, Some(place));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui
-                                        .button(icons::with(
-                                            icons::CLOSE,
-                                            t.sidebar_close_workspace,
-                                        ))
-                                        .clicked()
-                                    {
-                                        close = Some(*id);
-                                        ui.close();
-                                    }
-                                });
-                                let changed = app.git_changed.get(root);
-                                scrolled |= file_tree::show(
-                                    ui,
-                                    &app.tree,
-                                    root,
-                                    1,
-                                    changed,
-                                    selected_file.as_deref(),
-                                    &mut actions,
-                                );
                             }
                         });
-                    if let Some(id) = next_scope {
-                        set_scope(app, Some(id));
-                    }
-                    if scrolled {
-                        app.tree.clear_scroll();
-                    }
-                    for action in actions {
-                        app.tree_action(action);
-                    }
-                    if let Some(id) = close {
-                        app.close_workspace(id);
-                    }
-                    if let Some(id) = new_session {
-                        set_scope(app, Some(id));
-                        app.new_session_in(id);
-                    }
-                    // The dialog builds itself from the selected workspace, so scope moves first.
-                    if let Some(id) = new_multi {
-                        set_scope(app, Some(id));
-                        app.open_multi_create();
-                    }
                 });
             });
         });
+    response.response.rect
+}
+
+/// Row 1: the Sessions | Files pill on the left, add folder and hide arrow on the right,
+/// over a hairline. Returns the pill, add-folder and toggle rects.
+pub(super) fn sidebar_header(app: &mut App, ui: &mut egui::Ui) -> [egui::Rect; 3] {
+    let t = &crate::i18n::t().windows;
+    let rects = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let tabs = sidebar_tab_pill(app, ui);
+            let (add, hide) = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let hide = sidebar_toggle(app, ui, icons::PREV, t.sidebar_hide).rect;
+                    let add = add_folder_button(app, ui).rect;
+                    (add, hide)
+                })
+                .inner;
+            [tabs, add, hide]
+        })
+        .inner;
+    ui.add_space(4.0);
+    let (line, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
+    ui.add_space(4.0);
+    rects
+}
+
+/// The Sessions | Files segmented pill in a rounded `bg_app` frame.
+fn sidebar_tab_pill(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
+    let t = &crate::i18n::t().windows;
+    let labels = [
+        icons::with(icons::OPEN_SESSION, t.sidebar_tab_sessions),
+        icons::with(icons::FOLDER, t.sidebar_tab_files),
+    ];
+    let tabs = [SidebarTab::Sessions, SidebarTab::Files];
+    let selected = tabs
+        .iter()
+        .position(|tab| *tab == app.home.sidebar_tab)
+        .unwrap_or(0);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad_x = 7.0;
+    let gap = 2.0;
+    let outer_pad = 2.0;
+    let height = 26.0;
+    let widths: Vec<f32> = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), font.clone(), theme::text_muted())
+                .size()
+                .x
+                + 2.0 * pad_x
+        })
+        .collect();
+    let width = widths.iter().sum::<f32>() + gap + 2.0 * outer_pad;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter().clone();
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    painter.rect_filled(rect, radius, theme::bg_app());
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, theme::border()),
+        egui::StrokeKind::Inside,
+    );
+    let base_id = ui.next_auto_id();
+    let inner_h = height - 2.0 * outer_pad;
+    let mut x = rect.left() + outer_pad;
+    let mut picked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let segment = egui::Rect::from_min_size(
+            egui::pos2(x, rect.top() + outer_pad),
+            egui::vec2(widths[i], inner_h),
+        );
+        x += widths[i] + gap;
+        let resp = ui.interact(segment, base_id.with(i), egui::Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, label.as_str())
+        });
+        if i == selected {
+            painter.rect_filled(segment, radius, theme::bg_active());
+            painter.rect_stroke(
+                segment,
+                radius,
+                egui::Stroke::new(1.0, theme::border()),
+                egui::StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            painter.rect_filled(segment, radius, theme::bg_hover());
+        }
+        let color = if i == selected {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        let galley = painter.layout_no_wrap(label.clone(), font.clone(), color);
+        painter.galley(segment.center() - galley.size() / 2.0, galley, color);
+        if resp.clicked() {
+            picked = Some(tabs[i]);
+        }
+    }
+    if let Some(tab) = picked {
+        app.home.sidebar_tab = tab;
+    }
+    rect
+}
+
+/// A crisp isometric workspace cube: a hexagon with a Y from its center to the two top
+/// corners and the bottom corner.
+fn paint_workspace_cube(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let center = rect.center();
+    let radius = (rect.width().min(rect.height()) * 0.5 - 0.75).max(1.0);
+    let dx = radius * 0.866;
+    let dy = radius * 0.5;
+    let top = egui::pos2(center.x, center.y - radius);
+    let top_right = egui::pos2(center.x + dx, center.y - dy);
+    let bottom_right = egui::pos2(center.x + dx, center.y + dy);
+    let bottom = egui::pos2(center.x, center.y + radius);
+    let bottom_left = egui::pos2(center.x - dx, center.y + dy);
+    let top_left = egui::pos2(center.x - dx, center.y - dy);
+    painter.add(egui::Shape::closed_line(
+        vec![top, top_right, bottom_right, bottom, bottom_left, top_left],
+        egui::Stroke::new(1.25, color),
+    ));
+    for end in [top_left, top_right, bottom] {
+        painter.add(egui::Shape::line(
+            vec![center, end],
+            egui::Stroke::new(1.1, color),
+        ));
+    }
+}
+
+/// A crisp rotating jade arc spinner; asks for the next frame while spinning.
+fn paint_arc_spinner(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let stroke_w = (rect.height() * 0.16).clamp(1.5, 2.0);
+    let radius = ((rect.height() - stroke_w) * 0.5).max(1.0);
+    let time = painter.ctx().input(|i| i.time);
+    let start = (time * std::f64::consts::TAU) as f32;
+    let span = 250f32.to_radians();
+    let points: Vec<egui::Pos2> = (0..=24)
+        .map(|i| {
+            let angle = start + span * i as f32 / 24.0;
+            rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(stroke_w, color),
+    ));
+    painter.ctx().request_repaint();
+}
+
+fn sidebar_now() -> OffsetDateTime {
+    OffsetDateTime::now_utc()
+}
+
+/// Last-message time: Just now, Xm ago, Today HH:MM, Yesterday, or Mon DD.
+pub(super) fn sidebar_date(
+    t: &crate::i18n::windows::Strings,
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+) -> String {
+    let secs = (now - at).whole_seconds().max(0);
+    if secs < 60 {
+        return t.sidebar_date_just_now.into();
+    }
+    if secs < 3600 {
+        return (t.sidebar_date_minutes_ago)(secs / 60);
+    }
+    let local_now = now.to_offset(now.offset());
+    let local_at = at.to_offset(now.offset());
+    if local_at.date() == local_now.date() {
+        return (t.sidebar_date_today)(local_at.hour() as u32, local_at.minute() as u32);
+    }
+    let yesterday = (now - time::Duration::days(1)).date();
+    if local_at.date() == yesterday {
+        return t.sidebar_date_yesterday.into();
+    }
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = months[(local_at.month() as usize).saturating_sub(1)];
+    (t.sidebar_date_month_day)(month, local_at.day() as u32)
+}
+
+fn truncated_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
+    painter.layout_job(job)
+}
+
+fn row_icon_button(ui: &mut egui::Ui, glyph: &str, tip: &str, a11y_label: &str) -> egui::Response {
+    let size = egui::Vec2::splat(22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered() || resp.is_pointer_button_down_on();
+        if hovered {
+            let fill = if resp.is_pointer_button_down_on() {
+                theme::bg_selected()
+            } else {
+                theme::bg_hover()
+            };
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(theme::BUTTON_RADIUS), fill);
+        }
+        let color = if hovered {
+            theme::ok()
+        } else {
+            theme::text_muted()
+        };
+        controls::paint_centered_glyph(
+            ui,
+            rect,
+            glyph,
+            crate::settings::config::DEFAULT_FONT_SIZE,
+            color,
+        );
+    }
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y_label));
+    resp
+}
+
+enum ProjectMenu {
+    NewSession,
+    NewMulti,
+    Tree(TreeAction),
+    Memory,
+    Close,
+}
+
+fn project_header(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: WorkspaceId,
+    root: &Path,
+    name: &str,
+    live: usize,
+) {
+    let t = &crate::i18n::t().windows;
+    let display_name = if live > 0 {
+        format!("{name}  ({live})")
+    } else {
+        name.to_string()
+    };
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), PROJECT_ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    let tab = app.home.sidebar_tab;
+    let expanded = match tab {
+        SidebarTab::Sessions => app.home.sidebar_expanded.contains(&id),
+        SidebarTab::Files => app.tree.is_expanded(root),
+    };
+    let highlighted = app.home.scope == Some(id);
+    let painter = ui.painter().clone().with_clip_rect(rect);
+    if highlighted {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::bg_row_selected(),
+        );
+    } else if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::bg_hover(),
+        );
+    }
+
+    let chevron = if expanded {
+        icons::EXPANDED
+    } else {
+        icons::COLLAPSED
+    };
+    let icon_size = crate::settings::config::DEFAULT_FONT_SIZE;
+    let chevron_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 15.0, rect.center().y),
+        egui::vec2(14.0, 14.0),
+    );
+    controls::paint_centered_glyph(ui, chevron_rect, chevron, icon_size, theme::text_muted());
+    let mut x = rect.left() + 25.0;
+    if tab == SidebarTab::Sessions {
+        if app.workspace_has_running(id) {
+            let spinner_rect = egui::Rect::from_center_size(
+                egui::pos2(x + 4.5, rect.center().y),
+                egui::vec2(9.0, 9.0),
+            );
+            paint_arc_spinner(&painter, spinner_rect, theme::ok());
+            x += 9.0 + 6.0;
+        } else {
+            let cube_rect = egui::Rect::from_center_size(
+                egui::pos2(x + 7.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            );
+            let color = if highlighted {
+                theme::ok()
+            } else {
+                theme::text_muted()
+            };
+            paint_workspace_cube(&painter, cube_rect, color);
+            x += 14.0 + 6.0;
+        }
+    } else {
+        let folder = if expanded {
+            icons::FOLDER_OPEN
+        } else {
+            icons::FOLDER
+        };
+        let folder_rect = egui::Rect::from_center_size(
+            egui::pos2(x + 7.0, rect.center().y),
+            egui::vec2(14.0, 14.0),
+        );
+        controls::paint_centered_glyph(ui, folder_rect, folder, icon_size, theme::text_muted());
+        x += 14.0 + 6.0;
+    }
+
+    let right_reserve = if expanded {
+        match tab {
+            SidebarTab::Sessions => NEW_BUTTON_RESERVE,
+            SidebarTab::Files if app.tree.has_expanded() => COLLAPSE_BUTTON_RESERVE,
+            SidebarTab::Files => 0.0,
+        }
+    } else {
+        0.0
+    };
+    let name_width = (rect.right() - right_reserve - 6.0 - x).max(0.0);
+    if name_width > 4.0 {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = theme::text();
+        let galley = truncated_galley(&painter, &display_name, font, color, name_width);
+        let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+        painter.galley(pos, galley, color);
+    }
+    let row_a11y = icons::with(chevron, &display_name);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &row_a11y));
+
+    let mut control_clicked = false;
+    let mut new_session_clicked = false;
+    if expanded {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        child.add_space(6.0);
+        match tab {
+            SidebarTab::Sessions => {
+                let tip = format!(
+                    "{} ({})",
+                    t.top_new_session,
+                    keymap::shortcut_text(Action::NewSession)
+                );
+                let button = row_icon_button(&mut child, icons::PLUS, &tip, t.top_new_session);
+                if button.clicked() {
+                    new_session_clicked = true;
+                    control_clicked = true;
+                }
+            }
+            SidebarTab::Files => {
+                if app.tree.has_expanded() {
+                    let button = collapse_tree_button(app, &mut child);
+                    if button.clicked() {
+                        control_clicked = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let can_start = app.new_provider().is_some();
+    let can_multi = !app.selectable_providers().is_empty();
+    let mut menu_action: Option<ProjectMenu> = None;
+    resp.context_menu(|ui| {
+        let tree = &crate::i18n::t().workspace;
+        let new = ui.add_enabled(
+            can_start,
+            egui::Button::new(icons::with(icons::NEW_SESSION, t.top_new_session))
+                .shortcut_text(keymap::shortcut_text(Action::NewSession)),
+        );
+        if new.clicked() {
+            menu_action = Some(ProjectMenu::NewSession);
+            ui.close();
+        }
+        let multi = ui.add_enabled(
+            can_multi,
+            egui::Button::new(icons::with(icons::MULTI, t.menu_new_multi_session))
+                .shortcut_text(keymap::shortcut_text(Action::NewMultiSession)),
+        );
+        if multi.clicked() {
+            menu_action = Some(ProjectMenu::NewMulti);
+            ui.close();
+        }
+        let tree_here = &crate::i18n::t().workspace;
+        if ui
+            .button(icons::with(icons::TERMINAL, tree_here.tree_open_terminal))
+            .clicked()
+        {
+            menu_action = Some(ProjectMenu::Tree(TreeAction::OpenTerminal(
+                root.to_path_buf(),
+            )));
+            ui.close();
+        }
+        ui.separator();
+        if tab == SidebarTab::Files {
+            if ui
+                .button(icons::with(icons::NEW_FILE, tree.tree_new_file))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::NewFile(root.to_path_buf())));
+                ui.close();
+            }
+            if ui
+                .button(icons::with(icons::ADD_DIR, tree.tree_new_folder))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::NewFolder(root.to_path_buf())));
+                ui.close();
+            }
+            if ui
+                .button(icons::with(icons::PASTE, tree.tree_paste))
+                .clicked()
+            {
+                menu_action = Some(ProjectMenu::Tree(TreeAction::Paste(root.to_path_buf())));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if ui
+            .button(icons::with(icons::FOLDER_OPEN, t.sidebar_view_in_explorer))
+            .clicked()
+        {
+            menu_action = Some(ProjectMenu::Tree(TreeAction::Reveal(root.to_path_buf())));
+            ui.close();
+        }
+        if ui
+            .button(icons::with(icons::DIFF_REVIEW, t.sidebar_git_changes))
+            .clicked()
+        {
+            menu_action = Some(ProjectMenu::Tree(TreeAction::GitChanges(
+                root.to_path_buf(),
+            )));
+            ui.close();
+        }
+        if ui
+            .button(icons::with(icons::MEMORY, t.sidebar_memory))
+            .clicked()
+        {
+            menu_action = Some(ProjectMenu::Memory);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(icons::with(icons::CLOSE, t.sidebar_close_workspace))
+            .clicked()
+        {
+            menu_action = Some(ProjectMenu::Close);
+            ui.close();
+        }
+    });
+
+    if new_session_clicked {
+        set_scope(app, Some(id));
+        app.home.sidebar_expanded.insert(id);
+        app.new_session_in(id);
+        return;
+    }
+    if let Some(action) = menu_action {
+        match action {
+            ProjectMenu::NewSession => {
+                set_scope(app, Some(id));
+                app.home.sidebar_expanded.insert(id);
+                app.new_session_in(id);
+            }
+            ProjectMenu::NewMulti => {
+                set_scope(app, Some(id));
+                app.open_multi_create();
+            }
+            ProjectMenu::Tree(action) => app.tree_action(action),
+            ProjectMenu::Memory => {
+                let place = crate::agents::memory::Place {
+                    workspace_id: id,
+                    cwd: root.to_path_buf(),
+                    team: None,
+                };
+                app.open_memory(MemoryScope::Workspace, Some(place));
+            }
+            ProjectMenu::Close => app.close_workspace(id),
+        }
+        return;
+    }
+    if !control_clicked && resp.clicked() {
+        match tab {
+            SidebarTab::Sessions => {
+                if expanded {
+                    app.home.sidebar_expanded.remove(&id);
+                    set_scope(app, Some(id));
+                } else {
+                    app.home.sidebar_expanded.insert(id);
+                    set_scope(app, Some(id));
+                    app.refresh_sidebar_sessions(id);
+                }
+            }
+            SidebarTab::Files => {
+                app.toggle_dir(root);
+                set_scope(app, Some(id));
+            }
+        }
+    }
+}
+
+fn live_session_card(vm: &crate::app::SessionVm) -> SessionCard {
+    let s = &vm.session;
+    SessionCard {
+        target: xade_store::CardTarget::Session(s.id),
+        workspace_id: s.workspace_id,
+        title: s.title.clone(),
+        preview_snippet: s.preview_snippet.clone(),
+        model_id: s.model_id.clone(),
+        updated_at: s.updated_at,
+        origin: s.origin,
+        excerpt: None,
+        provider_session_id: s.provider_session_id.clone(),
+        provider_id: s.provider_id,
+        members: Vec::new(),
+        team_id: None,
+        schedule_status: s.schedule_status,
+        archived: s.archived,
+    }
+}
+
+fn live_multi_card(app: &App, mvm: &crate::windows::multi::MultiSessionVm) -> SessionCard {
+    let members: Vec<xade_core::MultiMemberBadge> = mvm
+        .member_ids
+        .iter()
+        .filter_map(|sid| app.sessions.get(sid))
+        .map(|vm| xade_core::MultiMemberBadge {
+            provider_id: vm.session.provider_id,
+            handle: vm.session.agent_handle.clone().unwrap_or_default(),
+            model_id: vm.session.model_id.clone(),
+        })
+        .collect();
+    let provider_id = members
+        .first()
+        .map_or(ProviderId::Claude, |member| member.provider_id);
+    SessionCard {
+        target: xade_store::CardTarget::Multi(mvm.multi.id),
+        workspace_id: mvm.multi.workspace_id,
+        title: mvm.multi.title.clone(),
+        preview_snippet: mvm.multi.preview_snippet.clone(),
+        model_id: String::new(),
+        updated_at: mvm.multi.updated_at,
+        origin: SessionOrigin::Xade,
+        excerpt: None,
+        provider_session_id: None,
+        provider_id,
+        members,
+        team_id: mvm.multi.team_id,
+        schedule_status: None,
+        archived: mvm.multi.archived,
+    }
+}
+
+fn sidebar_cards_for(app: &App, ws_id: WorkspaceId) -> Vec<SessionCard> {
+    let mut seen: HashSet<xade_store::CardTarget> = HashSet::new();
+    let mut cards = Vec::new();
+    let mut live: Vec<SessionCard> = app
+        .sessions
+        .values()
+        .filter(|vm| {
+            vm.session.multi_session_id.is_none()
+                && vm.session.workspace_id == ws_id
+                && !vm.session.archived
+        })
+        .map(live_session_card)
+        .chain(
+            app.multi_sessions
+                .values()
+                .filter(|mvm| mvm.multi.workspace_id == ws_id && !mvm.multi.archived)
+                .map(|mvm| live_multi_card(app, mvm)),
+        )
+        .collect();
+    live.sort_by_key(|card| std::cmp::Reverse(card.updated_at));
+    for card in live {
+        if seen.insert(card.target) {
+            cards.push(card);
+        }
+    }
+    for card in app
+        .home
+        .sidebar_sessions
+        .get(&ws_id)
+        .into_iter()
+        .flatten()
+        .filter(|card| !card.archived)
+    {
+        if seen.insert(card.target) {
+            cards.push(card.clone());
+        }
+    }
+    cards
+}
+
+fn card_streaming(app: &App, card: &SessionCard) -> bool {
+    match card.target {
+        xade_store::CardTarget::Session(id) => app
+            .sessions
+            .get(&id)
+            .is_some_and(|vm| vm.shown_status() == SessionStatus::Streaming),
+        xade_store::CardTarget::Multi(id) => app.sessions.values().any(|vm| {
+            vm.session.multi_session_id == Some(id) && vm.shown_status() == SessionStatus::Streaming
+        }),
+    }
+}
+
+fn card_needs_approval(app: &App, card: &SessionCard) -> bool {
+    match card.target {
+        xade_store::CardTarget::Session(id) => app
+            .sessions
+            .get(&id)
+            .is_some_and(|vm| vm.shown_status() == SessionStatus::NeedsApproval),
+        xade_store::CardTarget::Multi(id) => app.sessions.values().any(|vm| {
+            vm.session.multi_session_id == Some(id)
+                && vm.shown_status() == SessionStatus::NeedsApproval
+        }),
+    }
+}
+
+fn rename_edit_id(target: xade_store::CardTarget) -> egui::Id {
+    egui::Id::unique(("sidebar_rename", target.uuid()))
+}
+
+fn sidebar_section_header(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    if let Some(section) = job.sections.first_mut() {
+        section.format.extra_letter_spacing = 0.7;
+    }
+    let galley = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), galley.size().y),
+        egui::Sense::hover(),
+    );
+    ui.painter().galley(rect.left_top(), galley, color);
+}
+
+fn card_window_kind(card: &SessionCard) -> WindowKind {
+    match card.target {
+        xade_store::CardTarget::Session(id) => WindowKind::Session(id),
+        xade_store::CardTarget::Multi(id) => WindowKind::MultiSession(id),
+    }
+}
+
+pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId) {
+    let t = &crate::i18n::t().windows;
+    let cards = sidebar_cards_for(app, ws_id);
+    if cards.is_empty() {
+        return;
+    }
+    let (open_cards, recent_cards): (Vec<_>, Vec<_>) = cards
+        .into_iter()
+        .partition(|card| app.layout.pane_of(card_window_kind(card)).is_some());
+    let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    let now = sidebar_now();
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 2,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            if !open_cards.is_empty() {
+                sidebar_section_header(ui, t.sidebar_section_open, theme::ok());
+                for card in &open_cards {
+                    session_row(app, ui, card, now);
+                }
+                if !recent_cards.is_empty() {
+                    ui.add_space(2.0);
+                    let (line, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
+                    ui.add_space(2.0);
+                    sidebar_section_header(ui, t.sidebar_section_recent, theme::text_muted());
+                }
+            }
+            for card in &recent_cards {
+                session_row(app, ui, card, now);
+            }
+        });
+    let bottom = ui.cursor().top();
+    if bottom > top {
+        let guide_x = left + 5.0;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(guide_x, top + 3.0),
+                egui::pos2(guide_x + 1.0, bottom - 2.0),
+            ),
+            egui::CornerRadius::ZERO,
+            theme::accent().gamma_multiply(0.35),
+        );
+    }
+}
+
+enum CardMenu {
+    Open,
+    OpenInNewWindow,
+    Rename,
+    Archive,
+    Delete,
+}
+
+fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard, now: OffsetDateTime) {
+    let t = &crate::i18n::t().windows;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), SESSION_ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    let kind = card_window_kind(card);
+    let focused = app.focused() == Some(kind);
+    let is_open = app.layout.pane_of(kind).is_some();
+    let painter = ui.painter().clone().with_clip_rect(rect);
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    if focused {
+        painter.rect_filled(rect, radius, theme::bg_active());
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+    } else if is_open {
+        let fill = if resp.hovered() {
+            theme::bg_hover()
+        } else {
+            theme::bg_active().gamma_multiply(0.55)
+        };
+        painter.rect_filled(rect, radius, fill);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, radius, theme::bg_hover());
+    }
+    if focused || is_open {
+        let tick = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 6.0),
+            egui::pos2(rect.left() + 2.2, rect.bottom() - 6.0),
+        );
+        let tick_color = if focused {
+            if theme::mode() == theme::Mode::Light {
+                theme::accent_fill()
+            } else {
+                theme::accent_hover()
+            }
+        } else {
+            theme::border_strong()
+        };
+        painter.rect_filled(tick, egui::CornerRadius::same(1), tick_color);
+    }
+
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let small_font = egui::TextStyle::Small.resolve(ui.style());
+    let small_h = painter
+        .layout_no_wrap("Ag".into(), small_font.clone(), theme::text_muted())
+        .size()
+        .y;
+    let body_h = painter
+        .layout_no_wrap("Ag".into(), body_font.clone(), theme::text())
+        .size()
+        .y;
+    let inner_left = rect.left() + 8.0;
+    let inner_right = rect.right() - 8.0;
+    let total_h = body_h + 2.0 + small_h;
+    let top = rect.top() + ((rect.height() - total_h) * 0.5).max(3.0);
+    let line1_y = top + body_h * 0.5;
+    let line2_y = top + body_h + 2.0 + small_h * 0.5;
+
+    let streaming = card_streaming(app, card);
+    let mut title_x = inner_left;
+    if streaming {
+        let spinner_rect = egui::Rect::from_center_size(
+            egui::pos2(inner_left + 4.5, line1_y),
+            egui::vec2(9.0, 9.0),
+        );
+        paint_arc_spinner(&painter, spinner_rect, theme::ok());
+        title_x += 14.0;
+    }
+
+    let renaming = app
+        .home
+        .sidebar_renaming
+        .as_ref()
+        .is_some_and(|(target, _)| *target == card.target);
+    let line1_right = inner_right;
+    if renaming {
+        let edit_id = rename_edit_id(card.target);
+        let edit_rect = egui::Rect::from_min_max(
+            egui::pos2(title_x, line1_y - 10.0),
+            egui::pos2(line1_right, line1_y + 10.0),
+        );
+        let mut cancel = false;
+        let mut commit = None;
+        if let Some((_, text)) = app.home.sidebar_renaming.as_mut() {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(edit_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let edit = child.add(
+                egui::TextEdit::singleline(text)
+                    .id(edit_id)
+                    .font(body_font.clone())
+                    .desired_width(edit_rect.width()),
+            );
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if escape {
+                cancel = true;
+                edit.surrender_focus();
+            } else if edit.lost_focus() || (edit.has_focus() && enter) {
+                commit = Some(text.clone());
+                if enter {
+                    edit.surrender_focus();
+                }
+            }
+        }
+        if cancel {
+            app.home.sidebar_renaming = None;
+        } else if let Some(title) = commit {
+            app.commit_sidebar_rename(card.target, title);
+        }
+    } else {
+        let fallback = if card.multi_id().is_some() {
+            t.home_new_multi_session
+        } else {
+            t.session_untitled
+        };
+        let title = if card.title.is_empty() {
+            fallback
+        } else {
+            card.title.as_str()
+        };
+        let color = if streaming || focused || is_open {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        let width = (line1_right - title_x).max(0.0);
+        if width > 4.0 {
+            let galley = truncated_galley(&painter, title, body_font.clone(), color, width);
+            painter.galley(
+                egui::pos2(title_x, line1_y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+        }
+    }
+    // Line 2: provider icons, saved team or approval note, and the date on the right.
+    let date_text = sidebar_date(t, card.updated_at, now);
+    let date_galley = painter.layout_no_wrap(date_text, small_font.clone(), theme::text_muted());
+    let date_left = inner_right - date_galley.size().x;
+    painter.galley(
+        egui::pos2(date_left, line2_y - date_galley.size().y / 2.0),
+        date_galley,
+        theme::text_muted(),
+    );
+    let content_right = date_left - 6.0;
+    let mut x = inner_left;
+    let providers: Vec<ProviderId> = if card.multi_id().is_some() {
+        let mut ids: Vec<ProviderId> = card
+            .members
+            .iter()
+            .take(5)
+            .map(|member| member.provider_id)
+            .collect();
+        if ids.is_empty() {
+            ids.push(card.provider_id);
+        }
+        ids
+    } else {
+        vec![card.provider_id]
+    };
+    for pid in providers {
+        if x + 10.5 > content_right {
+            break;
+        }
+        let icon_rect =
+            egui::Rect::from_min_size(egui::pos2(x, line2_y - 5.25), egui::vec2(10.5, 10.5));
+        if let Some(tex) = crate::chat::conversation::cli_symbol(ui.ctx(), pid) {
+            egui::Image::new(&tex)
+                .tint(crate::chat::conversation::symbol_tint(pid))
+                .paint_at(ui, icon_rect);
+        }
+        x += 10.5 + 3.5;
+    }
+    let available = (content_right - x).max(0.0);
+    let team_name = card
+        .team_id
+        .and_then(|id| app.saved_team(id))
+        .map(|team| team.name.clone());
+    if let Some(name) = team_name {
+        if available > 8.0 {
+            let color = theme::text_muted();
+            let galley = truncated_galley(&painter, &name, small_font.clone(), color, available);
+            painter.galley(
+                egui::pos2(x, line2_y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+        }
+    } else if card_needs_approval(app, card) && available > 8.0 {
+        let color = theme::warn();
+        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, color);
+        x += 8.0;
+        let width = (content_right - x).max(0.0);
+        if width > 8.0 {
+            let galley = truncated_galley(
+                &painter,
+                t.sidebar_approval,
+                small_font.clone(),
+                color,
+                width,
+            );
+            painter.galley(
+                egui::pos2(x, line2_y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+        }
+    }
+
+    let can_rename = card.origin == SessionOrigin::Xade;
+    let delete_enabled = card.origin == SessionOrigin::Xade && app.running_for(card).is_none();
+    let archived = card.archived;
+    let mut menu_action: Option<CardMenu> = None;
+    resp.context_menu(|ui| {
+        if ui
+            .button(icons::with(icons::OPEN_SESSION, t.sidebar_open))
+            .clicked()
+        {
+            menu_action = Some(CardMenu::Open);
+            ui.close();
+        }
+        if ui
+            .button(icons::with(icons::TILE, t.sidebar_open_in_new_window))
+            .clicked()
+        {
+            menu_action = Some(CardMenu::OpenInNewWindow);
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                can_rename,
+                egui::Button::new(icons::with(icons::RENAME, t.sidebar_rename)),
+            )
+            .clicked()
+        {
+            menu_action = Some(CardMenu::Rename);
+            ui.close();
+        }
+        ui.separator();
+        let archive_label = if archived {
+            t.sidebar_unarchive
+        } else {
+            t.sidebar_archive
+        };
+        if ui
+            .button(icons::with(icons::ARCHIVE, archive_label))
+            .clicked()
+        {
+            menu_action = Some(CardMenu::Archive);
+            ui.close();
+        }
+        let delete_button = egui::Button::new(
+            RichText::new(icons::with(icons::TRASH, t.sidebar_delete)).color(theme::danger()),
+        );
+        if ui.add_enabled(delete_enabled, delete_button).clicked() {
+            menu_action = Some(CardMenu::Delete);
+            ui.close();
+        }
+    });
+
+    let title_text = if card.title.is_empty() {
+        if card.multi_id().is_some() {
+            t.home_new_multi_session.to_string()
+        } else {
+            t.session_untitled.to_string()
+        }
+    } else {
+        card.title.clone()
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title_text));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    if let Some(action) = menu_action {
+        match action {
+            CardMenu::Open => app.request_open(card, false),
+            CardMenu::OpenInNewWindow => {
+                app.request_new_window(None);
+                app.request_open(card, false);
+                if app.pending_open.is_none() {
+                    app.pending_new_window = None;
+                }
+            }
+            CardMenu::Rename => {
+                app.home.sidebar_renaming = Some((card.target, card.title.clone()));
+                let edit_id = rename_edit_id(card.target);
+                ui.memory_mut(|memory| memory.request_focus(edit_id));
+            }
+            CardMenu::Archive => app.set_archived(card.target, !card.archived),
+            CardMenu::Delete => app.request_delete(card),
+        }
+    } else if resp.clicked() {
+        app.request_open(card, false);
+    }
 }
 
 /// Side of the icon buttons.
@@ -250,23 +1145,6 @@ fn icon_button(ui: &mut egui::Ui, glyph: &str) -> egui::Response {
         );
     }
     resp
-}
-
-/// The row above the workspaces: add folder and collapse tree at the start, the hide arrow at
-/// the far end. Returns the three buttons' rects, in that order.
-pub(super) fn actions_row(app: &mut App, ui: &mut egui::Ui) -> [egui::Rect; 3] {
-    let t = &crate::i18n::t().windows;
-    ui.horizontal(|ui| {
-        let add = add_folder_button(app, ui).rect;
-        let collapse = collapse_tree_button(app, ui).rect;
-        let hide = ui
-            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                sidebar_toggle(app, ui, icons::PREV, t.sidebar_hide).rect
-            })
-            .inner;
-        [add, collapse, hide]
-    })
-    .inner
 }
 
 /// The header button that adds a folder as a workspace, like the menu's Add directory.
@@ -323,7 +1201,7 @@ pub(super) fn sidebar_toggle(
     let resp = icon_button(ui, arrow).on_hover_text(&tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     if resp.clicked() {
-        app.sidebar_visible = !app.sidebar_visible;
+        app.set_sidebar_visible(!app.sidebar_visible);
     }
     resp
 }
@@ -343,17 +1221,93 @@ fn panel_frame(inner: i8) -> egui::Frame {
         })
 }
 
+fn rail_tab_button(ui: &mut egui::Ui, glyph: &str, tip: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(ICON_BUTTON), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+        if active {
+            ui.painter()
+                .rect_filled(rect, radius, theme::bg_row_selected());
+        } else if resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter().rect_filled(rect, radius, theme::bg_hover());
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.0, theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if active {
+            theme::accent()
+        } else {
+            theme::text()
+        };
+        crate::ui::controls::paint_centered_glyph(
+            ui,
+            rect,
+            glyph,
+            crate::settings::config::DEFAULT_FONT_SIZE,
+            color,
+        );
+    }
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    resp
+}
+
 /// The thin strip left of the central area while the sidebar is hidden, holding the arrow
-/// that brings it back.
+/// that brings it back, tab shortcuts and Add Directory.
 pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
-    let frame = panel_frame(9);
+    let t = &crate::i18n::t().windows;
+    let frame = egui::Frame::new()
+        .fill(theme::bg_sidebar())
+        .corner_radius(theme::PANE_RADIUS)
+        .stroke(egui::Stroke::new(1.0, theme::border()))
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 10,
+            bottom: 10,
+        })
+        .outer_margin(egui::Margin {
+            left: 12,
+            right: 0,
+            top: 4,
+            bottom: 10,
+        });
     egui::Panel::left("sidebar_collapsed")
         .frame(frame)
         .show_separator_line(false)
         .resizable(false)
-        .exact_size(44.0)
+        .exact_size(50.0)
         .show(ui, |ui| {
-            sidebar_toggle(app, ui, icons::NEXT, crate::i18n::t().windows.sidebar_show);
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                sidebar_toggle(app, ui, icons::NEXT, t.sidebar_show);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(22.0, 1.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(line, egui::CornerRadius::ZERO, theme::border());
+                let sessions_active = app.home.sidebar_tab == SidebarTab::Sessions;
+                let sessions = rail_tab_button(
+                    ui,
+                    icons::OPEN_SESSION,
+                    t.sidebar_tab_sessions,
+                    sessions_active,
+                );
+                if sessions.clicked() {
+                    app.home.sidebar_tab = SidebarTab::Sessions;
+                    app.set_sidebar_visible(true);
+                }
+                let files_active = app.home.sidebar_tab == SidebarTab::Files;
+                let files = rail_tab_button(ui, icons::FOLDER, t.sidebar_tab_files, files_active);
+                if files.clicked() {
+                    app.home.sidebar_tab = SidebarTab::Files;
+                    app.set_sidebar_visible(true);
+                }
+                add_folder_button(app, ui);
+            });
         });
 }
 
@@ -704,11 +1658,70 @@ pub(super) fn origin_filter(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             refresh_button(app, ui);
+            home_search_box(app, ui);
         });
     });
     if let Some(origin) = picked.filter(|o| *o != app.home.origin) {
         app.home.origin = origin;
         app.home.page = 0;
         app.refresh_cards();
+    }
+}
+
+fn home_search_box(app: &mut App, ui: &mut egui::Ui) {
+    let t = &crate::i18n::t().windows;
+    let shortcut = keymap::shortcut_text(Action::SearchSessions);
+    let hint_w = if shortcut.is_empty() {
+        0.0
+    } else {
+        ui.painter()
+            .layout_no_wrap(
+                shortcut.clone(),
+                egui::TextStyle::Small.resolve(ui.style()),
+                theme::text_muted(),
+            )
+            .size()
+            .x
+    };
+    let pad = 8.0;
+    let gap = 6.0;
+    let field_w = (ui.available_width() - 12.0).clamp(120.0, 260.0);
+    let edit_w = (field_w
+        - 2.0 * pad
+        - if shortcut.is_empty() {
+            0.0
+        } else {
+            hint_w + gap
+        })
+    .max(40.0);
+    let resp = egui::Frame::new()
+        .fill(theme::bg_raised())
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let resp = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut app.home.search)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(t.top_search_hint)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .desired_width(edit_w),
+                    )
+                    .on_hover_text((t.top_search_tip)(&shortcut));
+                if !shortcut.is_empty() {
+                    ui.label(RichText::new(&shortcut).small().color(theme::text_muted()));
+                }
+                resp
+            })
+            .inner
+        })
+        .inner;
+    if std::mem::take(&mut app.home.focus_search) {
+        resp.request_focus();
+    }
+    if resp.changed() {
+        app.home.search_changed_at = Some(Instant::now());
     }
 }
