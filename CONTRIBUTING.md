@@ -12,6 +12,6 @@ Thanks for helping. Xade is **simple, opinionated and really fast**; changes tha
    - `cargo clippy --workspace -- -D warnings`
    - `cargo test --workspace`
    - `cargo test -p xade --test e2e`
-5. Open a pull request using the template. By contributing you agree your work is released under the [MIT license](LICENSE).
+5. Open a pull request using the template. By contributing you agree your work is released under the [MITNC-1.0 license](LICENSE).
 
 UI text goes through `i18n::t()`; see the conventions page.

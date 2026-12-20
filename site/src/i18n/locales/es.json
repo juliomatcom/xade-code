@@ -10,7 +10,7 @@
       "title": "Alternativa a T3 Code: Xade Code, nativo y 10x más pequeño",
       "description": "Prueba Xade Code, la alternativa nativa a T3 Code: un equipo de modelos en un mismo chat, una descarga 10x más pequeña, sin Electron y sin telemetría. Gratis para macOS y Linux.",
       "ogTitle": "Alternativa a T3 Code: Xade Code",
-      "ogDescription": "Un equipo de modelos en un mismo chat, una descarga 10x más pequeña, sin Electron y sin telemetría. Gratis y de código abierto."
+      "ogDescription": "Un equipo de modelos en un mismo chat, una descarga 10x más pequeña, sin Electron y sin telemetría. Gratis y con código fuente disponible (MITNC-1.0)."
     },
     "memory": {
       "title": "Memoria compartida de Xade Code: memoria compartida para tus agentes",
@@ -38,9 +38,9 @@
     },
     "terms": {
       "title": "Términos del servicio — Xade Code",
-      "description": "Términos del servicio de Xade Code: software de código abierto con licencia MIT, aviso de marcas, CLI de proveedores externos y exención de garantías «tal cual».",
+      "description": "Términos del servicio de Xade Code: software con código fuente disponible bajo la licencia MITNC-1.0, aviso de marcas, CLI de proveedores externos y exención de garantías «tal cual».",
       "ogTitle": "Términos del servicio — Xade Code",
-      "ogDescription": "Condiciones básicas para usar Xade Code y xadecode.com: licencia MIT, marcas, CLI de terceros y exención de garantías «tal cual»."
+      "ogDescription": "Condiciones básicas para usar Xade Code y xadecode.com: licencia MITNC-1.0 con código fuente disponible, marcas, CLI de terceros y exención de garantías «tal cual»."
     },
     "computerUse": {
       "title": "Computer Use | Xade Code",
@@ -108,9 +108,9 @@
       "reportIssue": "Reportar un problema",
       "privacy": "Privacidad",
       "terms": "Términos",
-      "license": "Licencia MIT",
+      "license": "Licencia MITNC-1.0",
       "rights": "© {{year}} {{owner}}. Todos los derechos reservados.",
-      "licenseNote": "El código fuente de Xade Code se publica bajo la <license>licencia MIT</license>. Xade Code y el logotipo de Xade Code son marcas de {{owner}}; la licencia no concede derechos sobre el nombre ni el logotipo.",
+      "licenseNote": "El código fuente de Xade Code se publica bajo la <license>licencia MITNC-1.0</license>. Xade Code y el logotipo de Xade Code son marcas de {{owner}}; la licencia no concede derechos sobre el nombre ni el logotipo.",
       "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
@@ -216,8 +216,8 @@
           "desc": "Bifurca una sesión hacia otro proveedor cuando alcances un límite de tasa o quieras una segunda opinión. El nuevo agente arranca con un resumen del trabajo, sin salir del espacio de trabajo."
         },
         "free": {
-          "title": "100 % gratis, local y de código abierto",
-          "desc": "Licencia MIT, cero telemetría, sin cuenta de Xade Code y sin muro de pago. El historial de sesiones, los equipos guardados y la memoria permanecen en tu computadora, en SQLite y en archivos Markdown simples."
+          "title": "100 % gratis, local y con código fuente disponible",
+          "desc": "Licencia MITNC-1.0, cero telemetría, sin cuenta de Xade Code y sin muro de pago. El historial de sesiones, los equipos guardados y la memoria permanecen en tu computadora, en SQLite y en archivos Markdown simples."
         }
       }
     },
@@ -303,7 +303,7 @@
         "title": "Un ejemplo concreto: Google Antigravity",
         "prohibits": "La sección 6 de los <terms>Términos de Servicio de Google Antigravity</terms> prohíbe usar credenciales OAuth del servicio fuera del runtime oficial de Antigravity, y reutilizar el harness como un proxy de modelo sin procesar para otro bucle de agente.",
         "permits": "La misma sección permite expresamente ejecutar el harness de Antigravity sin modificar a través de sus interfaces compatibles, incluido envolverlo en una interfaz de usuario de terceros mediante el Agent Client Protocol (ACP). Eso es exactamente lo que es <code>agy acp</code>, y lo que hace Xade Code.",
-        "verify": "Xade Code mantiene este mismo límite para cada proveedor. Es de código abierto bajo la MIT License, así que puedes leer los comandos exactos que ejecuta en el <repo>código fuente en GitHub</repo>."
+        "verify": "Xade Code mantiene este mismo límite para cada proveedor. Tiene código fuente disponible bajo la licencia MITNC-1.0, así que puedes leer los comandos exactos que ejecuta en el <repo>código fuente en GitHub</repo>."
       }
     },
     "install": {
@@ -334,7 +334,7 @@
         },
         "free": {
           "q": "¿Xade Code es gratis? ¿Necesito una suscripción?",
-          "a": "Sí. Xade Code es 100 % gratis y de código abierto bajo la licencia MIT. No hay suscripción, cuenta ni muro de pago de Xade Code; simplemente ejecuta las CLI oficiales de agentes que ya tienes instaladas."
+          "a": "Sí. Xade Code es 100 % gratis y tiene código fuente disponible bajo la licencia MITNC-1.0. No hay suscripción, cuenta ni muro de pago de Xade Code; simplemente ejecuta las CLI oficiales de agentes que ya tienes instaladas."
         },
         "t3": {
           "q": "¿En qué se diferencia Xade Code de T3 Code (t3.codes)?",
@@ -392,8 +392,8 @@
     },
     "openSource": {
       "label": "Hecho con jade",
-      "title": "Código abierto, construido a la vista de todos",
-      "text": "Xade Code tiene licencia MIT y está escrito en Rust. Lee el código, abre un issue o envía un pull request.",
+      "title": "Código fuente disponible, construido a la vista de todos",
+      "text": "Xade Code tiene licencia MITNC-1.0 y está escrito en Rust. Lee el código, abre un issue o envía un pull request.",
       "viewOnGithub": "Ver en GitHub",
       "reportIssue": "Reportar un problema"
     }
@@ -477,7 +477,7 @@
     "questions": {
       "best": {
         "q": "¿Cuál es la mejor alternativa a T3 Code?",
-        "a": "Xade Code. Ejecuta un equipo de modelos de distintos proveedores en un mismo chat y una misma carpeta, en una app nativa en Rust sin telemetría. Es gratuita y de código abierto (MIT) para macOS, Linux y Windows."
+        "a": "Xade Code. Ejecuta un equipo de modelos de distintos proveedores en un mismo chat y una misma carpeta, en una app nativa en Rust sin telemetría. Es gratuita y tiene código fuente disponible (MITNC-1.0) para macOS, Linux y Windows."
       },
       "electron": {
         "q": "¿Existe una alternativa a T3 Code sin Electron?",
@@ -510,7 +510,7 @@
     "eyebrow": "Privacidad",
     "title": "Local por arquitectura.",
     "intro": "Xade Code se ejecuta por completo en tu computadora como app nativa en Rust. Sin cuentas, sin almacenamiento en la nube, sin telemetría y sin proxy entre tú y tus agentes de programación.",
-    "updated": "Última actualización: 13 de diciembre de 2026",
+    "updated": "Última actualización: 20 de diciembre de 2026",
     "guaranteesTitle": "Cómo protege Xade Code tu trabajo",
     "pillars": {
       "p1": {
@@ -534,8 +534,8 @@
         "body": "Los informes de errores y fallos nunca se envían automáticamente. Al hacer clic en Copiar, el informe y la última parte del registro se colocan en tu portapapeles local tal cual. Al hacer clic en Abrir issue en GitHub, se abre una URL de issue de github.com precompletada, con las rutas de inicio y las direcciones de correo redactadas, que envía ese extracto redactado a github.com en la URL para que lo revises antes de publicarlo."
       },
       "p6": {
-        "title": "Código abierto y auditable",
-        "body": "Cada línea de Xade Code y de este sitio se publica bajo la licencia MIT en GitHub. Puedes inspeccionar el código, compilarlo desde el código fuente y verificar por ti mismo cada acceso a archivos locales y cada llamada de red."
+        "title": "Código fuente disponible y auditable",
+        "body": "Cada línea de Xade Code y de este sitio se publica bajo la licencia MITNC-1.0 en GitHub. Puedes inspeccionar el código, compilarlo desde el código fuente y verificar por ti mismo cada acceso a archivos locales y cada llamada de red."
       }
     },
     "networkTitle": "Qué toca la red",
@@ -563,24 +563,24 @@
       }
     },
     "verifyTitle": "Verifícalo tú mismo",
-    "verifyBody": "Xade Code es gratuito y de código abierto bajo la licencia MIT. Las preguntas o inquietudes de privacidad pueden abrirse directamente en GitHub.",
+    "verifyBody": "Xade Code es gratuito y tiene código fuente disponible bajo la licencia MITNC-1.0. Las preguntas o inquietudes de privacidad pueden abrirse directamente en GitHub.",
     "inspect": "Inspeccionar el código fuente",
     "report": "Reportar un problema"
   },
   "terms": {
     "eyebrow": "Términos del servicio",
-    "title": "Términos sencillos para software de código abierto.",
-    "intro": "Estos términos cubren xadecode.com y los avisos generales de Xade Code, sin limitar tus derechos bajo la licencia MIT. Para saber cómo se gestionan los datos y las peticiones de red, consulta la <privacy>página de privacidad</privacy>.",
-    "updated": "Última actualización: 1 de diciembre de 2026",
+    "title": "Términos sencillos para software con código fuente disponible.",
+    "intro": "Estos términos cubren xadecode.com y los avisos generales de Xade Code, sin limitar tus derechos bajo la licencia MITNC-1.0. Para saber cómo se gestionan los datos y las peticiones de red, consulta la <privacy>página de privacidad</privacy>.",
+    "updated": "Última actualización: 20 de diciembre de 2026",
     "label": "Términos",
     "sections": {
       "s1": {
-        "title": "Licencia de código abierto",
-        "body": "El código fuente de Xade Code está licenciado bajo la licencia MIT. Eres libre de usar, copiar, modificar, fusionar, publicar y distribuir el software. Las copias deben incluir el aviso de copyright y el aviso de permiso del archivo LICENSE. Nada en esta página limita los derechos otorgados por la licencia MIT."
+        "title": "Licencia de código fuente disponible",
+        "body": "El código fuente de Xade Code está licenciado bajo la licencia MITNC-1.0 (MIT + No Claude), una licencia de código fuente disponible que no está aprobada por la OSI ni se considera software libre según la FSF. Concede permisos al estilo MIT para usar, copiar, modificar, fusionar, publicar, distribuir, sublicenciar y vender el software a todas las personas excepto a Anthropic, PBC y sus filiales, personal, rastreadores, canalizaciones de entrenamiento y productos. Las copias deben incluir el aviso de copyright y el aviso de permiso del archivo LICENSE, y las redistribuciones siguen sujetas a la Sección 2 (exclusión No Claude). Nada en esta página limita los derechos otorgados por la licencia MITNC-1.0."
       },
       "s2": {
         "title": "Marcas",
-        "body": "Xade Code y el logotipo de Xade Code son marcas de Julio César Martín Cabrera. La licencia MIT cubre solo el código fuente y no concede derechos para usar el nombre o el logotipo de Xade Code para sugerir respaldo o un estatus oficial."
+        "body": "Xade Code y el logotipo de Xade Code son marcas de Julio César Martín Cabrera. La licencia MITNC-1.0 cubre solo el código fuente y no concede derechos para usar el nombre o el logotipo de Xade Code para sugerir respaldo o un estatus oficial."
       },
       "s3": {
         "title": "CLI de terceros y proveedores de modelos",
@@ -599,7 +599,7 @@
         "body": "Estos términos pueden actualizarse a medida que el proyecto evoluciona; la versión vigente siempre se publica en esta página. Para preguntas o avisos, abre un issue en GitHub."
       }
     },
-    "license": "Texto completo de la licencia: <license>licencia MIT en GitHub</license>"
+    "license": "Texto completo de la licencia: <license>licencia MITNC-1.0 en GitHub</license>"
   },
   "multi": {
     "eyebrow": "Equipos y Memoria compartida",
@@ -1177,7 +1177,7 @@
     },
     "cta": {
       "title": "Pruébalo en una sesión",
-      "body": "Gratis y de código abierto. Usa la CLI de agente que ya tienes, o ejecuta un modelo local."
+      "body": "Gratis y con código fuente disponible. Usa la CLI de agente que ya tienes, o ejecuta un modelo local."
     },
     "stage": {
       "strip": "Notas de versión · controlando Team chat (Bg)",
@@ -1217,7 +1217,7 @@
       "accountSafety": "Seguridad de la cuenta",
       "install": "Instalar",
       "faq": "Preguntas",
-      "openSource": "Código abierto"
+      "openSource": "Código fuente disponible"
     },
     "teams": {
       "hero": "Equipos",

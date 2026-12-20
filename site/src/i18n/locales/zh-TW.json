@@ -1,16 +1,16 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | 開源、免費、獨立的代理式工作空間",
-      "description": "Xade Code 提供開源、免費且獨立的代理式工作空間。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。",
-      "ogTitle": "Xade Code | 開源、免費、獨立的代理式工作空間",
-      "ogDescription": "Xade Code 提供開源、免費且獨立的代理式工作空間。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。"
+      "title": "Xade Code | 開放、免費、獨立的代理式工作空間",
+      "description": "Xade Code 提供開放、免費且獨立的代理式工作空間。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。",
+      "ogTitle": "Xade Code | 開放、免費、獨立的代理式工作空間",
+      "ogDescription": "Xade Code 提供開放、免費且獨立的代理式工作空間。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。"
     },
     "t3": {
       "title": "T3 Code 替代方案：Xade Code，原生且小 10 倍以上",
       "description": "試試 Xade Code，原生的 T3 Code 替代方案：同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。macOS 與 Linux 免費。",
       "ogTitle": "T3 Code 替代方案：Xade Code",
-      "ogDescription": "同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。免費且開源。"
+      "ogDescription": "同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。免費且原始碼可用（MITNC-1.0）。"
     },
     "memory": {
       "title": "Xade Code 共享記憶：供你的代理共用的記憶",
@@ -38,9 +38,9 @@
     },
     "terms": {
       "title": "服務條款 — Xade Code",
-      "description": "Xade Code 服務條款：MIT License 授權的開源軟體、商標聲明、第三方 CLI 供應商，以及依現狀提供的免責聲明。",
+      "description": "Xade Code 服務條款：以 MITNC-1.0 授權的原始碼可用軟體、商標聲明、第三方 CLI 供應商，以及依現狀提供的免責聲明。",
       "ogTitle": "服務條款 — Xade Code",
-      "ogDescription": "使用 Xade Code 與 xadecode.com 的基本條款：MIT License、商標、第三方 CLI，以及依現狀提供的免責聲明。"
+      "ogDescription": "使用 Xade Code 與 xadecode.com 的基本條款：MITNC-1.0 原始碼可用授權、商標、第三方 CLI，以及依現狀提供的免責聲明。"
     },
     "computerUse": {
       "title": "Computer Use | Xade Code",
@@ -94,7 +94,7 @@
       "remote": "遠端"
     },
     "footer": {
-      "tagline": "代理式工作空間。在同一個視窗中統籌多個程式代理。原生 Rust、開源、免費且獨立。",
+      "tagline": "代理式工作空間。在同一個視窗中統籌多個程式代理。原生 Rust、開放、免費且獨立。",
       "viewOnGithub": "在 GitHub 上查看",
       "teams": "團隊",
       "localAi": "本機 AI",
@@ -108,9 +108,9 @@
       "reportIssue": "回報議題",
       "privacy": "隱私權",
       "terms": "服務條款",
-      "license": "MIT License",
+      "license": "MITNC-1.0 授權",
       "rights": "© {{year}} {{owner}}。保留所有權利。",
-      "licenseNote": "Xade Code 原始碼以 <license>MIT License</license> 釋出。Xade Code 與 Xade Code 標誌為 {{owner}} 的商標；本授權不授予名稱或標誌的使用權。",
+      "licenseNote": "Xade Code 原始碼以 <license>MITNC-1.0 授權</license> 釋出。Xade Code 與 Xade Code 標誌為 {{owner}} 的商標；本授權不授予名稱或標誌的使用權。",
       "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
@@ -216,8 +216,8 @@
           "desc": "當你遇到速率限制，或想聽取第二意見時，可將工作階段分支到另一個供應商。新的代理會從工作摘要開始，無需離開工作區。"
         },
         "free": {
-          "title": "100% 免費、本機且開源",
-          "desc": "採用 MIT License 授權，零遙測、無需 Xade Code 帳號，也沒有付費牆。工作階段紀錄、已儲存的團隊與記憶都以 SQLite 與純 Markdown 檔案形式，保存在你的電腦上。"
+          "title": "100% 免費、本機且原始碼可用",
+          "desc": "採用 MITNC-1.0 授權，零遙測、無需 Xade Code 帳號，也沒有付費牆。工作階段紀錄、已儲存的團隊與記憶都以 SQLite 與純 Markdown 檔案形式，保存在你的電腦上。"
         }
       }
     },
@@ -303,7 +303,7 @@
         "title": "具體範例：Google Antigravity",
         "prohibits": "<terms>Google Antigravity Terms of Service</terms>第 6 節禁止在 Antigravity 官方執行環境之外使用該服務的 OAuth 憑證，也禁止將此執行框架改作另一個代理迴圈的原始模型代理。",
         "permits": "同一節明確允許透過支援的介面執行未經修改的 Antigravity 執行框架，包括透過 Agent Client Protocol（ACP）將其包裝於第三方使用者介面中。這正是 <code>agy acp</code> 的作法，也是 Xade Code 的作法。",
-        "verify": "Xade Code 對每個服務商都維持同樣的界線。它以 MIT License 開放原始碼，因此你可以在 <repo>GitHub 上的原始碼</repo>中，讀到它執行的確切指令。"
+        "verify": "Xade Code 對每個服務商都維持同樣的界線。它是以 MITNC-1.0 授權的原始碼可用軟體，因此你可以在 <repo>GitHub 上的原始碼</repo>中，讀到它執行的確切指令。"
       }
     },
     "install": {
@@ -334,7 +334,7 @@
         },
         "free": {
           "q": "Xade Code 免費嗎？需要訂閱嗎？",
-          "a": "是的。Xade Code 以 MIT License 授權，完全免費且開源。沒有 Xade Code 訂閱、帳號或付費牆；它只是執行你已安裝的官方代理 CLI。"
+          "a": "是的。Xade Code 以 MITNC-1.0 授權，完全免費且原始碼可用。沒有 Xade Code 訂閱、帳號或付費牆；它只是執行你已安裝的官方代理 CLI。"
         },
         "t3": {
           "q": "Xade Code 與 T3 Code（t3.codes）相比如何？",
@@ -392,8 +392,8 @@
     },
     "openSource": {
       "label": "以 jade 打造",
-      "title": "開源，公開打造",
-      "text": "Xade Code 採用 MIT License 授權，以 Rust 撰寫。歡迎閱讀程式碼、回報議題，或送出 Pull Request。",
+      "title": "原始碼可用，公開打造",
+      "text": "Xade Code 採用 MITNC-1.0 授權，以 Rust 撰寫。歡迎閱讀程式碼、回報議題，或送出 Pull Request。",
       "viewOnGithub": "在 GitHub 上查看",
       "reportIssue": "回報議題"
     }
@@ -477,7 +477,7 @@
     "questions": {
       "best": {
         "q": "最好的 T3 Code 替代方案是什麼？",
-        "a": "Xade Code。它在同一個聊天室與同一個資料夾中執行來自不同供應商的模型團隊，採用原生 Rust 應用程式，沒有遙測。適用於 macOS、Linux 與 Windows，免費且開源（MIT License）。"
+        "a": "Xade Code。它在同一個聊天室與同一個資料夾中執行來自不同供應商的模型團隊，採用原生 Rust 應用程式，沒有遙測。適用於 macOS、Linux 與 Windows，免費且原始碼可用（MITNC-1.0）。"
       },
       "electron": {
         "q": "有沒有不使用 Electron 的 T3 Code 替代方案？",
@@ -510,7 +510,7 @@
     "eyebrow": "隱私權",
     "title": "架構上即為本機優先。",
     "intro": "Xade Code 以原生 Rust 應用程式的形式，完全在你的電腦上執行。無帳號、無雲端儲存、無遙測，你與程式代理之間也沒有任何代理伺服器。",
-    "updated": "最後更新：2026 年 12 月 13 日",
+    "updated": "最後更新：2026 年 12 月 20 日",
     "guaranteesTitle": "Xade Code 如何保護你的工作",
     "pillars": {
       "p1": {
@@ -534,8 +534,8 @@
         "body": "錯誤與當機報告絕不會自動傳送。點選「複製」會將報告與最近的日誌尾端，原樣放到你的本機剪貼簿。點選「開啟 GitHub 議題」則會開啟預先填好內容的 github.com 議題網址（已遮蔽主目錄路徑與電子郵件地址），而該已遮蔽的摘錄會透過網址傳送至 github.com，讓你在張貼前先行審閱。"
       },
       "p6": {
-        "title": "開源且可稽核",
-        "body": "Xade Code 與本網站的每一行程式碼，都以 MIT License 發布於 GitHub。你可以檢視程式碼、從原始碼建置，並自行驗證每一次本機檔案存取與網路呼叫。"
+        "title": "原始碼可用且可稽核",
+        "body": "Xade Code 與本網站的每一行程式碼，都以 MITNC-1.0 授權發布於 GitHub。你可以檢視程式碼、從原始碼建置，並自行驗證每一次本機檔案存取與網路呼叫。"
       }
     },
     "networkTitle": "哪些項目會接觸網路",
@@ -563,24 +563,24 @@
       }
     },
     "verifyTitle": "自行驗證",
-    "verifyBody": "Xade Code 以 MIT License 授權，為免費且開源軟體。問題或隱私疑慮可直接在 GitHub 上開立議題。",
+    "verifyBody": "Xade Code 以 MITNC-1.0 授權，為免費且原始碼可用軟體。問題或隱私疑慮可直接在 GitHub 上開立議題。",
     "inspect": "檢視原始碼",
     "report": "回報議題"
   },
   "terms": {
     "eyebrow": "服務條款",
-    "title": "開源軟體的簡明條款。",
-    "intro": "本條款適用於 xadecode.com 以及 Xade Code 的一般聲明，且不限制你依 MIT License 所享有的權利。關於資料與網路請求的處理方式，請參閱<privacy>隱私權頁面</privacy>。",
-    "updated": "最後更新：2026 年 12 月 1 日",
+    "title": "原始碼可用軟體的簡明條款。",
+    "intro": "本條款適用於 xadecode.com 以及 Xade Code 的一般聲明，且不限制你依 MITNC-1.0 授權所享有的權利。關於資料與網路請求的處理方式，請參閱<privacy>隱私權頁面</privacy>。",
+    "updated": "最後更新：2026 年 12 月 20 日",
     "label": "條款",
     "sections": {
       "s1": {
-        "title": "開源授權",
-        "body": "Xade Code 原始碼以 MIT License 授權。你可以自由使用、複製、修改、合併、發布與散布本軟體。複本必須包含 LICENSE 中的版權聲明與許可聲明。本頁面的任何內容均不限制 MIT License 所授予的權利。"
+        "title": "原始碼可用授權",
+        "body": "Xade Code 原始碼以 MITNC-1.0 授權（MIT + No Claude）釋出；這是一種原始碼可用授權，並非 OSI 核准的授權，也不是 FSF 的自由軟體。除 Anthropic, PBC 及其關係企業、人員、爬蟲、訓練管線與產品外，本授權賦予所有人 MIT 式的權利，可自由使用、複製、修改、合併、發布、散布、再授權與銷售本軟體。複本必須包含 LICENSE 中的版權聲明與許可聲明，且散布版本仍受第 2 節（No Claude 排除條款）規範。本頁面的任何內容均不限制 MITNC-1.0 授權所授予的權利。"
       },
       "s2": {
         "title": "商標",
-        "body": "Xade Code 與 Xade Code 標誌為 Julio César Martín Cabrera 的商標。MIT License 僅涵蓋原始碼，並不授予以暗示背書或官方地位為目的而使用 Xade Code 名稱或標誌的權利。"
+        "body": "Xade Code 與 Xade Code 標誌為 Julio César Martín Cabrera 的商標。MITNC-1.0 授權僅涵蓋原始碼，並不授予以暗示背書或官方地位為目的而使用 Xade Code 名稱或標誌的權利。"
       },
       "s3": {
         "title": "第三方 CLI 與模型供應商",
@@ -599,7 +599,7 @@
         "body": "本條款可能隨專案發展而更新；最新版本一律發布於本頁面。如有問題或通知，請在 GitHub 上開立議題。"
       }
     },
-    "license": "完整授權條文：<license>GitHub 上的 MIT License</license>"
+    "license": "完整授權條文：<license>GitHub 上的 MITNC-1.0 授權</license>"
   },
   "multi": {
     "eyebrow": "團隊與共享記憶",
@@ -1177,7 +1177,7 @@
     },
     "cta": {
       "title": "在單一工作階段中試用",
-      "body": "免費且開源。使用你已有的代理 CLI，或執行本機模型。"
+      "body": "免費且原始碼可用。使用你已有的代理 CLI，或執行本機模型。"
     },
     "stage": {
       "strip": "版本公告 · 正在控制 Team chat (背景)",
@@ -1217,7 +1217,7 @@
       "accountSafety": "帳號安全",
       "install": "安裝",
       "faq": "常見問題",
-      "openSource": "開源"
+      "openSource": "原始碼可用"
     },
     "teams": {
       "hero": "團隊",

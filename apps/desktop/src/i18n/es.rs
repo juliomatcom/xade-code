@@ -170,7 +170,7 @@ pub const ES: Strings = Strings {
         update_release_notes: "Página de la versión",
         update_busy_warning: "Las sesiones activas se detendrán al reiniciar.",
         support_title: "Apoya a Xade Code",
-        support_intro: "Xade Code es gratuito, de código abierto (MIT) e independiente. Si te resulta útil, así puedes apoyarlo.",
+        support_intro: "Xade Code es gratuito, de código fuente disponible (MITNC-1.0) e independiente. Si te resulta útil, así puedes apoyarlo.",
         support_star: "Danos una estrella en GitHub",
         support_follow_note: "Saluda en X o comparte Xade Code con un amigo o con tu equipo.",
         support_follow_x: "Conectar en X",

@@ -5,4 +5,16 @@ Disallow: /es/remote/
 Disallow: /pl/remote/
 Disallow: /zh-tw/remote/
 
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
 Sitemap: https://xadecode.com/sitemap.xml

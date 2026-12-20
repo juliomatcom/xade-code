@@ -181,7 +181,7 @@ pub const PL: Strings = Strings {
         update_release_notes: "Strona wydania",
         update_busy_warning: "Aktywne sesje zostaną zatrzymane po ponownym uruchomieniu.",
         support_title: "Wesprzyj Xade Code",
-        support_intro: "Xade Code jest darmowy, otwartoźródłowy (MIT) i niezależny. Jeśli Ci pomaga, możesz go wesprzeć tak.",
+        support_intro: "Xade Code jest darmowy, z dostępnym kodem źródłowym (MITNC-1.0) i niezależny. Jeśli Ci pomaga, możesz go wesprzeć tak.",
         support_star: "Daj gwiazdkę na GitHubie",
         support_follow_note: "Przywitaj się na X lub poleć Xade Code znajomym albo swojemu zespołowi.",
         support_follow_x: "Połącz się na X",

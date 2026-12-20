@@ -167,7 +167,7 @@ pub const ZH_TW: Strings = Strings {
         update_release_notes: "版本頁面",
         update_busy_warning: "重新啟動時將停止作用中的工作階段。",
         support_title: "支持 Xade Code",
-        support_intro: "Xade Code 免費、開源（MIT）且獨立開發。如果它對你有幫助，可以這樣支持它。",
+        support_intro: "Xade Code 免費、以 MITNC-1.0 授權提供原始碼且獨立開發。如果它對你有幫助，可以這樣支持它。",
         support_star: "在 GitHub 給我們星星",
         support_follow_note: "歡迎到 X 上打招呼，或把 Xade Code 分享給朋友或團隊。",
         support_follow_x: "在 X 上聯繫",

@@ -1,6 +1,6 @@
 # Xade Code
 
-> Xade Code (pronounced "zade") is an open, free and independent AI software factory: a native desktop app, written in Rust, focused on Teams and cross-provider interaction. Rather than chasing 1:1 feature parity with individual provider CLIs, it is built to make a team of coding agents across different providers plan, build, review, share memory, and hand off work together as nowhere else. Sessions also run side by side. It drives the agent CLIs you already have installed and logged in: Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot. 100% free and open source (MIT), with no subscription or API keys required. macOS, Linux and Windows.
+> Xade Code (pronounced "zade") is an open, free and independent AI software factory: a native desktop app, written in Rust, focused on Teams and cross-provider interaction. Rather than chasing 1:1 feature parity with individual provider CLIs, it is built to make a team of coding agents across different providers plan, build, review, share memory, and hand off work together as nowhere else. Sessions also run side by side. It drives the agent CLIs you already have installed and logged in: Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot. 100% free and source-available (MITNC-1.0), with no subscription or API keys required. macOS, Linux and Windows.
 
 ## Links
 - [Website](https://xadecode.com/)

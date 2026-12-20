@@ -4,7 +4,7 @@ members = ["crates/core", "crates/acp", "crates/claude", "crates/antigravity", "
 
 [workspace.package]
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 repository = "https://github.com/juliomatcom/xade-code"
 
 # Keep debug builds small: file:line backtraces for our crates, none for deps.

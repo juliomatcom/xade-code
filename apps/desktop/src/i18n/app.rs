@@ -437,7 +437,7 @@ pub const EN: Strings = Strings {
     update_release_notes: "Release page",
     update_busy_warning: "Active sessions will be stopped on restart.",
     support_title: "Support Xade Code",
-    support_intro: "Xade Code is free, open source (MIT) and independent. If it helps you, here is how to help back.",
+    support_intro: "Xade Code is free, source-available (MITNC-1.0) and independent. If it helps you, here is how to help back.",
     support_star: "Star us on GitHub",
     support_follow_note: "Say hi on X, or share Xade Code with a friend or your team.",
     support_follow_x: "Connect on X",
