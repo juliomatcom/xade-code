@@ -7,9 +7,11 @@ use xade_core::question::{self, Question};
 use crate::settings::theme;
 use crate::ui::{controls, icons};
 
-/// Room inside an option's row and inside the line for an answer of one's own, so the two read
-/// as rows of one list.
+/// Room inside an option's row.
 const ROW_PAD: egui::Margin = egui::Margin::symmetric(12, 8);
+/// Room inside the line for an answer of one's own: its text starts where an option's does, and
+/// it is taller than its one line of text needs, so it reads as a place to write.
+const ANSWER_PAD: egui::Margin = egui::Margin::symmetric(12, 12);
 
 /// What has been picked and typed so far.
 pub struct QuestionState {
@@ -160,7 +162,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut QuestionState) -> Option<Outcome> {
             let typed = ui.add(
                 egui::TextEdit::singleline(&mut state.typed[step])
                     .hint_text(t.question_type_answer)
-                    .margin(ROW_PAD)
+                    .margin(ANSWER_PAD)
                     .desired_width(f32::INFINITY),
             );
             if typed.changed() && !several && !state.typed[step].trim().is_empty() {
