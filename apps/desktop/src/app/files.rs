@@ -309,6 +309,7 @@ impl App {
         };
         if let Some((dirs, scroll_row)) = file_tree::reveal_plan(&root, &target) {
             self.sidebar_visible = true;
+            self.home.sidebar_tab = crate::windows::home::SidebarTab::Files;
             self.tree.set_scroll_target(scroll_row);
             for dir in dirs {
                 self.expand_dir(&dir);

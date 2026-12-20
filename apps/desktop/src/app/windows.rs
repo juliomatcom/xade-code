@@ -553,7 +553,7 @@ impl App {
     /// is in. A session that edited in a nested repo reports that repo.
     pub(super) fn raw_active_dir(&self) -> Option<(PathBuf, Option<(WorkspaceId, PathBuf)>)> {
         let dir = self.raw_context_dir()?;
-        let ws = self.workspace_of(&dir);
+        let ws = self.workspace_in_dir(&dir);
         Some((dir, ws))
     }
 
@@ -636,6 +636,102 @@ impl App {
             .find(|w| w.id == id)
             .map(|w| w.display_name.clone())
             .unwrap_or_default()
+    }
+
+    /// The workspace with the longest root path containing `path`.
+    pub fn workspace_for_path(&self, path: &Path) -> Option<WorkspaceId> {
+        self.home
+            .workspaces
+            .iter()
+            .filter(|w| path.starts_with(&w.root_path))
+            .max_by_key(|w| w.root_path.components().count())
+            .map(|w| w.id)
+    }
+
+    /// The workspace a focused window works in.
+    pub fn workspace_of(&self, kind: WindowKind) -> Option<WorkspaceId> {
+        match kind {
+            WindowKind::Session(id) => self.sessions.get(&id).map(|vm| vm.session.workspace_id),
+            WindowKind::MultiSession(id) => {
+                self.multi_sessions.get(&id).map(|m| m.multi.workspace_id)
+            }
+            WindowKind::Editor(id) => self
+                .editors
+                .map
+                .get(&id)
+                .and_then(|e| e.path.as_deref())
+                .and_then(|p| self.workspace_for_path(p)),
+            WindowKind::Terminal(id) => self
+                .terminals
+                .get(id)
+                .and_then(|t| self.workspace_for_path(&t.cwd)),
+            WindowKind::Guide
+            | WindowKind::Database
+            | WindowKind::Usage
+            | WindowKind::Git
+            | WindowKind::ChangesReview(_) => None,
+        }
+    }
+
+    /// A workspace with any live session or multi-session member streaming.
+    pub fn workspace_has_running(&self, ws_id: WorkspaceId) -> bool {
+        self.sessions.values().any(|vm| {
+            vm.session.workspace_id == ws_id && vm.shown_status() == SessionStatus::Streaming
+        })
+    }
+
+    /// Follows the focused window into its workspace's sidebar project and tree. Runs only
+    /// when the view or focused window changed, so manual sidebar clicks are preserved.
+    pub(crate) fn sync_sidebar_focus(&mut self) {
+        let current = (self.view, self.focused());
+        if self.last_synced_focus == Some(current) {
+            return;
+        }
+        self.last_synced_focus = Some(current);
+        let Some(focused) = current.1 else {
+            self.home.sidebar_expanded = None;
+            self.collapse_file_tree();
+            return;
+        };
+        if self.view != View::Workspace {
+            return;
+        }
+        let Some(ws_id) = self.workspace_of(focused) else {
+            return;
+        };
+        if self.home.scope != Some(ws_id) {
+            self.home.scope = Some(ws_id);
+            self.home.page = 0;
+            self.refresh_cards();
+        }
+        self.home.sidebar_expanded = Some(ws_id);
+        self.refresh_sidebar_sessions(ws_id);
+        self.sync_sidebar_tree(ws_id);
+    }
+
+    /// In the file tree, collapses every other workspace root and expands `ws_id`'s root
+    /// without closing its already-expanded subfolders.
+    fn sync_sidebar_tree(&mut self, ws_id: WorkspaceId) {
+        let roots: Vec<(WorkspaceId, PathBuf)> = self
+            .home
+            .workspaces
+            .iter()
+            .map(|w| (w.id, w.root_path.clone()))
+            .collect();
+        for (id, root) in roots {
+            if id != ws_id {
+                self.tree.collapse(&root);
+            }
+        }
+        if let Some(root) = self
+            .home
+            .workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .map(|w| w.root_path.clone())
+        {
+            self.expand_dir(&root);
+        }
     }
 
     /// Open sessions (standalone and multi-session) in the workspace.

@@ -538,6 +538,7 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         multi_session_id: None,
         agent_handle: None,
         schedule_status: Some(ScheduleStatus::Running),
+        archived: false,
     };
     let id = stale.id;
     h.writer.send(WriteOp::InsertSession(stale)).unwrap();

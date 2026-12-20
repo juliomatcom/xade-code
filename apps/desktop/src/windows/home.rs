@@ -44,11 +44,26 @@ pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_GAP: f32 = 12.0;
 const CARD_PAD: f32 = 12.0;
 const ROW_GAP: f32 = 4.0;
-const SIDEBAR_DEFAULT: f32 = 220.0;
-const SIDEBAR_MIN: f32 = 160.0;
+const SIDEBAR_DEFAULT: f32 = 256.0;
+const SIDEBAR_MIN: f32 = 248.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    #[default]
+    Sessions,
+    Files,
+}
 
 #[derive(Default)]
 pub struct HomeState {
+    pub sidebar_tab: SidebarTab,
+    /// Which workspace is expanded in the Sessions tab.
+    pub sidebar_expanded: Option<WorkspaceId>,
+    /// Stored sessions per workspace, for the Sessions tab.
+    pub sidebar_sessions: HashMap<WorkspaceId, Vec<SessionCard>>,
+    pub sidebar_sessions_gen: u64,
+    /// Inline rename of a sidebar session or multi-session: target and draft title.
+    pub sidebar_renaming: Option<(xade_store::CardTarget, String)>,
     pub workspaces: Vec<Workspace>,
     /// `None` is "All Workspaces".
     pub scope: Option<WorkspaceId>,

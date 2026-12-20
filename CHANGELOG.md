@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.47.0
+
+- **Sidebar tabs (`Sessions` and `Files`)**: the left sidebar now opens on a `Sessions` tab by default, with a segmented pill at the top to switch between `Sessions` and `Files`.
+- **Synced project focus**: opening or focusing a window automatically expands its project in both `Sessions` and `Files` without changing the active sidebar tab, and closing the last window collapses all projects and trees.
+- **Live session indicators & provider icons**: active projects and running sessions show a spinner beside their names, and each session row displays its provider icon(s) side-by-side, saved team name when applicable, and last-message date.
+- **Session archive & context menu**: right-click any sidebar session to open, open in a new window, rename, archive (hidden from the sidebar and Sessions grid while staying searchable), or delete.
+
 ## 0.46.1
 
 - **Fix**: a quote or a second paragraph inside a list item now starts on its own line in chats, instead of being squeezed in beside the text before it.

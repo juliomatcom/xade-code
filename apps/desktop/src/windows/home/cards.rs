@@ -2,16 +2,6 @@
 
 use super::*;
 
-pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let mut job =
-        egui::text::LayoutJob::simple(text.to_owned(), font, theme::text_muted(), f32::INFINITY);
-    if let Some(section) = job.sections.first_mut() {
-        section.format.extra_letter_spacing = 0.8;
-    }
-    ui.label(job);
-}
-
 pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     // Only once every startup check has reported and no provider is usable: using a single
@@ -114,6 +104,7 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     let mut open: Option<SessionCard> = None;
     let mut delete: Option<SessionCard> = None;
     let mut open_window: Option<SessionCard> = None;
+    let mut unarchive: Option<SessionCard> = None;
     if app.home.cards.is_empty() {
         let msg = if !app.home.search.trim().is_empty() {
             t.home_empty_search
@@ -132,6 +123,7 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
             Some(CardClick::Open) => open = Some(card.clone()),
             Some(CardClick::OpenInWindow) => open_window = Some(card.clone()),
             Some(CardClick::Delete) => delete = Some(card.clone()),
+            Some(CardClick::Unarchive) => unarchive = Some(card.clone()),
             None => {}
         }
         if let Some(r) = excerpt {
@@ -140,6 +132,9 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     }
     if let Some(card) = delete {
         app.request_delete(&card);
+    }
+    if let Some(card) = unarchive {
+        app.set_archived(card.target, false);
     }
     if let Some(card) = open_window {
         app.request_new_window(None);
@@ -195,6 +190,7 @@ pub(super) enum CardClick {
     /// Open in a window of its own instead of as a tab.
     OpenInWindow,
     Delete,
+    Unarchive,
 }
 
 /// Side of the trash button in a card's bottom-right corner.
@@ -279,6 +275,16 @@ pub(super) fn card_ui(
         if ui.button(t.open_in_new_window).clicked() {
             menu_click = Some(CardClick::OpenInWindow);
             ui.close();
+        }
+        if card.archived {
+            if ui
+                .button(icons::with(icons::HOME, t.sidebar_unarchive))
+                .clicked()
+            {
+                menu_click = Some(CardClick::Unarchive);
+                ui.close();
+            }
+            ui.separator();
         }
     });
     let open = || menu_click.or(resp.clicked().then_some(CardClick::Open));
@@ -455,6 +461,9 @@ pub(super) fn card_ui(
                 )
                 .truncate(),
             );
+        }
+        if card.archived {
+            crate::ui::controls::badge(ui, t.sidebar_archived_badge, theme::text_muted());
         }
     });
     row(ui, bottom, &mut |ui| {

@@ -280,7 +280,7 @@ impl App {
 
     /// The open (or selected) workspace around `dir`; the deepest when they nest. Nothing is
     /// looked up for a folder outside every workspace.
-    pub(super) fn workspace_of(&self, dir: &Path) -> Option<(WorkspaceId, PathBuf)> {
+    pub(super) fn workspace_in_dir(&self, dir: &Path) -> Option<(WorkspaceId, PathBuf)> {
         self.home
             .workspaces
             .iter()
@@ -298,7 +298,7 @@ impl App {
         workspace: Option<(WorkspaceId, PathBuf)>,
         session: Option<SessionId>,
     ) {
-        let Some((id, root)) = workspace.or_else(|| self.workspace_of(&dir)) else {
+        let Some((id, root)) = workspace.or_else(|| self.workspace_in_dir(&dir)) else {
             return;
         };
         self.repo_cache

@@ -121,6 +121,8 @@ pub struct SessionCard {
     pub team_id: Option<xade_core::TeamId>,
     /// How the scheduled run that started a standalone session is going or ended.
     pub schedule_status: Option<xade_core::ScheduleStatus>,
+    /// Hidden from default session listings while remaining searchable.
+    pub archived: bool,
 }
 
 impl SessionCard {

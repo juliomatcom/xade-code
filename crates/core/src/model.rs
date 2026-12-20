@@ -125,6 +125,9 @@ pub struct Session {
     /// How the scheduled run that started this session is going or ended; `None` for any other.
     #[serde(default)]
     pub schedule_status: Option<ScheduleStatus>,
+    /// Hidden from default session listings while remaining searchable.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl Session {

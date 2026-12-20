@@ -491,6 +491,7 @@ fn test_card(provider_session_id: Option<&str>, age_secs: i64) -> SessionCard {
         members: Vec::new(),
         team_id: None,
         schedule_status: None,
+        archived: false,
     }
 }
 
@@ -1104,6 +1105,7 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
     app.tree.toggle(&root);
     app.tree.loaded(&root, file_tree::read_listing(&root));
     app.home.scope = Some(id);
+    app.home.sidebar_tab = SidebarTab::Files;
     app.view = View::Workspace;
     app.open_path(root.join("a.rs"));
     for name in ["proj", &"a very long workspace name ".repeat(6)] {
@@ -1146,7 +1148,7 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
         assert_eq!(workspace.x_range(), file.x_range(), "{name}");
         let label = texts.iter().find(|(t, _)| t.contains(&name[..4])).unwrap();
         assert!(
-            label.1.left() - workspace.left() < 12.0,
+            label.1.left() - workspace.left() < 54.0 && label.1.right() <= workspace.right(),
             "{label:?} in {workspace:?}"
         );
     }
@@ -1164,6 +1166,7 @@ fn sidebar_renders_an_expanded_tree() {
     std::fs::write(dir.join("proj/sub/a.rs"), "").unwrap();
     let ctx = egui::Context::default();
     let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    app.home.sidebar_tab = SidebarTab::Files;
     let root = dir.join("proj");
     app.home.workspaces = vec![Workspace {
         id: WorkspaceId::new(),
@@ -1357,6 +1360,7 @@ fn card_cli_providers_deduplicates_multi_members_in_roster_order() {
         members: Vec::new(),
         team_id: None,
         schedule_status: None,
+        archived: false,
     };
     assert_eq!(card_cli_providers(&single), vec![ProviderId::Antigravity]);
 
@@ -1390,6 +1394,7 @@ fn card_cli_providers_deduplicates_multi_members_in_roster_order() {
                 model_id: "gemini-4-neon".into(),
             },
         ],
+        archived: false,
     };
     assert_eq!(
         card_cli_providers(&multi),
@@ -1417,24 +1422,31 @@ fn sidebar_action_buttons_sit_apart_inside_the_narrowest_sidebar() {
         )),
         ..Default::default()
     };
-    let mut out = ctx.run_ui(input, |ui| rects = Some(sidebar::actions_row(&mut app, ui)));
+    let mut out = ctx.run_ui(input, |ui| {
+        rects = Some(sidebar::sidebar_header(&mut app, ui))
+    });
     out.textures_delta.clear();
     let _ = std::fs::remove_dir_all(&dir);
-    let [add, collapse, hide] = rects.unwrap();
-    for r in [add, collapse, hide] {
-        assert_eq!(r.size(), egui::Vec2::splat(26.0), "buttons stay square");
-        assert!(r.min.x >= 0.0 && r.max.x <= inner, "{r:?} leaves the row");
+    let [tabs, add, hide] = rects.unwrap();
+    for r in [tabs, add, hide] {
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= inner + 0.5,
+            "{r:?} leaves the row in {inner}"
+        );
+        assert_eq!(r.height(), 26.0, "header controls share the row height");
     }
     assert!(
-        add.max.x <= collapse.min.x,
-        "add folder overlaps collapse tree"
+        tabs.max.x <= add.min.x,
+        "tab pill overlaps add folder: {tabs:?} / {add:?}"
     );
     assert!(
-        collapse.max.x <= hide.min.x,
-        "collapse tree overlaps the hide arrow"
+        add.max.x <= hide.min.x,
+        "add folder overlaps the hide arrow: {add:?} / {hide:?}"
     );
+    assert_eq!(add.size(), egui::Vec2::splat(26.0), "buttons stay square");
+    assert_eq!(hide.size(), egui::Vec2::splat(26.0), "buttons stay square");
     assert_eq!(hide.max.x, inner, "the hide arrow ends the row");
-    assert_eq!(add.min.y, hide.min.y, "the buttons share one row");
+    assert_eq!(tabs.min.y, hide.min.y, "the controls share one row");
 }
 
 #[test]
@@ -1497,4 +1509,233 @@ fn the_sessions_menu_lists_fork_and_continue_as_multi_session() {
         assert!(find(&texts, label).is_some(), "missing {label}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn default_sidebar_tab_is_sessions() {
+    assert_eq!(HomeState::default().sidebar_tab, SidebarTab::Sessions);
+    assert_eq!(SidebarTab::default(), SidebarTab::Sessions);
+}
+
+fn test_session(ws: WorkspaceId, title: &str) -> xade_core::Session {
+    let now = OffsetDateTime::now_utc();
+    xade_core::Session {
+        id: xade_core::SessionId::new(),
+        workspace_id: ws,
+        provider_id: ProviderId::Claude,
+        provider_session_id: None,
+        origin: SessionOrigin::Xade,
+        title: title.into(),
+        preview_snippet: String::new(),
+        model_id: "claude-sonnet-4-6".into(),
+        effort: xade_core::Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: xade_core::Effort::Default,
+        auto_mode: false,
+        usage: xade_core::UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+    }
+}
+
+#[test]
+fn focusing_a_window_syncs_its_project_without_changing_the_sidebar_tab() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, _ctx, dir) = home_app(&rt, false);
+    let root_a = dir.join("alpha");
+    let root_b = dir.join("bravo");
+    let nested = root_a.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let ws_a = WorkspaceId::new();
+    let ws_b = WorkspaceId::new();
+    let ws = |id, name: &str, root: PathBuf| Workspace {
+        id,
+        root_path: root,
+        display_name: name.into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.home.workspaces = vec![
+        ws(ws_a, "alpha", root_a.clone()),
+        ws(ws_b, "bravo", root_b.clone()),
+    ];
+    assert_eq!(
+        app.workspace_for_path(&root_a.join("nested/file.rs")),
+        Some(ws_a)
+    );
+    let nested_id = WorkspaceId::new();
+    app.home
+        .workspaces
+        .push(ws(nested_id, "nested", nested.clone()));
+    assert_eq!(
+        app.workspace_for_path(&nested.join("file.rs")),
+        Some(nested_id)
+    );
+    app.home.workspaces.pop();
+
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+    let session_a = test_session(ws_a, "Alpha chat");
+    let id_a = session_a.id;
+    app.insert_vm(session_a, Vec::new());
+    app.sync_sidebar_focus();
+    assert!(app.view == View::Workspace);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+    assert_eq!(app.home.scope, Some(ws_a));
+    assert_eq!(app.home.sidebar_expanded, Some(ws_a));
+    assert!(app.tree.is_expanded(&root_a));
+    assert!(!app.tree.is_expanded(&root_b));
+
+    let session_b = test_session(ws_b, "Bravo chat");
+    let id_b = session_b.id;
+    app.insert_vm(session_b, Vec::new());
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, Some(ws_b));
+    assert_eq!(app.home.sidebar_expanded, Some(ws_b));
+    assert!(!app.tree.is_expanded(&root_a));
+    assert!(app.tree.is_expanded(&root_b));
+
+    // A manual Files tab is not changed by focusing a window, and subfolders of the newly
+    // focused workspace stay as they were while the other workspace's root collapses.
+    app.home.sidebar_tab = SidebarTab::Files;
+    let sub_b = root_b.join("sub");
+    std::fs::create_dir_all(&sub_b).unwrap();
+    app.tree.toggle(&sub_b);
+    let sub_a = root_a.join("sub");
+    std::fs::create_dir_all(&sub_a).unwrap();
+    app.tree.toggle(&sub_a);
+    app.focus(WindowKind::Session(id_a));
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    assert_eq!(app.home.scope, Some(ws_a));
+    assert_eq!(app.home.sidebar_expanded, Some(ws_a));
+    assert!(app.tree.is_expanded(&root_a));
+    assert!(app.tree.is_expanded(&sub_a));
+    assert!(!app.tree.is_expanded(&root_b));
+    assert!(!app.tree.is_expanded(&sub_b));
+
+    app.close_tabs(vec![WindowKind::Session(id_a), WindowKind::Session(id_b)]);
+    app.sync_sidebar_focus();
+    assert!(app.focused().is_none());
+    assert_eq!(app.home.sidebar_expanded, None);
+    assert!(!app.tree.has_expanded());
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn render_sidebar_paths(app: &mut App, ctx: &egui::Context) -> (Vec<String>, usize) {
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 760.0),
+        )),
+        ..Default::default()
+    };
+    let mut full = None;
+    for _ in 0..2 {
+        let mut pass = ctx.run_ui(input(), |ui| sidebar(app, ui));
+        pass.textures_delta.clear();
+        full = Some(pass);
+    }
+    let mut full = full.unwrap();
+    fn walk(s: &egui::Shape, texts: &mut Vec<String>, spinners: &mut usize) {
+        match s {
+            egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+            egui::Shape::Path(p)
+                if p.stroke.color == egui::epaint::ColorMode::Solid(theme::ok()) =>
+            {
+                *spinners += 1;
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts, spinners)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    let mut spinners = 0;
+    full.shapes
+        .iter()
+        .for_each(|c| walk(&c.shape, &mut texts, &mut spinners));
+    full.textures_delta.clear();
+    full.drop_without_applying_deltas();
+    (texts, spinners)
+}
+
+#[test]
+fn streaming_shows_project_and_session_spinners_and_live_sessions_prepend() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    let root = dir.join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = WorkspaceId::new();
+    app.home.workspaces = vec![Workspace {
+        id: ws,
+        root_path: root,
+        display_name: "proj".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    }];
+    let session = test_session(ws, "Streaming chat");
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    app.home.sidebar_expanded = None;
+    app.home.sidebar_sessions.clear();
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Streaming;
+
+    assert!(app.workspace_has_running(ws));
+    let (texts, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 1, "collapsed project still shows its spinner");
+    assert!(
+        !texts.iter().any(|text| text == "Streaming chat"),
+        "collapsed project hides its sessions: {texts:?}"
+    );
+
+    // The live zero-message session is not in the stored list and still appears expanded.
+    app.home.sidebar_expanded = Some(ws);
+    let (texts, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 2, "project and session spinners: {texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "Streaming chat"),
+        "live session title missing: {texts:?}"
+    );
+
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Idle;
+    assert!(!app.workspace_has_running(ws));
+    let (_, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 0, "idle draws no spinner");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sidebar_dates_format_cleanly() {
+    let t = &crate::i18n::EN.windows;
+    let now = time::Date::from_calendar_date(2026, time::Month::December, 20)
+        .unwrap()
+        .with_hms(15, 30, 0)
+        .unwrap()
+        .assume_utc();
+    assert_eq!(
+        sidebar::sidebar_date(t, now - time::Duration::seconds(20), now),
+        "Just now"
+    );
+    assert_eq!(
+        sidebar::sidebar_date(t, now - time::Duration::minutes(5), now),
+        "5m ago"
+    );
+    assert_eq!(
+        sidebar::sidebar_date(t, now - time::Duration::hours(2), now),
+        "Today 13:30"
+    );
+    assert_eq!(
+        sidebar::sidebar_date(t, now - time::Duration::hours(20), now),
+        "Yesterday"
+    );
+    assert_eq!(
+        sidebar::sidebar_date(t, now - time::Duration::days(3), now),
+        "Dec 17"
+    );
 }

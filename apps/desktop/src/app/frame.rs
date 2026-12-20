@@ -17,7 +17,10 @@ impl eframe::App for App {
     /// Drains the bridge and runs timers; no painting here.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.fps.frame_start(Instant::now());
-        self.guarded("frame update", |app| app.update(ctx));
+        self.guarded("frame update", |app| {
+            app.update(ctx);
+            app.sync_sidebar_focus();
+        });
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

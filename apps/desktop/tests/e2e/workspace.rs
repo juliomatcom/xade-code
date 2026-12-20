@@ -18,7 +18,7 @@ fn a_workspace_opens_and_a_file_inside_it_opens_in_an_editor() {
         [1280.0, 800.0],
     );
     // Expanding the workspace lists its files.
-    x.ui.get_by_label_contains("workspace  (1)").click();
+    x.open_files();
     x.wait_for("the files of the workspace", |ui| {
         ui.query_by_label("README.md").is_some() && ui.query_by_label("todo.txt").is_some()
     });
@@ -91,7 +91,7 @@ fn a_file_opens_as_a_tab_and_its_menu_moves_or_closes_it() {
             .collect::<Vec<_>>()
     };
 
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| ui.query_by_label("a.txt").is_some());
     x.ui.get_by_label("a.txt").click();
     x.wait_for("the file's tab", |ui| {
@@ -146,7 +146,7 @@ fn a_file_opens_as_a_tab_and_its_menu_moves_or_closes_it() {
 fn a_files_menu_opens_it_in_a_window_of_its_own() {
     use egui::accesskit::Role;
     let mut x = Xade::start(&[("a.txt", "text")], [1280.0, 800.0]);
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| ui.query_by_label("a.txt").is_some());
     x.open_in_new_window("a.txt");
     x.wait_for("both windows", |ui| {
@@ -160,7 +160,7 @@ fn a_files_menu_opens_it_in_a_window_of_its_own() {
 fn tile_keeps_the_arrangement_the_windows_were_moved_to() {
     use egui::{pos2, Key, Modifiers, Rect};
     let mut x = Xade::start(&[("a.txt", "one"), ("b.txt", "two")], [1280.0, 800.0]);
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file rows", |ui| {
         ui.query_by_label("a.txt").is_some() && ui.query_by_label("b.txt").is_some()
     });

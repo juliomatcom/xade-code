@@ -288,7 +288,7 @@ fn copy_takes_the_code_selected_in_an_unfocused_chat() {
         ui.query_by_label_contains("Echo with rich output note")
             .is_some()
     });
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| ui.query_by_label("a.txt").is_some());
     x.open_in_new_window("a.txt");
     // The message box, the code block and the file.
@@ -326,7 +326,7 @@ fn copy_takes_the_selection_made_in_an_unfocused_chat() {
     x.press(Modifiers::COMMAND, Key::Enter);
     let reply = "Echo with rich output note: hello there";
     x.wait_for("the model's reply", |ui| ui.query_by_label(reply).is_some());
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| ui.query_by_label("a.txt").is_some());
     x.open_in_new_window("a.txt");
     x.wait_for("the file window", |ui| {
@@ -357,7 +357,7 @@ fn text_is_quoted_into_its_chat_while_a_file_has_focus() {
     x.press(Modifiers::COMMAND, Key::Enter);
     let reply = "Echo with rich output note: hello there";
     x.wait_for("the model's reply", |ui| ui.query_by_label(reply).is_some());
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| ui.query_by_label("a.txt").is_some());
     x.open_in_new_window("a.txt");
     x.wait_for("the file window", |ui| {

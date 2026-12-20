@@ -9,6 +9,12 @@ pub enum UiMsg {
         generation: u64,
         page: Page<SessionCard>,
     },
+    /// One workspace's stored sessions for the sidebar's Sessions tab.
+    SidebarSessions {
+        generation: u64,
+        workspace_id: WorkspaceId,
+        cards: Vec<SessionCard>,
+    },
     Workspaces(u64, Vec<Workspace>),
     /// A folder to select and start a session in, with the list that holds it: a list read
     /// before it was added can still arrive after `OpenWorkspace` does.
