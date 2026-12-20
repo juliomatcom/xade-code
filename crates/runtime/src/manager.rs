@@ -395,6 +395,7 @@ impl SessionManager {
                     request_id,
                     allow,
                     enable_auto,
+                    updated_input,
                 } => {
                     self.forward(
                         session_id,
@@ -402,6 +403,7 @@ impl SessionManager {
                             request_id: request_id.clone(),
                             allow,
                             enable_auto,
+                            updated_input,
                         },
                     );
                     self.emit(

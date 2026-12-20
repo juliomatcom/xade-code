@@ -21,9 +21,16 @@ BASE_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-j
 
 # Scenario = (extra CLI args, steps). Step kinds:
 #   ("init",)                       send initialize control_request, wait for its control_response
-#   ("send", text, policy)          send user message, run turn until `result`; policy in allow|deny
+#   ("send", text, policy)          send user message, run turn until `result`; policy in allow|deny|answer
+#                                   (answer: a question gets the last option, or the first two where several fit)
 #   ("send_during", text, text2)    send user message, send text2 right after its first tool_use, one `result` ends both
 #   ("send_interrupt", text)        send user message, interrupt after first text delta, wait `result`
+ASK = ("Call the AskUserQuestion tool exactly once with two questions: (1) header 'Color', question "
+       "'Which color do you prefer?', single choice, options 'Red' and 'Blue' each with a short description; "
+       "(2) header 'Sizes', question 'Which sizes do you want?', multiSelect true, options 'Small', 'Medium', "
+       "'Large' each with a short description. After the tool returns, reply with one line repeating exactly "
+       "what the tool result said.")
+
 SCENARIOS = {
     "simple_turn": (["--model", "haiku"], [("send", "Reply with exactly: hello fixture", "allow")]),
     "two_turns": (["--model", "haiku"], [
@@ -63,6 +70,9 @@ SCENARIOS = {
     # cwd must hold data.bin (random bytes).
     "at_binary": (["--model", "haiku"], [
         ("send", "In five words, what does @data.bin contain?", "deny")]),
+    "ask_question": (["--model", "haiku"], [("send", ASK, "answer")]),
+    # Allowed with the input as it came, as before Xade answered questions: read as no answer.
+    "ask_question_skip": (["--model", "haiku"], [("send", ASK, "allow")]),
     "interrupt": (["--model", "haiku"], [
         ("send_interrupt", "Write a 600-word story about a lighthouse keeper."),
         ("send", "Reply with exactly: still alive", "allow")]),
@@ -169,7 +179,13 @@ class Rec:
 
     def answer(self, f, policy):
         req = f.get("request", {})
-        if policy == "allow":
+        if policy == "answer" and req.get("tool_name") == "AskUserQuestion":
+            answers = {}
+            for q in req.get("input", {}).get("questions", []):
+                labels = [o["label"] for o in q.get("options", [])]
+                answers[q["question"]] = ", ".join(labels[:2]) if q.get("multiSelect") else labels[-1]
+            resp = {"behavior": "allow", "updatedInput": {**req.get("input", {}), "answers": answers}}
+        elif policy in ("allow", "answer"):
             resp = {"behavior": "allow", "updatedInput": req.get("input", {})}
         else:
             resp = {"behavior": "deny", "message": "Denied by user"}

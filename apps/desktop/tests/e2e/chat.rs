@@ -25,6 +25,47 @@ fn a_prompt_is_sent_and_the_reply_comes_back() {
     );
 }
 
+/// The model asks a question with options: they show above the chat box instead of Approve and
+/// Deny; picking one sends that answer to the model, and the chat keeps the question with what
+/// was answered.
+#[test]
+fn a_question_from_the_model_is_answered_by_picking_an_option() {
+    use crate::fake_provider::ASK_QUESTION_PROMPT;
+    use egui::accesskit::Role;
+    let (w, c) = (&xade::i18n::EN.windows, &xade::i18n::EN.chat);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(ASK_QUESTION_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    x.wait_for("the question's options", |ui| {
+        ui.query_by_role_and_label(Role::RadioButton, "Blue")
+            .is_some()
+    });
+    assert!(x.ui.query_by_label("A cool blue.").is_some());
+    assert!(
+        x.ui.query_all_by_label_contains(w.session_approve)
+            .next()
+            .is_none(),
+        "a question is answered, not approved"
+    );
+    x.ui.get_by_role_and_label(Role::RadioButton, "Blue")
+        .click();
+    x.ui.run_ok();
+
+    x.wait_for("the model's reply to the answer", |ui| {
+        ui.query_by_label("answered: Which color?=Blue").is_some()
+    });
+    assert!(
+        x.ui.query_by_role_and_label(Role::RadioButton, "Blue")
+            .is_none(),
+        "the options go once answered"
+    );
+    assert!(
+        x.ui.query_by_label(c.tool_question).is_some() && x.ui.query_by_label("Blue").is_some(),
+        "the chat keeps the question and its answer"
+    );
+}
+
 /// A background agent outlives the turn: once the reply is in, the chat says an agent is still
 /// running and the composer offers Send, not Stop. When the agent ends, the line goes away and
 /// the CLI's own follow-up reply comes in.

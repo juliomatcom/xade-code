@@ -352,7 +352,9 @@ impl Agent {
                 }
             }
             SessionCommand::Interrupt => self.interrupt().await,
-            SessionCommand::RespondPermission { request_id, allow } => {
+            SessionCommand::RespondPermission {
+                request_id, allow, ..
+            } => {
                 // Unknown: already answered or cancelled.
                 if let Some((id, options)) = self.permissions.remove(&request_id) {
                     self.write(permission_reply(&id, &options, allow, true))

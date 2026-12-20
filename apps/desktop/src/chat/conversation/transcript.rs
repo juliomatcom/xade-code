@@ -72,13 +72,15 @@ impl TranscriptCache {
     }
 }
 
-/// Runs of two or more consecutive tool calls other than code changes (their results
-/// interleaved), as `(first, last)` message indexes. Anything else ends a run: code changes keep
-/// their own review card.
+/// Runs of two or more consecutive tool calls other than code changes and questions (their
+/// results interleaved), as `(first, last)` message indexes. Anything else ends a run: code
+/// changes keep their own review card, and a question shows what was answered.
 pub(super) fn tool_runs(messages: &[Message]) -> Vec<(usize, usize)> {
     let groupable = |m: &Message| {
+        let name = m.tool_name.as_deref().unwrap_or("");
         m.role == Role::ToolCall
-            && !crate::workspace::diff::model::is_code_change(m.tool_name.as_deref().unwrap_or(""))
+            && !crate::workspace::diff::model::is_code_change(name)
+            && name != xade_core::question::TOOL
     };
     let mut runs = Vec::new();
     let mut i = 0;

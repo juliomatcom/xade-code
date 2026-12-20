@@ -312,6 +312,7 @@ async fn auto_off_gates_a_command_and_allow_runs_it() {
         SessionCommand::RespondPermission {
             request_id: request_id.clone(),
             allow: true,
+            updated_input: None,
         },
     );
     let rest = ctx.until(&mut h, is_turn).await;
@@ -340,6 +341,7 @@ async fn auto_off_deny_blocks_the_command() {
         SessionCommand::RespondPermission {
             request_id: request_id.clone(),
             allow: false,
+            updated_input: None,
         },
     );
     let rest = ctx.until(&mut h, is_turn).await;

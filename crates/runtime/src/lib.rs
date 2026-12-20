@@ -79,12 +79,14 @@ pub enum ManagerCmd {
     Interrupt {
         session_id: SessionId,
     },
-    /// `enable_auto` is "Approve & Enable Auto".
+    /// `enable_auto` is "Approve & Enable Auto". `updated_input` is the input the tool runs with
+    /// instead of the one it asked with: an answered question's (`xade_core::question`).
     RespondPermission {
         session_id: SessionId,
         request_id: String,
         allow: bool,
         enable_auto: bool,
+        updated_input: Option<String>,
     },
     SetAutoMode {
         session_id: SessionId,

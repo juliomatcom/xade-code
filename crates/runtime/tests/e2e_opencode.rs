@@ -209,6 +209,7 @@ async fn auto_changes_respawn_and_resume_and_a_fork_reads_its_hand_off() {
             session_id: id,
             request_id: request,
             allow: true,
+            updated_input: None,
             enable_auto: true,
         })
         .unwrap();

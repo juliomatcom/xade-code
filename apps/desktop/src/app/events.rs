@@ -882,12 +882,16 @@ impl App {
                 let diff = is_code_change(&tool_name)
                     .then(|| DiffData::build(&tool_name, &input_json, None, &vm.cwd))
                     .flatten();
+                let question = (tool_name == xade_core::question::TOOL)
+                    .then(|| crate::chat::question::QuestionState::new(&input_json))
+                    .flatten();
                 vm.pending_permission = Some(PendingPermission {
                     request_id,
                     tool_use_id: tool_use_id.clone(),
                     tool_name,
                     input_json,
                     reviewable: diff.is_some(),
+                    question,
                 });
                 let is_active_tab = vm.session.multi_session_id.is_none_or(|mid| {
                     self.layout.focused_kind() == Some(WindowKind::MultiSession(mid))

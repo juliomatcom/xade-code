@@ -305,6 +305,7 @@ async fn auto_off_gates_an_edit_and_allow_applies_it() {
         SessionCommand::RespondPermission {
             request_id: request_id.clone(),
             allow: true,
+            updated_input: None,
         },
     );
     let rest = ctx.until(&mut h, is_turn).await;
@@ -329,6 +330,7 @@ async fn auto_off_deny_blocks_the_edit_and_ends_the_turn_normally() {
         SessionCommand::RespondPermission {
             request_id: request_id.clone(),
             allow: false,
+            updated_input: None,
         },
     );
     let rest = ctx.until(&mut h, is_turn).await;

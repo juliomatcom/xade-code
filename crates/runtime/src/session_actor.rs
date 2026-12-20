@@ -59,6 +59,7 @@ pub(crate) enum ActorCmd {
         request_id: String,
         allow: bool,
         enable_auto: bool,
+        updated_input: Option<String>,
     },
     SetAutoMode(bool),
     SetComputerUse(Option<ComputerMcpSpec>),
@@ -568,11 +569,16 @@ impl Actor {
                 request_id,
                 allow,
                 enable_auto,
+                updated_input,
             } => {
                 if allow && enable_auto {
                     self.set_auto(true);
                 }
-                self.command(SessionCommand::RespondPermission { request_id, allow });
+                self.command(SessionCommand::RespondPermission {
+                    request_id,
+                    allow,
+                    updated_input,
+                });
                 if self.status == SessionStatus::NeedsApproval {
                     self.set_status(SessionStatus::Streaming);
                 }

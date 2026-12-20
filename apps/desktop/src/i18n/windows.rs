@@ -98,6 +98,20 @@ pub struct Strings {
     pub session_approve_auto: &'static str,
     /// Permission banner: deny.
     pub session_deny: &'static str,
+    /// Question from the model: which one is shown (number, total).
+    pub question_step: fn(usize, usize) -> String,
+    /// Question from the model: hover text of the button to the one before.
+    pub question_previous_tip: &'static str,
+    /// Question from the model: hover text of the button to the one after.
+    pub question_next_tip: &'static str,
+    /// Question from the model: hint of the line for an answer of one's own.
+    pub question_type_answer: &'static str,
+    /// Question from the model: answer none of them.
+    pub question_skip: &'static str,
+    /// Question from the model: go on to the next one.
+    pub question_next: &'static str,
+    /// Question from the model: send the answers.
+    pub question_submit: &'static str,
     /// Title of the subagent window.
     pub session_subagent_title: &'static str,
     /// Note at the top of the subagent window.
@@ -971,6 +985,13 @@ pub const EN: Strings = Strings {
     session_approve: "Approve",
     session_approve_auto: "Approve & Enable Auto",
     session_deny: "Deny",
+    question_step: |n, total| format!("{n} of {total}"),
+    question_previous_tip: "Previous question",
+    question_next_tip: "Next question",
+    question_type_answer: "Type your answer",
+    question_skip: "Skip",
+    question_next: "Next",
+    question_submit: "Submit",
     session_subagent_title: "Subagent",
     session_subagent_note: "This is a subagent working for the main chat. Read-only.",
     bar_fps_tip: "Frames per second. Idle: the rate Xade Code could sustain, from the last frame's CPU time.",

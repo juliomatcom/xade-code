@@ -142,6 +142,7 @@ async fn manual_mode_asks_before_a_shell_command_even_with_allow_all_in_the_envi
         SessionCommand::RespondPermission {
             request_id: request_id.clone(),
             allow: false,
+            updated_input: None,
         },
     );
     until(&mut h, is_turn).await;

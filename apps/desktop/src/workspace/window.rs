@@ -149,6 +149,7 @@ pub(super) fn diff_modal_for(
             request_id,
             allow,
             enable_auto,
+            updated_input: None,
         });
         if enable_auto {
             vm.session.auto_mode = true;
