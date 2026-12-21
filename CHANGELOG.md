@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.49.1 - 2026-12-21
+
+### Bug Fixes 🐛
+- **Session search width**: the search field above the Sessions grid no longer stretches across the whole window.
+
 ## 0.49.0 - 2026-12-21
 
 ### New ✨
