@@ -780,6 +780,8 @@ impl App {
             live_text: String::new(),
             pre_steer_assistant: Default::default(),
             thinking_tokens: None,
+            token_rate: None,
+            ttft: None,
             status_text: None,
             pending_permission: None,
             input: String::new(),

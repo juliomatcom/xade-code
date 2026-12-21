@@ -6,6 +6,7 @@
 - A CLI missing at startup is looked up again by each `preflight`, so one installed while Xade runs is found without a restart; a found path stays for the run.
 - Data flow: UI → `ManagerCmd` → SessionManager → session actor → provider; the actor emits `AppEvent`s to the UI and `WriteOp`s to the store writer, and the UI reads the store through `StoreReader`.
 - The session actor is the only producer of message `WriteOp`s; the UI never writes messages.
+- `SessionActor` meters streamed `TextDelta`/`ToolInputDelta` into 1 Hz `AppEventKind::TokenRate(f32)` on the silent path (never stored; `ToolInputDelta` consumed in actor).
 - `XADE_DATA_DIR` overrides the data directory (the DB lives at `$XADE_DATA_DIR/workspace.db`; Local AI files live under `$XADE_DATA_DIR/local/`).
 - A new session's row is written with its first message: the actor inserts it with the settings chosen by then and emits `SessionStored` once readable; closed before that, nothing is stored (its saved window is skipped on restore).
 - Session start: `Create` spawns at once; `Open` of a stored session spawns nothing (resuming touches the transcript and hides the stale-cache note) — it is dormant until its first `Send`, and model/effort/auto changes made meanwhile are stored for that spawn.

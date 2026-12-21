@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use xade_core::{
     AgentProvider, Effort, ImportedSession, ModelOption, ProviderError, ProviderId, RunningSession,
-    SessionHandle, SpawnConfig,
+    SessionHandle, SpawnConfig, TextWeights, TokenCounting,
 };
 
 use crate::models::{fetch_catalog, Catalog};
@@ -157,6 +157,10 @@ impl AgentProvider for ClaudeProvider {
 
     fn display_name(&self) -> &'static str {
         "Claude"
+    }
+
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::ByText(TextWeights::CLAUDE))
     }
 
     fn models(&self) -> Vec<ModelOption> {

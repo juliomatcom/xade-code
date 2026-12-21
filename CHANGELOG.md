@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.51.0 - 2026-12-21
+
+### New ✨
+- **Live token speed & TTFT meter**: the session footer now shows estimated output speed (`~N tok/s`) and time to first output (`TTFT`) alongside token totals and the context ring while responses stream.
+
 ## 0.50.0 - 2026-12-21
 
 ### Improvements 🙌

@@ -349,6 +349,23 @@ impl App {
                 self.quota
                     .sort_by_key(|(p, q)| (*p as u8, q.kind == QuotaKind::SevenDay));
             }
+            (Some(id), AppEventKind::TokenRate(rate)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.token_rate = Some((rate, Some(std::time::Instant::now())));
+                }
+            }
+            (Some(id), AppEventKind::Ttft(ev)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    match ev {
+                        TtftEvent::Started => {
+                            vm.ttft = Some(TtftState::Waiting(std::time::Instant::now()));
+                            vm.token_rate = None;
+                        }
+                        TtftEvent::Done(secs) => vm.ttft = Some(TtftState::Done(secs)),
+                        TtftEvent::Cancelled => vm.ttft = None,
+                    }
+                }
+            }
             (
                 _,
                 AppEventKind::ImportDone {
@@ -499,7 +516,17 @@ impl App {
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
                     );
+                    if vm.status == SessionStatus::Idle
+                        && status == SessionStatus::Streaming
+                        && !matches!(vm.ttft, Some(TtftState::Waiting(_)))
+                    {
+                        vm.ttft = None;
+                        vm.token_rate = None;
+                    }
                     vm.status = status;
+                    if matches!(vm.status, SessionStatus::Idle | SessionStatus::Error(_)) {
+                        vm.hold_metrics_at_turn_end();
+                    }
                     if matches!(vm.status, SessionStatus::Closed | SessionStatus::Error(_)) {
                         vm.background = 0;
                     }
@@ -957,6 +984,7 @@ impl App {
                 vm.live_text.clear();
                 vm.pre_steer_assistant.clear();
                 vm.thinking_tokens = None;
+                vm.hold_metrics_at_turn_end();
                 vm.status_text = None;
                 vm.session.usage.accumulate(&usage);
                 refresh_git = true;
@@ -964,15 +992,20 @@ impl App {
             }
             ProviderEvent::Error(e) => {
                 vm.status_text = None;
+                vm.hold_metrics_at_turn_end();
                 vm.error = Some(e);
             }
-            ProviderEvent::Exited { .. } => vm.status_text = None,
+            ProviderEvent::Exited { .. } => {
+                vm.status_text = None;
+                vm.hold_metrics_at_turn_end();
+            }
             ProviderEvent::BackgroundAgents { running } => vm.background = running,
             ProviderEvent::Started {
                 provider_session_id,
                 ..
             } => vm.session.provider_session_id = Some(provider_session_id),
             ProviderEvent::Quota(_) => {}
+            ProviderEvent::ToolInputDelta(_) => {}
         }
         if let Some(mid) = invalidate_multi {
             if let Some(multi) = self.multi_sessions.get_mut(&mid) {

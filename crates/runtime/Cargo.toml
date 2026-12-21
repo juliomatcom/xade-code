@@ -1,6 +1,6 @@
 [package]
 name = "xade-runtime"
-version = "0.50.0"
+version = "0.51.0"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -30,7 +30,7 @@ xade-opencode = { path = "../opencode" }
 xade-grok = { path = "../grok" }
 xade-copilot = { path = "../copilot" }
 tempfile = "=3.27.0"
-tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }
 
 [lints]
 workspace = true

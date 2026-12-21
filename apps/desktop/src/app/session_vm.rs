@@ -21,6 +21,12 @@ pub struct SessionVm {
     /// their finalizing `AssistantText`, updated in place so they neither reorder nor duplicate.
     pub pre_steer_assistant: std::collections::VecDeque<uuid::Uuid>,
     pub thinking_tokens: Option<u64>,
+    /// Latest output rate in tokens/sec and when it arrived (`Some` is live for 2 s; `None` is
+    /// held/dimmed); never persisted.
+    pub token_rate: Option<(f32, Option<std::time::Instant>)>,
+    /// Time to first output of the current or last turn, waiting or done; held at turn end; never
+    /// persisted.
+    pub ttft: Option<TtftState>,
     /// Transient progress text from the provider (`ProviderEvent::Status`), shown until output
     /// starts.
     pub status_text: Option<String>,
@@ -86,6 +92,28 @@ pub struct SessionVm {
     pub row_heights: crate::ui::scroll_list::VirtualHeights,
 }
 
+/// A token-rate reading as the meters show it: live for two seconds after it arrived.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenRateReading {
+    pub rate: f32,
+    pub live: bool,
+    pub remaining: std::time::Duration,
+}
+
+/// A turn's TTFT measurement: ticking from prompt dispatch until first output, or frozen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TtftState {
+    Waiting(std::time::Instant),
+    Done(f32),
+}
+
+/// A TTFT reading as the meters show it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TtftReading {
+    pub secs: f32,
+    pub waiting: bool,
+}
+
 pub struct DiffState {
     /// Empty for a merged review of several calls, which is never decided.
     pub tool_use_id: String,
@@ -104,6 +132,57 @@ pub struct PendingPermission {
 }
 
 impl SessionVm {
+    /// How long a token-rate reading stays live after it arrives.
+    pub const TOKEN_RATE_LIVE: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// The latest rate reading, live or held, at `now`.
+    pub fn token_rate_state(&self, now: std::time::Instant) -> Option<TokenRateReading> {
+        let (rate, at) = self.token_rate?;
+        let Some(at) = at else {
+            return Some(TokenRateReading {
+                rate,
+                live: false,
+                remaining: std::time::Duration::ZERO,
+            });
+        };
+        let age = now.saturating_duration_since(at);
+        Some(TokenRateReading {
+            rate,
+            live: age < Self::TOKEN_RATE_LIVE,
+            remaining: Self::TOKEN_RATE_LIVE.saturating_sub(age),
+        })
+    }
+
+    /// The latest rate and how much longer it is live; `None` once held.
+    pub fn live_rate(&self, now: std::time::Instant) -> Option<(f32, std::time::Duration)> {
+        let r = self.token_rate_state(now)?;
+        r.live.then_some((r.rate, r.remaining))
+    }
+
+    /// Holds the last rate dimmed and drops an unfinished TTFT wait, keeping a Done TTFT.
+    pub fn hold_metrics_at_turn_end(&mut self) {
+        if let Some((_, at)) = &mut self.token_rate {
+            *at = None;
+        }
+        if matches!(self.ttft, Some(TtftState::Waiting(_))) {
+            self.ttft = None;
+        }
+    }
+
+    /// The current turn's TTFT, ticking while waiting for the first output.
+    pub fn ttft_reading(&self, now: std::time::Instant) -> Option<TtftReading> {
+        match self.ttft? {
+            TtftState::Waiting(started) => Some(TtftReading {
+                secs: now.saturating_duration_since(started).as_secs_f32(),
+                waiting: true,
+            }),
+            TtftState::Done(secs) => Some(TtftReading {
+                secs,
+                waiting: false,
+            }),
+        }
+    }
+
     /// The status dot's state: background agents keep it streaming while the turn is idle.
     pub fn shown_status(&self) -> SessionStatus {
         if self.status == SessionStatus::Idle && self.background > 0 {

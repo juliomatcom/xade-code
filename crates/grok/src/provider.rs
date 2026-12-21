@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderId, SessionHandle, SpawnConfig,
+    TokenCounting,
 };
 
 use crate::models::{auth_state, mentions_auth, parse_models, run_grok, run_models, Auth, Fetch};
@@ -118,6 +119,10 @@ impl AgentProvider for GrokProvider {
 
     fn display_name(&self) -> &'static str {
         "Grok"
+    }
+
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::per_piece())
     }
 
     fn models(&self) -> Vec<ModelOption> {

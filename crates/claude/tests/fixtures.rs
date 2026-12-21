@@ -150,6 +150,9 @@ fn tool_allow() {
     assert!(ev
         .iter()
         .any(|e| matches!(e, ProviderEvent::ToolUse { name, .. } if name == "Bash")));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, ProviderEvent::ToolInputDelta(_))));
     assert!(ev.iter().any(|e| matches!(
         e,
         ProviderEvent::ToolResult { structured_json: Some(j), .. } if j.contains("structuredPatch")

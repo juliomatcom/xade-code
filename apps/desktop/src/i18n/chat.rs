@@ -135,6 +135,16 @@ pub struct Strings {
     pub meters_updating: fn(&str) -> String,
     /// Token totals (input, output, cache read).
     pub meters_usage: fn(&str, &str, &str) -> String,
+    /// Estimated output speed (tokens per second).
+    pub meters_rate: fn(u32) -> String,
+    /// Tooltip of a live token-rate reading.
+    pub meters_rate_tip_live: &'static str,
+    /// Tooltip of the last token-rate reading once it is no longer live.
+    pub meters_rate_tip_last: &'static str,
+    /// Time to first output label.
+    pub meters_ttft_label: &'static str,
+    /// Tooltip of a time-to-first-output reading.
+    pub meters_ttft_tip: &'static str,
     /// Warning that sending resends the context at full price (tokens).
     pub note_cache_expired: fn(&str) -> String,
     /// The thinking effort changed (from, to).
@@ -300,6 +310,11 @@ pub const EN: Strings = Strings {
     meters_ctx_usage: |used, max, pct| format!("ctx {used} / {max} ({pct:.0}%)"),
     meters_updating: |text| format!("{text} \u{b7} updating when turn completes"),
     meters_usage: |input, output, cache| format!("in {input} · out {output} · cache {cache}"),
+    meters_rate: |n| format!("~{n} tok/s"),
+    meters_rate_tip_live: "Estimated output speed (live)",
+    meters_rate_tip_last: "Estimated output speed (last reading)",
+    meters_ttft_label: "TTFT",
+    meters_ttft_tip: "Time to first output, thinking included",
     note_cache_expired: |tokens| {
         format!("Cache expired: sending will resend ~{tokens} tokens of context at full price")
     },

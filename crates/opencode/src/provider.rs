@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderId, SessionHandle, SpawnConfig,
+    TokenCounting,
 };
 
 use crate::models::{
@@ -93,6 +94,10 @@ impl AgentProvider for OpenCodeProvider {
 
     fn display_name(&self) -> &'static str {
         "OpenCode"
+    }
+
+    fn token_counting(&self, model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::for_model(model_id))
     }
 
     fn models(&self) -> Vec<ModelOption> {

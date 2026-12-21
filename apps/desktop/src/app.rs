@@ -43,7 +43,7 @@ use xade_core::{
     Workspace, WorkspaceId,
 };
 use xade_runtime::git::{git_status, GitState};
-use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, MemoryStore, TeamStore};
+use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, MemoryStore, TeamStore, TtftEvent};
 use xade_store::{CardTarget, Page, SessionCard, StoreReader, WriteOp, WriterHandle};
 
 use crate::agents::computer::{Computer, ComputerMsg};
@@ -98,7 +98,10 @@ pub use msg::{Bridge, UiMsg};
 pub use rewind::{finish_turn, send_after_snapshot, PendingRewind, PreSnap, RewindState};
 pub(crate) use session_vm::new_message;
 use session_vm::{flush_live_before_steer, live_status, mark_sent};
-pub use session_vm::{push_user_message, DiffState, PendingPermission, SessionVm};
+pub use session_vm::{
+    push_user_message, DiffState, PendingPermission, SessionVm, TokenRateReading, TtftReading,
+    TtftState,
+};
 use sessions::{add_workspace, read_failed};
 #[cfg(test)]
 pub(crate) use stub::StubProvider;
@@ -428,6 +431,7 @@ impl App {
                 if matches!(
                     &ev.kind,
                     AppEventKind::Provider(ProviderEvent::TextDelta(_), _)
+                        | AppEventKind::TokenRate(_)
                 ) {
                     fwd.send_silent(UiMsg::App(Box::new(ev)));
                     fwd.ctx.request_repaint_after(Duration::from_millis(33));

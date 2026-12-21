@@ -195,6 +195,7 @@ pub(super) fn team_feed(
     media: &MediaCache,
 ) -> Option<ChatLink> {
     let tw = &crate::i18n::t().windows;
+    let now = std::time::Instant::now();
     let entries = combined_feed(vm, members);
     let place = Place {
         workspace_id: vm.multi.workspace_id,
@@ -203,7 +204,10 @@ pub(super) fn team_feed(
     };
     let any_live = vm.member_ids.iter().any(|sid| {
         members.get(sid).is_some_and(|m| {
-            !m.live_text.is_empty() || m.thinking_tokens.is_some() || m.status_text.is_some()
+            !m.live_text.is_empty()
+                || m.thinking_tokens.is_some()
+                || m.status_text.is_some()
+                || m.live_rate(now).is_some()
         })
     });
     let working_clis = working::clis(
@@ -298,6 +302,7 @@ pub(super) fn team_feed(
                     if member.live_text.is_empty()
                         && member.thinking_tokens.is_none()
                         && member.status_text.is_none()
+                        && member.live_rate(now).is_none()
                     {
                         continue;
                     }
@@ -324,6 +329,19 @@ pub(super) fn team_feed(
                                         .small()
                                         .color(theme::text_muted()),
                                 );
+                                if let Some((rate, remaining)) = member.live_rate(now) {
+                                    ui.ctx().request_repaint_after(remaining);
+                                    ui.label(
+                                        RichText::new("\u{b7}").small().color(theme::text_muted()),
+                                    );
+                                    ui.add(egui::Label::new(
+                                        RichText::new(composer::format_rate(rate))
+                                            .small()
+                                            .strong()
+                                            .color(theme::text()),
+                                    ))
+                                    .on_hover_text(crate::i18n::t().chat.meters_rate_tip_live);
+                                }
                             });
                             if !member.live_text.is_empty() {
                                 let mut view = RichView {

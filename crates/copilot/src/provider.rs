@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderId, SessionHandle, SpawnConfig,
+    TokenCounting,
 };
 
 use crate::models::{fallback, parse_version, run_copilot, Catalog, Fetch, AUTO};
@@ -151,6 +152,10 @@ impl AgentProvider for CopilotProvider {
 
     fn display_name(&self) -> &'static str {
         "Copilot"
+    }
+
+    fn token_counting(&self, model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::per_piece_for_model(model_id))
     }
 
     fn models(&self) -> Vec<ModelOption> {

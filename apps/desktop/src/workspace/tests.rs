@@ -93,6 +93,8 @@ fn vm() -> SessionVm {
         live_text: "streaming ```".into(),
         pre_steer_assistant: Default::default(),
         thinking_tokens: Some(42),
+        token_rate: None,
+        ttft: None,
         status_text: None,
         pending_permission: Some(PendingPermission {
             request_id: "r".into(),

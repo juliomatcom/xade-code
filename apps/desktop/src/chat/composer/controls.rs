@@ -183,11 +183,18 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
                     .color(theme::warn()),
             );
         }
+        let now = std::time::Instant::now();
         let working = matches!(
             vm.status,
             SessionStatus::Starting | SessionStatus::Streaming
         );
-        session_stats(ui, &vm.session.usage, working);
+        session_stats(
+            ui,
+            &vm.session.usage,
+            working,
+            vm.token_rate_state(now),
+            vm.ttft_reading(now),
+        );
     });
 }
 

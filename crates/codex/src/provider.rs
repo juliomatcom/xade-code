@@ -14,7 +14,7 @@ use xade_core::proc::LeadGroup;
 use serde_json::{json, Value};
 use xade_core::{
     AgentProvider, Effort, ImportedSession, ModelOption, ProviderError, ProviderId, QuotaGroup,
-    SessionHandle, SpawnConfig,
+    SessionHandle, SpawnConfig, TokenCounting,
 };
 
 use crate::import::{parse_thread, should_import_thread};
@@ -395,6 +395,10 @@ impl AgentProvider for CodexProvider {
 
     fn display_name(&self) -> &'static str {
         CodexProvider::display_name(self)
+    }
+
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::per_piece())
     }
 
     fn models(&self) -> Vec<ModelOption> {

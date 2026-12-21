@@ -1164,6 +1164,8 @@ impl Relay {
                 out
             }
             (Some(sid), AppEventKind::Provider(p, at)) => self.on_provider(sid, p, at),
+            (Some(_), AppEventKind::TokenRate(_)) => Vec::new(),
+            (Some(_), AppEventKind::Ttft(_)) => Vec::new(),
             (Some(sid), AppEventKind::UserMessage { message }) => {
                 let m = remote_message(&message);
                 self.message_event(sid, m)
@@ -1387,7 +1389,8 @@ impl Relay {
             ProviderEvent::Error(message) => {
                 self.event_for(sid, |member_id| RemoteDelta::Error { member_id, message })
             }
-            // Started, Status, Quota (never sent), Subagent and Exited stay on the desktop.
+            // Started, Status, Quota (never sent), ToolInputDelta, Subagent and Exited stay on
+            // the desktop.
             _ => Vec::new(),
         }
     }

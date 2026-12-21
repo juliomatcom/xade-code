@@ -10,7 +10,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ModelOption, ProviderError,
-    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, UsageTotals,
+    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TextWeights,
+    TokenCounting, UsageTotals,
 };
 
 /// The note in front of a new conversation's first prompt, as shipped.
@@ -147,6 +148,10 @@ pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
+/// A prompt with this streams pieces over about 1.6 s before its final reply, so the live token
+/// rate meter shows and is then cleared by the turn end.
+pub const RATE_PROMPT: &str = "STREAM_RATE";
+pub const RATE_REPLY: &str = "Streamed rate reply.";
 pub const RICH_CHUNKS: [&str; 3] = [
     "Here:\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 40\">\n",
     "<rect width=\"400\" height=\"40\"/>\n</svg>\n```\n\n```canvas Demo App\n<p>hi",
@@ -229,6 +234,9 @@ impl AgentProvider for FakeProvider {
     }
     fn effort_levels(&self) -> Vec<Effort> {
         vec![Effort::Default]
+    }
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::ByText(TextWeights::CLAUDE))
     }
     fn supports_computer_use(&self) -> bool {
         self.computer_use
@@ -330,6 +338,25 @@ impl AgentProvider for FakeProvider {
                                 usage: UsageTotals::default(),
                                 is_error: false,
                                 interrupted: true,
+                            });
+                            continue;
+                        }
+                        if text.contains(RATE_PROMPT) {
+                            for i in 0..9 {
+                                if i > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                }
+                                let _ = ev_tx.send(ProviderEvent::TextDelta(
+                                    "Streaming rate piece. ".into(),
+                                ));
+                            }
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: RATE_REPLY.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
                             });
                             continue;
                         }
