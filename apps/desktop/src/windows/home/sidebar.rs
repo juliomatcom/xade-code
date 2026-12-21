@@ -1689,7 +1689,9 @@ fn home_search_box(app: &mut App, ui: &mut egui::Ui) {
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // `with_layout` would claim the whole row and stretch the frame past `field_w`.
+            let inner = egui::vec2(field_w - 2.0 * pad, ui.available_height());
+            ui.allocate_ui_with_layout(inner, Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 let resp = ui
                     .add(
