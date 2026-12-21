@@ -99,6 +99,8 @@ pub struct PendingPermission {
     pub input_json: String,
     /// A code-change tool whose diff opened in the modal.
     pub reviewable: bool,
+    /// The model's question, answered in its own banner instead of Approve and Deny.
+    pub question: Option<crate::chat::question::QuestionState>,
 }
 
 impl SessionVm {

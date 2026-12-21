@@ -373,7 +373,9 @@ impl Agent {
                 }
             }
             SessionCommand::Interrupt => self.interrupt().await,
-            SessionCommand::RespondPermission { request_id, allow } => {
+            SessionCommand::RespondPermission {
+                request_id, allow, ..
+            } => {
                 if let Some(approval) = self.permissions.remove(&request_id) {
                     self.write(approval_reply(&approval, allow)).await;
                 }

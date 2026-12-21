@@ -315,6 +315,7 @@ fn respond(h: &SessionHandle, id: &str, allow: bool) {
         SessionCommand::RespondPermission {
             request_id: id.into(),
             allow,
+            updated_input: None,
         },
     );
 }

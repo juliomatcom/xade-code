@@ -70,6 +70,8 @@ fn seed(app: &App) -> Seed {
         pending: vm
             .pending_permission
             .as_ref()
+            // A question is answered here, not from the phone.
+            .filter(|p| p.question.is_none())
             .map(|p| xade_remote::RemotePermission {
                 request_id: p.request_id.clone(),
                 session_id: id.0.to_string(),

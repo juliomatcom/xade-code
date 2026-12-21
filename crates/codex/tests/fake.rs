@@ -255,6 +255,7 @@ async fn approval_allow_replies_with_numeric_id_and_accept() {
         SessionCommand::RespondPermission {
             request_id: "0".into(),
             allow: true,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
@@ -288,6 +289,7 @@ async fn approval_deny_replies_decline_and_completes_turn() {
         SessionCommand::RespondPermission {
             request_id: "0".into(),
             allow: false,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
@@ -772,6 +774,7 @@ async fn computer_approvals_answer_the_elicitation() {
                 SessionCommand::RespondPermission {
                     request_id: request_id.clone(),
                     allow: true,
+                    updated_input: None,
                 },
             );
         }

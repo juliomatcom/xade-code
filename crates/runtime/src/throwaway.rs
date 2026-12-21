@@ -231,9 +231,11 @@ async fn collect(
                         allow
                     }
                 };
-                let _ = handle
-                    .commands
-                    .send(SessionCommand::RespondPermission { request_id, allow });
+                let _ = handle.commands.send(SessionCommand::RespondPermission {
+                    request_id,
+                    allow,
+                    updated_input: None,
+                });
             }
             ProviderEvent::AssistantText { text } => blocks.push(text),
             ProviderEvent::TurnComplete {

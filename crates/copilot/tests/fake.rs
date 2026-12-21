@@ -307,6 +307,7 @@ async fn gate(h: &mut SessionHandle, allow_edit: bool, allow_shell: bool) -> Vec
         SessionCommand::RespondPermission {
             request_id: "0".into(),
             allow: allow_edit,
+            updated_input: None,
         },
     );
     evs.extend(until(h, is_permission).await);
@@ -315,6 +316,7 @@ async fn gate(h: &mut SessionHandle, allow_edit: bool, allow_shell: bool) -> Vec
         SessionCommand::RespondPermission {
             request_id: "1".into(),
             allow: allow_shell,
+            updated_input: None,
         },
     );
     evs.extend(until(h, is_turn).await);

@@ -119,6 +119,12 @@ pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 /// A prompt with this asks for permission to run a command and answers with the verdict.
 pub const ASK_PERMISSION_PROMPT: &str = "ASK_PERMISSION";
 
+/// A prompt with this asks the user `QUESTION_INPUT` through the question tool, as the Claude CLI
+/// does (the call, then the request), and answers with what came back: `answered: <question>=
+/// <answer>` per answer, or `no answer`.
+pub const ASK_QUESTION_PROMPT: &str = "ASK_A_QUESTION";
+pub const QUESTION_INPUT: &str = r#"{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"A warm red."},{"label":"Blue","description":"A cool blue."}]}]}"#;
+
 /// A prompt with this keeps the turn open until it is interrupted.
 pub const HOLD_PROMPT: &str = "HOLD_TURN";
 
@@ -335,12 +341,56 @@ impl AgentProvider for FakeProvider {
                                 }
                             }
                         }
+                        let mut answered = None;
+                        if text.contains(ASK_QUESTION_PROMPT) {
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "tool-q1".into(),
+                                name: xade_core::question::TOOL.into(),
+                                input_json: QUESTION_INPUT.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::PermissionRequest {
+                                request_id: "perm-q1".into(),
+                                tool_use_id: "tool-q1".into(),
+                                tool_name: xade_core::question::TOOL.into(),
+                                input_json: QUESTION_INPUT.into(),
+                            });
+                            let input = loop {
+                                match cmd_rx.recv().await {
+                                    Some(SessionCommand::RespondPermission {
+                                        updated_input,
+                                        ..
+                                    }) => break updated_input,
+                                    Some(SessionCommand::Shutdown) | None => return,
+                                    Some(_) => {}
+                                }
+                            };
+                            // The tool's result holds the input it ran with, answers included.
+                            let result = input.unwrap_or_else(|| QUESTION_INPUT.into());
+                            let answers: Vec<String> = xade_core::question::answers(&result)
+                                .into_iter()
+                                .map(|(question, answer)| format!("{question}={answer}"))
+                                .collect();
+                            let said = if answers.is_empty() {
+                                "no answer".to_string()
+                            } else {
+                                format!("answered: {}", answers.join("; "))
+                            };
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "tool-q1".into(),
+                                output: said.clone(),
+                                is_error: false,
+                                structured_json: Some(result),
+                            });
+                            answered = Some(said);
+                        }
                         let calc = text.split_once(CALC_PROMPT).and_then(|(_, rest)| {
                             let (value, _) = rest.split_once(']')?;
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
-                        let reply = if let Some(allow) = verdict {
+                        let reply = if let Some(said) = answered {
+                            said
+                        } else if let Some(allow) = verdict {
                             format!("permission allowed: {allow}")
                         } else if let Some(value) = calc {
                             format!("calc written: {value}")

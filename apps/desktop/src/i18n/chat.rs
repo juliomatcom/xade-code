@@ -203,6 +203,10 @@ pub struct Strings {
     pub tool_group_failed: fn(usize) -> String,
     /// Button reviewing a code change awaiting approval.
     pub tool_review: &'static str,
+    /// Name of the card of a question the model asked.
+    pub tool_question: &'static str,
+    /// A question of that card that got no answer.
+    pub tool_no_answer: &'static str,
     /// Shows the whole output of a tool call.
     pub tool_show_all: &'static str,
     /// Search input hint inside the model picker popup.
@@ -340,6 +344,8 @@ pub const EN: Strings = Strings {
     tool_group_count: |n| format!("{n} tool calls"),
     tool_group_failed: |n| format!("{n} failed"),
     tool_review: "Review changes (awaiting approval)",
+    tool_question: "Question",
+    tool_no_answer: "No answer",
     tool_show_all: "Show all",
     model_search_hint: "Search models",
     model_search_empty: "No matching models",

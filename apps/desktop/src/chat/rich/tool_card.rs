@@ -4,7 +4,7 @@ use egui::collapsing_header::CollapsingState;
 use egui::{Id, RichText, Stroke};
 use egui_commonmark::CommonMarkCache;
 use serde_json::Value;
-use xade_core::Message;
+use xade_core::{question, Message};
 
 use super::markdown::markdown;
 use crate::settings::theme;
@@ -58,6 +58,11 @@ pub fn summary(name: &str, input_json: &str) -> String {
                 Some(d) => format!("{action} {}", clip(&d, SUMMARY_LIMIT)),
                 None => action,
             };
+        }
+    }
+    if name == question::TOOL {
+        if let Some(first) = question::parse(input_json).and_then(|q| q.into_iter().next()) {
+            return clip(&first.question, SUMMARY_LIMIT);
         }
     }
     let found = match name {
@@ -145,6 +150,29 @@ impl egui::cache::ComputerMut<(&str, &str), String> for InputBlocks {
     }
 }
 
+/// Each question of a call with the answer its result holds.
+type Answered = Vec<(String, Option<String>)>;
+
+#[derive(Default)]
+struct Answers;
+
+impl egui::cache::ComputerMut<(&str, &str), Answered> for Answers {
+    fn compute(&mut self, (input, result): (&str, &str)) -> Answered {
+        let mut answers = question::answers(result);
+        question::parse(input)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|q| {
+                let answer = answers
+                    .iter()
+                    .position(|(asked, _)| *asked == q.question)
+                    .map(|at| answers.swap_remove(at).1);
+                (q.question, answer)
+            })
+            .collect()
+    }
+}
+
 /// `summary`, kept while the card is drawn: it parses the call's input, which for a Write holds
 /// the whole file.
 fn cached_summary(ui: &egui::Ui, name: &str, input: &str) -> String {
@@ -228,6 +256,9 @@ pub fn show(
     let name = call.tool_name.as_deref().unwrap_or("tool");
     let input = call.tool_payload_json.as_deref().unwrap_or("");
     let id = Id::unique(("tool_card", call.id));
+    if name == question::TOOL && question_card(ui, input, result, status) {
+        return false;
+    }
     let mut review = false;
     egui::Frame::new()
         .fill(theme::bg_terminal())
@@ -279,6 +310,54 @@ pub fn show(
             });
         });
     review
+}
+
+/// The card of a question the model asked: each question with the answer it got. False when the
+/// call holds no question, for the usual card.
+fn question_card(
+    ui: &mut egui::Ui,
+    input: &str,
+    result: Option<&Message>,
+    status: CardStatus,
+) -> bool {
+    let t = &crate::i18n::t().chat;
+    let payload = result
+        .and_then(|r| r.tool_payload_json.as_deref())
+        .unwrap_or("");
+    let rows = ui.memory_mut(|m| {
+        m.caches
+            .cache::<egui::cache::FrameCache<Answered, Answers>>()
+            .get((input, payload))
+            .clone()
+    });
+    if rows.is_empty() {
+        return false;
+    }
+    egui::Frame::new()
+        .fill(theme::bg_terminal())
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                status_icon(ui, status);
+                ui.label(RichText::new(t.tool_question).strong());
+            });
+            for (asked, answer) in &rows {
+                ui.add(egui::Label::new(RichText::new(asked).color(theme::text_muted())).wrap());
+                match answer {
+                    Some(answer) => {
+                        ui.add(egui::Label::new(answer).wrap());
+                    }
+                    // Still open while it waits for the user.
+                    None if result.is_some() => {
+                        ui.label(RichText::new(t.tool_no_answer).color(theme::text_ignored()));
+                    }
+                    None => {}
+                }
+            }
+        });
+    true
 }
 
 /// One call of a group, with what it produced.

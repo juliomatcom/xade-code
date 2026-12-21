@@ -209,6 +209,11 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     })
 }
 
+/// A tool only the user can answer: auto mode leaves it to them.
+fn asks_the_user(tool_name: &str) -> bool {
+    tool_name == xade_core::question::TOOL
+}
+
 async fn send(stdin: &Stdin, frame: &OutFrame) -> io::Result<()> {
     let mut line = frame.0.to_string();
     line.push('\n');
@@ -250,10 +255,12 @@ async fn read_stdout(
         };
         if let InFrame::ControlRequest {
             request_id,
-            request: ControlRequest::CanUseTool { input, .. },
+            request: ControlRequest::CanUseTool {
+                tool_name, input, ..
+            },
         } = &frame
         {
-            if auto.load(Ordering::SeqCst) {
+            if auto.load(Ordering::SeqCst) && !asks_the_user(tool_name) {
                 if let Err(e) = send(&stdin, &OutFrame::allow(request_id, input.clone())).await {
                     debug!("auto-allow write failed: {e}");
                 }
@@ -347,10 +354,15 @@ async fn handle_command(s: &Session, cmd: SessionCommand) {
             s.interrupted.store(true, Ordering::SeqCst);
             OutFrame::interrupt(&uuid::Uuid::new_v4().to_string())
         }
-        SessionCommand::RespondPermission { request_id, allow } => {
+        SessionCommand::RespondPermission {
+            request_id,
+            allow,
+            updated_input,
+        } => {
             let input = lock(&s.pending).remove(&request_id);
             if allow {
-                OutFrame::allow(&request_id, input.unwrap_or_else(|| json!({})))
+                let updated = updated_input.and_then(|json| serde_json::from_str(&json).ok());
+                OutFrame::allow(&request_id, updated.or(input).unwrap_or_else(|| json!({})))
             } else {
                 OutFrame::deny(&request_id, DENY_MESSAGE)
             }

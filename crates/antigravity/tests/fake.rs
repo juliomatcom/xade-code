@@ -352,6 +352,7 @@ async fn allowing_a_permission_replies_with_the_string_id() {
         SessionCommand::RespondPermission {
             request_id: "1".into(),
             allow: true,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
@@ -386,6 +387,7 @@ async fn denying_a_permission_picks_the_reject_option() {
         SessionCommand::RespondPermission {
             request_id: "1".into(),
             allow: false,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
@@ -504,6 +506,7 @@ async fn a_steer_ends_with_exactly_one_turn_complete() {
         SessionCommand::RespondPermission {
             request_id: "1".into(),
             allow: true,
+            updated_input: None,
         },
     );
     let mut evs = until(&mut h, is_turn).await;

@@ -28,6 +28,8 @@ struct FakeProvider {
     deleted: Mutex<Vec<String>>,
     /// Answers to permission requests: request id and whether it was allowed.
     responses: Arc<Mutex<Vec<(String, bool)>>>,
+    /// The changed input each of those answers came with.
+    updated_inputs: Arc<Mutex<Vec<Option<String>>>>,
     delete_fails: AtomicBool,
     /// Calls of `delete_session`, failed ones included.
     delete_calls: AtomicUsize,
@@ -90,6 +92,7 @@ impl FakeProvider {
             next_turn: Arc::default(),
             deleted: Mutex::default(),
             responses: Arc::default(),
+            updated_inputs: Arc::default(),
             delete_fails: AtomicBool::new(false),
             delete_calls: AtomicUsize::new(0),
             spawn_panics: AtomicBool::new(false),
@@ -155,6 +158,7 @@ impl AgentProvider for FakeProvider {
         let prompts = self.prompts.clone();
         let next_turn = self.next_turn.clone();
         let responses = self.responses.clone();
+        let updated_inputs = self.updated_inputs.clone();
         let answer = self.answer.clone();
         self.spawns.lock().unwrap().push(cfg);
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
@@ -307,9 +311,14 @@ impl AgentProvider for FakeProvider {
                             let _ = ev_tx.send(ev);
                         }
                     }
-                    SessionCommand::RespondPermission { request_id, allow } if asking => {
+                    SessionCommand::RespondPermission {
+                        request_id,
+                        allow,
+                        updated_input,
+                    } if asking => {
                         asking = false;
                         responses.lock().unwrap().push((request_id, allow));
+                        updated_inputs.lock().unwrap().push(updated_input);
                         let _ = ev_tx.send(ProviderEvent::AssistantText {
                             text: "after the denial".into(),
                         });
@@ -1834,6 +1843,7 @@ async fn approve_and_enable_auto_answers_first_and_respawns_after_the_turn() {
         session_id: id,
         request_id: "r1".into(),
         allow: true,
+        updated_input: None,
         enable_auto: true,
     })
     .unwrap();
@@ -1879,6 +1889,33 @@ async fn send_echoes_the_stored_user_message_with_the_given_id() {
 }
 
 #[tokio::test]
+async fn an_answer_with_a_changed_input_reaches_the_provider_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, provider, id) = auto_session(dir.path(), false).await;
+    *provider.next_turn.lock().unwrap() = Some(Turn::AskPermission);
+    send_no_wait(&h, id, "ask me");
+    h.until_status(5, SessionStatus::NeedsApproval).await;
+    let answered = r#"{"questions":[],"answers":{"Which?":"This"}}"#;
+    h.tx.send(ManagerCmd::RespondPermission {
+        session_id: id,
+        request_id: "r1".into(),
+        allow: true,
+        enable_auto: false,
+        updated_input: Some(answered.into()),
+    })
+    .unwrap();
+    h.until_status(5, SessionStatus::Idle).await;
+    assert_eq!(
+        *provider.responses.lock().unwrap(),
+        [("r1".to_string(), true)]
+    );
+    assert_eq!(
+        *provider.updated_inputs.lock().unwrap(),
+        [Some(answered.to_string())]
+    );
+}
+
+#[tokio::test]
 async fn respond_permission_announces_the_resolved_request() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, provider, id) = auto_session(dir.path(), false).await;
@@ -1889,6 +1926,7 @@ async fn respond_permission_announces_the_resolved_request() {
         session_id: id,
         request_id: "r1".into(),
         allow: true,
+        updated_input: None,
         enable_auto: false,
     })
     .unwrap();
@@ -1919,6 +1957,7 @@ async fn approving_with_auto_announces_that_auto_is_on() {
         session_id: id,
         request_id: "r1".into(),
         allow: true,
+        updated_input: None,
         enable_auto: true,
     })
     .unwrap();
@@ -1943,6 +1982,7 @@ async fn denying_with_auto_requested_does_not_announce_auto() {
         session_id: id,
         request_id: "r1".into(),
         allow: false,
+        updated_input: None,
         enable_auto: true,
     })
     .unwrap();

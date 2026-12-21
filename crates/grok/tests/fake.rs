@@ -355,6 +355,7 @@ async fn allowing_a_permission_replies_with_the_integer_id() {
         SessionCommand::RespondPermission {
             request_id: "0".into(),
             allow: true,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
@@ -385,6 +386,7 @@ async fn denying_a_permission_picks_the_reject_option_and_the_turn_ends_normally
         SessionCommand::RespondPermission {
             request_id: "0".into(),
             allow: false,
+            updated_input: None,
         },
     );
     let rest = until(&mut h, is_turn).await;
