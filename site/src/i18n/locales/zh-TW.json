@@ -128,7 +128,7 @@
   "home": {
     "hero": {
       "eyebrow": "開放、免費且獨立",
-      "title": "用 <gradient>多模型 AI 團隊</gradient> 寫程式",
+      "title": "用多模型 <gradient>AI 團隊</gradient> 寫程式",
       "subtitle": "自備訂閱。在同一處統籌你的程式代理。打造屬於你、不綁定供應商的 AI 軟體工廠。也能用手機接續工作。",
       "installIn": "在 {{os}} 上安裝",
       "installXade": "安裝 Xade Code",
