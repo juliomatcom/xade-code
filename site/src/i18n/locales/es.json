@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | Espacios de trabajo agénticos. Abierto, gratis, independiente",
-      "description": "Xade Code ofrece espacios de trabajo agénticos abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust.",
-      "ogTitle": "Xade Code | Espacios de trabajo agénticos. Abierto, gratis, independiente",
-      "ogDescription": "Xade Code ofrece espacios de trabajo agénticos abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust."
+      "title": "Xade Code | Equipos de IA multimodelo. Abierto, gratis, independiente",
+      "description": "Xade Code ofrece equipos de IA multimodelo abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust.",
+      "ogTitle": "Xade Code | Equipos de IA multimodelo. Abierto, gratis, independiente",
+      "ogDescription": "Xade Code ofrece equipos de IA multimodelo abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust."
     },
     "t3": {
       "title": "Alternativa a T3 Code: Xade Code, nativo y 10x más pequeño",
@@ -94,7 +94,7 @@
       "remote": "Remoto"
     },
     "footer": {
-      "tagline": "Espacios de trabajo agénticos. Un equipo de agentes de programación en una sola ventana. Nativo en Rust, abierto, gratuito e independiente.",
+      "tagline": "Equipos de IA multimodelo. Un equipo de agentes de programación en una sola ventana. Nativo en Rust, abierto, gratuito e independiente.",
       "viewOnGithub": "Ver en GitHub",
       "teams": "Equipos",
       "localAi": "IA local",
@@ -128,7 +128,7 @@
   "home": {
     "hero": {
       "eyebrow": "Abierto, gratuito e independiente",
-      "title": "<gradient>Espacios de trabajo</gradient> agénticos",
+      "title": "Equipos de IA <gradient>multimodelo</gradient>",
       "subtitle": "Trae tu propia suscripción. Orquesta tus agentes de programación en un solo lugar. Construye tu propia fábrica de software con IA, sin depender de un proveedor. Continúa desde tu móvil.",
       "installIn": "Instalar en {{os}}",
       "installXade": "Instalar Xade Code",
