@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.49.0 - 2026-12-21
+
+### New ✨
+- **Team Lead & sticky recipient**: mark a member as the Lead in a saved team so team chats open addressing them by default, and keep your chosen recipient selected across sends (typing `#handle:` inline still overrides for a single message).
+- **Automatic fresh context for long team sessions**: idle team members with very full or expired contexts automatically refresh from a compact snapshot on their next turn, keeping your full chat history visible.
+- **Expired cache warning in teams**: a banner above the team message box now warns when one or more teammates' prompt caches have expired.
+
+### Improvements 🙌
+- **Much smoother team chat**: eliminated unnecessary team feed rebuilds and batched history saves so multi-agent tool bursts stay responsive as teams scale.
+- **Cleaner team handoffs**: broadcasts now wait until an agent finishes its turn before waking teammates, include a compact summary of files changed during that turn, and handle minor handle typos without waking the whole team.
+- **More accurate changed-files cards**: files edited and committed within the same turn now show real line counts without affecting Rewind.
+
 ## 0.48.0 - 2026-12-21
 
 ### New ✨
