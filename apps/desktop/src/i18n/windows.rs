@@ -674,6 +674,10 @@ pub struct Strings {
     pub multi_paused: fn(u32) -> String,
     /// Button resuming paused broadcasts.
     pub multi_resume: &'static str,
+    /// Banner: at least one member's prompt cache expired (with the warning icon).
+    pub multi_cache_expired: fn(&str) -> String,
+    /// Inline divider where a member's context was refreshed.
+    pub multi_context_refreshed: &'static str,
     /// Strip text before the members awaiting approval (without the warning icon).
     pub multi_awaiting: &'static str,
     /// Button jumping to a member awaiting approval.
@@ -1324,6 +1328,10 @@ pub const EN: Strings = Strings {
     mm_start: "Start Multi-Session",
     multi_paused: |hops| format!("Broadcast auto-delivery paused after {hops} consecutive hops."),
     multi_resume: "Resume broadcasts",
+    multi_cache_expired: |handles| {
+        format!("Cache expired for {handles}: the next message to them will cost more than usual")
+    },
+    multi_context_refreshed: "Context refreshed",
     multi_awaiting: "Awaiting approval:",
     multi_review: |handle| format!("Review #{handle}"),
     multi_close: "Close multi-session",

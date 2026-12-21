@@ -196,3 +196,51 @@ fn a_directed_broadcast_reaches_only_its_target() {
         .query_by_label((xade::i18n::EN.windows.multi_to_team)("fake-model-1").as_str())
         .is_none());
 }
+
+/// A broadcast emitted before more work reaches the teammate once, only when the turn ends, with
+/// a digest naming the file changed and committed during that turn.
+#[test]
+fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
+    use crate::fake_provider::{TURN_DIGEST_BROADCAST, TURN_DIGEST_PROMPT};
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    assert!(
+        x.git(&["init", "-q"]) && x.git(&["add", "-A"]) && x.git(&["commit", "-qm", "init"]),
+        "git is needed for this flow"
+    );
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.ui.get_by_label(en.windows.mm_start).click();
+    x.settle();
+    x.wait_for("the Team window", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_some()
+    });
+
+    x.write_where(
+        en.windows.multi_tab_team,
+        &format!("#fake-model-1: {TURN_DIGEST_PROMPT}"),
+    );
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the mid-turn broadcast in the Team feed", |ui| {
+        ui.query_by_label_contains(TURN_DIGEST_BROADCAST).is_some()
+    });
+    // The teammate is not prompted while the sender's turn is still running.
+    assert_eq!(x.prompts().len(), 1, "teammate woke mid-turn");
+
+    x.advance();
+    x.wait_for("the teammate's reply", |ui| {
+        ui.query_all_by_label_contains("Received team broadcast!")
+            .next()
+            .is_some()
+    });
+    x.wait_until("the teammate's single prompt", |x| x.prompts().len() >= 2);
+    let prompts = x.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    let digest = "[Changed in the workspace during #fake-model-1's turn: A committed.txt]";
+    assert_eq!(
+        prompts.iter().filter(|p| p.contains(digest)).count(),
+        1,
+        "{prompts:?}"
+    );
+    assert!(prompts[1].contains(digest) && prompts[1].contains(TURN_DIGEST_BROADCAST));
+}

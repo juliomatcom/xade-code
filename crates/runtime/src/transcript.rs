@@ -5,6 +5,9 @@ use xade_core::{Message, Role};
 
 const HEAD: &str = "<previous_conversation>\nThis conversation started in another agent session in this same directory. Its history follows; continue from where it ends.\n\n";
 const TAIL: &str = "</previous_conversation>";
+/// Largest transcript handed to a refresh snapshot turn: one tool read page, not the whole history.
+pub(crate) const REFRESH_TRANSCRIPT_MAX_BYTES: usize = 60 * 1024;
+const REFRESH_OMITTED_LINE: &str = "[... older messages omitted ...]\n";
 
 /// Payload keys that name what a tool call acts on, most specific first.
 const TARGET_KEYS: [&str; 8] = [
@@ -37,13 +40,140 @@ pub fn transcript_sections(sections: &[(&[Message], &str)]) -> String {
     if items.is_empty() {
         return String::new();
     }
+    let lines: Vec<&str> = items.iter().map(String::as_str).collect();
+    compose(&lines)
+}
+
+fn compose(items: &[&str]) -> String {
     let mut out = String::from(HEAD);
-    for line in &items {
+    for line in items {
         out.push_str(line);
         out.push('\n');
     }
     out.push_str(TAIL);
     out
+}
+
+/// A refresh snapshot transcript bounded to `max_bytes`: keeps the first user message and the
+/// newest messages that fit, with one line noting omitted older messages. A newest message too
+/// large on its own keeps its end. Unlike fork hand-offs, this never grows without bound.
+pub(crate) fn transcript_capped(messages: &[Message], label: &str, max_bytes: usize) -> String {
+    let entries: Vec<(usize, String)> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| item(m, label).map(|line| (i, line)))
+        .collect();
+    if entries.is_empty() {
+        return String::new();
+    }
+    let items: Vec<&str> = entries.iter().map(|(_, line)| line.as_str()).collect();
+    let full = compose(&items);
+    if full.len() <= max_bytes {
+        return full;
+    }
+    let first_user = messages
+        .iter()
+        .position(|m| m.role == Role::User && item(m, label).is_some())
+        .and_then(|msg_index| entries.iter().position(|(orig, _)| *orig == msg_index));
+    let newest = entries.len() - 1;
+    let overhead = HEAD.len() + TAIL.len();
+    if first_user == Some(newest) {
+        let omitted = entries.len() > 1;
+        let fixed = overhead
+            + if omitted {
+                REFRESH_OMITTED_LINE.len()
+            } else {
+                0
+            };
+        let line = fit_end(
+            &entries[newest].1,
+            max_bytes.saturating_sub(fixed).saturating_sub(1),
+        );
+        let mut out = String::from(HEAD);
+        if omitted {
+            out.push_str(REFRESH_OMITTED_LINE);
+        }
+        if !line.is_empty() {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out.push_str(TAIL);
+        return out;
+    }
+    let mut budget = max_bytes.saturating_sub(overhead + REFRESH_OMITTED_LINE.len());
+    let mut first_line = None;
+    if let Some(pos) = first_user {
+        let line = &entries[pos].1;
+        let cost = line.len() + 1;
+        if cost <= budget {
+            first_line = Some(line.clone());
+            budget -= cost;
+        } else {
+            let clipped = fit_start(line, (budget / 2).saturating_sub(1));
+            budget = budget.saturating_sub(clipped.len() + 1);
+            if !clipped.is_empty() {
+                first_line = Some(clipped);
+            }
+        }
+    }
+    let mut newest_lines = Vec::new();
+    for pos in (0..entries.len()).rev() {
+        if Some(pos) == first_user {
+            continue;
+        }
+        let line = &entries[pos].1;
+        let cost = line.len() + 1;
+        if cost <= budget {
+            newest_lines.push(line.clone());
+            budget -= cost;
+        } else {
+            if newest_lines.is_empty() {
+                let clipped = fit_end(line, budget.saturating_sub(1));
+                if !clipped.is_empty() {
+                    newest_lines.push(clipped);
+                }
+            }
+            break;
+        }
+    }
+    let kept = usize::from(first_line.is_some()) + newest_lines.len();
+    let omitted = kept < entries.len();
+    let mut out = String::from(HEAD);
+    if let Some(line) = first_line {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    if omitted {
+        out.push_str(REFRESH_OMITTED_LINE);
+    }
+    for line in newest_lines.iter().rev() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(TAIL);
+    out
+}
+
+fn fit_end(line: &str, max_bytes: usize) -> String {
+    if line.len() <= max_bytes {
+        return line.to_string();
+    }
+    let mut start = line.len().saturating_sub(max_bytes);
+    while start < line.len() && !line.is_char_boundary(start) {
+        start += 1;
+    }
+    line[start..].to_string()
+}
+
+fn fit_start(line: &str, max_bytes: usize) -> String {
+    if line.len() <= max_bytes {
+        return line.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_string()
 }
 
 /// One transcript line (possibly multi-line text) for a message, or `None` when skipped.
@@ -219,5 +349,47 @@ mod tests {
         let t = transcript_sections(&[(&seeded, "#opus-1"), (&own, "#neon-1")]);
         assert!(t.contains("[user] start\n[#opus-1] first reply\n[claude-opus-4-6] original reply\n[user] followup\n[#neon-1] own reply\n"));
         assert!(!t.contains("[assistant]"));
+    }
+
+    #[test]
+    fn a_capped_refresh_transcript_keeps_the_first_user_and_newest_messages() {
+        let first = msg(
+            Role::User,
+            &format!("FIRST_USER_MARKER {}", "f".repeat(200)),
+        );
+        let mut messages = vec![first.clone()];
+        messages.extend(
+            (0..80).map(|i| msg(Role::Assistant, &format!("middle {i} {}", "m".repeat(1000)))),
+        );
+        messages.push(msg(
+            Role::Assistant,
+            &format!("{} LAST_MESSAGE_END", "l".repeat(500)),
+        ));
+        let out = transcript_capped(&messages, "#opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
+        assert!(
+            out.len() <= REFRESH_TRANSCRIPT_MAX_BYTES,
+            "{} bytes",
+            out.len()
+        );
+        assert!(out.contains("FIRST_USER_MARKER"));
+        assert!(out.contains("LAST_MESSAGE_END"));
+        assert!(out.contains("older messages omitted"));
+        assert!(!out.contains("middle 0 "));
+
+        let huge = msg(
+            Role::Assistant,
+            &format!(
+                "{} OVERSIZED_END_MARKER",
+                "x".repeat(REFRESH_TRANSCRIPT_MAX_BYTES)
+            ),
+        );
+        let out = transcript_capped(&[first, huge], "#opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
+        assert!(
+            out.len() <= REFRESH_TRANSCRIPT_MAX_BYTES,
+            "{} bytes",
+            out.len()
+        );
+        assert!(out.contains("FIRST_USER_MARKER"));
+        assert!(out.contains("OVERSIZED_END_MARKER"));
     }
 }

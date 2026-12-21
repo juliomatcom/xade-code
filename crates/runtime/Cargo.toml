@@ -12,6 +12,7 @@ xade-store = { path = "../store" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+similar = "=3.2.1"
 thiserror = "=2.0.21"
 time = "=0.3.55"
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "process", "time", "sync", "macros"] }

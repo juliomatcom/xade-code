@@ -1014,6 +1014,10 @@ pub const PL: Strings = Strings {
         mm_start: "Uruchom sesję wieloagentową",
         multi_paused: |hops| format!("Automatyczne rozgłaszanie wstrzymane po {hops} kolejnych przeskokach."),
         multi_resume: "Wznów rozgłaszanie",
+        multi_cache_expired: |handles| {
+            format!("Pamięć podręczna wygasła dla {handles}: następna wiadomość do nich będzie kosztować więcej niż zwykle")
+        },
+        multi_context_refreshed: "Odświeżono kontekst",
         multi_awaiting: "Oczekuje na zatwierdzenie:",
         multi_review: |handle| format!("Przejrzyj #{handle}"),
         multi_close: "Zamknij sesję wieloagentową",

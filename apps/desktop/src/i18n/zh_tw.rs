@@ -970,6 +970,10 @@ pub const ZH_TW: Strings = Strings {
         mm_start: "啟動多工作階段",
         multi_paused: |hops| format!("連續 {hops} 次跳轉後，廣播的自動傳遞已暫停。"),
         multi_resume: "繼續廣播",
+        multi_cache_expired: |handles| {
+            format!("{handles} 的快取已過期：下一則傳給他們的訊息會比平常更費成本")
+        },
+        multi_context_refreshed: "已重新整理上下文",
         multi_awaiting: "等待核准：",
         multi_review: |handle| format!("檢閱 #{handle}"),
         multi_close: "關閉多工作階段",

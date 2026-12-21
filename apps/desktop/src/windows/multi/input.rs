@@ -155,6 +155,9 @@ pub(super) fn unified_composer(
     composer::voice::take_escape(ui, &voice);
     composer::show_attach_note(ui, &mut vm.attach_note);
     card::notice(ui, WindowKind::MultiSession(vm.multi.id));
+    if let Some(note) = cache_expired_note(vm, members, time::OffsetDateTime::now_utc()) {
+        composer::note_frame(ui, &note);
+    }
     let mut attach = false;
     let input_box = controls::message_box(input_focused).show(ui, |ui| {
         ui.vertical(|ui| {
@@ -416,6 +419,42 @@ pub(super) fn handle_popup(
         vm.focus_input = true;
         vm.handle_popup_rect = None;
     }
+}
+
+/// Warning above the team composer when at least one active member's prompt cache expired.
+pub(super) fn cache_expired_note(
+    vm: &MultiSessionVm,
+    members: &HashMap<SessionId, SessionVm>,
+    now: time::OffsetDateTime,
+) -> Option<String> {
+    let handles: Vec<String> = vm
+        .member_ids
+        .iter()
+        .filter_map(|sid| {
+            let member = members.get(sid)?;
+            if matches!(
+                member.status,
+                SessionStatus::Closed | SessionStatus::Error(_)
+            ) || member.session.usage.context_tokens_used == 0
+            {
+                return None;
+            }
+            let last_active = member
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role != Role::System)
+                .map_or(member.session.updated_at, |m| m.created_at);
+            xade_core::cache_expired(last_active, now)
+                .then(|| format!("#{}", member.session.agent_handle.as_deref().unwrap_or("?")))
+        })
+        .collect();
+    if handles.is_empty() {
+        return None;
+    }
+    Some((crate::i18n::t().windows.multi_cache_expired)(
+        &handles.join(", "),
+    ))
 }
 
 pub(super) fn handle_completions(input: &str, handles: &[String]) -> Vec<String> {

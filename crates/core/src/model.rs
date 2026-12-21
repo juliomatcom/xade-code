@@ -10,6 +10,17 @@ use crate::schedule::ScheduleStatus;
 
 const TITLE_MAX_CHARS: usize = 60;
 
+/// Prompt-cache lifetime used for freshness warnings and lazy refresh (Claude Code writes 1 h
+/// prompt-cache entries; Antigravity and Codex recorded turns still hit the cache after 40 and
+/// 27 idle minutes, so 1 h holds for all).
+pub const CACHE_TTL_SECS: i64 = 3600;
+
+/// Whether the prompt cache of a conversation last active at `last_active` has expired by
+/// `now`; a future timestamp counts as now.
+pub fn cache_expired(last_active: OffsetDateTime, now: OffsetDateTime) -> bool {
+    (now - last_active).whole_seconds().max(0) >= CACHE_TTL_SECS
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -349,6 +360,21 @@ mod tests {
         assert_eq!(total.cost_usd, 0.5);
         assert_eq!(total.context_tokens_used, 40);
         assert_eq!(total.context_window_max, 200);
+    }
+
+    #[test]
+    fn cache_expires_after_one_hour_and_a_future_timestamp_is_fresh() {
+        let now = OffsetDateTime::now_utc();
+        assert!(!cache_expired(now, now));
+        assert!(!cache_expired(
+            now - time::Duration::seconds(CACHE_TTL_SECS - 1),
+            now
+        ));
+        assert!(cache_expired(
+            now - time::Duration::seconds(CACHE_TTL_SECS),
+            now
+        ));
+        assert!(!cache_expired(now + time::Duration::seconds(30), now));
     }
 
     #[test]

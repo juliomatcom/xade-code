@@ -18,6 +18,7 @@ pub(crate) use mention_popup::{
     show_for as mention_popup_show_for, start_for as mention_popup_start_for,
 };
 pub(crate) use meters::{breakdown, fmt_tokens, session_stats};
+pub(crate) use notes::note_frame;
 pub use notes::set_attach_note;
 pub(crate) use notes::show_attach_note;
 pub(crate) use paste::{clipboard_files, take_pasted_files, take_pasted_image};
@@ -35,7 +36,7 @@ use crate::settings::theme;
 use crate::ui::icons;
 use crate::workspace::{Env, WindowKind};
 use mention_popup::{mention_popup_show, mention_popup_start};
-use notes::{note_frame, running_subagents, send_note, settings_note, subagent_badge};
+use notes::{running_subagents, send_note, settings_note, subagent_badge};
 
 /// The input grows with its text between these row counts, then scrolls.
 const INPUT_MIN_ROWS: usize = 2;

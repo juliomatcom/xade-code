@@ -555,6 +555,18 @@ fn session_edited_files(messages: &[Message], cwd: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Workspace-relative paths a successful edit tool call's payload names.
+pub(crate) fn edit_call_paths(tool: &str, payload: &str, cwd: &Path) -> Vec<PathBuf> {
+    if !is_edit_tool(tool) {
+        return Vec::new();
+    }
+    let canon_cwd = std::fs::canonicalize(cwd).ok();
+    payload_paths(payload)
+        .iter()
+        .filter_map(|raw| relative_to_cwd(raw, cwd, canon_cwd.as_deref()))
+        .collect()
+}
+
 /// For each of `paths` (absolute, or relative to `cwd`): whether a successful edit tool call in
 /// `messages` names it. The same reading of tool calls the review's scope uses, so a caller can
 /// keep only what the session itself edited.
@@ -574,7 +586,7 @@ pub fn named_by_edit_calls(messages: &[Message], cwd: &Path, paths: &[PathBuf]) 
     paths.iter().map(|p| edited.contains(&canon(p))).collect()
 }
 
-fn is_edit_tool(tool: &str) -> bool {
+pub(crate) fn is_edit_tool(tool: &str) -> bool {
     matches!(
         tool.trim().to_ascii_lowercase().as_str(),
         "edit"

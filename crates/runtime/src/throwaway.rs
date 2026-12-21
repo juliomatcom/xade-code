@@ -127,8 +127,31 @@ pub(crate) async fn extract(
     cfg: SpawnConfig,
     prompt: String,
     policy: PermissionPolicy,
+    cancel: watch::Receiver<bool>,
+    throwaway: Throwaway,
+) -> Result<ExtractOutput, ExtractError> {
+    extract_capped(
+        provider,
+        cfg,
+        prompt,
+        policy,
+        cancel,
+        throwaway,
+        EXTRACT_TIMEOUT,
+    )
+    .await
+}
+
+/// Like [`extract`], with a custom whole-turn timeout.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn extract_capped(
+    provider: Arc<dyn AgentProvider>,
+    cfg: SpawnConfig,
+    prompt: String,
+    policy: PermissionPolicy,
     mut cancel: watch::Receiver<bool>,
     throwaway: Throwaway,
+    limit: Duration,
 ) -> Result<ExtractOutput, ExtractError> {
     let mut handle = match provider.spawn(cfg) {
         Ok(h) => h,
@@ -151,7 +174,7 @@ pub(crate) async fn extract(
             &mut cancel,
             &throwaway,
         );
-        match timeout(EXTRACT_TIMEOUT, run).await {
+        match timeout(limit, run).await {
             Ok(a) => a,
             Err(_) => {
                 tracing::warn!("throwaway turn: timed out");
@@ -498,5 +521,98 @@ mod tests {
             "Read",
             r#"{"file_path":"ok.rs","offset":1,"limit":20}"#
         ));
+    }
+
+    struct HangingProvider {
+        deleted: Mutex<Vec<String>>,
+    }
+
+    impl AgentProvider for HangingProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::Claude
+        }
+        fn display_name(&self) -> &'static str {
+            "Hang"
+        }
+        fn models(&self) -> Vec<xade_core::ModelOption> {
+            Vec::new()
+        }
+        fn default_model(&self) -> String {
+            "hang".into()
+        }
+        fn effort_levels(&self) -> Vec<Effort> {
+            vec![Effort::Default]
+        }
+        fn preflight(&self) -> Result<(), xade_core::ProviderError> {
+            Ok(())
+        }
+        fn spawn(&self, _cfg: SpawnConfig) -> Result<SessionHandle, xade_core::ProviderError> {
+            let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                while let Some(cmd) = cmd_rx.recv().await {
+                    match cmd {
+                        SessionCommand::SendPrompt(_) => {
+                            let _ = ev_tx.send(ProviderEvent::Started {
+                                provider_session_id: "hang-1".into(),
+                                model_id: "hang".into(),
+                            });
+                        }
+                        SessionCommand::Shutdown => {
+                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(0) });
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            Ok(SessionHandle {
+                commands: cmd_tx,
+                events: ev_rx,
+            })
+        }
+        fn delete_session(&self, psid: &str) -> Result<(), xade_core::ProviderError> {
+            self.deleted.lock().unwrap().push(psid.to_string());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capped_throwaway_turn_times_out_and_still_deletes_its_conversation() {
+        let provider = Arc::new(HangingProvider {
+            deleted: Mutex::new(Vec::new()),
+        });
+        let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let throwaway = Throwaway {
+            provider: ProviderId::Claude,
+            owner: SessionId::new(),
+            dir: None,
+            throwaways: Throwaways::default(),
+            events,
+        };
+        let cfg = SpawnConfig {
+            cwd: std::env::temp_dir(),
+            model_id: "hang".into(),
+            effort: Effort::Default,
+            auto_mode: false,
+            resume: None,
+            computer_use: None,
+        };
+        let result = extract_capped(
+            provider.clone(),
+            cfg,
+            "summarize".into(),
+            PermissionPolicy::DenyAll,
+            cancel_rx,
+            throwaway,
+            Duration::from_millis(30),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), ExtractError::TimedOut);
+        assert_eq!(
+            provider.deleted.lock().unwrap().as_slice(),
+            ["hang-1".to_string()]
+        );
     }
 }

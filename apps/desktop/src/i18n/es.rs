@@ -1012,6 +1012,10 @@ pub const ES: Strings = Strings {
         mm_start: "Iniciar multisesión",
         multi_paused: |hops| format!("La difusión automática se pausó tras {hops} saltos consecutivos."),
         multi_resume: "Reanudar difusiones",
+        multi_cache_expired: |handles| {
+            format!("La caché de {handles} caducó: el próximo mensaje que se les envíe costará más de lo habitual")
+        },
+        multi_context_refreshed: "Contexto actualizado",
         multi_awaiting: "Esperando aprobación:",
         multi_review: |handle| format!("Revisar #{handle}"),
         multi_close: "Cerrar multisesión",

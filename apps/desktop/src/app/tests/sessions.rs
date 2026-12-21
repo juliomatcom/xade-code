@@ -602,6 +602,7 @@ fn a_turn_the_ui_did_not_send_blocks_rewinding_what_came_before_only_if_it_chang
             new: "x\n".into(),
             old_state: crate::chat::turn_files::FileState::Missing,
             new_state: crate::chat::turn_files::FileState::Text("x\n".into()),
+            committed: false,
         }],
     );
     assert!(app.sessions[&sid]

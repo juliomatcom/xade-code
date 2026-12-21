@@ -1,6 +1,6 @@
 //! One task per live session: the only place provider events become writes and `AppEvent`s.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,18 +12,22 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_memory_tags, format_team_instructions, AgentProvider, ComputerMcpSpec, Delivery,
-    Effort, Message, ProviderEvent, Role, Session, SessionCommand, SessionHandle, SessionId,
-    SessionOrigin, SessionStatus, SpawnConfig,
+    extract_broadcasts, extract_memory_tags, format_team_instructions, AgentProvider,
+    ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand,
+    SessionHandle, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
 };
 use xade_store::{WriteOp, WriterHandle};
 
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    format_broadcast_prompt, team_member_identity, MemberSignal, PendingBroadcast, PendingUserMsg,
+    format_broadcast_prompt, team_member_identity, MemberSignal, MemberSnapshot, PendingBroadcast,
+    PendingUserMsg, WaveSnapshot,
 };
-use crate::review::{guest_message, guest_review_context, GuestReview};
+use crate::review::{
+    edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
+};
 use crate::team::{TeamStore, TeamStoreError};
+use crate::turn_files::{self, Snapshot, TurnChanges};
 use crate::{AppEvent, AppEventKind};
 
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
@@ -48,6 +52,7 @@ pub(crate) enum ActorCmd {
         context: Option<String>,
         dispatch_seq: u64,
         epoch: u64,
+        snapshot: WaveSnapshot,
     },
     /// One or more coalesced team broadcasts. Never steers: deferred back if the actor is not Idle.
     SendBroadcast {
@@ -55,6 +60,7 @@ pub(crate) enum ActorCmd {
         status_summary: String,
         dispatch_seq: u64,
         epoch: u64,
+        snapshot: WaveSnapshot,
     },
     Interrupt,
     Respond {
@@ -74,6 +80,17 @@ pub(crate) enum ActorCmd {
     /// and given to the provider with the next user message.
     AppendGuestReview(GuestReview),
     Close,
+    /// Stops the child and ends the actor without reporting `Closed` (a context refresh swaps
+    /// the actor for a fresh dormant session).
+    Shutdown,
+}
+
+/// Where a team member turn's starting snapshot came from (or why it has none).
+enum TurnBase {
+    /// Inside a git repo; the snapshot is `None` when its 300ms cap timed out or git failed.
+    Repo(Option<Arc<Snapshot>>),
+    /// Outside any git repo.
+    OutsideRepo,
 }
 
 pub(crate) struct Actor {
@@ -118,6 +135,17 @@ pub(crate) struct Actor {
     team: Option<(UnboundedSender<MemberSignal>, u64)>,
     /// Latest team dispatch sequence received by this actor (echoed on `Status` signals).
     dispatch_seq: u64,
+    /// Where the current team turn's starting snapshot came from; `None` outside a team turn.
+    /// A `Repo(None)` snapshot failed/timed out and still counts as a git repo (no edit fallback).
+    turn_base: Option<TurnBase>,
+    /// The current team turn emitted at least one broadcast.
+    turn_broadcast: bool,
+    /// A Bash tool call ran in the current team turn.
+    turn_used_bash: bool,
+    /// Workspace-relative edit-tool paths seen in the current team turn.
+    turn_edits: Vec<PathBuf>,
+    /// Edit tool calls awaiting their result, to count only successful edits.
+    turn_edit_calls: HashMap<String, (String, String)>,
     /// Background agents still running after the turn (from `ProviderEvent::BackgroundAgents`).
     background: u32,
     /// True after a non-empty `TextDelta` and until the block finalizes or the turn ends.
@@ -170,6 +198,11 @@ impl Actor {
             handle,
             status: SessionStatus::Idle,
             next_seq,
+            turn_base: None,
+            turn_broadcast: false,
+            turn_used_bash: false,
+            turn_edits: Vec::new(),
+            turn_edit_calls: HashMap::new(),
             pending_model: None,
             pending_effort: None,
             pending_auto: false,
@@ -434,6 +467,9 @@ impl Actor {
     }
 
     fn set_status(&mut self, status: SessionStatus) {
+        if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
+            self.clear_team_turn();
+        }
         self.status = status.clone();
         if let Some(tx) = &self.status_tx {
             tx.send_replace(status.clone());
@@ -449,6 +485,11 @@ impl Actor {
                 session_id: self.session.id,
                 dispatch_seq: self.dispatch_seq,
                 status,
+                snapshot: Some(MemberSnapshot {
+                    provider_session_id: self.session.provider_session_id.clone(),
+                    usage: self.session.usage.clone(),
+                    background: self.background,
+                }),
             });
         }
     }
@@ -556,6 +597,7 @@ impl Actor {
                 context,
                 dispatch_seq,
                 epoch,
+                snapshot,
             } => {
                 self.dispatch_seq = dispatch_seq;
                 if !matches!(self.status, SessionStatus::Idle | SessionStatus::Streaming) {
@@ -576,6 +618,11 @@ impl Actor {
                     }
                     return true;
                 }
+                if self.session.multi_session_id.is_some()
+                    && matches!(self.status, SessionStatus::Idle)
+                {
+                    self.start_team_turn(snapshot).await;
+                }
                 self.dispatch_user_send(text, delivery, context, None).await;
             }
             ActorCmd::SendBroadcast {
@@ -583,6 +630,7 @@ impl Actor {
                 status_summary,
                 dispatch_seq,
                 epoch,
+                snapshot,
             } => {
                 self.dispatch_seq = dispatch_seq;
                 // Broadcasts strictly queue and never steer: if a turn started before this arrived,
@@ -601,6 +649,7 @@ impl Actor {
                     }
                     return true;
                 }
+                self.start_team_turn(snapshot).await;
                 let (sender_handle, display_text, prompt_text) =
                     format_broadcast_prompt(&batch, &status_summary);
                 let mut msg = self.insert_message(Role::User, display_text);
@@ -613,7 +662,10 @@ impl Actor {
                 let prompt = self.build_prompt(None, prompt_text).await;
                 self.command(SessionCommand::SendPrompt(prompt));
             }
-            ActorCmd::Interrupt => self.command(SessionCommand::Interrupt),
+            ActorCmd::Interrupt => {
+                self.clear_team_turn();
+                self.command(SessionCommand::Interrupt);
+            }
             ActorCmd::Respond {
                 request_id,
                 allow,
@@ -681,6 +733,11 @@ impl Actor {
             ActorCmd::Close => {
                 self.shutdown_child().await;
                 self.set_status(SessionStatus::Closed);
+                return false;
+            }
+            ActorCmd::Shutdown => {
+                self.shutdown_child().await;
+                self.clear_team_turn();
                 return false;
             }
         }
@@ -782,6 +839,129 @@ impl Actor {
                 effort: self.session.effort,
             });
         }
+    }
+
+    /// Forgets the current team turn's snapshot and edit tracking, without emitting anything.
+    fn clear_team_turn(&mut self) {
+        self.turn_base = None;
+        self.turn_broadcast = false;
+        self.turn_used_bash = false;
+        self.turn_edits.clear();
+        self.turn_edit_calls.clear();
+    }
+
+    /// Starts a team member's turn from the shared wave snapshot (the first actor populates it
+    /// before its prompt goes out; the snapshot wait is capped at 300ms inside the cell so a
+    /// late snapshot is never taken).
+    async fn start_team_turn(&mut self, snapshot: WaveSnapshot) {
+        let cwd = self.cwd.clone();
+        let base = snapshot
+            .get_or_init(|| async move {
+                timeout(Duration::from_millis(300), turn_files::snapshot(&cwd))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Arc::new)
+            })
+            .await
+            .clone();
+        let in_repo = base.is_some() || crate::git::is_inside_repo(&self.cwd);
+        let turn = if in_repo {
+            TurnBase::Repo(base)
+        } else {
+            TurnBase::OutsideRepo
+        };
+        self.turn_base = Some(turn);
+        self.turn_broadcast = false;
+        self.turn_used_bash = false;
+        self.turn_edits.clear();
+        self.turn_edit_calls.clear();
+    }
+
+    /// Runs at a team member's turn end, before `Status(Idle)`: records working-tree changes for
+    /// the UI and, when the turn broadcast something, sends the teammate diff digest.
+    async fn finish_team_turn(&mut self) {
+        let Some(turn) = self.turn_base.take() else {
+            return;
+        };
+        let had_broadcast = std::mem::take(&mut self.turn_broadcast);
+        let used_bash = std::mem::take(&mut self.turn_used_bash);
+        let edits = std::mem::take(&mut self.turn_edits);
+        self.turn_edit_calls.clear();
+        let handle = self
+            .session
+            .agent_handle
+            .clone()
+            .unwrap_or_else(|| "agent".to_string());
+        let changes = match turn {
+            TurnBase::Repo(Some(base)) => {
+                match timeout(Duration::from_secs(1), turn_files::since(&base, &self.cwd)).await {
+                    Ok(diff) => {
+                        let digest = if had_broadcast && !diff.commit_range_skipped {
+                            let entries: Vec<(char, String)> = diff
+                                .files
+                                .iter()
+                                .map(|f| {
+                                    (
+                                        f.status_letter(),
+                                        turn_files::digest_path(&self.cwd, &f.path),
+                                    )
+                                })
+                                .collect();
+                            turn_files::format_change_digest(&handle, &entries)
+                        } else {
+                            None
+                        };
+                        self.send_digest(digest);
+                        TurnChanges {
+                            files: diff.files,
+                            ..Default::default()
+                        }
+                    }
+                    Err(_) => TurnChanges {
+                        untracked: true,
+                        ..Default::default()
+                    },
+                }
+            }
+            // In a git repo without a starting snapshot (300ms cap or git failure): no digest;
+            // the UI card falls back to edit tool calls.
+            TurnBase::Repo(None) => TurnChanges {
+                untracked: true,
+                ..Default::default()
+            },
+            TurnBase::OutsideRepo => {
+                let digest = if had_broadcast && !used_bash {
+                    let entries: Vec<(char, String)> = edits
+                        .iter()
+                        .map(|p| ('M', p.to_string_lossy().replace('\\', "/")))
+                        .collect();
+                    turn_files::format_change_digest(&handle, &entries)
+                } else {
+                    None
+                };
+                self.send_digest(digest);
+                TurnChanges {
+                    untracked: true,
+                    ..Default::default()
+                }
+            }
+        };
+        self.emit(AppEventKind::TurnFiles(changes));
+    }
+
+    fn send_digest(&self, digest: Option<String>) {
+        let (Some(digest), Some((tx, generation)), Some(multi_id)) =
+            (digest, &self.team, self.session.multi_session_id)
+        else {
+            return;
+        };
+        let _ = tx.send(MemberSignal::WorkspaceDigest {
+            multi_id,
+            generation: *generation,
+            session_id: self.session.id,
+            digest,
+        });
     }
 
     async fn build_prompt(&mut self, context: Option<String>, text: String) -> String {
@@ -887,6 +1067,9 @@ impl Actor {
                 };
                 event_at = m.created_at;
                 self.store_message(m);
+                if self.team.is_some() && !extract_broadcasts(text).is_empty() {
+                    self.turn_broadcast = true;
+                }
                 if let (Some((tx, generation)), Some(multi_id)) =
                     (&self.team, self.session.multi_session_id)
                 {
@@ -912,6 +1095,15 @@ impl Actor {
                 name,
                 input_json,
             } => {
+                if self.team.is_some() {
+                    if name.eq_ignore_ascii_case("bash") {
+                        self.turn_used_bash = true;
+                    }
+                    if is_edit_tool(name) {
+                        self.turn_edit_calls
+                            .insert(tool_use_id.clone(), (name.clone(), input_json.clone()));
+                    }
+                }
                 let mut m = self.insert_message(Role::ToolCall, String::new());
                 event_at = m.created_at;
                 m.tool_name = Some(name.clone());
@@ -931,6 +1123,17 @@ impl Actor {
                 is_error,
                 structured_json,
             } => {
+                if self.team.is_some() {
+                    if let Some((tool, payload)) = self.turn_edit_calls.remove(tool_use_id) {
+                        if !is_error {
+                            for rel in edit_call_paths(&tool, &payload, &self.cwd) {
+                                if !self.turn_edits.contains(&rel) {
+                                    self.turn_edits.push(rel);
+                                }
+                            }
+                        }
+                    }
+                }
                 // A `computer` result holds screenshots: only its cleaned text is kept.
                 let computer = self.computer_calls.remove(tool_use_id)
                     || self.computer_attached.is_some()
@@ -971,6 +1174,7 @@ impl Actor {
                 });
                 self.session.usage.accumulate(usage);
                 self.emit(AppEventKind::Provider(ev, event_at));
+                self.finish_team_turn().await;
                 // Apply pending model/effort respawn BEFORE advertising `Idle`, so the manager
                 // does not dispatch queued team work into a shutting-down child.
                 self.status = SessionStatus::Idle;
@@ -1004,6 +1208,16 @@ impl Actor {
                     return true;
                 }
                 self.background = *running;
+                if let (Some((tx, generation)), Some(multi_id)) =
+                    (&self.team, self.session.multi_session_id)
+                {
+                    let _ = tx.send(MemberSignal::Background {
+                        multi_id,
+                        generation: *generation,
+                        session_id: self.session.id,
+                        running: self.background,
+                    });
+                }
             }
             ProviderEvent::ThinkingProgress { .. }
             | ProviderEvent::Status(_)

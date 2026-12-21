@@ -130,7 +130,7 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
 }
 
 #[test]
-fn only_a_member_tab_shows_usage_and_the_expired_cache_note() {
+fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
     let member = || {
         let mut m = crate::chat::composer::test_support::vm(String::new());
         m.session.agent_handle = Some("opus-1".into());
@@ -145,6 +145,10 @@ fn only_a_member_tab_shows_usage_and_the_expired_cache_note() {
 
     let texts = painted(MultiTab::Member(SessionId::new()), member());
     assert!(find(&texts, "Cache expired").is_some(), "{texts:?}");
+    assert!(
+        find(&texts, "Cache expired for #opus-1").is_some(),
+        "{texts:?}"
+    );
     let stats = find(&texts, "in 1.2k").unwrap();
     let to = find(&texts, "To:").unwrap();
     assert!(
@@ -153,7 +157,10 @@ fn only_a_member_tab_shows_usage_and_the_expired_cache_note() {
     );
 
     let texts = painted(MultiTab::Team, member());
-    assert!(find(&texts, "Cache expired").is_none(), "{texts:?}");
+    assert!(
+        find(&texts, "Cache expired for #opus-1").is_some(),
+        "{texts:?}"
+    );
     assert!(find(&texts, "in 1.2k").is_none(), "{texts:?}");
 }
 
@@ -739,4 +746,64 @@ fn the_handle_popup_keeps_names_side_by_side_after_a_shorter_list() {
             .all(|w| w[0].2.y == w[1].2.y && w[0].2.x < w[1].2.x),
         "{rows:?}"
     );
+}
+
+#[test]
+fn team_cache_warning_lists_only_expired_idle_members() {
+    let now = time::OffsetDateTime::now_utc();
+    let old = now - time::Duration::hours(2);
+    let mk = |handle: &str, tokens: u64, at: time::OffsetDateTime| {
+        let mut m = crate::chat::composer::test_support::vm(String::new());
+        m.session.agent_handle = Some(handle.into());
+        m.session.usage.context_tokens_used = tokens;
+        m.messages.push(xade_core::Message {
+            id: uuid::Uuid::new_v4(),
+            session_id: m.session.id,
+            seq: 1,
+            role: Role::Assistant,
+            content_text: "reply".into(),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: at,
+            provider_id: Some(ProviderId::Claude),
+            sender_handle: None,
+        });
+        m
+    };
+    let expired = mk("opus-1", 50_000, old);
+    let warm = mk("sonnet-1", 50_000, now);
+    let empty = mk("haiku-1", 0, old);
+    let mut closed = mk("neon-1", 50_000, old);
+    closed.status = SessionStatus::Closed;
+    let ids = vec![
+        expired.session.id,
+        warm.session.id,
+        empty.session.id,
+        closed.session.id,
+    ];
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: expired.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
+    let members = HashMap::from([
+        (ids[0], expired),
+        (ids[1], warm),
+        (ids[2], empty),
+        (ids[3], closed),
+    ]);
+    let note = cache_expired_note(&vm, &members, now).expect("expired member warning");
+    assert!(note.contains("#opus-1"), "{note}");
+    assert!(!note.contains("#sonnet-1"), "{note}");
+    assert!(!note.contains("#haiku-1"), "{note}");
+    assert!(!note.contains("#neon-1"), "{note}");
 }

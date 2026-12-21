@@ -128,7 +128,7 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
                     tokio::spawn(async move { crate::chat::turn_files::since(&base, &dir).await });
                 let done = tokio::time::timeout(COMPARE_WAIT, job).await;
                 let (files, next_base) = match done {
-                    Ok(Ok((files, next_base))) => (Some(files), next_base),
+                    Ok(Ok(diff)) => (Some(diff.files), diff.next),
                     _ => (None, None),
                 };
                 // The record is on disk before the next turn can start from this message.

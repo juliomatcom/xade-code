@@ -13,6 +13,7 @@ mod session_actor;
 mod team;
 mod throwaway;
 mod transcript;
+pub mod turn_files;
 
 use std::path::PathBuf;
 
@@ -325,6 +326,8 @@ pub enum AppEventKind {
     /// created a stored message (`AssistantText`, `ToolUse`, `ToolResult`); deltas are never
     /// persisted.
     Provider(ProviderEvent, time::OffsetDateTime),
+    /// What a team member's finished turn changed in the working tree.
+    TurnFiles(crate::turn_files::TurnChanges),
     SessionCreated(Session),
     /// A new session's row is now readable: its first message was stored.
     SessionStored,
@@ -449,6 +452,12 @@ pub enum AppEventKind {
     },
     /// A user prompt or delivered broadcast written by the runtime into a multi-session member.
     MemberMessage(Message),
+    /// A team member's lazy context refresh replaced its provider session; the UI inserts a
+    /// subtle inline divider in its transcript.
+    MemberRefreshed {
+        multi_id: MultiSessionId,
+        session_id: SessionId,
+    },
     /// A prompt stored in a single session on `Send`. Desktop sends carry their own message id,
     /// so a window skips a message it already shows; a remote client's does not match any.
     UserMessage {

@@ -101,6 +101,13 @@ pub async fn toplevel(dir: &Path) -> Option<PathBuf> {
     (out.status.success() && !line.is_empty()).then(|| PathBuf::from(line))
 }
 
+/// Whether `dir` is inside a git work tree according to the filesystem (`.git` in an ancestor
+/// of its canonical path, so a symlinked workspace is recognized).
+pub fn is_inside_repo(dir: &Path) -> bool {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.ancestors().any(|a| a.join(".git").exists())
+}
+
 /// The innermost repository around `dir`: the nearest ancestor holding `.git` (a folder, or a
 /// file for a submodule or worktree), so a nested repo beats the folder around it. Never looks
 /// above `stop_at` (a workspace folder), and touches no disk when `dir` is not under it.
