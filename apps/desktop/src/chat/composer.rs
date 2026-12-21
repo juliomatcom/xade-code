@@ -111,6 +111,10 @@ pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
         vm.view_subagents = !vm.view_subagents;
     }
     cost_notes(ui, vm, env);
+    if let Some(text) = queued_rows(ui, vm, streaming) {
+        vm.scroll_to_end = true;
+        send_now(vm, env, text, Some(Delivery::Steered));
+    }
     let break_all = env.break_all;
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
         let mut job = egui::text::LayoutJob::simple(
@@ -289,7 +293,6 @@ pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
             send_now(vm, env, text, delivery);
         }
     }
-    queued_rows(ui, vm);
 
     let box_width = input_box.response.rect.width();
     controls_row(ui, box_width, |ui| controls(ui, vm, env));
@@ -465,33 +468,64 @@ fn last_activity(vm: &SessionVm) -> time::OffsetDateTime {
         .fold(vm.session.updated_at, std::cmp::max)
 }
 
-/// One row per queued message, each cancellable.
-fn queued_rows(ui: &mut egui::Ui, vm: &mut SessionVm) {
-    let t = &crate::i18n::t().chat;
-    let mut cancel = None;
-    for (i, text) in vm.queued.iter().enumerate() {
-        ui.horizontal(|ui| {
-            if ui
-                .small_button(icons::CLOSE)
-                .on_hover_text(t.composer_cancel_queued)
-                .clicked()
-            {
-                cancel = Some(i);
-            }
-            let line = text.lines().next().unwrap_or_default();
-            ui.add(
-                egui::Label::new(
-                    RichText::new((t.composer_queued_line)(line))
-                        .small()
-                        .color(theme::text_muted()),
-                )
-                .truncate(),
-            );
-        });
+/// The queued messages, above the input: one row each, with Steer and cancel. Returns the message
+/// whose Steer was clicked, taken off the queue; `can_steer` is whether the turn is reading.
+fn queued_rows(ui: &mut egui::Ui, vm: &mut SessionVm, can_steer: bool) -> Option<String> {
+    if vm.queued.is_empty() {
+        return None;
     }
+    let t = &crate::i18n::t().chat;
+    let mut steer = None;
+    let mut cancel = None;
+    egui::Frame::new()
+        .fill(theme::bg_terminal())
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(t.composer_queued)
+                    .small()
+                    .color(theme::text_muted()),
+            );
+            for (i, text) in vm.queued.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    // The buttons first, from the right, so the message gets the room left.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let close = ui.add(crate::ui::controls::icon_button(ui, icons::CLOSE));
+                        crate::ui::controls::paint_button_glyph(ui, &close, icons::CLOSE);
+                        close.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                t.composer_cancel_queued,
+                            )
+                        });
+                        if close.on_hover_text(t.composer_cancel_queued).clicked() {
+                            cancel = Some(i);
+                        }
+                        let button = egui::Button::new(t.composer_steer).small();
+                        if ui
+                            .add_enabled(can_steer, button)
+                            .on_hover_text(t.composer_steer_tip)
+                            .on_disabled_hover_text(t.composer_steer_waiting)
+                            .clicked()
+                        {
+                            steer = Some(i);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let line = text.lines().next().unwrap_or_default();
+                            ui.add(egui::Label::new(line).truncate());
+                        });
+                    });
+                });
+            }
+        });
+    ui.add_space(6.0);
     if let Some(i) = cancel {
         vm.queued.remove(i);
     }
+    steer.and_then(|i| vm.queued.remove(i))
 }
 
 #[cfg(test)]
@@ -822,5 +856,86 @@ mod tests {
         let (queued, sent) = run_key(SendMode::Steer, egui::Modifiers::COMMAND);
         assert_eq!(queued, 1);
         assert!(sent.is_none());
+    }
+
+    struct Queue {
+        vm: SessionVm,
+        tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    }
+
+    /// The composer of a session in `status` with two messages queued, and what it sends.
+    fn queue(
+        status: SessionStatus,
+    ) -> (
+        egui_kittest::Harness<'static, Queue>,
+        tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut v = vm(String::new());
+        v.status = status;
+        v.queued = ["first".to_string(), "second\nline".to_string()].into();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size([700.0, 400.0])
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui_state(
+                |ui, queue: &mut Queue| {
+                    let media = Default::default();
+                    let env = Env {
+                        presnap: None,
+                        cmd_tx: &queue.tx,
+                        providers: &[],
+                        fork_targets: &[],
+                        send_mode: SendMode::Queue,
+                        send_on_enter: true,
+                        break_all: true,
+                        ide_context: None,
+                        focused: true,
+                        media: &media,
+                    };
+                    show(ui, &mut queue.vm, &env);
+                },
+                Queue { vm: v, tx },
+            );
+        // The spinner of a running turn repaints forever, so `run` would never settle.
+        harness.step();
+        harness.step();
+        (harness, rx)
+    }
+
+    #[test]
+    fn queued_messages_sit_above_the_box_and_steer_sends_one_into_the_running_turn() {
+        use egui_kittest::kittest::Queryable;
+        let t = &crate::i18n::t().chat;
+        let (mut harness, mut rx) = queue(SessionStatus::Streaming);
+        let input = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        assert!(harness.get_by_label(t.composer_queued).rect().bottom() <= input.rect().top());
+        assert!(harness.get_by_label("second").rect().bottom() <= input.rect().top());
+
+        let steers: Vec<_> = harness.get_all_by_label(t.composer_steer).collect();
+        assert_eq!(steers.len(), 2);
+        steers[1].click();
+        harness.step();
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(ManagerCmd::Send { text, delivery: Some(Delivery::Steered), .. }) if text == "second\nline"
+            ),
+            "the second message goes into the running turn"
+        );
+        assert!(rx.try_recv().is_err(), "and only that one");
+        assert_eq!(harness.state().vm.queued, ["first"]);
+    }
+
+    #[test]
+    fn a_turn_waiting_for_approval_cannot_be_steered() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let t = &crate::i18n::t().chat;
+        let (mut harness, mut rx) = queue(SessionStatus::NeedsApproval);
+        let steers: Vec<_> = harness.get_all_by_label(t.composer_steer).collect();
+        assert!(steers.iter().all(|s| s.accesskit_node().is_disabled()));
+        steers[0].click();
+        harness.step();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(harness.state().vm.queued.len(), 2);
     }
 }
