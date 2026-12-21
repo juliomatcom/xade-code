@@ -74,6 +74,7 @@ pub const CUT: &str = "\u{10EAE0}"; // scissors
 pub const PASTE: &str = "\u{10E196}"; // clipboard
 pub const RENAME: &str = "\u{10E3B4}"; // pencil-simple
 pub const LINK: &str = "\u{10E2E2}"; // link
+pub const ROBOT: &str = "\u{10E762}"; // robot
 
 /// `"{icon} {label}"`.
 pub fn with(icon: &str, label: &str) -> String {
@@ -151,6 +152,7 @@ mod tests {
             PASTE,
             RENAME,
             LINK,
+            ROBOT,
         ];
         // Every font the app can set, including the one it falls back to when a family fails.
         for family in [None, Some(config::BUNDLED_FONT), Some("No Such Family")] {

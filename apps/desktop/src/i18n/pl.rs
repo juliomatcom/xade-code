@@ -53,20 +53,13 @@ pub const PL: Strings = Strings {
         teams_instructions_everyone: "Wszyscy",
         teams_instructions_member_hint: |handle| format!("Tylko #{handle} czyta to, po części dla wszystkich."),
         teams_instructions_orphan: "Żaden członek nie ma tego uchwytu, więc nikt nie czyta tej części. Przypisz uchwyt członkowi albo wyczyść tę część.",
-        teams_draft_toggle: "Szkic z AI",
-        teams_draft_toggle_tip: "Model pisze instrukcje na podstawie tego, o co poprosisz; poproś ponownie, aby zmienić jego szkic",
-        teams_draft_request_field: "Co mają mówić instrukcje",
-        teams_draft_request_hint: |handle| {
-            format!("Co ma robić ten zespół i kto za co odpowiada?\nNa przykład: #{handle} planuje i sprawdza, pozostali implementują i testują.")
+        teams_improve: |model| {
+            format!("Popraw za pomocą {model}: model przepisuje to, co napisałeś, żeby wyrazić to jaśniej. Nic nie zostaje zapisane, dopóki nie klikniesz Zapisz.")
         },
-        teams_draft_ask: "Przygotuj szkic",
-        teams_draft_refine: "Zmień szkic",
-        teams_draft_running: "Przygotowywanie szkicu…",
-        teams_draft_stop: "Zatrzymaj",
-        teams_draft_stopped: "Szkic został zatrzymany.",
-        teams_draft_use: "Użyj szkicu",
-        teams_draft_use_tip: "Umieszcza szkic w edytorze; nic nie zostaje zapisane, dopóki nie klikniesz Zapisz",
-        teams_draft_preview: "Szkic modelu",
+        teams_improve_empty: "Najpierw napisz, co ma robić zespół; model poprawia to, co napisałeś",
+        teams_improving: "Poprawianie instrukcji… Kliknij, aby zatrzymać",
+        teams_improve_undo: "Przywróć to, co napisałeś",
+        teams_improve_stopped: "Poprawianie zostało zatrzymane.",
         teams_open_editor: "Otwórz w edytorze",
         teams_save_first: "Najpierw zapisz",
         teams_start: "Rozpocznij sesję",

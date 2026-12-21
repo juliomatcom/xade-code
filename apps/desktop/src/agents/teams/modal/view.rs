@@ -449,33 +449,29 @@ pub(super) fn instructions(
             }
         });
     }
-    // The chips pick what the editor shows, so they make way for the draft panel.
-    let drafting = modal.draft.as_ref().is_some_and(|d| d.open);
-    if !drafting {
-        // Everyone's part, then one block per member; a block whose handle no member has is kept but
-        // sent to nobody.
-        ui.horizontal_wrapped(|ui| {
-            let everyone = RichText::new(t.teams_instructions_everyone);
-            if part_chip(ui, i.part == Part::Everyone, everyone).clicked() {
-                i.part = Part::Everyone;
+    // Everyone's part, then one block per member; a block whose handle no member has is kept but
+    // sent to nobody.
+    ui.horizontal_wrapped(|ui| {
+        let everyone = RichText::new(t.teams_instructions_everyone);
+        if part_chip(ui, i.part == Part::Everyone, everyone).clicked() {
+            i.part = Part::Everyone;
+        }
+        for (row, handle) in handles.iter().enumerate() {
+            let label = RichText::new(format!("#{handle}"));
+            if part_chip(ui, i.part == Part::Member(row), label).clicked() {
+                i.part = Part::Member(row);
             }
-            for (row, handle) in handles.iter().enumerate() {
-                let label = RichText::new(format!("#{handle}"));
-                if part_chip(ui, i.part == Part::Member(row), label).clicked() {
-                    i.part = Part::Member(row);
-                }
+        }
+        for n in 0..i.orphans.len() {
+            let label = RichText::new(format!("#{}", i.orphans[n].0)).color(theme::warn());
+            let chip = part_chip(ui, i.part == Part::Orphan(n), label)
+                .on_hover_text(t.teams_instructions_orphan);
+            if chip.clicked() {
+                i.part = Part::Orphan(n);
             }
-            for n in 0..i.orphans.len() {
-                let label = RichText::new(format!("#{}", i.orphans[n].0)).color(theme::warn());
-                let chip = part_chip(ui, i.part == Part::Orphan(n), label)
-                    .on_hover_text(t.teams_instructions_orphan);
-                if chip.clicked() {
-                    i.part = Part::Orphan(n);
-                }
-            }
-        });
-        ui.add_space(8.0);
-    }
+        }
+    });
+    ui.add_space(8.0);
     let hint = match i.part {
         Part::Member(row) => {
             (t.teams_instructions_member_hint)(handles.get(row).map_or("", String::as_str))
@@ -498,10 +494,11 @@ pub(super) fn instructions(
         .y
         + ui.spacing().item_spacing.y;
     let height = BODY_HEIGHT - 150.0 - above - note;
-    match modal.draft.as_mut().filter(|d| d.open) {
-        Some(draft) => draft::panel(app, ui, draft, &handles, height, actions),
-        None => editor(ui, i, height, hint),
-    }
+    let improve = modal.improve.as_ref();
+    // The model is rewriting what the editor holds: typing meanwhile would be lost.
+    let busy = improve.is_some_and(ImproveState::running);
+    let view = editor(ui, i, height, hint, !busy);
+    improve::corner(app, ui, view, improve, &i.text(&handles), actions);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_save, controls::primary_button(t.teams_save))
@@ -517,16 +514,32 @@ pub(super) fn instructions(
         {
             actions.push(Action::Go(Leave::Editor(Doc::Instructions)));
         }
-        let ai = egui::Button::selectable(drafting, t.teams_draft_toggle);
-        if ui.add(ai).on_hover_text(t.teams_draft_toggle_tip).clicked() {
-            actions.push(Action::ToggleDraft);
-        }
     });
-    ui.add(egui::Label::new(muted(t.teams_instructions_note)).wrap());
+    // A turn that failed says why where the note is, in the note's room.
+    match improve.and_then(|state| state.error.as_deref()) {
+        Some(error) => {
+            let room = egui::vec2(ui.available_width(), note - ui.spacing().item_spacing.y);
+            ui.allocate_ui(room, |ui| {
+                let text = RichText::new(error).color(theme::danger());
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(error);
+            });
+        }
+        None => {
+            ui.add(egui::Label::new(muted(t.teams_instructions_note)).wrap());
+        }
+    }
 }
 
-/// The text of the part the chips picked.
-fn editor(ui: &mut egui::Ui, i: &mut InstructionsDoc, height: f32, hint: String) {
+/// The text of the part the chips picked, to type in unless `!enabled`. Returns the part of the
+/// dialog it shows through.
+fn editor(
+    ui: &mut egui::Ui,
+    i: &mut InstructionsDoc,
+    height: f32,
+    hint: String,
+    enabled: bool,
+) -> egui::Rect {
     let t = &crate::i18n::t().agents;
     egui::ScrollArea::vertical()
         .id_salt("team_instructions")
@@ -534,7 +547,8 @@ fn editor(ui: &mut egui::Ui, i: &mut InstructionsDoc, height: f32, hint: String)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             named(
-                ui.add(
+                ui.add_enabled(
+                    enabled,
                     egui::TextEdit::multiline(i.shown())
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
@@ -543,7 +557,8 @@ fn editor(ui: &mut egui::Ui, i: &mut InstructionsDoc, height: f32, hint: String)
                 ),
                 t.teams_instructions_field,
             );
-        });
+        })
+        .inner_rect
 }
 
 pub(super) fn memory(ui: &mut egui::Ui, modal: &mut TeamsModal, actions: &mut Vec<Action>) {

@@ -64,8 +64,8 @@ pub enum UiMsg {
     Report(ErrorReport),
     /// A non-fatal problem from a background task, for the status bar.
     Warn(String),
-    /// The answer to "Draft with AI" request `generation` for team `team`.
-    TeamDraft {
+    /// The improved instructions of request `generation` for team `team`, or why there are none.
+    TeamImproved {
         team: xade_core::TeamId,
         generation: u64,
         answer: Result<String, String>,

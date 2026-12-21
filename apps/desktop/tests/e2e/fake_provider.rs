@@ -28,10 +28,10 @@ pub const SUGGEST_PROMPT: &str = "SUGGEST_LINT";
 pub const REVIEW_PROMPT: &str = "You are reviewing uncommitted code changes";
 pub const REVIEW_REPLY: &str =
     "Found a bug in the greeting.\n\n<suggested_prompt>Fix the greeting.</suggested_prompt>";
-/// What "Draft with AI" asks (a phrase of the bundled team instructions prompt) is answered with
-/// `DRAFT_REPLY`, fenced the way models like to.
-pub const DRAFT_PROMPT: &str = "Draft the team's instructions file";
-pub const DRAFT_REPLY: &str = "All: be brief.\n\n[#fake-model-1]\nLead the work.";
+/// What the robot of the Teams dialog asks (a phrase of the bundled team instructions prompt) is
+/// answered with `IMPROVED_REPLY`, fenced the way models like to.
+pub const IMPROVE_PROMPT: &str = "Improve the team's instructions";
+pub const IMPROVED_REPLY: &str = "All: be brief.\n\n[#fake-model-1]\nLead the work.";
 /// A prompt that carries the review given to the session's own model is answered with this.
 pub const REVIEW_SEEN: &str = "Saw the review.";
 
@@ -358,8 +358,8 @@ impl AgentProvider for FakeProvider {
                             pr_triage_reply(&text)
                         } else if text.contains(PR_FILE_PROMPT) {
                             pr_file_reply(&text)
-                        } else if text.contains(DRAFT_PROMPT) {
-                            format!("```markdown\n{DRAFT_REPLY}\n```")
+                        } else if text.contains(IMPROVE_PROMPT) {
+                            format!("```markdown\n{IMPROVED_REPLY}\n```")
                         } else if text.contains(REVIEW_PROMPT) {
                             REVIEW_REPLY.to_string()
                         } else if text.contains("<guest_diff_review") {

@@ -43,20 +43,13 @@ pub const ZH_TW: Strings = Strings {
         teams_instructions_everyone: "所有人",
         teams_instructions_member_hint: |handle| format!("只有 #{handle} 會讀取這段，接在所有人的部分之後。"),
         teams_instructions_orphan: "沒有成員使用這個代號，因此沒有人會讀取這部分。請將代號指派給成員，或清除內容。",
-        teams_draft_toggle: "以 AI 草擬",
-        teams_draft_toggle_tip: "由模型依你的要求撰寫指示；再次提出要求即可修改其草稿",
-        teams_draft_request_field: "指示應包含的內容",
-        teams_draft_request_hint: |handle| {
-            format!("這個團隊應做什麼，以及誰負責什麼？\n例如：#{handle} 負責規劃與審查，其餘成員負責實作與測試。")
+        teams_improve: |model| {
+            format!("以 {model} 改善：會改寫你寫的內容，讓表達更清楚。在你按下儲存之前，不會儲存任何內容。")
         },
-        teams_draft_ask: "草擬",
-        teams_draft_refine: "修改草稿",
-        teams_draft_running: "草擬中…",
-        teams_draft_stop: "停止",
-        teams_draft_stopped: "已停止草擬。",
-        teams_draft_use: "使用草稿",
-        teams_draft_use_tip: "將草稿放入編輯器；在你按下儲存之前，不會儲存任何內容",
-        teams_draft_preview: "模型的草稿",
+        teams_improve_empty: "請先寫下團隊應該做什麼；模型會改善你寫的內容",
+        teams_improving: "正在改善指示…點擊即可停止",
+        teams_improve_undo: "還原為你寫的內容",
+        teams_improve_stopped: "已停止改善。",
         teams_open_editor: "在編輯器中開啟",
         teams_save_first: "請先儲存",
         teams_start: "開始工作階段",

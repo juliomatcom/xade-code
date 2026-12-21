@@ -206,10 +206,10 @@ pub(super) enum Action {
     },
     Reload,
     /// Shows or hides the "Draft with AI" panel.
-    ToggleDraft,
-    AskDraft,
-    StopDraft,
-    UseDraft,
+    /// The robot of the Instructions editor: ask, stop the turn, put back what was there.
+    Improve,
+    StopImprove,
+    UndoImprove,
 }
 
 #[derive(Default)]
@@ -229,7 +229,7 @@ pub struct TeamsModal {
     /// Copy was clicked: the copy gets selected when it arrives.
     pub(super) awaiting_copy: bool,
     /// "Draft with AI" in the Instructions tab; dropping it stops a turn in flight.
-    pub(super) draft: Option<DraftState>,
+    pub(super) improve: Option<ImproveState>,
 }
 
 impl TeamsModal {
@@ -290,7 +290,7 @@ impl TeamsModal {
         self.instructions = None;
         self.memory = None;
         self.detail_error = None;
-        self.draft = None;
+        self.improve = None;
     }
 
     /// Shows a saved team and asks for its files.
@@ -571,17 +571,13 @@ impl App {
                     }
                 }
             }
-            Action::ToggleDraft => match modal.draft.as_mut() {
-                Some(draft) if draft.open => draft.open = false,
-                _ => self.open_draft(modal),
-            },
-            Action::AskDraft => self.ask_team_draft(modal),
-            Action::StopDraft => {
-                if let Some(draft) = modal.draft.as_mut() {
-                    draft.stop();
+            Action::Improve => self.improve_team_instructions(modal),
+            Action::StopImprove => {
+                if let Some(state) = modal.improve.as_mut() {
+                    state.stop();
                 }
             }
-            Action::UseDraft => modal.use_draft(),
+            Action::UndoImprove => modal.undo_improve(),
             Action::Reload => {
                 if let Some(team) = team {
                     modal.select(team, &send);

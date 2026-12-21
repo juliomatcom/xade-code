@@ -378,7 +378,7 @@ pub const EN: Strings = Strings {
     sm_diff_review_prompt: "Diff review prompt",
     sm_diff_review_prompt_desc: "The file with the instructions a diff review's reviewer gets. Relative to the data folder unless absolute.",
     sm_team_instructions_prompt: "Team instructions prompt",
-    sm_team_instructions_prompt_desc: "The file that tells a model how to draft a team's instructions in the Teams dialog. Relative to the data folder unless absolute.",
+    sm_team_instructions_prompt_desc: "The file that tells a model how to improve a team's instructions in the Teams dialog. Relative to the data folder unless absolute.",
     sm_voice_model: "Speech model",
     sm_voice_model_desc: "The speech model for voice input: a preset or the path of a ggml model file. The default is a preset sized for most computers.",
     sm_voice_language: "Speech language",
