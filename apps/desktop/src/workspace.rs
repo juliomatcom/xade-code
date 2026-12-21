@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Id, Order, Rect, Sense};
 use tokio::sync::mpsc::UnboundedSender;
-use xade_core::{AgentProvider, MultiSessionId, ProviderId, SessionId};
+use xade_core::{AgentProvider, MultiSessionId, ProviderId, SessionId, SessionStatus};
 use xade_runtime::ManagerCmd;
 
 use crate::agents::teams::modal::Tab;
@@ -159,6 +159,59 @@ macro_rules! env {
     };
 }
 
+/// The subtle jade spinner and loading text shown inside a chat tab while its stored
+/// session is still opening, so the pane never collapses or flashes empty.
+fn paint_session_loading(ui: &mut egui::Ui, rect: egui::Rect) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::pane_bottom_radius(), theme::bg_window());
+    let loading = crate::i18n::t().app.loading;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = painter.layout_no_wrap(loading.to_owned(), font, theme::text_muted());
+    let spinner_side = 18.0;
+    let gap = 10.0;
+    let total = spinner_side + gap + galley.size().y;
+    let top = rect.center().y - total * 0.5;
+    let spinner_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.center().x - spinner_side * 0.5, top),
+        egui::vec2(spinner_side, spinner_side),
+    );
+    let stroke_w = (spinner_side * 0.16).clamp(1.8, 2.5);
+    let radius = (spinner_side - stroke_w) * 0.5;
+    let time = painter.ctx().input(|i| i.time);
+    let start = (time * std::f64::consts::TAU) as f32;
+    let span = 250_f32.to_radians();
+    let points: Vec<egui::Pos2> = (0..=24)
+        .map(|i| {
+            let angle = start + span * i as f32 / 24.0;
+            spinner_rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(stroke_w, theme::ok()),
+    ));
+    painter.ctx().request_repaint();
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            top + spinner_side + gap,
+        ),
+        galley,
+        theme::text_muted(),
+    );
+}
+
+/// A cached sidebar/Home card for `target`, so a window being opened shows its real title and
+/// provider/icon before its session state has loaded.
+fn cached_card(app: &App, target: xade_store::CardTarget) -> Option<&xade_store::SessionCard> {
+    app.home
+        .sidebar_sessions
+        .values()
+        .flatten()
+        .chain(app.home.cards.iter())
+        .find(|card| card.target == target)
+}
+
 /// What each tab of a pane shows, read before the active window's state is taken out of `App`.
 fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
     let tw = &crate::i18n::t().windows;
@@ -179,11 +232,21 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         tw.session_close,
                     ),
-                    None => (
-                        tw.session_untitled.to_string(),
-                        TabIcon::Guide,
-                        tw.session_close,
-                    ),
+                    None => {
+                        let card = cached_card(app, xade_store::CardTarget::Session(id));
+                        let title = card.filter(|card| !card.title.is_empty()).map_or_else(
+                            || tw.session_untitled.to_string(),
+                            |card| card.title.clone(),
+                        );
+                        (
+                            title,
+                            TabIcon::Session {
+                                status: SessionStatus::Idle,
+                                provider: card.map(|card| card.provider_id),
+                            },
+                            tw.session_close,
+                        )
+                    }
                 },
                 WindowKind::MultiSession(id) => match app.multi_sessions.get(&id) {
                     Some(vm) => (
@@ -197,11 +260,20 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         tw.multi_close,
                     ),
-                    None => (
-                        tw.home_new_multi_session.to_string(),
-                        TabIcon::Guide,
-                        tw.multi_close,
-                    ),
+                    None => {
+                        let card = cached_card(app, xade_store::CardTarget::Multi(id));
+                        let title = card.filter(|card| !card.title.is_empty()).map_or_else(
+                            || tw.home_new_multi_session.to_string(),
+                            |card| card.title.clone(),
+                        );
+                        (
+                            title,
+                            TabIcon::Multi {
+                                status: SessionStatus::Idle,
+                            },
+                            tw.multi_close,
+                        )
+                    }
                 },
                 WindowKind::Editor(id) => match app.editors.map.get(&id) {
                     Some(vm) => (
@@ -631,6 +703,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .show(ui, |ui| tab_bar::show(ui, &bar_state))
                     .inner;
                 match &mut taken {
+                    None if !collapsed
+                        && matches!(kind, WindowKind::Session(_) | WindowKind::MultiSession(_)) =>
+                    {
+                        let rect = ui.available_rect_before_wrap();
+                        ui.allocate_rect(rect, Sense::hover());
+                        paint_session_loading(ui, rect);
+                    }
                     None => {}
                     Some(Taken::Session(vm)) => {
                         out = session::show(ui, vm, &mut app.md_cache, &env);

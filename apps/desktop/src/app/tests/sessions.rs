@@ -46,6 +46,7 @@ fn multi_events_only_scroll_to_end_on_user_prompts() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -314,6 +315,7 @@ fn a_pasted_image_counts_while_in_flight_and_never_underflows() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     app.insert_multi_vm(multi, Vec::new(), Vec::new());
 
@@ -934,6 +936,7 @@ fn live_assistant_reply_sorts_before_its_broadcast_despite_ui_delay() {
         created_at: t1,
         updated_at: t1,
         team_id: None,
+        archived: false,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -1029,5 +1032,85 @@ fn a_scheduled_run_starts_without_a_window_until_the_user_opens_it() {
         kind: AppEventKind::SchedulesUpdated(Vec::new()),
     });
     assert!(app.schedules.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn archiving_a_session_hides_it_from_sidebar_and_home_but_keeps_it_searchable() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let root = dir.join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = WorkspaceId::new();
+    let workspace = Workspace {
+        id: ws,
+        root_path: root,
+        display_name: "proj".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.writer
+        .send(WriteOp::UpsertWorkspace(workspace.clone()))
+        .unwrap();
+    let mut session = new_session_row();
+    let id = session.id;
+    session.workspace_id = ws;
+    session.title = "Archivable".into();
+    session.origin = xade_core::SessionOrigin::Xade;
+    app.writer.send(WriteOp::InsertSession(session)).unwrap();
+    app.writer.flush().unwrap();
+    app.home.workspaces = vec![workspace];
+    app.home.scope = Some(ws);
+    app.home.sidebar_expanded.insert(ws);
+    app.refresh_cards();
+
+    let wait = |app: &mut App, cond: &dyn Fn(&App) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !cond(app) {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            if let Ok(msg) = app
+                .events_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                app.on_msg(msg);
+            }
+        }
+    };
+    wait(&mut app, &|a| {
+        a.home.cards.iter().any(|c| c.session_id() == Some(id))
+            && a.home
+                .sidebar_sessions
+                .get(&ws)
+                .is_some_and(|cards| cards.iter().any(|c| c.session_id() == Some(id)))
+    });
+
+    app.set_archived(xade_store::CardTarget::Session(id), true);
+    wait(&mut app, &|a| {
+        a.home.cards.iter().all(|c| c.session_id() != Some(id))
+            && a.home
+                .sidebar_sessions
+                .values()
+                .flatten()
+                .all(|c| c.session_id() != Some(id))
+    });
+    app.writer.flush().unwrap();
+    let page = rt
+        .block_on(app.reader.search(None, None, "Archivable".into(), 0, 24))
+        .unwrap();
+    let card = page
+        .items
+        .iter()
+        .find(|c| c.session_id() == Some(id))
+        .expect("archived session stays searchable");
+    assert!(card.archived);
+
+    app.set_archived(xade_store::CardTarget::Session(id), false);
+    wait(&mut app, &|a| {
+        a.home.cards.iter().any(|c| c.session_id() == Some(id))
+            && a.home
+                .sidebar_sessions
+                .get(&ws)
+                .is_some_and(|cards| cards.iter().any(|c| c.session_id() == Some(id)))
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

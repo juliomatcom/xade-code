@@ -1,5 +1,6 @@
 //! The row under the input: CLI mark, model and effort pickers, Auto pill and stats.
 
+use egui::class::HasClasses as _;
 use egui::RichText;
 use xade_core::{Effort, ModelOption, ProviderId, SessionStatus};
 use xade_runtime::ManagerCmd;
@@ -14,10 +15,12 @@ use crate::workspace::Env;
 /// Side of the CLI mark before the model picker.
 const CLI_MARK: f32 = 18.0;
 
+/// Width and height of the attach button's `+`.
+const PLUS_SIZE: f32 = 14.0;
+
 /// The `+` attach button shared by single-session and multi-session composers.
 pub(crate) fn attach_button(ui: &mut egui::Ui) -> bool {
-    // A big "+" in a normal button would stretch the row, so the glyph is painted inside a
-    // control-height ghost button.
+    // Two thin lines in a ghost button: a "+" glyph this big is too heavy.
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(40.0, ui.spacing().interact_size.y * 4.0 / 3.0),
         egui::Sense::click(),
@@ -48,7 +51,10 @@ pub(crate) fn attach_button(ui: &mut egui::Ui) -> bool {
         } else {
             theme::text_muted()
         };
-        crate::ui::controls::paint_centered_glyph(ui, rect, "+", 26.0, color);
+        let stroke = egui::Stroke::new(1.5, color);
+        let (center, arm) = (rect.center(), PLUS_SIZE / 2.0);
+        painter.hline(center.x - arm..=center.x + arm, center.y, stroke);
+        painter.vline(center.x, center.y - arm..=center.y + arm, stroke);
     }
     resp.on_hover_text(crate::i18n::t().chat.composer_attach_tip)
         .clicked()
@@ -154,9 +160,10 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
         } else {
             (t.composer_auto_off, theme::bg_button(), theme::text_muted())
         };
-        let pill = egui::Button::new(pill_label(ui, icons::AUTO, Some(label), fg))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE);
+        let mut pill = egui::Button::new(pill_label(ui, icons::AUTO, Some(label), fg)).fill(fill);
+        if on {
+            pill = pill.with_class(theme::TINTED_CLASS);
+        }
         if ui.add(pill).clicked() {
             vm.session.auto_mode = !on;
             let _ = env.cmd_tx.send(ManagerCmd::SetAutoMode {
@@ -200,7 +207,10 @@ fn computer_pill(ui: &mut egui::Ui, vm: &SessionVm) {
     } else {
         t.computer_pill_tip.to_string()
     };
-    let pill = egui::Button::new(job).fill(fill).stroke(egui::Stroke::NONE);
+    let mut pill = egui::Button::new(job).fill(fill);
+    if vm.computer_on {
+        pill = pill.with_class(theme::TINTED_CLASS);
+    }
     if ui.add(pill).on_hover_text(tip).clicked() {
         crate::agents::computer::request_open(ui.ctx(), vm.session.id);
     }

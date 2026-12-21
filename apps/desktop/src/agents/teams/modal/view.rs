@@ -55,10 +55,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             });
         });
-        if modal.leaving.is_some() {
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().button_padding += egui::vec2(3.0, 2.0);
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().button_padding += egui::vec2(3.0, 2.0);
+            if modal.leaving.is_some() {
                 if ui.button(t.teams_keep_editing).clicked() {
                     actions.push(Action::KeepEditing);
                 }
@@ -66,8 +66,38 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     actions.push(Action::Discard);
                 }
                 ui.label(RichText::new(t.teams_unsaved).color(theme::warn()));
-            });
-        }
+            } else {
+                let button =
+                    controls::primary_button(icons::with(icons::NEW_SESSION, t.teams_start));
+                let team = modal.saved(&app.saved_teams);
+                let providers = app.selectable_providers();
+                let can_start = team.is_some_and(|team| {
+                    team.members
+                        .iter()
+                        .all(|m| modal::usable(app, &providers, m.provider_id, &m.model_id))
+                });
+                let workspace = app
+                    .multi_create
+                    .as_ref()
+                    .map(|dialog| dialog.workspace_id)
+                    .or(app.home.scope)
+                    .map(|id| app.workspace_name(id));
+                let off = if team.is_some() {
+                    crate::i18n::t().windows.mm_unavailable
+                } else {
+                    t.teams_save_first
+                };
+                let mut start = ui
+                    .add_enabled(can_start, button)
+                    .on_disabled_hover_text(off);
+                if let Some(workspace) = workspace {
+                    start = start.on_hover_text((t.teams_start_tip)(&workspace));
+                }
+                if start.clicked() {
+                    actions.push(Action::Go(Leave::Start));
+                }
+            }
+        });
     });
     if response.should_close() {
         actions.push(Action::Go(Leave::Close));
@@ -284,9 +314,20 @@ pub(super) fn members(
     let handles = crate::agents::teams::member_handles(&form.members);
     let can_remove = form.members.len() > 1;
     let mut remove = None;
+    let titles = modal::roster_header(ui, columns);
+    // The note under the rows may wrap; its lines come out of the rows' room, not the dialog's.
+    let note = egui::WidgetText::from(muted(t.teams_handles_note))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            ui.available_width(),
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y;
     egui::ScrollArea::vertical()
         .id_salt("team_members")
-        .max_height(BODY_HEIGHT - 180.0)
+        .max_height(BODY_HEIGHT - 166.0 - titles - note)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (i, member) in form.members.iter_mut().enumerate() {

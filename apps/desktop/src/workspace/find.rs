@@ -83,7 +83,7 @@ fn preview_matches(
             Block::Text(r) => {
                 let sid = id.with(k);
                 query.clone_into(cache.search_query_mut(&sid));
-                cache.update_search_matches(&sid, &text[r.clone()]);
+                cache.update_search_matches(&sid, &markdown::break_list_blocks(&text[r.clone()]));
                 cache.search_ranges(&sid).len()
             }
             Block::Table(t) => markdown::table_matches(t, query),
@@ -157,7 +157,7 @@ pub fn sync_chat_text(
     find: &ChatFind,
 ) -> usize {
     find.query.clone_into(cache.search_query_mut(&sid));
-    cache.update_search_matches(&sid, text);
+    cache.update_search_matches(&sid, &markdown::break_list_blocks(text));
     let search = cache.search_cache_mut(&sid);
     // Searching asks to scroll to a match; only a step of the bar may.
     search.take_pending_scroll_to_active_match();
@@ -187,7 +187,7 @@ fn markdown_count(cache: &mut CommonMarkCache, text: &str, query: &str) -> usize
         .map(|block| match block {
             Block::Text(r) => {
                 query.clone_into(cache.search_query_mut(&sid));
-                cache.update_search_matches(&sid, &text[r.clone()]);
+                cache.update_search_matches(&sid, &markdown::break_list_blocks(&text[r.clone()]));
                 cache.search_ranges(&sid).len()
             }
             Block::Table(t) => markdown::table_matches(t, query),
@@ -1327,6 +1327,7 @@ mod tests {
             created_at: now,
             updated_at: now,
             team_id: None,
+            archived: false,
         };
         let team_msgs = vec![
             xade_core::TeamMessage {

@@ -366,7 +366,12 @@ pub(super) fn unified_composer(
 
 /// The `#handle` picker: a popup above the message box (like the `@` file picker), so opening
 /// it never pushes the chat or the box around.
-fn handle_popup(ui: &egui::Ui, vm: &mut MultiSessionVm, matches: &[String], input_box: egui::Rect) {
+pub(super) fn handle_popup(
+    ui: &egui::Ui,
+    vm: &mut MultiSessionVm,
+    matches: &[String],
+    input_box: egui::Rect,
+) {
     let mut picked = None;
     let area = egui::Area::new(egui::Id::unique(("multi_handle_popup", vm.multi.id)))
         .order(egui::Order::Foreground)
@@ -374,6 +379,9 @@ fn handle_popup(ui: &egui::Ui, vm: &mut MultiSessionVm, matches: &[String], inpu
         .fixed_pos(input_box.left_top() - egui::vec2(0.0, 4.0))
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
+                // An area offers the width it last had, which wraps longer names after a shorter
+                // list.
+                ui.set_max_width(input_box.width() - 16.0);
                 ui.horizontal_wrapped(|ui| {
                     for (idx, h) in matches.iter().enumerate() {
                         if ui

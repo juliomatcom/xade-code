@@ -171,6 +171,19 @@ impl<'a> SearchSelect<'a> {
         };
         let painter = ui.painter();
         painter.rect_filled(trigger_rect, theme::BUTTON_RADIUS, fill);
+        if ui.is_enabled() {
+            let border = if hovered || state.open {
+                theme::border_strong()
+            } else {
+                theme::border()
+            };
+            painter.rect_stroke(
+                trigger_rect,
+                theme::BUTTON_RADIUS,
+                Stroke::new(1.0, border),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let mut left_x = trigger_rect.left() + 8.0;
         if let Some((tex, tint)) = &self.icon {

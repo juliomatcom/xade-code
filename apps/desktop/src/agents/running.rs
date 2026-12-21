@@ -229,28 +229,32 @@ pub fn confirm_modal(app: &mut App, ctx: &egui::Context) {
     let location = p.location.clone();
     let t = &crate::i18n::t().agents;
     let (mut accept, mut cancel) = (false, false);
-    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_open_running")).show(ctx, |ui| {
-        ui.set_min_width(MODAL_MIN_WIDTH);
-        ui.label(
-            theme::title(
-                format!("{} {}", icons::WARNING, t.running_confirm_title),
-                18.0,
-            )
-            .color(theme::warn()),
-        );
-        ui.add_space(6.0);
-        ui.label((t.running_confirm_body)(&location));
-        ui.add_space(12.0);
-        crate::ui::modal_actions(ui, |ui| {
-            accept = ui
-                .add(
-                    egui::Button::new(RichText::new(t.running_open_anyway).color(theme::bg_app()))
-                        .fill(theme::warn()),
+    let resp = crate::ui::modal(ctx, egui::Id::unique("confirm_open_running"))
+        .strip(theme::warn())
+        .show(ctx, |ui| {
+            ui.set_min_width(MODAL_MIN_WIDTH);
+            ui.label(
+                theme::title(
+                    format!("{} {}", icons::WARNING, t.running_confirm_title),
+                    18.0,
                 )
-                .clicked();
-            cancel = ui.button(t.running_cancel).clicked();
+                .color(theme::warn()),
+            );
+            ui.add_space(6.0);
+            ui.label((t.running_confirm_body)(&location));
+            ui.add_space(12.0);
+            crate::ui::modal_actions(ui, |ui| {
+                accept = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(t.running_open_anyway).color(theme::bg_app()),
+                        )
+                        .fill(theme::warn()),
+                    )
+                    .clicked();
+                cancel = ui.button(t.running_cancel).clicked();
+            });
         });
-    });
     if accept {
         if let Some(p) = app.pending_open.take() {
             app.open_confirmed(p.id, p.background);

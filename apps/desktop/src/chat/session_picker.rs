@@ -6,6 +6,7 @@ use xade_store::SessionCard;
 use crate::agents::running;
 use crate::app::App;
 use crate::settings::theme;
+use crate::ui::icons;
 use crate::windows::home;
 use crate::workspace::editor::EditorId;
 use crate::workspace::WindowKind;
@@ -70,45 +71,61 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .then(|| files.get(st.selected - sessions).map(|f| f.0))
         .flatten();
     let mut changed = false;
-    let resp = crate::ui::modal(ctx, egui::Id::unique("session_picker")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.label(theme::title(t.picker_title, 16.0));
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut st.query)
-                .hint_text(t.picker_search_hint)
-                .desired_width(f32::INFINITY),
-        );
-        if !edit.has_focus() {
-            edit.request_focus();
-        }
-        changed = edit.changed();
-        ui.add_space(4.0);
-        if st.results.is_empty() && files.is_empty() {
-            ui.label(RichText::new(t.picker_none).color(theme::text_muted()));
-        }
-        crate::ui::result_list().show(ui, |ui| {
-            for (i, card) in st.results.iter().enumerate() {
-                let selected = i == st.selected;
-                let r = row(app, ui, card, selected);
-                if selected && moved {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked() {
-                    open = Some(card.clone());
-                }
+    let mut unarchive = None;
+    let resp = crate::ui::modal(ctx, egui::Id::unique("session_picker"))
+        .plain()
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(theme::title(t.picker_title, 16.0));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut st.query)
+                    .hint_text(t.picker_search_hint)
+                    .desired_width(f32::INFINITY),
+            );
+            if !edit.has_focus() {
+                edit.request_focus();
             }
-            for (i, (id, name)) in files.iter().enumerate() {
-                let selected = sessions + i == st.selected;
-                let r = file_row(ui, name, selected);
-                if selected && moved {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked() {
-                    open_file = Some(*id);
-                }
+            changed = edit.changed();
+            ui.add_space(4.0);
+            if st.results.is_empty() && files.is_empty() {
+                ui.label(RichText::new(t.picker_none).color(theme::text_muted()));
             }
+            crate::ui::result_list().show(ui, |ui| {
+                for (i, card) in st.results.iter().enumerate() {
+                    let selected = i == st.selected;
+                    let (r, un) = row(app, ui, card, selected);
+                    if un {
+                        unarchive = Some(card.target);
+                    }
+                    if selected && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        open = Some(card.clone());
+                    }
+                }
+                for (i, (id, name)) in files.iter().enumerate() {
+                    let selected = sessions + i == st.selected;
+                    let r = file_row(ui, name, selected);
+                    if selected && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        open_file = Some(*id);
+                    }
+                }
+            });
         });
-    });
+    if let Some(target) = unarchive {
+        for card in &mut st.results {
+            if card.target == target {
+                card.archived = false;
+            }
+        }
+        app.picker = Some(st);
+        app.set_archived(target, false);
+        return;
+    }
     if open.is_some() || open_file.is_some() || resp.should_close() {
         if let Some(card) = open {
             app.request_open(&card, false);
@@ -130,7 +147,7 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
     let fill = if selected {
         theme::bg_hover()
     } else {
-        theme::bg_raised()
+        egui::Color32::TRANSPARENT
     };
     egui::Frame::new()
         .fill(fill)
@@ -147,12 +164,13 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui::Response {
+fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> (egui::Response, bool) {
     let t = &crate::i18n::t().chat;
+    let w = &crate::i18n::t().windows;
     let fill = if selected {
         theme::bg_hover()
     } else {
-        theme::bg_raised()
+        egui::Color32::TRANSPARENT
     };
     let inner = egui::Frame::new()
         .fill(fill)
@@ -191,6 +209,13 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui
                             .color(theme::accent()),
                     );
                 }
+                if card.archived {
+                    ui.label(
+                        RichText::new(w.sidebar_archived_badge)
+                            .small()
+                            .color(theme::text_muted()),
+                    );
+                }
                 ui.label(
                     RichText::new(app.workspace_name(card.workspace_id))
                         .small()
@@ -215,10 +240,22 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui
                 ui.add(egui::Label::new(title).truncate());
             });
         });
-    inner
+    let resp = inner
         .response
         .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut unarchive = false;
+    resp.context_menu(|ui| {
+        if card.archived
+            && ui
+                .button(icons::with(icons::ARCHIVE, w.sidebar_unarchive))
+                .clicked()
+        {
+            unarchive = true;
+            ui.close();
+        }
+    });
+    (resp, unarchive)
 }
 
 #[cfg(test)]
@@ -242,6 +279,7 @@ mod tests {
             members: Vec::new(),
             team_id: None,
             schedule_status: None,
+            archived: false,
         }
     }
 

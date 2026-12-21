@@ -165,49 +165,51 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .then(|| st.matches.get(st.selected).copied())
         .flatten();
     let t = &crate::i18n::t().ui;
-    let resp = crate::ui::modal(ctx, egui::Id::unique("file_picker")).show(ctx, |ui| {
-        ui.set_width(640.0);
-        ui.label(theme::title(st.title(), 16.0));
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut st.query)
-                .hint_text(t.file_picker_hint)
-                .desired_width(f32::INFINITY),
-        );
-        if !edit.has_focus() {
-            edit.request_focus();
-        }
-        // Again, so the rows follow what was typed in this frame.
-        st.rank();
-        ui.add_space(4.0);
-        if st.roots.is_empty() {
-            ui.label(RichText::new(t.file_picker_no_workspace).color(theme::text_muted()));
-        } else if st.listed.is_none() {
-            ui.label(RichText::new(t.file_picker_listing).color(theme::text_muted()));
-        } else if st.matches.is_empty() {
-            ui.label(RichText::new(t.file_picker_no_match).color(theme::text_muted()));
-        } else {
-            ui.label(
-                RichText::new(st.summary())
-                    .small()
-                    .color(theme::text_muted()),
+    let resp = crate::ui::modal(ctx, egui::Id::unique("file_picker"))
+        .plain()
+        .show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.label(theme::title(st.title(), 16.0));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut st.query)
+                    .hint_text(t.file_picker_hint)
+                    .desired_width(f32::INFINITY),
             );
-        }
-        crate::ui::result_list().show(ui, |ui| {
-            let Some(listed) = &st.listed else { return };
-            for (n, &i) in st.matches.iter().enumerate() {
-                let selected = n == st.selected;
-                let workspace = (!st.scoped && st.roots.len() > 1)
-                    .then(|| st.roots[listed.owner[i]].name.as_str());
-                let r = row(ui, &listed.paths[i], workspace, selected);
-                if selected && moved {
-                    r.scroll_to_me(None);
-                }
-                if r.clicked() {
-                    open = Some(i);
-                }
+            if !edit.has_focus() {
+                edit.request_focus();
             }
+            // Again, so the rows follow what was typed in this frame.
+            st.rank();
+            ui.add_space(4.0);
+            if st.roots.is_empty() {
+                ui.label(RichText::new(t.file_picker_no_workspace).color(theme::text_muted()));
+            } else if st.listed.is_none() {
+                ui.label(RichText::new(t.file_picker_listing).color(theme::text_muted()));
+            } else if st.matches.is_empty() {
+                ui.label(RichText::new(t.file_picker_no_match).color(theme::text_muted()));
+            } else {
+                ui.label(
+                    RichText::new(st.summary())
+                        .small()
+                        .color(theme::text_muted()),
+                );
+            }
+            crate::ui::result_list().show(ui, |ui| {
+                let Some(listed) = &st.listed else { return };
+                for (n, &i) in st.matches.iter().enumerate() {
+                    let selected = n == st.selected;
+                    let workspace = (!st.scoped && st.roots.len() > 1)
+                        .then(|| st.roots[listed.owner[i]].name.as_str());
+                    let r = row(ui, &listed.paths[i], workspace, selected);
+                    if selected && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        open = Some(i);
+                    }
+                }
+            });
         });
-    });
     if open.is_some() || resp.should_close() {
         if let Some(path) = open.and_then(|i| st.path_of(i)) {
             app.open_path(path);
@@ -221,7 +223,7 @@ fn row(ui: &mut egui::Ui, path: &str, workspace: Option<&str>, selected: bool) -
     let fill = if selected {
         theme::bg_hover()
     } else {
-        theme::bg_raised()
+        egui::Color32::TRANSPARENT
     };
     egui::Frame::new()
         .fill(fill)

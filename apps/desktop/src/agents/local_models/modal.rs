@@ -100,14 +100,9 @@ fn draw(
     actions: &mut Vec<Action>,
 ) {
     let t = &crate::i18n::t().agents;
-    ui.horizontal(|ui| {
-        ui.label(theme::title(t.local_title, 20.0));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(t.local_close).clicked() {
-                actions.push(Action::Close);
-            }
-        });
-    });
+    if crate::ui::modal_header(ui, theme::title(t.local_title, 20.0)) {
+        actions.push(Action::Close);
+    }
     let Some(local) = local else {
         ui.add_space(8.0);
         ui.label(t.local_unavailable);
@@ -696,7 +691,7 @@ mod tests {
         let t = texts(&mut rig);
         for want in [
             "Local Models",
-            "Close",
+            crate::ui::icons::CLOSE,
             "Apple M5 Pro \u{2022} 22 GB VRAM / 32 GB RAM (Metal)",
             "Recommended for your hardware",
             "Devstral Small 2507",

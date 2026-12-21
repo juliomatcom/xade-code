@@ -10,8 +10,10 @@ use serde_json::{json, Value};
 use crate::settings::config;
 use crate::settings::update::parse_version;
 
-/// The appearance the settings are moved to; raising it resets everyone's font and colors again.
-const APPEARANCE: u64 = 2;
+/// The appearance the settings are moved to. From before `RESET_BEFORE` the font and colors are
+/// reset; a later one only gets the sidebar's new default color.
+const APPEARANCE: u64 = 3;
+const RESET_BEFORE: u64 = 2;
 /// The release notes shipped in the app: one `## <version>` section per release, newest first.
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 
@@ -86,6 +88,12 @@ pub fn run(settings: &Path, current: &str) -> Upgrade {
     if state.appearance < APPEARANCE {
         if !existing {
             state.appearance = APPEARANCE;
+        } else if state.appearance >= RESET_BEFORE {
+            // Too small a change to announce; the file is still backed up.
+            match rewrite(settings, current, config::with_darker_sidebar) {
+                Ok(_) => state.appearance = APPEARANCE,
+                Err(e) => out.warning = Some(format!("settings were not updated: {e}")),
+            }
         } else {
             match migrate(settings, current) {
                 Ok(backup) => {
@@ -336,6 +344,23 @@ mod tests {
         let again = run(&dir.settings(), VERSION);
         assert_eq!((again.announce, again.backup), (None, Some(backup)));
         assert_eq!(dir.read("settings.json"), "{\"font_family\": \"Menlo\"}");
+    }
+
+    #[test]
+    fn the_old_default_sidebar_color_is_moved_once_and_a_custom_one_stays() {
+        let old = "{\n  \"font_family\": \"Menlo\",\n  \"theme\": {\"bg_sidebar\": \"#131417\", \"text\": \"#ffffff\"},\n  \"theme_light\": {\"bg_sidebar\": \"#abcdef\"}\n}\n";
+        let dir = Dir::new(Some(old));
+        let state = format!("{{\"appearance\": 2, \"seen_version\": \"{VERSION}\"}}");
+        std::fs::write(dir.0.join("ui_state.json"), state).unwrap();
+        let up = run(&dir.settings(), VERSION);
+        assert_eq!((up.announce, up.backup, up.warning), (None, None, None));
+        let moved = old.replace("#131417", "#08090a");
+        assert_eq!(dir.read("settings.json"), moved);
+        assert_eq!(dir.read(&format!("settings.json.pre-{VERSION}.bak")), old);
+        // Picked again by hand, it stays.
+        std::fs::write(dir.settings(), old).unwrap();
+        run(&dir.settings(), VERSION);
+        assert_eq!(dir.read("settings.json"), old);
     }
 
     #[test]

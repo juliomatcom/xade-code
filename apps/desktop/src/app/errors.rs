@@ -224,52 +224,53 @@ pub fn modal(ctx: &egui::Context, queue: &ErrorQueue) -> ModalAction {
     let mut action = ModalAction::None;
     let more = queue.pending() - 1;
     let t = &crate::i18n::t().app;
-    let resp = crate::ui::modal(ctx, egui::Id::unique("error_modal")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                theme::title(format!("{} {}", icons::WARNING, report.title), 18.0)
-                    .color(theme::danger()),
-            );
-            if count > 1 {
-                ui.label(RichText::new(format!("\u{d7}{count}")).color(theme::text_muted()));
-            }
-        });
-        ui.add_space(6.0);
-        let text = error_block(report, count);
-        egui::ScrollArea::vertical()
-            .max_height(260.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                // A read-only buffer: selectable and copyable, not editable.
-                let mut view: &str = &text;
-                ui.add(
-                    egui::TextEdit::multiline(&mut view)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY),
+    let resp = crate::ui::modal(ctx, egui::Id::unique("error_modal"))
+        .strip(theme::danger())
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    theme::title(format!("{} {}", icons::WARNING, report.title), 18.0)
+                        .color(theme::danger()),
                 );
+                if count > 1 {
+                    ui.label(RichText::new(format!("\u{d7}{count}")).color(theme::text_muted()));
+                }
             });
-        ui.add_space(8.0);
-        crate::ui::modal_actions(ui, |ui| {
-            if ui.button(icons::with(icons::COPY, t.err_copy)).clicked() {
-                action = ModalAction::Copy;
-            }
-            if ui
-                .button(icons::with(icons::BUG, t.err_open_issue))
-                .clicked()
-            {
-                action = ModalAction::OpenIssue;
-            }
-            if ui
-                .button(icons::with(icons::FOLDER_OPEN, t.help_open_logs))
-                .clicked()
-            {
-                action = ModalAction::OpenLogs;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(6.0);
+            let text = error_block(report, count);
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // A read-only buffer: selectable and copyable, not editable.
+                    let mut view: &str = &text;
+                    ui.add(
+                        egui::TextEdit::multiline(&mut view)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            ui.add_space(8.0);
+            crate::ui::modal_actions(ui, |ui| {
                 let dismiss = controls::primary_button(icons::with(icons::CLOSE, t.err_dismiss));
                 if ui.add(dismiss).clicked() {
                     action = ModalAction::Dismiss;
+                }
+                if ui.button(icons::with(icons::COPY, t.err_copy)).clicked() {
+                    action = ModalAction::Copy;
+                }
+                if ui
+                    .button(icons::with(icons::BUG, t.err_open_issue))
+                    .clicked()
+                {
+                    action = ModalAction::OpenIssue;
+                }
+                if ui
+                    .button(icons::with(icons::FOLDER_OPEN, t.help_open_logs))
+                    .clicked()
+                {
+                    action = ModalAction::OpenLogs;
                 }
                 if more > 0 {
                     ui.label(
@@ -280,7 +281,6 @@ pub fn modal(ctx: &egui::Context, queue: &ErrorQueue) -> ModalAction {
                 }
             });
         });
-    });
     if action == ModalAction::None && resp.should_close() {
         action = ModalAction::Dismiss;
     }

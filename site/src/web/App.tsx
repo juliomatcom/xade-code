@@ -9,7 +9,7 @@ import { ChatsIcon, Pairing, Reconnect, Welcome } from "./ConnectView.tsx";
 import type { Phase, RelayState } from "./ConnectView.tsx";
 import { ReconnectLoop } from "./reconnect.ts";
 import type { ReconnectSnapshot } from "./reconnect.ts";
-import { inspectReconnectStats, Link, prepare } from "./rtc.ts";
+import { addHostAddrs, inspectReconnectStats, Link, prepare } from "./rtc.ts";
 import type { IceCreds, Prepared } from "./rtc.ts";
 import { NewChat, NewChatIcon } from "./NewChat.tsx";
 import type { Start } from "./NewChat.tsx";
@@ -18,7 +18,7 @@ import { WaveGrid } from "./WaveGrid.tsx";
 import { initialState, reduce } from "./store.ts";
 import { Uploads } from "./upload.ts";
 import { VoiceJobs, voiceMode } from "./voice.ts";
-import { postAnswer, tokenFromHex } from "./worker.ts";
+import { hearHostAddrs, postAnswer, postAnswerRetrying, tokenFromHex } from "./worker.ts";
 import { versionGap } from "./version.ts";
 import type { State } from "./store.ts";
 import type { ClientMsg, HostMsg, OlderCursor, SessionKind } from "./types.ts";
@@ -41,7 +41,15 @@ interface SavedSession {
   lastSession?: { id: string; kind: SessionKind };
 }
 
+/// The session of this tab, for browsers that cannot keep the certificate or the storage: a
+/// network switch must still reconnect, even if a closed tab cannot.
+let tabSession: SavedSession | null = null;
+
 function loadSaved(): SavedSession | null {
+  return loadStored() ?? tabSession;
+}
+
+function loadStored(): SavedSession | null {
   try {
     const raw = localStorage.getItem(SAVED_KEY);
     if (!raw) return null;
@@ -59,7 +67,10 @@ function loadSaved(): SavedSession | null {
   }
 }
 
-function saveSession(s: SavedSession): void {
+/** Keeps `s` for this tab, and for a reopened one when the certificate outlives it (`persist`). */
+function saveSession(s: SavedSession, persist: boolean): void {
+  tabSession = s;
+  if (!persist) return;
   try {
     localStorage.setItem(SAVED_KEY, JSON.stringify(s));
   } catch {
@@ -68,6 +79,7 @@ function saveSession(s: SavedSession): void {
 }
 
 function clearSaved(): void {
+  tabSession = null;
   try {
     localStorage.removeItem(SAVED_KEY);
   } catch {
@@ -132,6 +144,7 @@ export default function App() {
   const reconnectLoopRef = useRef<ReconnectLoop | null>(null);
   const started = useRef(false);
   const certPersistedRef = useRef(false);
+  const certReusableRef = useRef(false);
   const iceCredsRef = useRef<IceCreds | null>(null);
   const packedOfferRef = useRef<string | null>(null);
   const reconnectTokenRef = useRef<string | null>(null);
@@ -218,11 +231,18 @@ export default function App() {
           return "failed";
         }
         certPersistedRef.current = p.certPersisted;
+        certReusableRef.current = p.certReusable;
         iceCredsRef.current = { ufrag: p.iceUfrag, pwd: p.icePwd };
         setPrepared(p);
-        // In parallel with the direct dial-back; its result changes nothing here.
+        // In parallel with the direct dial-back: the desktop learns where the phone is now, and
+        // replies with where it is itself, which may no longer be what the QR said.
         const token = tokenFromHex(latest.reconnectToken);
-        if (offer.worker && token) void postAnswer(offer.worker, token, p.answerBytes);
+        let opened = false;
+        let stopHearing = () => {};
+        if (offer.worker && token) {
+          stopHearing = hearHostAddrs(offer.worker, token, (addrs) => addHostAddrs(p.pc, addrs));
+          void postAnswerRetrying(offer.worker, token, p.answerBytes, () => !loop.isCurrent(id) || opened);
+        }
         let gotHello = false;
         const attemptLink = new Link(
           p,
@@ -230,6 +250,8 @@ export default function App() {
             onStale: (s) => loop.isCurrent(id) && setLinkStale(s),
             onOpen: () => {
               if (!loop.isCurrent(id)) return;
+              opened = true;
+              stopHearing();
               setLinkStale(false);
               // Retrying stops on the desktop's hello, not on the channel opening.
               loop.markOpen(id);
@@ -240,7 +262,7 @@ export default function App() {
                 gotHello = true;
                 loop.markConnected(id);
                 setPhase("ready");
-                if (m.reconnect_token && packedOfferRef.current && certPersistedRef.current) {
+                if (m.reconnect_token && packedOfferRef.current && certReusableRef.current) {
                   reconnectTokenRef.current = m.reconnect_token;
                   saveSession({
                     packedOffer: packedOfferRef.current,
@@ -248,7 +270,7 @@ export default function App() {
                     iceUfrag: iceCredsRef.current?.ufrag,
                     icePwd: iceCredsRef.current?.pwd,
                     lastSession: lastSessionRef.current ?? undefined,
-                  });
+                  }, certPersistedRef.current);
                 }
               }
               // A resumed channel: the desktop cancelled the jobs when the link dropped, so none will answer.
@@ -289,6 +311,7 @@ export default function App() {
         if (!p.autoDialing && !(offer.worker && token)) return "tap_only";
         return {
           close: () => {
+            stopHearing();
             attemptLink.close();
             if (link.current === attemptLink) link.current = null;
           },
@@ -346,6 +369,7 @@ export default function App() {
     prepare(scanned.offer).then(
       (p) => {
         certPersistedRef.current = p.certPersisted;
+        certReusableRef.current = p.certReusable;
         iceCredsRef.current = { ufrag: p.iceUfrag, pwd: p.icePwd };
         setPrepared(p);
         setPhase("ready");
@@ -364,7 +388,7 @@ export default function App() {
             setPhase("awaiting");
           },
           onMessage: (m: HostMsg) => {
-            if (m.type === "hello" && m.reconnect_token && packedOfferRef.current && certPersistedRef.current) {
+            if (m.type === "hello" && m.reconnect_token && packedOfferRef.current && certReusableRef.current) {
               reconnectTokenRef.current = m.reconnect_token;
               saveSession({
                 packedOffer: packedOfferRef.current,
@@ -372,7 +396,7 @@ export default function App() {
                 iceUfrag: iceCredsRef.current?.ufrag,
                 icePwd: iceCredsRef.current?.pwd,
                 lastSession: lastSessionRef.current ?? undefined,
-              });
+              }, certPersistedRef.current);
             }
             if (m.type === "hello") voiceJobs.current.failAll("link");
             uploads.current.settle(m);
@@ -465,14 +489,14 @@ export default function App() {
     setStalled(false);
     setMenu(false);
     lastSessionRef.current = { id: s.id, kind: s.kind };
-    if (packedOfferRef.current && reconnectTokenRef.current && certPersistedRef.current) {
+    if (packedOfferRef.current && reconnectTokenRef.current && certReusableRef.current) {
       saveSession({
         packedOffer: packedOfferRef.current,
         reconnectToken: reconnectTokenRef.current,
         iceUfrag: iceCredsRef.current?.ufrag,
         icePwd: iceCredsRef.current?.pwd,
         lastSession: { id: s.id, kind: s.kind },
-      });
+      }, certPersistedRef.current);
     }
   };
 
@@ -516,13 +540,13 @@ export default function App() {
     send({ type: "close", id: current.id, kind: current.kind });
     lastSessionRef.current = null;
     // A reload must not reopen it.
-    if (packedOfferRef.current && reconnectTokenRef.current && certPersistedRef.current) {
+    if (packedOfferRef.current && reconnectTokenRef.current && certReusableRef.current) {
       saveSession({
         packedOffer: packedOfferRef.current,
         reconnectToken: reconnectTokenRef.current,
         iceUfrag: iceCredsRef.current?.ufrag,
         icePwd: iceCredsRef.current?.pwd,
-      });
+      }, certPersistedRef.current);
     }
     pendingResubscribeRef.current = null;
     setPicked(null);

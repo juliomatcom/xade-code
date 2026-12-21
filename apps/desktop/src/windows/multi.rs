@@ -8,7 +8,8 @@ use egui::{Key, Modifiers, RichText};
 use egui_commonmark::CommonMarkCache;
 use xade_core::{
     parse_user_target, split_broadcast_segments, Effort, MultiSession, MultiSessionId, ProviderId,
-    Role, SavedTeam, SessionId, SessionStatus, TeamId, TeamMessage, TeamMessageKind, TextSegment,
+    Role, SavedTeam, SavedTeamMember, SessionId, SessionStatus, TeamId, TeamMessage,
+    TeamMessageKind, TextSegment,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
@@ -79,6 +80,13 @@ pub struct MultiSessionVm {
     pub renaming: Option<String>,
     /// The saved team this is one of, kept by `App::sync_team_links`.
     pub saved_team: Option<TeamRef>,
+    /// That team's roster as last saved, kept with it by `App::sync_team_links`; empty for a
+    /// one-off.
+    pub saved_roster: Vec<SavedTeamMember>,
+    /// The roster this window asked the team to save, until the team reports it saved.
+    pub save_sent: Option<Vec<SavedTeamMember>>,
+    /// When the team confirmed that save; the header says so for `TEAM_SAVED_FOR`.
+    pub team_saved_at: Option<std::time::Instant>,
     /// The name being typed to save this one-off team.
     pub naming_team: Option<String>,
     /// The name field takes the keyboard on its next frame.
@@ -93,7 +101,27 @@ pub struct MultiSessionVm {
     pub row_heights: crate::ui::scroll_list::VirtualHeights,
 }
 
+/// How long the header says the team was saved.
+pub const TEAM_SAVED_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+
 impl MultiSessionVm {
+    /// How much longer the header says the team was saved; `None` once it stopped.
+    pub fn team_saved_left(&self) -> Option<std::time::Duration> {
+        TEAM_SAVED_FOR.checked_sub(self.team_saved_at?.elapsed())
+    }
+
+    /// The team reported `saved`: if it is what this window asked for, the header says so.
+    pub fn confirm_team_saved(&mut self, saved: &[SavedTeamMember]) {
+        if self
+            .save_sent
+            .as_deref()
+            .is_some_and(|sent| teams::same_roster(sent, saved))
+        {
+            self.save_sent = None;
+            self.team_saved_at = Some(std::time::Instant::now());
+        }
+    }
+
     /// Opens the header's name field, filled with the title.
     pub fn begin_naming_team(&mut self) {
         if self.saved_team.is_none() && self.naming_team.is_none() {
@@ -126,6 +154,9 @@ impl MultiSessionVm {
             paused_hops: 0,
             renaming: None,
             saved_team: None,
+            saved_roster: Vec::new(),
+            save_sent: None,
+            team_saved_at: None,
             naming_team: None,
             focus_team_name: false,
             path_links: PathLinks::default(),

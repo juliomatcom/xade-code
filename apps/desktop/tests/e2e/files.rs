@@ -64,7 +64,7 @@ fn an_image_file_opens_in_a_file_window() {
     let mut x = Xade::start(&[], [1280.0, 800.0]);
     x.write_file("shot.png", &png);
 
-    x.ui.get_by_label_contains("workspace  (1)").click();
+    x.open_files();
     x.wait_for("shot.png in the sidebar", |ui| {
         ui.query_by_label("shot.png").is_some()
     });
@@ -88,7 +88,7 @@ fn the_tree_menu_renames_a_file_and_asks_before_deleting() {
     let mut x = Xade::start(&[("old.txt", "text")], [1280.0, 800.0]);
     let t = &xade::i18n::EN.workspace;
 
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| {
         ui.query_by_label("old.txt").is_some()
     });
@@ -152,7 +152,7 @@ fn the_tree_menu_creates_a_file_and_a_folder() {
     let mut x = Xade::start(&[("old.txt", "text")], [1280.0, 800.0]);
     let t = &xade::i18n::EN.workspace;
 
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file's row", |ui| {
         ui.query_by_label("old.txt").is_some()
     });
@@ -203,7 +203,7 @@ fn right_click_in_a_file_offers_copy_find_and_quote() {
     let find = icons::with(icons::SEARCH, t.selection_find);
     let quote = icons::with(icons::QUOTE, t.selection_quote);
 
-    x.ui.get_by_label_contains("workspace  (").click();
+    x.open_files();
     x.wait_for("the file rows", |ui| {
         ui.query_by_label("note.txt").is_some() && ui.query_by_label("doc.md").is_some()
     });

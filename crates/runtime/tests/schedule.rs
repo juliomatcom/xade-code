@@ -406,6 +406,11 @@ async fn a_task_already_running_is_not_started_twice() {
     // Asking again while it runs does nothing: no second session, nothing recorded over it.
     e.run_now(t.id);
     e.run_now(t.id);
+    // Commands are handled in order: once this save shows, both requests were handled while the
+    // first run was still held. Letting it end sooner would make them start a new run.
+    let marker = task(&e.h, "Marker");
+    e.h.tx.send(ManagerCmd::SaveSchedule(marker)).unwrap();
+    seen.extend(e.until_tasks(|ts| ts.len() == 2).await);
     provider.gate.add_permits(1);
     seen.extend(
         e.until_tasks(|ts| ts[0].last_outcome == Some(ScheduleStatus::Success))
@@ -533,6 +538,7 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         multi_session_id: None,
         agent_handle: None,
         schedule_status: Some(ScheduleStatus::Running),
+        archived: false,
     };
     let id = stale.id;
     h.writer.send(WriteOp::InsertSession(stale)).unwrap();

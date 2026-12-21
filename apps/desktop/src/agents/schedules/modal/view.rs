@@ -33,14 +33,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let t = &crate::i18n::t().schedules;
     let response = crate::ui::modal(ctx, egui::Id::unique("schedules_modal")).show(ctx, |ui| {
         ui.set_width(LIST_WIDTH + DETAIL_WIDTH);
-        ui.horizontal(|ui| {
-            ui.label(theme::title(icons::with(icons::SCHEDULE, t.title), 18.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(crate::i18n::t().app.dialog_close).clicked() {
-                    actions.push(Action::Go(Leave::Close));
-                }
-            });
-        });
+        if crate::ui::modal_header(
+            ui,
+            theme::title(icons::with(icons::SCHEDULE, t.title), 18.0),
+        ) {
+            actions.push(Action::Go(Leave::Close));
+        }
         ui.add_space(8.0);
         ui.horizontal_top(|ui| {
             // Without a limit the separator makes the dialog as tall as it may be.

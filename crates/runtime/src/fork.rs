@@ -179,6 +179,7 @@ impl ForkJob {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: None,
+            archived: false,
         };
         let count = history.len() as i64;
         let messages = history

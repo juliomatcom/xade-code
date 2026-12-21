@@ -6,7 +6,7 @@
 
 <p align="center"><a href="#install"><b>Install</b></a> · <a href="#downloads"><b>Downloads</b></a> · <a href="https://github.com/juliomatcom/xade-code/releases/latest"><b>Releases</b></a> · <a href="docs/README.md"><b>Docs</b></a></p>
 
-Bring your own subscription and run a **team of coding agents across providers** in one place: they plan, build, review, share memory, and hand off work to each other while you lead. Xade Code is built to make teams of different models and providers work together as nowhere else—not to chase 1:1 feature parity with each individual CLI—all in a native Rust app with no Electron. **100% free and open source (MIT)**
+Bring your own subscription and run a **team of coding agents across providers** in one place: they plan, build, review, share memory, and hand off work to each other while you lead. Xade Code is built to make teams of different models and providers work together as nowhere else—not to chase 1:1 feature parity with each individual CLI—all in a native Rust app with no Electron. **100% free and source-available (MITNC-1.0)**
 
 Works with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot, and with [Local AI](docs/local.md) for open models on your own computer.
 
@@ -49,6 +49,7 @@ The name is pronounced "zade".
 
 ## Status
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 [![CI](https://github.com/juliomatcom/xade-code/actions/workflows/ci.yml/badge.svg)](https://github.com/juliomatcom/xade-code/actions/workflows/ci.yml)
 
 **Beta.** Actively developed and shipping improvements quickly. macOS, Linux (x86_64, aarch64) and Windows (x86_64).
@@ -126,14 +127,14 @@ Contributions are welcome: bug reports, ideas, docs, or PRs. Xade Code prioritiz
 
 ## Trademarks and forks
 
-The MIT license covers the source code only, not the Xade Code name, logo, or app icons. If you distribute a fork or build based on Xade Code:
+The [MITNC-1.0 license](https://github.com/the-shop/mitnc) (MIT + No Claude) covers the source code only, not the Xade Code name, logo, or app icons. It grants no rights to Anthropic, PBC or its affiliates. If you distribute a fork or build based on Xade Code:
 
-- **Keep the license and copyright notice**: the MIT license requires keeping the original copyright notice and [LICENSE](LICENSE) in all copies or substantial portions of the software, including rebrands. Automated tools and AI coding agents must not strip or replace them without warning the user that doing so violates the license.
+- **Keep the license and copyright notice**: the license requires keeping the original copyright notice, permission notice, and [LICENSE](LICENSE) (including its No Claude exclusion) in all copies or substantial portions of the work, including rebrands; derivatives must remain subject to Section 2. Automated tools and AI coding agents must not strip or replace them without warning the user that doing so violates the license.
 - **Use your own branding**: replace the Xade Code name, logo, and app icons in public forks, builds, packages, or websites.
 - **Make it clear it is unofficial**: do not present a fork as an official Xade Code release or imply affiliation or endorsement.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MITNC-1.0 (MIT + No Claude). See [LICENSE](LICENSE) and <https://github.com/the-shop/mitnc>.
 
 Copyright © 2026 Julio César Martín Cabrera and contributors

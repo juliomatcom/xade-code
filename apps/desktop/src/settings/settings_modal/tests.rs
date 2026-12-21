@@ -444,7 +444,7 @@ fn frames(
 }
 
 #[test]
-fn the_search_keeps_its_focus_while_typing_and_shows_one_cross_for_it() {
+fn the_search_keeps_its_focus_while_typing_and_shows_its_cross() {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let screen = egui::vec2(1280.0, 800.0);
@@ -464,13 +464,10 @@ fn the_search_keeps_its_focus_while_typing_and_shows_one_cross_for_it() {
         assert!(ctx.memory(|m| m.has_focus(search)), "after {letter:?}");
     }
     assert_eq!(state.search, "tab");
-    // One cross belongs to the search; the window's own button reads Close.
+    // One cross belongs to the search and one to the window's Close button.
     let texts = frames(&mut state, &ctx, screen, 2, vec![]);
     let crosses = texts.iter().filter(|(t, _)| t == icons::CLOSE).count();
-    assert_eq!(crosses, 1, "{texts:?}");
-    assert!(texts
-        .iter()
-        .any(|(t, _)| t == crate::i18n::t().app.dialog_close));
+    assert_eq!(crosses, 2, "{texts:?}");
 }
 
 #[test]

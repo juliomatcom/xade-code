@@ -6,6 +6,7 @@ pub mod file_picker;
 pub mod icons;
 pub mod image_placeholder;
 pub mod loading;
+pub mod modal;
 pub mod scroll_list;
 pub mod scroll_nav;
 pub mod search_select;
@@ -51,8 +52,7 @@ pub fn paint_spinner(painter: &egui::Painter, rect: egui::Rect) {
     painter.ctx().request_repaint_after(SPINNER_FRAME);
 }
 
-/// Space between a modal's edge and its content, so dialogs do not feel tight.
-pub const MODAL_MARGIN: i8 = 24;
+pub use modal::{modal, modal_actions, modal_header, MODAL_MARGIN};
 
 /// Height of a picker's result list: about ten rows.
 const RESULTS_HEIGHT: f32 = 360.0;
@@ -73,49 +73,6 @@ pub fn result_line(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, layout, content);
-}
-
-/// A modal with the project's padding; every dialog starts here.
-pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    egui::Modal::new(id).frame(
-        egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(MODAL_MARGIN)),
-    )
-}
-
-/// A modal's top row: `title` on the left and a Close button on the right; true when Close is
-/// clicked. For dialogs that only inform or offer a few actions, not for confirmations.
-pub fn modal_header(ui: &mut egui::Ui, title: impl Into<egui::WidgetText>) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(title);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui.button(crate::i18n::t().app.dialog_close).clicked();
-        });
-    });
-    close
-}
-
-/// A modal's bottom CTA row, centered: gives primary and secondary action buttons extra
-/// breathing room without changing inputs, pickers, or inline row buttons elsewhere in the
-/// dialog. The row's width is measured and remembered, so the next frame pads by half the free
-/// space (the first frame draws it at the left).
-pub fn modal_actions(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let width_id = ui
-        .scope_id()
-        .with(ui.next_auto_id())
-        .with("modal_actions_width");
-    let row_width = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().button_padding += egui::vec2(3.0, 2.0);
-        ui.add_space(((ui.available_width() - row_width) / 2.0).max(0.0));
-        let left = ui.next_widget_position().x;
-        add_contents(ui);
-        let measured = ui.min_rect().right() - left;
-        if (measured - row_width).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(width_id, measured));
-            ui.ctx().request_repaint();
-        }
-    });
 }
 
 #[cfg(test)]

@@ -590,23 +590,25 @@ pub enum CloseChoice {
 pub fn close_modal(ctx: &egui::Context, name: &str) -> Option<CloseChoice> {
     let t = &crate::i18n::t().workspace;
     let mut choice = None;
-    let resp = crate::ui::modal(ctx, egui::Id::unique("editor_close")).show(ctx, |ui| {
-        ui.set_width(380.0);
-        ui.label(theme::title((t.editor_save_changes_title)(name), 16.0));
-        ui.label(RichText::new(t.editor_unsaved_hint).color(theme::text_muted()));
-        ui.add_space(6.0);
-        crate::ui::modal_actions(ui, |ui| {
-            if ui.add(controls::primary_button(t.editor_save)).clicked() {
-                choice = Some(CloseChoice::Save);
-            }
-            if ui.button(t.editor_dont_save).clicked() {
-                choice = Some(CloseChoice::DontSave);
-            }
-            if ui.button(t.editor_cancel).clicked() {
-                choice = Some(CloseChoice::Cancel);
-            }
+    let resp = crate::ui::modal(ctx, egui::Id::unique("editor_close"))
+        .strip(theme::warn())
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(theme::title((t.editor_save_changes_title)(name), 16.0));
+            ui.label(RichText::new(t.editor_unsaved_hint).color(theme::text_muted()));
+            ui.add_space(6.0);
+            crate::ui::modal_actions(ui, |ui| {
+                if ui.add(controls::primary_button(t.editor_save)).clicked() {
+                    choice = Some(CloseChoice::Save);
+                }
+                if ui.button(t.editor_dont_save).clicked() {
+                    choice = Some(CloseChoice::DontSave);
+                }
+                if ui.button(t.editor_cancel).clicked() {
+                    choice = Some(CloseChoice::Cancel);
+                }
+            });
         });
-    });
     if choice.is_none() && resp.should_close() {
         choice = Some(CloseChoice::Cancel);
     }

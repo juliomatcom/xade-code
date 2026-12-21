@@ -184,6 +184,8 @@ pub(super) enum Leave {
     New,
     /// The dialogs make way for the editor showing the selected team's file.
     Editor(Doc),
+    /// A session of the selected team, started at once.
+    Start,
 }
 
 /// What a click asks for; applied once the dialog has drawn.
@@ -336,13 +338,15 @@ impl TeamsModal {
     }
 
     pub fn on_instructions_conflict(&mut self, team_id: TeamId) {
-        if let Some(doc) = self
+        let Some(doc) = self
             .instructions
             .as_mut()
             .filter(|_| self.selected == Some(team_id))
-        {
-            doc.on_conflict();
-        }
+        else {
+            return;
+        };
+        doc.on_conflict();
+        self.tab = Some(Tab::Instructions);
     }
 
     pub fn on_memory_saved(&mut self, team_id: TeamId, hash: u64) {
@@ -579,11 +583,8 @@ impl App {
             }
             Action::UseDraft => modal.use_draft(),
             Action::Reload => {
-                if let Some(id) = modal.selected {
-                    modal.instructions = None;
-                    modal.memory = None;
-                    modal.detail_error = None;
-                    send(ManagerCmd::ReadTeamDetail(id));
+                if let Some(team) = team {
+                    modal.select(team, &send);
                 }
             }
         }
@@ -602,8 +603,16 @@ impl App {
                     Doc::Memory => self.open_memory(MemoryScope::Team, Some(team_place(team))),
                 }
                 // A New Multi-Session dialog under this one comes back as it was left.
-                self.multi_create_parked = self.multi_create.take();
+                if let Some(draft) = self.multi_create.take() {
+                    self.multi_create_parked = Some(draft);
+                }
                 return false;
+            }
+            Leave::Start => {
+                let Some(team) = modal.saved(&self.saved_teams).cloned() else {
+                    return true;
+                };
+                return !self.start_team(&team);
             }
             Leave::Select(id) => {
                 if let Some(team) = self.saved_teams.iter().find(|t| t.id == id) {

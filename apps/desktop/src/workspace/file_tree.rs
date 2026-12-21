@@ -117,6 +117,18 @@ impl FileTree {
         self.scroll_to = None;
     }
 
+    /// Collapses `path` and every folder below it, clearing a reveal scroll inside them.
+    pub fn collapse(&mut self, path: &Path) {
+        self.nodes.retain(|p, _| !p.starts_with(path));
+        if self
+            .scroll_to
+            .as_deref()
+            .is_some_and(|p| p.starts_with(path))
+        {
+            self.scroll_to = None;
+        }
+    }
+
     /// Collapses every expanded folder and clears any pending reveal scroll.
     pub fn collapse_all(&mut self) {
         self.nodes.clear();

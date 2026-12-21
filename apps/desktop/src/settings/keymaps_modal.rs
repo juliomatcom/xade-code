@@ -140,7 +140,7 @@ mod tests {
             let (mut close, mut frame) = (0.0_f32, 0.0_f32);
             fn walk(s: &egui::Shape, close: &mut f32, frame: &mut f32) {
                 match s {
-                    egui::Shape::Text(t) if t.galley.text() == "Close" => {
+                    egui::Shape::Text(t) if t.galley.text() == crate::ui::icons::CLOSE => {
                         *close = t.pos.x + t.galley.size().x;
                     }
                     // The dialog's frame: the narrowest wide, filled rect (its shadow is wider).
@@ -164,19 +164,14 @@ mod tests {
                 .for_each(|c| walk(&c.shape, &mut close, &mut frame));
             edges = (close, frame);
         }
-        // The label, the button's padding and the dialog's margin lie between the two.
+        // The icon button's glyph reaches the content's right edge; the dialog's margin lies
+        // between the two.
         let gap = edges.1 - edges.0;
-        let expected = theme_padding() + f32::from(crate::ui::MODAL_MARGIN);
+        let expected = f32::from(crate::ui::MODAL_MARGIN);
         assert!(
             (gap - expected).abs() <= 2.0,
             "Close ends {gap} pt from the dialog's edge, expected {expected}"
         );
-    }
-
-    fn theme_padding() -> f32 {
-        let ctx = egui::Context::default();
-        crate::settings::theme::apply(&ctx);
-        ctx.global_style().spacing.button_padding.x
     }
 
     #[test]

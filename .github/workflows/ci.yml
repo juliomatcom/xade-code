@@ -14,8 +14,8 @@ on:
       - scripts/bundle-*.sh
       - scripts/bundle-*.ps1
       - .github/workflows/ci.yml
+  # Any base branch, so stacked pull requests are checked too.
   pull_request:
-    branches: [main]
     paths:
       - apps/desktop/**
       - crates/**
@@ -40,8 +40,9 @@ env:
 
 jobs:
   build-and-test:
-    # Runs on the self-hosted Linux runner to avoid macOS arm64 queue times; the e2e job below
-    # stays on macOS so macOS compilation and UI flows are still verified on every push/PR.
+    # The only job a pull request runs: format, clippy and every test, the Linux e2e flows
+    # included, on the self-hosted runner. The jobs below use GitHub's runners and wait for the
+    # push to main; a skipped job counts as passed for a required check.
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v7
@@ -65,8 +66,9 @@ jobs:
         run: cargo test --locked --workspace
 
   e2e:
-    # The real app, driven like a person (apps/desktop/tests/e2e). Its own job so a broken core
-    # flow shows as its own stage and can be a required check.
+    if: github.event_name == 'push'
+    # The real app on macOS, driven like a person (apps/desktop/tests/e2e). Its own job so a
+    # broken core flow shows as its own stage.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +78,7 @@ jobs:
         run: cargo test --locked -p xade --test e2e
 
   build-linux:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
@@ -84,7 +86,7 @@ jobs:
             arch: x86_64
           - runner: ubuntu-24.04-arm
             arch: aarch64
-    # Pull requests only, so a Linux build break shows before merge. Releases are built by
+    # Main only, so a Linux build break shows before a release. Releases are built by
     # release.yml, on request.
     # eframe and rfd load wayland/xkbcommon/X11/GL libraries at runtime; the -dev packages
     # are a safety net for the build.
@@ -101,8 +103,8 @@ jobs:
         run: ./scripts/bundle-linux.sh "$PWD/dist"
 
   build-windows:
-    if: github.event_name == 'pull_request'
-    # Pull requests only, so a Windows build break shows before merge. The same cross build
+    if: github.event_name == 'push'
+    # Main only, so a Windows build break shows before a release. The same cross build
     # runs in release.yml on the self-hosted runner.
     runs-on: ubuntu-latest
     steps:

@@ -196,7 +196,7 @@ fn an_installed_model_makes_local_a_provider_and_deleting_it_takes_it_away() {
         has(ui, xade::i18n::EN.agents.local_nothing_installed)
     });
     assert!(!dir.exists(), "the files are deleted");
-    x.ui.get_by_label(xade::i18n::EN.agents.local_close).click();
+    x.ui.get_by_label(xade::i18n::EN.app.dialog_close).click();
     x.wait_for("Local no longer selectable", |ui| {
         !ui.state()
             .selectable_providers()

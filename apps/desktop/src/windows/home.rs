@@ -40,15 +40,35 @@ pub use top_bar::*;
 /// The home grid is `GRID` x `GRID` tiles per page.
 const GRID: usize = 3;
 pub const PAGE_SIZE: u32 = (GRID * GRID) as u32;
+/// Recent sessions a sidebar project lists at first, and how many each Show more adds.
+pub const SIDEBAR_RECENT: usize = 3;
+pub const SIDEBAR_RECENT_STEP: usize = 5;
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const CARD_GAP: f32 = 12.0;
 const CARD_PAD: f32 = 12.0;
 const ROW_GAP: f32 = 4.0;
-const SIDEBAR_DEFAULT: f32 = 220.0;
-const SIDEBAR_MIN: f32 = 160.0;
+pub const SIDEBAR_DEFAULT: f32 = 276.0;
+pub const SIDEBAR_MIN: f32 = 268.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    #[default]
+    Sessions,
+    Files,
+}
 
 #[derive(Default)]
 pub struct HomeState {
+    pub sidebar_tab: SidebarTab,
+    /// Which workspaces are expanded in the Sessions tab.
+    pub sidebar_expanded: std::collections::HashSet<WorkspaceId>,
+    /// Stored sessions per workspace, for the Sessions tab.
+    pub sidebar_sessions: HashMap<WorkspaceId, Vec<SessionCard>>,
+    pub sidebar_sessions_gen: HashMap<WorkspaceId, u64>,
+    /// Recent sessions a workspace lists after Show more; `SIDEBAR_RECENT` with no entry.
+    pub sidebar_recent_shown: HashMap<WorkspaceId, usize>,
+    /// Inline rename of a sidebar session or multi-session: target and draft title.
+    pub sidebar_renaming: Option<(xade_store::CardTarget, String)>,
     pub workspaces: Vec<Workspace>,
     /// `None` is "All Workspaces".
     pub scope: Option<WorkspaceId>,
@@ -77,4 +97,13 @@ pub struct HomeState {
     pub cli_updating: std::collections::HashSet<ProviderId>,
     /// Why each provider's last CLI update failed.
     pub cli_update_errors: HashMap<ProviderId, String>,
+}
+
+impl HomeState {
+    pub fn recent_shown(&self, workspace_id: WorkspaceId) -> usize {
+        self.sidebar_recent_shown
+            .get(&workspace_id)
+            .copied()
+            .unwrap_or(SIDEBAR_RECENT)
+    }
 }

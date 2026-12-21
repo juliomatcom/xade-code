@@ -92,6 +92,9 @@ pub struct Strings {
     pub teams_open_editor: &'static str,
     /// Tooltip of the disabled open button.
     pub teams_save_first: &'static str,
+    /// Starts a session of the selected team, and its tip with the workspace it starts in.
+    pub teams_start: &'static str,
+    pub teams_start_tip: fn(&str) -> String,
     /// Note beside the instructions buttons.
     pub teams_instructions_note: &'static str,
     /// Warning when the team memory changed on disk.
@@ -184,8 +187,6 @@ pub struct Strings {
     pub local_no_gguf: fn(&str, &str) -> String,
     /// Local Models dialog title.
     pub local_title: &'static str,
-    /// Local Models close button.
-    pub local_close: &'static str,
     /// Shown when Local AI cannot run.
     pub local_unavailable: &'static str,
     /// Shown while hardware is detected.
@@ -346,7 +347,7 @@ pub const EN: Strings = Strings {
     teams_member_unavailable: "Not available here: it is kept as saved until you replace it.",
     teams_add_model: "Add model",
     teams_save: "Save",
-    teams_handles_note: "Handles follow this order. Auto mode is chosen for each session and is not saved.",
+    teams_handles_note: "Type in a handle to name a member (for example #leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
     teams_retry: "Retry",
     teams_loading: "Loading the team",
     teams_instructions_conflict: "instructions.md changed since it was opened here.",
@@ -377,6 +378,8 @@ pub const EN: Strings = Strings {
     teams_draft_preview: "The model's draft",
     teams_open_editor: "Open in editor",
     teams_save_first: "Save first",
+    teams_start: "Start a session",
+    teams_start_tip: |workspace| format!("Start this team now in {workspace}"),
     teams_instructions_note: "Sent at the top of each member's first prompt: new sessions only.",
     teams_memory_conflict: "Team memory changed since it was opened here.",
     teams_memory_over: |used, cap| format!("{used:.1} / {cap:.0} KB \u{b7} over the 4 KB cap — text past 4 KB is truncated on turn 1"),
@@ -430,7 +433,6 @@ pub const EN: Strings = Strings {
     local_starting: "Starting…",
     local_no_gguf: |owner, repo| format!("No GGUF models found in {owner}/{repo}"),
     local_title: "Local Models",
-    local_close: "Close",
     local_unavailable: "Local models are unavailable.",
     local_detecting_hardware: "Detecting hardware…",
     local_tab_installed: "Installed",

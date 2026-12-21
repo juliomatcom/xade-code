@@ -57,6 +57,7 @@ fn painted_with(
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_messages = team
         .into_iter()
@@ -193,6 +194,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_msg = |seq: i64, kind: TeamMessageKind, text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -382,6 +384,7 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team_msg = |text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -482,6 +485,7 @@ fn bench_team_feed_3_members_150_messages() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let team: Vec<_> = (0..50)
         .map(|i| TeamMessage {
@@ -525,4 +529,159 @@ fn the_team_feed_marks_prompts_that_were_queued_or_steered() {
     let count = |label: &str| texts.iter().filter(|(s, _)| s == label).count();
     assert_eq!(count(t.bubble_queued), 1, "{texts:?}");
     assert_eq!(count(t.bubble_steering), 1, "{texts:?}");
+}
+
+/// The header's team controls over one member of a saved team, in a harness.
+struct TeamHeader {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+}
+
+fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    let sid = member.session.id;
+    let now = member.session.created_at;
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: member.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: Some(xade_core::TeamId::new()),
+        archived: false,
+    };
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
+    vm.saved_team = Some(TeamRef {
+        id: vm.multi.team_id.unwrap(),
+        name: "Crew".into(),
+    });
+    let members = HashMap::from([(sid, member)]);
+    vm.saved_roster = teams::live_roster(&vm.member_ids, &members, None);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = TeamHeader {
+        vm,
+        members,
+        tx,
+        rx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([600.0, 200.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, w: &mut TeamHeader| {
+                let env = Env {
+                    presnap: None,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: false,
+                    media: &Default::default(),
+                };
+                toolbar::team_controls(ui, &mut w.vm, &w.members, &env);
+            },
+            state,
+        );
+    h.run();
+    h
+}
+
+#[test]
+fn saving_a_session_to_its_team_is_off_until_something_changed() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let tw = &crate::i18n::EN.windows;
+    let mut h = team_header();
+    h.get_by_label(&icons::with(icons::MULTI, "Crew")).click();
+    h.run();
+    let disabled = |h: &egui_kittest::Harness<'_, TeamHeader>| {
+        h.get_by_label(tw.multi_save_to_team)
+            .accesskit_node()
+            .is_disabled()
+    };
+    // The roster is the team's, even though the member has no chosen name.
+    assert!(disabled(&h));
+
+    let sid = h.state().vm.member_ids[0];
+    h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
+    h.run();
+    assert!(!disabled(&h));
+
+    h.get_by_label(tw.multi_save_to_team).click();
+    h.run();
+    let Ok(ManagerCmd::SaveTeam(team)) = h.state_mut().rx.try_recv() else {
+        panic!("the team was not saved");
+    };
+    assert_eq!(team.members[0].effort, Effort::High);
+    assert!(h.state().vm.save_sent.is_some());
+}
+
+#[test]
+fn the_header_says_the_team_was_saved_for_a_few_seconds() {
+    use egui_kittest::kittest::Queryable;
+    let tw = &crate::i18n::EN.windows;
+    let mut h = team_header();
+    assert!(h.query_by_label(tw.multi_team_saved).is_none());
+
+    // Another roster than the one asked for confirms nothing.
+    let sid = h.state().vm.member_ids[0];
+    h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
+    let asked = teams::live_roster(&[sid], &h.state().members, None);
+    h.state_mut().vm.save_sent = Some(asked.clone());
+    let unchanged = h.state().vm.saved_roster.clone();
+    h.state_mut().vm.confirm_team_saved(&unchanged);
+    h.run();
+    assert!(h.query_by_label(tw.multi_team_saved).is_none());
+
+    h.state_mut().vm.confirm_team_saved(&asked);
+    h.run();
+    assert!(h.query_by_label(tw.multi_team_saved).is_some());
+
+    let past = TEAM_SAVED_FOR + std::time::Duration::from_secs(1);
+    h.state_mut().vm.team_saved_at = std::time::Instant::now().checked_sub(past);
+    h.run();
+    assert!(h.query_by_label(tw.multi_team_saved).is_none());
+}
+
+#[test]
+fn the_handle_popup_keeps_names_side_by_side_after_a_shorter_list() {
+    let state = (team_header().into_state().vm, vec!["flash".to_string()]);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([600.0, 300.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, (vm, matches): &mut (MultiSessionVm, Vec<String>)| {
+                let input_box =
+                    egui::Rect::from_min_size(egui::pos2(20.0, 200.0), [500.0, 60.0].into());
+                input::handle_popup(ui, vm, matches, input_box);
+            },
+            state,
+        );
+    h.run();
+    // The picker showed one short match; the longer names that come back need more room.
+    let names = ["flash", "sonnet", "a-handle-of-24-characters"];
+    h.state_mut().1 = names.map(String::from).to_vec();
+    h.run();
+    let mut rows = Vec::new();
+    for clipped in &h.output().shapes {
+        if let egui::Shape::Text(t) = &clipped.shape {
+            rows.push((t.galley.text().to_string(), t.galley.rows.len(), t.pos));
+        }
+    }
+    let texts: Vec<_> = rows
+        .iter()
+        .map(|(t, lines, _)| (t.clone(), *lines))
+        .collect();
+    assert_eq!(texts, names.map(|n| (format!("#{n}"), 1)));
+    assert!(
+        rows.windows(2)
+            .all(|w| w[0].2.y == w[1].2.y && w[0].2.x < w[1].2.x),
+        "{rows:?}"
+    );
 }

@@ -310,6 +310,7 @@ impl SessionManager {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: Some(ScheduleStatus::Running),
+            archived: false,
         };
         let id = session.id;
         self.try_create(session, cwd, true).await?;

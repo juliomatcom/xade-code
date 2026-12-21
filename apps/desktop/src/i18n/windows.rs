@@ -293,6 +293,34 @@ pub struct Strings {
     pub sidebar_refresh: &'static str,
     /// Tooltip of the refresh button.
     pub sidebar_refresh_tip: &'static str,
+    /// Sidebar tab: sessions.
+    pub sidebar_tab_sessions: &'static str,
+    /// Sidebar tab: files.
+    pub sidebar_tab_files: &'static str,
+    /// Sidebar session section: open sessions.
+    pub sidebar_section_open: &'static str,
+    /// Sidebar session section: recent closed sessions.
+    pub sidebar_section_recent: &'static str,
+    /// Sidebar: lists more of a project's recent sessions.
+    pub sidebar_show_more: &'static str,
+    /// Sidebar project button: start a new session.
+    pub sidebar_new_session_short: &'static str,
+    /// Sidebar session row: needs approval.
+    pub sidebar_approval: &'static str,
+    /// Sidebar menu: open.
+    pub sidebar_open: &'static str,
+    /// Sidebar menu: open in a new window.
+    pub sidebar_open_in_new_window: &'static str,
+    /// Sidebar menu: rename.
+    pub sidebar_rename: &'static str,
+    /// Sidebar menu: archive.
+    pub sidebar_archive: &'static str,
+    /// Sidebar menu: unarchive.
+    pub sidebar_unarchive: &'static str,
+    /// Badge on an archived session card or search result.
+    pub sidebar_archived_badge: &'static str,
+    /// Sidebar menu: delete.
+    pub sidebar_delete: &'static str,
     /// App menu: add a directory.
     pub menu_add_directory: &'static str,
     /// App menu: Sessions submenu.
@@ -642,10 +670,14 @@ pub struct Strings {
     pub multi_edit_team: &'static str,
     /// Tooltip of the edit-team item.
     pub multi_edit_team_tip: &'static str,
-    /// Team menu: update the team.
-    pub multi_update_team: &'static str,
-    /// Tooltip of the update-team item.
-    pub multi_update_team_tip: &'static str,
+    /// Team menu: save this session's changes to the team.
+    pub multi_save_to_team: &'static str,
+    /// Tooltip of the save-to-team item.
+    pub multi_save_to_team_tip: &'static str,
+    /// Tooltip of the save-to-team item while nothing differs from the team.
+    pub multi_save_to_team_same: &'static str,
+    /// Header note, a few seconds after the team was saved from the session.
+    pub multi_team_saved: &'static str,
     /// Team menu: copy as a new team.
     pub multi_copy_team: &'static str,
     /// Tooltip of the copy-team item.
@@ -1066,6 +1098,20 @@ pub const EN: Strings = Strings {
     sidebar_refreshing: "Refreshing\u{2026}",
     sidebar_refresh: "Refresh sessions",
     sidebar_refresh_tip: "Re-read the sessions of every provider now",
+    sidebar_tab_sessions: "Sessions",
+    sidebar_tab_files: "Files",
+    sidebar_section_open: "OPEN",
+    sidebar_section_recent: "RECENT",
+    sidebar_show_more: "Show more",
+    sidebar_new_session_short: "New",
+    sidebar_approval: "Needs approval",
+    sidebar_open: "Open",
+    sidebar_open_in_new_window: "Open in new window",
+    sidebar_rename: "Rename",
+    sidebar_archive: "Archive",
+    sidebar_unarchive: "Unarchive",
+    sidebar_archived_badge: "Archived",
+    sidebar_delete: "Delete",
     menu_add_directory: "Add Directory",
     menu_sessions: "Sessions",
     menu_new_session: "New Session",
@@ -1262,8 +1308,10 @@ pub const EN: Strings = Strings {
     multi_close: "Close multi-session",
     multi_edit_team: "Edit team",
     multi_edit_team_tip: "Members, instructions and memory",
-    multi_update_team: "Update team",
-    multi_update_team_tip: "Save these models and efforts to the team",
+    multi_save_to_team: "Save session changes to team",
+    multi_save_to_team_tip: "Save this session's models, names and efforts to the team",
+    multi_save_to_team_same: "No changes to save",
+    multi_team_saved: "Team saved",
     multi_copy_team: "Copy as new team",
     multi_copy_team_tip: "These models, with this team's instructions and memory",
     multi_save_team: "Save team",

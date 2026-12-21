@@ -43,7 +43,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let t = &crate::i18n::t().workspace;
     let cancel_label = crate::i18n::t().app.dialog_cancel;
     let (mut confirm, mut cancel) = (false, false);
-    let resp = crate::ui::modal(ctx, egui::Id::unique("file_action")).show(ctx, |ui| {
+    let delete = matches!(pending, PendingFile::Delete(_));
+    let modal = crate::ui::modal(ctx, egui::Id::unique("file_action"));
+    let modal = if delete {
+        modal.strip(theme::danger())
+    } else {
+        modal
+    };
+    let resp = modal.show(ctx, |ui| {
         ui.set_width(WIDTH);
         match pending {
             PendingFile::Name { what, name, focus } => {

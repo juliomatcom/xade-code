@@ -100,19 +100,108 @@ fn a_block_follows_its_member_through_a_rename_and_a_removal() {
     assert!(modal.instructions_dirty());
 }
 
-/// One text the dialog painted: what it says, where (cut to its clip), and whether it was
-/// elided.
-struct Painted {
-    text: String,
-    rect: egui::Rect,
-    /// The whole text's rect, before the clip.
-    full: egui::Rect,
-    elided: bool,
+#[test]
+fn a_second_editor_trip_keeps_the_parked_draft() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-teams-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    let saved = team("QA");
+    app.saved_teams = vec![saved.clone()];
+    app.multi_create_parked = Some(crate::windows::multi::modal::MultiCreateState {
+        workspace_id: xade_core::WorkspaceId::new(),
+        cwd: "/tmp".into(),
+        title: "Kept".into(),
+        rows: Vec::new(),
+        team: None,
+        save_as: String::new(),
+        source_session: None,
+    });
+    app.open_teams(Some(saved.id), Tab::Instructions);
+    let mut modal = app.teams_modal.take().unwrap();
+    app.leave_team(&mut modal, Leave::Editor(Doc::Instructions));
+    assert!(
+        app.multi_create_parked.is_some(),
+        "the parked draft was dropped"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a frame of the dialog paints on the Instructions tab of a team of three (the first one
-/// named `lead`), after `prepare` set the dialog up.
-fn instructions_frame(prepare: impl Fn(&App, &mut TeamsModal)) -> Vec<Painted> {
+fn team_app(members: usize) -> (tokio::runtime::Runtime, App, SavedTeam) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-teams-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    let mut saved = team("QA");
+    saved.members = vec![saved.members[0].clone(); members];
+    app.saved_teams = vec![saved.clone()];
+    (rt, app, saved)
+}
+
+#[test]
+fn a_conflict_shows_on_the_instructions_tab() {
+    let (_rt, mut app, saved) = team_app(2);
+    app.open_teams(Some(saved.id), Tab::Members);
+    let mut modal = app.teams_modal.take().unwrap();
+    modal.on_detail(saved.id, "[#m-1]\nOne".into(), 1, String::new(), 0);
+    modal.form.as_mut().unwrap().members[0].name = "lead".into();
+    app.apply_team_action(&mut modal, Action::Save { overwrite: false });
+    modal.on_instructions_conflict(saved.id);
+    assert!(!modal.can_save(&app.saved_teams));
+    assert_eq!(
+        modal.tab(),
+        Tab::Instructions,
+        "Save is off and nothing says why"
+    );
+}
+
+#[test]
+fn reload_after_removal_restores_the_saved_roster_and_blocks() {
+    let (_rt, mut app, saved) = team_app(2);
+    app.open_teams(Some(saved.id), Tab::Members);
+    let mut modal = app.teams_modal.take().unwrap();
+    let file = "[#m-1]\nOne\n\n[#m-2]\nTwo";
+    modal.on_detail(saved.id, file.into(), 1, String::new(), 0);
+    modal.form.as_mut().unwrap().members.remove(0);
+    modal.instructions.as_mut().unwrap().remove_row(0);
+    app.apply_team_action(&mut modal, Action::Reload);
+    modal.on_detail(saved.id, file.into(), 2, String::new(), 0);
+    assert_eq!(modal.tab(), Tab::Members);
+    assert_eq!(modal.form.as_ref().unwrap().members.len(), 2);
+    assert_eq!(modal.instructions.as_ref().unwrap().blocks, ["One", "Two"]);
+}
+
+#[test]
+fn reload_after_a_rename_drops_the_pending_rename() {
+    let (_rt, mut app, saved) = team_app(2);
+    app.open_teams(Some(saved.id), Tab::Members);
+    let mut modal = app.teams_modal.take().unwrap();
+    modal.on_detail(saved.id, "All\n\n[#m-1]\nOne".into(), 1, String::new(), 0);
+    modal.form.as_mut().unwrap().members[0].name = "lead".into();
+    app.apply_team_action(&mut modal, Action::Save { overwrite: false });
+    modal.on_instructions_conflict(saved.id);
+    app.apply_team_action(&mut modal, Action::Reload);
+    modal.on_detail(saved.id, "All!\n\n[#m-1]\nOne".into(), 2, String::new(), 0);
+    let form = modal.form.as_ref().unwrap();
+    assert_eq!(form.members[0].name, "");
+    let doc = modal.instructions.as_ref().unwrap();
+    assert!(
+        doc.orphans.is_empty(),
+        "orphaned: {:?} handles {:?}",
+        doc.orphans,
+        modal.handles()
+    );
+    assert_eq!(doc.blocks, ["One", ""]);
+}
+
+/// Every text a frame of the dialog paints, with its rect, for a saved team of `members`.
+fn dialog_texts(members: usize, tab: Tab) -> Vec<(String, egui::Rect)> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -122,15 +211,10 @@ fn instructions_frame(prepare: impl Fn(&App, &mut TeamsModal)) -> Vec<Painted> {
     crate::settings::theme::apply(&ctx);
     let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
     let mut saved = team("QA");
-    saved.members = vec![saved.members[0].clone(); 3];
-    saved.members[0].name = "lead".into();
+    saved.members = (0..members).map(|_| saved.members[0].clone()).collect();
     let id = saved.id;
     app.saved_teams = vec![saved];
-    app.open_teams(Some(id), Tab::Instructions);
-    let mut modal = app.teams_modal.take().unwrap();
-    modal.on_detail(id, "Be brief.".into(), 1, String::new(), 0);
-    prepare(&app, &mut modal);
-    app.teams_modal = Some(modal);
+    app.open_teams(Some(id), tab);
     let mut out = Vec::new();
     for _ in 0..4 {
         let input = egui::RawInput {
@@ -143,18 +227,13 @@ fn instructions_frame(prepare: impl Fn(&App, &mut TeamsModal)) -> Vec<Painted> {
         let mut full = ctx.run_ui(input, |ui| show(&mut app, ui.ctx()));
         full.textures_delta.clear();
         out.clear();
-        fn walk(s: &egui::Shape, clip: egui::Rect, v: &mut Vec<Painted>) {
+        // What is clipped away (the rows under a list's fold) does not count.
+        fn walk(s: &egui::Shape, clip: egui::Rect, v: &mut Vec<(String, egui::Rect)>) {
             match s {
                 egui::Shape::Text(t) => {
-                    let full = t.galley.rect.translate(t.pos.to_vec2());
-                    let rect = full.intersect(clip);
+                    let rect = t.galley.rect.translate(t.pos.to_vec2()).intersect(clip);
                     if rect.is_positive() {
-                        v.push(Painted {
-                            text: t.galley.text().to_string(),
-                            rect,
-                            full,
-                            elided: t.galley.elided,
-                        });
+                        v.push((t.galley.text().to_string(), rect));
                     }
                 }
                 egui::Shape::Vec(l) => l.iter().for_each(|s| walk(s, clip, v)),
@@ -169,121 +248,66 @@ fn instructions_frame(prepare: impl Fn(&App, &mut TeamsModal)) -> Vec<Painted> {
     out
 }
 
-/// The text painted that contains `needle`.
-fn painted<'a>(texts: &'a [Painted], needle: &str) -> &'a Painted {
+/// The text drawn that contains `needle`.
+fn find(texts: &[(String, egui::Rect)], needle: &str) -> egui::Rect {
     texts
         .iter()
-        .find(|p| p.text.contains(needle))
-        .unwrap_or_else(|| {
-            let all: Vec<&str> = texts.iter().map(|p| p.text.as_str()).collect();
-            panic!("no {needle:?} in {all:?}")
-        })
-}
-
-/// The lowest text painted: the dialog's own bottom, as its content reaches it.
-fn bottom(texts: &[Painted]) -> f32 {
-    texts
-        .iter()
-        .map(|p| p.rect.bottom())
-        .fold(f32::MIN, f32::max)
+        .find(|(t, _)| t.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in {texts:?}"))
+        .1
 }
 
 #[test]
-fn the_draft_panel_keeps_the_note_whole_and_the_dialog_its_size() {
-    let en = &crate::i18n::EN.agents;
-    let closed = instructions_frame(|_, _| {});
-    // The states of the panel: a long request typed, waiting, a long draft, an error.
-    type Prepare = Box<dyn Fn(&App, &mut TeamsModal)>;
-    let states: Vec<(&str, Prepare)> = vec![
-        ("closed", Box::new(|_: &App, _: &mut TeamsModal| {})),
-        (
-            "long request",
-            Box::new(|app: &App, modal: &mut TeamsModal| {
-                app.open_draft(modal);
-                modal.draft.as_mut().unwrap().request = "ask\n".repeat(30);
-            }),
-        ),
-        (
-            "waiting",
-            Box::new(|app: &App, modal: &mut TeamsModal| {
-                app.open_draft(modal);
-                let draft = modal.draft.as_mut().unwrap();
-                draft.running = Some(app.rt.spawn(std::future::pending()));
-            }),
-        ),
-        (
-            "long draft",
-            Box::new(|app: &App, modal: &mut TeamsModal| {
-                app.open_draft(modal);
-                let text = format!("All.\n\n[#lead]\n{}", "line\n".repeat(80));
-                modal.draft.as_mut().unwrap().draft = Some(text);
-            }),
-        ),
-        (
-            "error",
-            Box::new(|app: &App, modal: &mut TeamsModal| {
-                app.open_draft(modal);
-                modal.draft.as_mut().unwrap().error = Some("No answer.".into());
-            }),
-        ),
-    ];
-    let size = bottom(&closed);
-    for (state, prepare) in &states {
-        let texts = instructions_frame(prepare);
-        let note = painted(&texts, en.teams_instructions_note);
-        assert!(!note.elided, "{state}: the note is cut short");
-        let save = painted(&texts, en.teams_save);
-        assert!(
-            save.rect.bottom() <= note.rect.top(),
-            "{state}: the note is beside Save"
-        );
-        assert!(
-            (bottom(&texts) - size).abs() < 0.5,
-            "{state}: the dialog ends at {} instead of {size}",
-            bottom(&texts)
-        );
-    }
-    let error = instructions_frame(&states[4].1);
-    assert!(texts_have(&error, "No answer."));
-}
-
-fn texts_have(texts: &[Painted], needle: &str) -> bool {
-    texts.iter().any(|p| p.text.contains(needle))
+fn a_member_row_reads_as_an_input_under_column_titles() {
+    let windows = &crate::i18n::EN.windows;
+    let texts = dialog_texts(2, Tab::Members);
+    let title = find(&texts, windows.mm_col_handle);
+    let pencils: Vec<_> = texts
+        .iter()
+        .filter(|(t, _)| t == crate::ui::icons::RENAME)
+        .collect();
+    // One pencil per blank name, each in a row under the titles.
+    assert_eq!(pencils.len(), 2, "{texts:?}");
+    assert!(pencils.iter().all(|(_, r)| r.top() > title.bottom()));
+    assert!(texts.iter().filter(|(t, _)| t == "#").count() >= 2);
 }
 
 #[test]
-fn the_draft_preview_shows_each_member_block() {
-    let texts = instructions_frame(|app, modal| {
-        app.open_draft(modal);
-        let draft = modal.draft.as_mut().unwrap();
-        draft.draft = Some("All: be brief.\n[#lead]\nPlan.\n[#m-1]\nBuild.".into());
+fn starting_a_session_asks_about_changes_then_starts_the_saved_team() {
+    let (_rt, mut app, saved) = team_app(3);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = tx;
+    app.open_teams(Some(saved.id), Tab::Members);
+    let mut modal = app.teams_modal.take().unwrap();
+    // Without a workspace the dialog stays, and the reason shows.
+    assert!(app.apply_team_action(&mut modal, Action::Go(Leave::Start)));
+    assert!(app.multi_create.is_none());
+
+    // Opened over a New Multi-Session dialog: its workspace and title are used.
+    app.multi_create = Some(crate::windows::multi::modal::MultiCreateState {
+        workspace_id: WorkspaceId::new(),
+        cwd: "/tmp".into(),
+        title: "Kept".into(),
+        rows: Vec::new(),
+        team: None,
+        save_as: String::new(),
+        source_session: None,
     });
-    let preview = painted(&texts, "[#m-1]");
-    assert!(preview.text.contains("All: be brief.") && preview.text.contains("[#lead]\nPlan."));
-    // A draft of a few lines shows whole, not cut after the part for everyone.
-    assert!(
-        (preview.rect.height() - preview.full.height()).abs() < 0.5,
-        "the draft shows {} of {} points",
-        preview.rect.height(),
-        preview.full.height()
-    );
-}
+    modal.form.as_mut().unwrap().members.pop();
+    assert!(app.apply_team_action(&mut modal, Action::Go(Leave::Start)));
+    assert!(modal.leaving.is_some(), "unsaved changes are asked about");
+    assert!(app.multi_create.as_ref().unwrap().team.is_none());
 
-#[test]
-fn the_draft_pickers_share_one_row_and_the_example_names_a_member() {
-    let ta = &crate::i18n::EN.app;
-    let tw = &crate::i18n::EN.windows;
-    let texts = instructions_frame(|app, modal| app.open_draft(modal));
-    let provider = painted(&texts, tw.mm_col_provider).rect.top();
-    for label in [ta.review_modal_model, ta.review_modal_effort] {
-        if texts_have(&texts, label) {
-            let top = painted(&texts, label).rect.top();
-            assert!(
-                (top - provider).abs() < 1.0,
-                "{label} at {top}, Provider at {provider}"
-            );
-        }
-    }
-    assert!(texts_have(&texts, ta.review_modal_model));
-    assert!(texts_have(&texts, "For example: #lead plans"));
+    assert!(!app.apply_team_action(&mut modal, Action::Discard));
+    assert!(app.multi_create.is_none(), "nothing is left to confirm");
+    let started = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| match cmd {
+        ManagerCmd::CreateMulti {
+            title,
+            members,
+            team_id,
+            ..
+        } => Some((title, members.len(), team_id)),
+        _ => None,
+    });
+    assert_eq!(started, Some(("Kept".to_string(), 3, Some(saved.id))));
 }

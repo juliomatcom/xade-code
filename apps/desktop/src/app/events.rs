@@ -117,7 +117,10 @@ impl App {
             Action::RevealInSidebar => {
                 if let (true, Some(id)) = (in_workspace, focused_editor) {
                     match self.editors.map.get(&id).and_then(|vm| vm.path.clone()) {
-                        Some(path) => self.reveal_file_in_sidebar(&path),
+                        Some(path) => {
+                            self.home.sidebar_tab = crate::windows::home::SidebarTab::Files;
+                            self.reveal_file_in_sidebar(&path);
+                        }
                         None => self.warn(crate::i18n::t().app.warn_save_before_reveal),
                     }
                 }
@@ -172,7 +175,7 @@ impl App {
                     self.raise = Some(id);
                 }
             }
-            Action::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            Action::ToggleSidebar => self.set_sidebar_visible(!self.sidebar_visible),
             Action::Retile => self.retile(),
             Action::ToggleView => {
                 if in_workspace {

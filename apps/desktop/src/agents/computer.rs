@@ -528,17 +528,12 @@ fn body(
     asked: &mut Option<Asked>,
 ) {
     let t = &crate::i18n::t().agents;
-    ui.horizontal(|ui| {
-        ui.label(theme::title(
-            icons::with(icons::COMPUTER, t.computer_title),
-            20.0,
-        ));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(t.local_close).clicked() {
-                *asked = Some(Asked::Close);
-            }
-        });
-    });
+    if crate::ui::modal_header(
+        ui,
+        theme::title(icons::with(icons::COMPUTER, t.computer_title), 20.0),
+    ) {
+        *asked = Some(Asked::Close);
+    }
     ui.add_space(6.0);
     ui.separator();
     ui.add_space(8.0);

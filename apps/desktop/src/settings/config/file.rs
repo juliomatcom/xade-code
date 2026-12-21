@@ -120,6 +120,31 @@ pub fn reset_appearance(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// `text`, a settings file, with the sidebar colors that earlier versions wrote as defaults moved
+/// to today's; a color the user picked stays.
+pub fn with_darker_sidebar(text: &str) -> Result<String, String> {
+    const KEY: &str = "bg_sidebar";
+    let object: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| format!("settings.json is invalid ({e})"))?;
+    let mut out = text.to_string();
+    for (mode, old) in [(Mode::Dark, "#131417"), (Mode::Light, "#eff1f3")] {
+        let saved = object.get(mode.block()).and_then(|block| block.get(KEY));
+        let is_old = saved
+            .and_then(Value::as_str)
+            .is_some_and(|hex| hex.eq_ignore_ascii_case(old));
+        let new = Palette::default_entries(mode)
+            .into_iter()
+            .find(|(key, _)| *key == KEY);
+        if let (true, Some((_, new)), Some(span)) =
+            (is_old, new, top_level_values(&out, mode.block()).pop())
+        {
+            let block = replace_values(&out[span.clone()], KEY, &Value::from(new).to_string());
+            out.replace_range(span, &block);
+        }
+    }
+    Ok(out)
+}
+
 /// `text`, a settings file, with `new_terminal` added to a `shortcuts` block written before there
 /// was one, and `new_multi_session` moved off the shortcut it takes. A file that needs nothing
 /// comes back unchanged.

@@ -142,20 +142,52 @@ pub fn split_team_instructions(raw: &str) -> TeamInstructions {
     }
 }
 
-/// Writes the parts back as `instructions.md`; a blank block is left out.
+/// The run of ` or ~ a fence line starts with, if it is one.
+fn fence_run(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let ch = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run: String = trimmed.chars().take_while(|c| *c == ch).collect();
+    (run.len() >= 3).then_some(run)
+}
+
+/// The fence a part leaves open, if any (an odd number of fence lines).
+fn unclosed_fence(text: &str) -> Option<String> {
+    let mut open = None;
+    for line in text.lines() {
+        if let Some(run) = fence_run(line) {
+            open = if open.is_some() { None } else { Some(run) };
+        }
+    }
+    open
+}
+
+/// Writes the parts back as `instructions.md`; a blank block is left out. A part that leaves a
+/// fence open is closed before the next part, so its blocks are not swallowed; the last stays as
+/// typed.
 pub fn join_team_instructions(parts: &TeamInstructions) -> String {
     let common = parts.common.trim();
-    let blocks = parts
-        .members
-        .iter()
-        .filter(|(_, block)| !block.trim().is_empty())
-        .map(|(handle, block)| format!("[#{handle}]\n{}", block.trim()));
-    (!common.is_empty())
-        .then(|| common.to_string())
-        .into_iter()
-        .chain(blocks)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let mut pieces = Vec::new();
+    if !common.is_empty() {
+        pieces.push(common.to_string());
+    }
+    pieces.extend(
+        parts
+            .members
+            .iter()
+            .filter(|(_, block)| !block.trim().is_empty())
+            .map(|(handle, block)| format!("[#{handle}]\n{}", block.trim())),
+    );
+    let last = pieces.len().saturating_sub(1);
+    for (i, piece) in pieces.iter_mut().enumerate() {
+        if i == last {
+            continue;
+        }
+        if let Some(fence) = unclosed_fence(piece) {
+            piece.push('\n');
+            piece.push_str(&fence);
+        }
+    }
+    pieces.join("\n\n")
 }
 
 /// The note member `handle` starts with, from the user's `instructions.md`: the common part, then
@@ -299,6 +331,49 @@ mod tests {
             ]
         );
         assert_eq!(join_team_instructions(&read), "[#dev]\nA\n\nB");
+    }
+
+    #[test]
+    fn an_unclosed_fence_does_not_swallow_the_blocks() {
+        let parts = TeamInstructions {
+            common: "Run:\n```\ncargo test".into(),
+            members: vec![("lead".into(), "Secret.".into())],
+        };
+        let read = split_team_instructions(&join_team_instructions(&parts));
+        assert_eq!(read.members, [("lead".into(), "Secret.".into())]);
+        assert!(read.common.ends_with("```"), "common: {:?}", read.common);
+
+        let tilde = TeamInstructions {
+            common: "~~~\ncode".into(),
+            members: vec![("lead".into(), "Secret.".into())],
+        };
+        let read = split_team_instructions(&join_team_instructions(&tilde));
+        assert_eq!(read.members, [("lead".into(), "Secret.".into())]);
+        assert_eq!(read.common, "~~~\ncode\n~~~");
+
+        let longer = TeamInstructions {
+            common: "````\ncode".into(),
+            members: vec![("lead".into(), "Secret.".into())],
+        };
+        assert_eq!(
+            join_team_instructions(&longer),
+            "````\ncode\n````\n\n[#lead]\nSecret."
+        );
+
+        // The last part is left as typed.
+        let last = TeamInstructions {
+            common: "Run:\n```\ncargo test".into(),
+            members: Vec::new(),
+        };
+        assert_eq!(join_team_instructions(&last), "Run:\n```\ncargo test");
+        let last_member = TeamInstructions {
+            common: "All.".into(),
+            members: vec![("lead".into(), "```\ncode".into())],
+        };
+        assert_eq!(
+            join_team_instructions(&last_member),
+            "All.\n\n[#lead]\n```\ncode"
+        );
     }
 
     #[test]

@@ -96,6 +96,245 @@ impl App {
                 Err(e) => read_failed(&bridge, crate::i18n::t().app.err_read_sessions, &e),
             }
         });
+        let expanded: Vec<WorkspaceId> = self.home.sidebar_expanded.iter().copied().collect();
+        for ws_id in expanded {
+            self.refresh_sidebar_sessions(ws_id);
+        }
+    }
+
+    /// Lists the latest stored standalone sessions and multi-sessions of `workspace_id` for the
+    /// sidebar's Sessions tab: only what it shows plus the next Show more.
+    pub fn refresh_sidebar_sessions(&mut self, workspace_id: WorkspaceId) {
+        let entry = self
+            .home
+            .sidebar_sessions_gen
+            .entry(workspace_id)
+            .or_insert(0);
+        *entry += 1;
+        let generation = *entry;
+        // Live and open ones may fill the first rows without counting as recent. One more row
+        // than the next step tells whether anything is left after it.
+        let live = self
+            .sessions
+            .values()
+            .filter(|vm| {
+                vm.session.workspace_id == workspace_id && vm.session.multi_session_id.is_none()
+            })
+            .count()
+            + self
+                .multi_sessions
+                .values()
+                .filter(|mvm| mvm.multi.workspace_id == workspace_id)
+                .count();
+        let open = self
+            .layout
+            .all_kinds()
+            .filter(|kind| matches!(kind, WindowKind::Session(_) | WindowKind::MultiSession(_)))
+            .count();
+        let rows = self.home.recent_shown(workspace_id) + home::SIDEBAR_RECENT_STEP + 1;
+        let limit = u32::try_from(rows + live + open).unwrap_or(u32::MAX);
+        let (writer, reader, bridge) = (
+            self.writer.clone(),
+            self.reader.clone(),
+            self.bridge.clone(),
+        );
+        self.rt.spawn(async move {
+            xade_runtime::flush(&writer).await;
+            let res = reader
+                .list_sessions(Some(workspace_id), None, 0, limit)
+                .await;
+            match res {
+                Ok(page) => bridge.send(UiMsg::SidebarSessions {
+                    generation,
+                    workspace_id,
+                    cards: page.items,
+                }),
+                Err(e) => read_failed(&bridge, crate::i18n::t().app.err_read_sessions, &e),
+            }
+        });
+    }
+
+    /// The workspace a sidebar card belongs to, from live state or cached cards.
+    fn target_workspace(&self, target: CardTarget) -> Option<WorkspaceId> {
+        match target {
+            CardTarget::Session(id) => self
+                .sessions
+                .get(&id)
+                .map(|vm| vm.session.workspace_id)
+                .or_else(|| {
+                    self.home
+                        .cards
+                        .iter()
+                        .find(|c| c.target == target)
+                        .map(|c| c.workspace_id)
+                })
+                .or_else(|| {
+                    self.home
+                        .sidebar_sessions
+                        .values()
+                        .flatten()
+                        .find(|c| c.target == target)
+                        .map(|c| c.workspace_id)
+                }),
+            CardTarget::Multi(id) => self
+                .multi_sessions
+                .get(&id)
+                .map(|m| m.multi.workspace_id)
+                .or_else(|| {
+                    self.home
+                        .cards
+                        .iter()
+                        .find(|c| c.target == target)
+                        .map(|c| c.workspace_id)
+                })
+                .or_else(|| {
+                    self.home
+                        .sidebar_sessions
+                        .values()
+                        .flatten()
+                        .find(|c| c.target == target)
+                        .map(|c| c.workspace_id)
+                }),
+        }
+    }
+
+    /// Archives or unarchives a session or multi-session, closes its idle open window when
+    /// archiving, and refreshes both Home cards and the expanded sidebar list.
+    pub fn set_archived(&mut self, target: CardTarget, archived: bool) {
+        let ws_id = self.target_workspace(target);
+        match target {
+            CardTarget::Session(id) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.session.archived = archived;
+                }
+            }
+            CardTarget::Multi(id) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&id) {
+                    mvm.multi.archived = archived;
+                }
+            }
+        }
+        let sent = match target {
+            CardTarget::Session(id) => self
+                .writer
+                .send(WriteOp::SetSessionArchived { id, archived }),
+            CardTarget::Multi(id) => self
+                .writer
+                .send(WriteOp::SetMultiSessionArchived { id, archived }),
+        };
+        if let Err(e) = sent {
+            tracing::error!(error = %e, "could not archive session");
+        }
+        if archived {
+            let kind = match target {
+                CardTarget::Session(id) => WindowKind::Session(id),
+                CardTarget::Multi(id) => WindowKind::MultiSession(id),
+            };
+            if self.layout.contains_kind(kind) && !self.is_kind_busy(kind) {
+                self.close_tabs(vec![kind]);
+            }
+        }
+        self.refresh_cards();
+        if let Some(ws_id) = ws_id {
+            self.refresh_sidebar_sessions(ws_id);
+        }
+    }
+
+    /// Commits an inline sidebar rename, patching live state and cached cards before the
+    /// store/runtime write and a refresh.
+    pub(crate) fn commit_sidebar_rename(&mut self, target: CardTarget, title: String) {
+        self.home.sidebar_renaming = None;
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        match target {
+            CardTarget::Session(id) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    if vm.session.title != title {
+                        vm.session.title.clone_from(&title);
+                        changed = true;
+                    }
+                }
+                for card in self
+                    .home
+                    .cards
+                    .iter_mut()
+                    .chain(
+                        self.home
+                            .sidebar_sessions
+                            .values_mut()
+                            .flat_map(|cards| cards.iter_mut()),
+                    )
+                    .filter(|c| c.session_id() == Some(id))
+                {
+                    if card.title != title {
+                        card.title.clone_from(&title);
+                        changed = true;
+                    }
+                }
+                if self.sessions.contains_key(&id) {
+                    let _ = self.cmd_tx.send(ManagerCmd::Rename {
+                        session_id: id,
+                        title: title.clone(),
+                    });
+                } else {
+                    let _ = self.writer.send(WriteOp::UpdateSession {
+                        id,
+                        title: Some(title.clone()),
+                        provider_session_id: None,
+                        model_id: None,
+                        effort: None,
+                        auto_mode: None,
+                        preview_snippet: None,
+                        usage: None,
+                    });
+                }
+            }
+            CardTarget::Multi(id) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&id) {
+                    if mvm.multi.title != title {
+                        mvm.multi.title.clone_from(&title);
+                        changed = true;
+                    }
+                }
+                for card in self
+                    .home
+                    .cards
+                    .iter_mut()
+                    .chain(
+                        self.home
+                            .sidebar_sessions
+                            .values_mut()
+                            .flat_map(|cards| cards.iter_mut()),
+                    )
+                    .filter(|c| c.multi_id() == Some(id))
+                {
+                    if card.title != title {
+                        card.title.clone_from(&title);
+                        changed = true;
+                    }
+                }
+                let _ = self.writer.send(WriteOp::UpdateMultiSessionTitle {
+                    id,
+                    title: title.clone(),
+                });
+                if self.multi_sessions.contains_key(&id) {
+                    let _ = self.cmd_tx.send(ManagerCmd::RenameMulti {
+                        multi_id: id,
+                        title,
+                    });
+                }
+            }
+        }
+        if changed {
+            self.refresh_cards();
+            let expanded: Vec<WorkspaceId> = self.home.sidebar_expanded.iter().copied().collect();
+            for ws_id in expanded {
+                self.refresh_sidebar_sessions(ws_id);
+            }
+        }
     }
 
     /// Lists or searches every session for the picker's query.
@@ -319,19 +558,37 @@ impl App {
             self.multi_create = Some(parked);
             return;
         }
-        let Some(ws_id) = self.home.scope else {
-            return;
-        };
-        let Some(cwd) = self
+        self.multi_create = self.new_multi_draft();
+    }
+
+    /// A New Multi-Session draft for the selected workspace; `None` without one that is open, or
+    /// without a provider.
+    fn new_multi_draft(&self) -> Option<MultiCreateState> {
+        let ws_id = self.home.scope?;
+        let ws = self
             .home
             .workspaces
             .iter()
-            .find(|w| w.id == ws_id && w.is_open)
-            .map(|w| w.root_path.clone())
-        else {
-            return;
+            .find(|w| w.id == ws_id && w.is_open)?;
+        MultiCreateState::default_for(self, ws_id, ws.root_path.clone())
+    }
+
+    /// Starts a session of a saved team in the selected workspace, or as the "New Multi-Session"
+    /// dialog under Teams says (its workspace and title). Returns false, saying why, when it
+    /// cannot start.
+    pub(crate) fn start_team(&mut self, team: &SavedTeam) -> bool {
+        let Some(mut dialog) = self.multi_create.take().or_else(|| self.new_multi_draft()) else {
+            let t = &crate::i18n::t().app;
+            self.warn(if self.selectable_providers().is_empty() {
+                t.warn_no_provider
+            } else {
+                t.warn_select_workspace
+            });
+            return false;
         };
-        self.multi_create = MultiCreateState::default_for(self, ws_id, cwd);
+        dialog.pick(Some(team));
+        self.start_multi(dialog);
+        true
     }
 
     /// Opens the multi-session dialog pre-filled from an existing single session.
@@ -590,7 +847,7 @@ impl App {
         }
     }
 
-    pub(super) fn insert_vm(&mut self, session: Session, messages: Vec<Message>) {
+    pub(crate) fn insert_vm(&mut self, session: Session, messages: Vec<Message>) {
         let id = session.id;
         let vm = self.build_session_vm(session, messages, SessionStatus::Starting);
         self.sessions.insert(id, vm);

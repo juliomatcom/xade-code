@@ -25,7 +25,7 @@
 - On its own, Xade reads user files only inside the session folder or temp (`scope::may_read`); any other read can raise a macOS privacy prompt blamed on Xade. User actions (attach, open, tree expand) and config files are exempt.
 
 ## Code
-- Rust pinned in `rust-toolchain.toml`, edition 2021. `cargo fmt`; `cargo clippy --workspace -- -D warnings` clean.
+- Rust pinned in `rust-toolchain.toml`, edition 2021. `cargo fmt`; `cargo clippy --locked --workspace --all-targets -- -D warnings` clean.
 - Packages are `xade-*` for crates and `xade` for the app (a crate named `core` shadows Rust's `core`); directories stay `crates/<name>` and `apps/desktop`.
 - No `unwrap`/`expect` outside tests and startup wiring; errors via `thiserror` in libs.
 - No trait without two implementations (FakeProvider counts for AgentProvider).
@@ -45,6 +45,6 @@
 
 ## Definition of done
 - Phase acceptance passes; `cargo test --workspace`, clippy and fmt clean.
-- The e2e tests (`cargo test -p xade --test e2e`, see testing.md) must pass before every commit and in CI (the `e2e` job, which gates every build and release); a failing flow blocks the commit, and a change to a core flow updates its test in the same commit.
+- The e2e tests (`cargo test -p xade --test e2e`, see testing.md) must pass before every commit and in CI (on Linux in `build-and-test` for every PR, on macOS in the `e2e` job after a merge to `main`; release only from a green `main`); a failing flow blocks the commit, and a change to a core flow updates its test in the same commit.
 - New CLI behavior has a fixture and a Translator test.
 - Wiki updated only if a flow, contract, invariant or non-obvious rule changed.
