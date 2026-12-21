@@ -173,19 +173,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut QuestionState) -> Option<Outcome> {
                 && state.answer(step).is_some();
 
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (label, ready) = if state.is_last() {
-                    (t.question_submit, state.answers().is_some())
-                } else {
-                    (t.question_next, state.answer(step).is_some())
-                };
-                let go = ui.add_enabled(ready, controls::primary_button(label));
-                if go.clicked() || (entered && ready) {
-                    outcome = state.confirm();
-                }
-                if ui.button(t.question_skip).clicked() {
-                    outcome = Some(Outcome::Skip);
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (label, ready) = if state.is_last() {
+                        (t.question_submit, state.answers().is_some())
+                    } else {
+                        (t.question_next, state.answer(step).is_some())
+                    };
+                    let go = ui.add_enabled(ready, controls::primary_button(label));
+                    if go.clicked() || (entered && ready) {
+                        outcome = state.confirm();
+                    }
+                    if ui.button(t.question_skip).clicked() {
+                        outcome = Some(Outcome::Skip);
+                    }
+                });
             });
         });
     ui.add_space(8.0);
@@ -387,5 +389,58 @@ mod tests {
         let mut harness = wizard(TWO);
         click(&mut harness, Role::Button, t.question_skip);
         assert_eq!(harness.state().outcome, Some(Outcome::Skip));
+    }
+
+    struct LayoutProbe {
+        state: QuestionState,
+        bottom: Option<egui::Rect>,
+        central: Option<egui::Rect>,
+    }
+
+    #[test]
+    fn bottom_panel_stays_compact_and_above_the_conversation() {
+        let mut harness = Harness::builder()
+            .with_size([700.0, 800.0])
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui_state(
+                |ui, probe: &mut LayoutProbe| {
+                    let bottom = egui::Panel::bottom("composer")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::same(8)))
+                        .show(ui, |ui| {
+                            let _ = show(ui, &mut probe.state);
+                        });
+                    probe.bottom = Some(bottom.response.rect);
+                    let central = egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |_ui| {});
+                    probe.central = Some(central.response.rect);
+                },
+                LayoutProbe {
+                    state: QuestionState::new(ONE).unwrap(),
+                    bottom: None,
+                    central: None,
+                },
+            );
+        harness.run();
+        let bottom = harness.state().bottom.expect("bottom panel drawn");
+        let central = harness.state().central.expect("central panel drawn");
+        assert!(
+            bottom.height() < 350.0,
+            "question panel grew too tall: {}",
+            bottom.height()
+        );
+        assert!(
+            central.bottom() <= bottom.top() + 1.0,
+            "central panel overlaps the bottom panel: central bottom {}, bottom top {}",
+            central.bottom(),
+            bottom.top()
+        );
+        assert!(
+            central.height() > 300.0,
+            "central panel collapsed: {}",
+            central.height()
+        );
     }
 }
