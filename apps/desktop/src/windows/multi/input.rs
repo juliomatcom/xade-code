@@ -138,10 +138,18 @@ pub(super) fn unified_composer(
     };
 
     let tw = &crate::i18n::t().windows;
-    let hint = if target_busy {
-        (tw.multi_hint_busy)(&keymap::running_send_hint(env.send_on_enter, env.send_mode))
-    } else {
-        (tw.multi_hint_send)(&keymap::send_hint_key(env.send_on_enter))
+    let hint = match (effective_target.as_deref(), target_busy) {
+        (Some(handle), true) => (tw.multi_hint_busy_to)(
+            handle,
+            &keymap::running_send_hint(env.send_on_enter, env.send_mode),
+        ),
+        (Some(handle), false) => {
+            (tw.multi_hint_send_to)(handle, &keymap::send_hint_key(env.send_on_enter))
+        }
+        (None, true) => {
+            (tw.multi_hint_busy)(&keymap::running_send_hint(env.send_on_enter, env.send_mode))
+        }
+        (None, false) => (tw.multi_hint_send)(&keymap::send_hint_key(env.send_on_enter)),
     };
     let has_body = !parse_user_target(&vm.input, handles).1.is_empty();
     let can_send = has_body && target_alive && !attaching;
