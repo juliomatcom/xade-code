@@ -70,11 +70,15 @@ pub struct Strings {
     pub teams_instructions_member_hint: fn(&str) -> String,
     /// A block whose handle no member has: its chip's tip and its empty editor's hint.
     pub teams_instructions_orphan: &'static str,
-    /// The robot in the Instructions editor: its name and tip (the model it asks).
+    /// The button in the Instructions editor that has a model improve what was written, and what
+    /// it reads while the model works.
+    pub teams_improve_label: &'static str,
+    pub teams_improving_label: &'static str,
+    /// Its tip (the model it asks).
     pub teams_improve: fn(&str) -> String,
-    /// The robot's tip while the editor is empty.
+    /// Its tip while the editor is empty.
     pub teams_improve_empty: &'static str,
-    /// The robot's tip while the model works; a click stops it.
+    /// Its tip while the model works; a click stops it.
     pub teams_improving: &'static str,
     /// Puts back what the editor held before the improvement.
     pub teams_improve_undo: &'static str,
@@ -354,6 +358,8 @@ pub const EN: Strings = Strings {
         format!("Only #{handle} reads this, after the part for everyone.")
     },
     teams_instructions_orphan: "No member has this handle, so nobody reads this part. Name a member after it, or clear it.",
+    teams_improve_label: "Improve with AI",
+    teams_improving_label: "Improving…",
     teams_improve: |model| {
         format!("Improve with {model}: it rewrites what you wrote to say it more clearly. Nothing is saved until you click Save.")
     },

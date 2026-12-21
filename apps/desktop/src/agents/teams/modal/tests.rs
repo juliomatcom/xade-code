@@ -357,24 +357,24 @@ fn instructions_harness(
 }
 
 #[test]
-fn the_robot_sits_in_the_bottom_right_corner_of_the_editor() {
+fn improve_with_ai_sits_in_the_bottom_right_corner_of_the_editor() {
     use egui_kittest::kittest::{NodeT, Queryable};
     let t = &crate::i18n::EN.agents;
     let (_rt, harness) = instructions_harness(|_, _| {});
     let editor = harness.get_by_label(t.teams_instructions_field).rect();
     let save = harness.get_by_label(t.teams_save).rect();
-    // There is something to improve and a provider to ask, which the robot names.
-    let robot = harness.get_by_label_contains("Improve with ");
-    assert!(!robot.accesskit_node().is_disabled());
-    let robot = robot.rect();
+    // There is something to improve and a provider to ask.
+    let button = harness.get_by_label(t.teams_improve_label);
+    assert!(!button.accesskit_node().is_disabled());
+    let button = button.rect();
     assert!(
-        editor.contains_rect(robot),
-        "{robot:?} outside the editor {editor:?}"
+        editor.contains_rect(button),
+        "{button:?} outside the editor {editor:?}"
     );
-    assert!(robot.center().x > editor.center().x && robot.bottom() < save.top());
+    assert!(button.center().x > editor.center().x && button.bottom() < save.top());
     assert!(
-        editor.right() - robot.right() < 24.0,
-        "{robot:?} is not at the right of {editor:?}"
+        editor.right() - button.right() < 24.0,
+        "{button:?} is not at the right of {editor:?}"
     );
 }
 
@@ -389,7 +389,7 @@ fn the_dialog_keeps_its_size_while_the_model_works_and_after_it_fails() {
     let (_rt, busy) = instructions_harness(|rt, modal| {
         modal.improve = Some(ImproveState::busy(rt));
     });
-    assert!(busy.query_by_label(t.teams_improving).is_some());
+    assert!(busy.query_by_label(t.teams_improving_label).is_some());
     assert!(
         busy.get_by_label(t.teams_instructions_field)
             .accesskit_node()

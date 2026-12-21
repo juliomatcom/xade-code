@@ -206,7 +206,7 @@ pub(super) enum Action {
     },
     Reload,
     /// Shows or hides the "Draft with AI" panel.
-    /// The robot of the Instructions editor: ask, stop the turn, put back what was there.
+    /// "Improve with AI" in the Instructions editor: ask, stop the turn, put back what was there.
     Improve,
     StopImprove,
     UndoImprove,

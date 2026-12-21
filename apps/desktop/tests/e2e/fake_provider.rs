@@ -28,7 +28,8 @@ pub const SUGGEST_PROMPT: &str = "SUGGEST_LINT";
 pub const REVIEW_PROMPT: &str = "You are reviewing uncommitted code changes";
 pub const REVIEW_REPLY: &str =
     "Found a bug in the greeting.\n\n<suggested_prompt>Fix the greeting.</suggested_prompt>";
-/// What the robot of the Teams dialog asks (a phrase of the bundled team instructions prompt) is
+/// What "Improve with AI" in the Teams dialog asks (a phrase of the bundled team instructions
+/// prompt) is
 /// answered with `IMPROVED_REPLY`, fenced the way models like to.
 pub const IMPROVE_PROMPT: &str = "Improve the team's instructions";
 pub const IMPROVED_REPLY: &str = "All: be brief.\n\n[#fake-model-1]\nLead the work.";

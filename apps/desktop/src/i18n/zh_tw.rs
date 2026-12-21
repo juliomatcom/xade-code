@@ -43,6 +43,8 @@ pub const ZH_TW: Strings = Strings {
         teams_instructions_everyone: "所有人",
         teams_instructions_member_hint: |handle| format!("只有 #{handle} 會讀取這段，接在所有人的部分之後。"),
         teams_instructions_orphan: "沒有成員使用這個代號，因此沒有人會讀取這部分。請將代號指派給成員，或清除內容。",
+        teams_improve_label: "以 AI 改善",
+        teams_improving_label: "改善中…",
         teams_improve: |model| {
             format!("以 {model} 改善：會改寫你寫的內容，讓表達更清楚。在你按下儲存之前，不會儲存任何內容。")
         },

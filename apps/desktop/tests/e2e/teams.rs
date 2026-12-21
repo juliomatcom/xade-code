@@ -235,7 +235,8 @@ fn editor_text<'a>(
         .find(|n| n.value().is_some_and(|v| v.contains(text)))
 }
 
-/// The robot in the editor's corner sends what was written to the model of the chat in use; the
+/// "Improve with AI" in the editor's corner sends what was written to the model of the chat in
+/// use; the
 /// improved instructions take the editor, with a block for the member they name. Undo puts back
 /// what was written, and nothing reaches the file until Save.
 #[test]
@@ -267,16 +268,21 @@ fn instructions_are_improved_with_ai_undone_and_saved() {
             .value()
             .unwrap_or_default()
     };
-    // Nothing to improve yet: the robot waits for the user's own words.
-    assert!(x.ui.query_by_label(en.teams_improve_empty).is_some());
+    // Nothing to improve yet: the button waits for the user's own words.
+    assert!(x
+        .ui
+        .get_by_label(en.teams_improve_label)
+        .accesskit_node()
+        .is_disabled());
     x.fill(en.teams_instructions_field, "one leads, the rest build");
-    assert!(
-        x.ui.query_by_label_contains("Improve with ").is_some(),
-        "the robot names the model it asks"
-    );
+    assert!(!x
+        .ui
+        .get_by_label(en.teams_improve_label)
+        .accesskit_node()
+        .is_disabled());
 
     let improve = |x: &mut Xade| {
-        x.ui.get_by_label_contains("Improve with ").click();
+        x.ui.get_by_label(en.teams_improve_label).click();
         x.wait_until("the improved instructions", |x| {
             x.ui.query_by_label(en.teams_instructions_field)
                 .is_some_and(|n| n.value().as_deref() == Some("All: be brief."))

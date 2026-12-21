@@ -1,4 +1,4 @@
-//! The robot in the corner of the Instructions editor: a read-only turn (`ManagerCmd::AskReadOnly`)
+//! "Improve with AI" in the corner of the Instructions editor: a read-only turn (`ManagerCmd::AskReadOnly`)
 //! on the model of the chat in use rewrites the team's instructions to say the same more clearly.
 //! The result takes the editor's place and nothing is written until the user saves; Undo puts back
 //! what they had, and closing the dialog stops a turn.
@@ -10,7 +10,7 @@ use super::*;
 use crate::app::UiMsg;
 use crate::settings::config;
 
-/// What the robot is doing for the team the dialog shows.
+/// Where the improvement of the instructions stands for the team the dialog shows.
 #[derive(Default)]
 pub(crate) struct ImproveState {
     /// Stamps each request; an answer for an older one is dropped.
@@ -152,7 +152,7 @@ pub(super) struct Target {
     pub(super) provider: ProviderId,
     model_id: Option<String>,
     effort: Option<Effort>,
-    /// What the robot's tip calls it.
+    /// What the button's tip calls it.
     pub(super) name: String,
 }
 
@@ -265,15 +265,25 @@ impl App {
     }
 }
 
-/// Side of the robot and of Undo, and their distance from the editor's corner and each other.
+/// Height of the buttons over the editor's corner, and their distance from it and each other.
 const SIDE: f32 = 28.0;
-/// The size their glyphs are drawn at: a little over the text's, to read as a robot.
-const GLYPH: f32 = 17.0;
 const INSET: f32 = 8.0;
 const GAP: f32 = 4.0;
+/// Room at the sides of the label, and the side of the spinner before it while the model works.
+const PAD: f32 = 10.0;
+const SPIN: f32 = 14.0;
 
-/// The robot, and Undo beside it after an improvement, over the bottom right corner of the
-/// editor's visible area `view`. `text` is the editor's whole text.
+/// What a corner button shows.
+enum Face<'a> {
+    Label {
+        text: std::sync::Arc<egui::Galley>,
+        spinning: bool,
+    },
+    Glyph(&'a str),
+}
+
+/// "Improve with AI", and Undo beside it after an improvement, over the bottom right corner of
+/// the editor's visible area `view`. `text` is the editor's whole text.
 pub(super) fn corner(
     app: &App,
     ui: &mut egui::Ui,
@@ -283,40 +293,60 @@ pub(super) fn corner(
     actions: &mut Vec<Action>,
 ) {
     let t = &crate::i18n::t().agents;
-    let robot = egui::Rect::from_min_size(
-        view.right_bottom() - egui::vec2(INSET + SIDE, INSET + SIDE),
-        egui::Vec2::splat(SIDE),
+    let running = state.is_some_and(ImproveState::running);
+    let label = if running {
+        t.teams_improving_label
+    } else {
+        t.teams_improve_label
+    };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
+    let spin = if running { SPIN + GAP } else { 0.0 };
+    let width = (galley.size().x + spin + 2.0 * PAD).ceil();
+    let main = egui::Rect::from_min_size(
+        view.right_bottom() - egui::vec2(INSET + width, INSET + SIDE),
+        egui::vec2(width, SIDE),
     );
-    if state.is_some_and(ImproveState::running) {
-        if corner_button(ui, robot, None, t.teams_improving, true).clicked() {
+    let face = Face::Label {
+        text: galley,
+        spinning: running,
+    };
+    if running {
+        if corner_button(ui, main, face, label, t.teams_improving, true).clicked() {
             actions.push(Action::StopImprove);
         }
         return;
     }
-    let target = app.improve_target();
-    let (name, enabled) = match &target {
+    let (tip, enabled) = match app.improve_target() {
         None => (t.teams_no_provider.to_string(), false),
         Some(_) if text.trim().is_empty() => (t.teams_improve_empty.to_string(), false),
         Some(target) => ((t.teams_improve)(&target.name), true),
     };
-    if corner_button(ui, robot, Some(icons::ROBOT), &name, enabled).clicked() {
+    if corner_button(ui, main, face, label, &tip, enabled).clicked() {
         actions.push(Action::Improve);
     }
     if state.is_some_and(|s| s.can_undo(text)) {
-        let undo = robot.translate(egui::vec2(-(SIDE + GAP), 0.0));
-        if corner_button(ui, undo, Some(icons::REWIND), t.teams_improve_undo, true).clicked() {
+        let undo = egui::Rect::from_min_size(
+            main.left_top() - egui::vec2(GAP + SIDE, 0.0),
+            egui::Vec2::splat(SIDE),
+        );
+        let (face, name) = (Face::Glyph(icons::REWIND), t.teams_improve_undo);
+        if corner_button(ui, undo, face, name, name, true).clicked() {
             actions.push(Action::UndoImprove);
         }
     }
 }
 
-/// A small button painted at `rect`, over whatever is there: `glyph`, or a spinner without one.
-/// `name` is its accessible name and its tip.
+/// A button painted at `rect`, over whatever is there. `name` is its accessible name and `tip`
+/// its hover text.
 fn corner_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    glyph: Option<&str>,
+    face: Face<'_>,
     name: &str,
+    tip: &str,
     enabled: bool,
 ) -> egui::Response {
     let sense = if enabled {
@@ -346,18 +376,29 @@ fn corner_button(
             egui::Stroke::new(1.0, theme::border()),
             egui::StrokeKind::Inside,
         );
-        match glyph {
-            Some(glyph) => {
-                let color = if !enabled {
-                    theme::text_ignored()
-                } else if resp.hovered() {
-                    theme::text()
-                } else {
-                    theme::text_muted()
-                };
-                controls::paint_centered_glyph(ui, rect, glyph, GLYPH, color);
+        let color = if !enabled {
+            theme::text_ignored()
+        } else if resp.hovered() {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        match face {
+            Face::Label { text, spinning } => {
+                let mut left = rect.left() + PAD;
+                if spinning {
+                    let at = egui::pos2(left, rect.center().y - SPIN / 2.0);
+                    let spinner = egui::Rect::from_min_size(at, egui::Vec2::splat(SPIN));
+                    crate::ui::paint_spinner(ui.painter(), spinner);
+                    left += SPIN + GAP;
+                }
+                let at = egui::pos2(left, rect.center().y - text.size().y / 2.0);
+                ui.painter().galley(at, text, color);
             }
-            None => crate::ui::paint_spinner(ui.painter(), rect.shrink(6.0)),
+            Face::Glyph(glyph) => {
+                let size = crate::settings::config::DEFAULT_FONT_SIZE;
+                controls::paint_centered_glyph(ui, rect, glyph, size, color);
+            }
         }
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
@@ -366,7 +407,7 @@ fn corner_button(
     } else {
         resp
     };
-    resp.on_hover_text(name)
+    resp.on_hover_text(tip)
 }
 
 #[cfg(test)]

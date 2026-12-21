@@ -53,6 +53,8 @@ pub const PL: Strings = Strings {
         teams_instructions_everyone: "Wszyscy",
         teams_instructions_member_hint: |handle| format!("Tylko #{handle} czyta to, po części dla wszystkich."),
         teams_instructions_orphan: "Żaden członek nie ma tego uchwytu, więc nikt nie czyta tej części. Przypisz uchwyt członkowi albo wyczyść tę część.",
+        teams_improve_label: "Popraw z AI",
+        teams_improving_label: "Poprawianie…",
         teams_improve: |model| {
             format!("Popraw za pomocą {model}: model przepisuje to, co napisałeś, żeby wyrazić to jaśniej. Nic nie zostaje zapisane, dopóki nie klikniesz Zapisz.")
         },
