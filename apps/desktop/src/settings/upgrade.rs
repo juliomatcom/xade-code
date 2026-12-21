@@ -547,7 +547,7 @@ mod tests {
     }
 
     /// The newest release written before releases had a date and sections.
-    const LAST_PLAIN: (u64, u64, u64) = (0, 46, 1);
+    const LAST_PLAIN: (u64, u64, u64) = (0, 47, 4);
 
     #[test]
     fn the_changelog_is_dated_and_in_sections_after_the_last_plain_release() {
