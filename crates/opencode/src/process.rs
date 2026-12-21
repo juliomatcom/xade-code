@@ -87,9 +87,11 @@ fn spawn_child(
     if let Some(config) = config_env {
         command.env(CONFIG_ENV, config);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| ProviderError::Spawn(e.to_string()))?;
+    let mut child = {
+        let _guard = xade_core::proc::spawn_guard();
+        command.spawn()
+    }
+    .map_err(|e| ProviderError::Spawn(e.to_string()))?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

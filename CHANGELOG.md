@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.51.1 - 2026-12-21
+
+### Bug Fixes 🐛
+- **OpenCode on macOS closes reliably**: starting several sessions at once could occasionally leave one OpenCode session waiting a few seconds before it closed.
+
 ## 0.51.0 - 2026-12-21
 
 ### New ✨

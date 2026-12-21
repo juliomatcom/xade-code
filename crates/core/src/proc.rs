@@ -71,6 +71,15 @@ impl LeadGroup for Command {
     }
 }
 
+/// Serializes child spawns that open pipes. macOS creates a pipe and marks it close-on-exec in two
+/// steps, so a fork on another thread between them hands the child a copy of the write end of
+/// another child's stdin: that child never sees EOF while the stranger lives. Hold the guard
+/// around `spawn()` for any child whose shutdown relies on closing its stdin.
+pub fn spawn_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Makes `child` die with this process on Windows, by placing it in a job object that kills its
 /// members when the last handle to it closes (which the system does when this process ends).
 /// Does nothing elsewhere; see [`LeadGroup::die_with_parent`].
