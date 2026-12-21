@@ -27,6 +27,7 @@ pub const RETRY: &str = "\u{10E094}"; // arrows-clockwise
 pub const PREV: &str = "\u{10E138}"; // caret-left
 pub const NEXT: &str = "\u{10E13A}"; // caret-right
 pub const AUTO: &str = "\u{10E3FE}"; // rocket-launch
+pub const IMPROVEMENTS: &str = AUTO;
 pub const MENU: &str = "\u{10E2F0}"; // list
 pub const ABOUT: &str = "\u{10E2CE}"; // info
 /// A terminal: providers are CLIs.
@@ -112,6 +113,7 @@ mod tests {
             PREV,
             NEXT,
             AUTO,
+            IMPROVEMENTS,
             MENU,
             ABOUT,
             OPEN_SESSION,

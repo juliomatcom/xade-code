@@ -215,6 +215,11 @@ pub const ES: Strings = Strings {
         whats_new_reset: "La tipografía y los colores se restablecieron a los nuevos valores predeterminados. Los ajustes anteriores se guardan aquí:",
         whats_new_copy_path: "Copiar ruta",
         whats_new_open_backup: "Abrir copia de seguridad",
+        release_version: |version| format!("Versión {version}"),
+        release_date: full_date,
+        release_new: "Novedades",
+        release_improvements: "Mejoras",
+        release_fixes: "Correcciones",
         status_not_installed: "No instalado",
         status_not_signed_in: "Sin sesión iniciada",
         status_ok: "Correcto",
@@ -1137,3 +1142,38 @@ pub const ES: Strings = Strings {
     },
     ..EN
 };
+
+/// `domingo, 20 de diciembre de 2026`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    const DAYS: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "domingo",
+    ];
+    const MONTHS: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    format!(
+        "{}, {} de {} de {}",
+        DAYS[date.weekday().num_days_from_monday() as usize],
+        date.day(),
+        MONTHS[date.month0() as usize],
+        date.year()
+    )
+}

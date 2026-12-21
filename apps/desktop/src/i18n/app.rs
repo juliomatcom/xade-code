@@ -211,6 +211,16 @@ pub struct Strings {
     pub whats_new_copy_path: &'static str,
     /// What's new button: open the backup.
     pub whats_new_open_backup: &'static str,
+    /// Release notes: a version's heading (version).
+    pub release_version: fn(&str) -> String,
+    /// Release notes: the day a version came out, in full.
+    pub release_date: fn(chrono::NaiveDate) -> String,
+    /// Release notes section: what is new.
+    pub release_new: &'static str,
+    /// Release notes section: what got better.
+    pub release_improvements: &'static str,
+    /// Release notes section: what was fixed.
+    pub release_fixes: &'static str,
     /// Provider state: the CLI is not installed.
     pub status_not_installed: &'static str,
     /// Provider state: the CLI is not signed in.
@@ -492,6 +502,11 @@ pub const EN: Strings = Strings {
     whats_new_reset: "Your font and colors were reset to the new defaults. Your previous settings are saved here:",
     whats_new_copy_path: "Copy path",
     whats_new_open_backup: "Open backup",
+    release_version: |version| format!("Version {version}"),
+    release_date: full_date,
+    release_new: "New",
+    release_improvements: "Improvements",
+    release_fixes: "Bug Fixes",
     status_not_installed: "Not installed",
     status_not_signed_in: "Not signed in",
     status_ok: "OK",
@@ -584,3 +599,17 @@ pub const EN: Strings = Strings {
         line
     },
 };
+
+/// `Sunday, December 20th, 2026`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    let day = date.day();
+    let ordinal = match (day % 10, day % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{} {day}{ordinal}, {}", date.format("%A, %B"), date.year())
+}

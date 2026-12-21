@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod backup_modal;
+pub mod changelog;
 pub mod config;
 pub mod keymap;
 pub mod keymaps_modal;

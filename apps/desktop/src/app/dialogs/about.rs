@@ -192,7 +192,7 @@ mod tests {
         app.update_status = Some(UpdateStatus::Available(
             crate::settings::update::ReleaseInfo {
                 version: "0.12.0".into(),
-                notes: String::new(),
+                notes: Vec::new(),
                 url: crate::settings::update::INSTALL_URL.into(),
             },
         ));

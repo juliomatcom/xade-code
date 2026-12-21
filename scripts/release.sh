@@ -57,9 +57,12 @@ retry() {
 if gh release view "$TAG" >/dev/null 2>&1; then
   retry gh release upload "$TAG" "$ASSET" --clobber
 else
+  ./scripts/release-notes.sh "$VERSION" \
+    "Local build of $SHA. Unsigned: on macOS, open Xade.app once then System Settings > Privacy & Security > Open Anyway (or use install.sh)." \
+    >"$DIST/release-notes.md"
   retry gh release create "$TAG" "$ASSET" \
     --target "$SHA" \
     --title "Xade $VERSION" \
-    --notes "Local build of $SHA. Unsigned: on macOS, open Xade.app once then System Settings > Privacy & Security > Open Anyway (or use install.sh)."
+    --notes-file "$DIST/release-notes.md"
 fi
 echo "Released $(basename "$ASSET") to $TAG"
