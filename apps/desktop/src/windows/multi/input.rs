@@ -277,7 +277,6 @@ pub(super) fn unified_composer(
         }),
     };
     let box_width = input_box.response.rect.width();
-    ui.add_space(4.0);
     composer::controls_row(ui, box_width, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
