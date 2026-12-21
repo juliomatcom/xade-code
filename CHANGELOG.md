@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.48.0 - 2026-12-21
+
+### New ✨
+- **Answer questions inline**: when an agent asks a question, pick from its options, step through multiple questions, type your own answer, or skip right above the message box.
+- **Queued messages with Steer**: messages queued while a turn is running now appear above the message box, each with buttons to steer it into the active turn or cancel it.
+
+### Improvements 🙌
+- **Clearer release notes**: What's new and the Update dialog now show release dates and group changes under New, Improvements, and Bug Fixes.
+- **Roomier message box**: added extra spacing inside the chat composer for more comfortable typing.
+
 ## 0.47.4
 
 - **Workspace selected at launch**: when Xade Code reopens your last session, its workspace is now selected in the top bar and expanded in the sidebar.
