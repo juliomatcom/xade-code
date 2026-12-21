@@ -1,6 +1,6 @@
 [package]
 name = "xade-remote"
-version = "0.46.1"
+version = "0.47.4"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -23,6 +23,7 @@ aes-gcm = "=0.11.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "=1.0.12"
+tokio-rustls = { version = "=0.26.6", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util"] }

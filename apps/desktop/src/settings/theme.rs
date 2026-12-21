@@ -183,8 +183,8 @@ macro_rules! palette {
 palette! {
     /// The canvas behind the panes, the sidebar panel, the top bar and the status bar.
     bg_app = "#0c0d0f", "#e3e5e9";
-    /// Left sidebar panel fill.
-    bg_sidebar = "#131417", "#eff1f3";
+    /// Left sidebar panel fill: darker than `bg_window` in both modes.
+    bg_sidebar = "#08090a", "#e9ebee";
     /// Bottom status bar fill: the canvas.
     bg_status = "#0c0d0f", "#e3e5e9";
     bg_panel = "#161a20", "#d8dce1";
@@ -203,9 +203,9 @@ palette! {
     bg_hover = "#26272c", "#dde1e6";
     /// Fill of a chip-like button at rest (dropdown triggers, toggles).
     bg_button = "#1d1e22", "#ffffff";
-    /// The active tab pill and the selected segment of a segmented control: a translucent lift
-    /// over whatever it sits on.
-    bg_active = "#ffffff14", "#0000000f";
+    /// The active tab pill and the selected segment of a segmented control: a lift over whatever
+    /// it sits on.
+    bg_active = "#ffffff14", "#ffffff";
     /// Faint fill behind inline code.
     bg_code_inline = "#ffffff12", "#0000000f";
     /// Tool and command cards and code blocks in the chat: darker than the window around them.
@@ -843,7 +843,9 @@ mod palette_tests {
             assert!(map
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
-            assert_eq!(Palette::parse(mode, &map).unwrap(), Palette::preset(mode));
+            let preset = Palette::preset(mode);
+            assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
+            assert!(luminance(preset.bg_sidebar) < luminance(preset.bg_window));
         }
         let p = Palette::default();
         assert_eq!(p, Palette::preset(Mode::Dark));

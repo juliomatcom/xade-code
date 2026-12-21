@@ -1106,6 +1106,7 @@ mod tests {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: None,
+            archived: false,
         };
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -1273,6 +1274,7 @@ mod tests {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: None,
+            archived: false,
         };
         let provider = Arc::new(FakeProvider::new());
         let (out_tx, out_rx) = mpsc::unbounded_channel();

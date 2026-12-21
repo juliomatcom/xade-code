@@ -359,34 +359,27 @@ fn session_controls_group_open_new_and_provider_on_the_left() {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("missing {needle:?} in {texts:?}"))
     };
-    let open = find(icons::OPEN_SESSION);
-    let new = find(icons::NEW_SESSION);
-    let terminal = find(icons::TERMINAL);
-    let multi = find(icons::MULTI);
     let provider = find("Claude");
-    let search = find("Search sessions");
+    let new = find(icons::NEW_SESSION);
+    let multi = find(icons::MULTI);
+    let terminal = find(icons::TERMINAL);
+    let search = find(icons::SEARCH);
     let home = find(crate::i18n::EN.windows.top_home);
-    assert!(open.right() < new.left(), "{open:?} vs {new:?}");
-    assert!(new.right() < terminal.left(), "{new:?} vs {terminal:?}");
-    assert!(terminal.right() < multi.left(), "{terminal:?} vs {multi:?}");
-    assert!(multi.right() < provider.left(), "{multi:?} vs {provider:?}");
+    assert!(provider.right() < new.left(), "{provider:?} vs {new:?}");
+    assert!(new.right() < multi.left(), "{new:?} vs {multi:?}");
+    assert!(multi.right() < terminal.left(), "{multi:?} vs {terminal:?}");
     assert!(
-        provider.right() < search.left(),
-        "{provider:?} vs {search:?}"
+        terminal.right() < search.left(),
+        "{terminal:?} vs {search:?}"
     );
     assert!(search.right() < home.left(), "{search:?} vs {home:?}");
     assert!(
-        frames.iter().any(|f| [open, new, terminal, multi]
+        frames
             .iter()
-            .all(|r| f.contains_rect(*r))),
-        "no single container encloses the session buttons: {frames:?}"
-    );
-    assert!(
-        !frames.iter().any(|f| f.contains_rect(provider)
-            && [open, new, terminal, multi]
+            .any(|f| [provider, new, multi, terminal, search]
                 .iter()
                 .all(|r| f.contains_rect(*r))),
-        "the provider chip stands on its own: {frames:?}"
+        "no single container encloses the session buttons: {frames:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -398,7 +391,7 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
         .unwrap();
     let (mut app, ctx, dir) = home_app(&rt, false);
     app.view = View::Workspace;
-    let mut field = egui::Rect::NOTHING;
+    let mut button = egui::Rect::NOTHING;
     let mut frame = |app: &mut App, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -408,16 +401,21 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
             events,
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| top_bar(app, ui));
+        let mut out = ctx.run_ui(input, |ui| {
+            top_bar(app, ui);
+            if app.view == View::Home {
+                egui::CentralPanel::default().show(ui, |ui| origin_filter(app, ui));
+            }
+        });
         out.textures_delta.clear();
         for clipped in &out.shapes {
             if let egui::Shape::Text(t) = &clipped.shape {
-                if t.galley.text() == "Search sessions" {
-                    field = t.galley.rect.translate(t.pos.to_vec2());
+                if t.galley.text() == icons::SEARCH {
+                    button = t.galley.rect.translate(t.pos.to_vec2());
                 }
             }
         }
-        field.center()
+        button.center()
     };
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
@@ -434,14 +432,10 @@ fn clicking_the_session_search_opens_home_ready_to_type() {
         frame(&mut app, vec![click]);
     }
     assert!(app.view == View::Home);
+    frame(&mut app, vec![]);
+    assert!(!app.home.focus_search);
     frame(&mut app, vec![egui::Event::Text("ab".into())]);
     assert_eq!(app.home.search, "ab");
-
-    // Back in the workspace with the field still focused, typing returns to the results.
-    app.view = View::Workspace;
-    frame(&mut app, vec![egui::Event::Text("c".into())]);
-    assert_eq!(app.home.search, "abc");
-    assert!(app.view == View::Home);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -463,12 +457,12 @@ fn search_sessions_shortcut_switches_to_home_and_focuses_search() {
         events,
         ..Default::default()
     };
-    ctx.run_ui(frame(Vec::new()), |ui| top_bar(&mut app, ui))
+    ctx.run_ui(frame(Vec::new()), |ui| origin_filter(&mut app, ui))
         .textures_delta
         .clear();
     assert!(!app.home.focus_search);
     ctx.run_ui(frame(vec![egui::Event::Text("abc".into())]), |ui| {
-        top_bar(&mut app, ui)
+        origin_filter(&mut app, ui)
     })
     .textures_delta
     .clear();
@@ -491,6 +485,7 @@ fn test_card(provider_session_id: Option<&str>, age_secs: i64) -> SessionCard {
         members: Vec::new(),
         team_id: None,
         schedule_status: None,
+        archived: false,
     }
 }
 
@@ -1104,6 +1099,7 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
     app.tree.toggle(&root);
     app.tree.loaded(&root, file_tree::read_listing(&root));
     app.home.scope = Some(id);
+    app.home.sidebar_tab = SidebarTab::Files;
     app.view = View::Workspace;
     app.open_path(root.join("a.rs"));
     for name in ["proj", &"a very long workspace name ".repeat(6)] {
@@ -1123,7 +1119,9 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
                 )),
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| sidebar(&mut app, ui));
+            let mut out = ctx.run_ui(input, |ui| {
+                sidebar(&mut app, ui);
+            });
             out.textures_delta.clear();
             fills.clear();
             texts.clear();
@@ -1146,7 +1144,7 @@ fn the_selected_workspace_is_highlighted_as_wide_as_the_files() {
         assert_eq!(workspace.x_range(), file.x_range(), "{name}");
         let label = texts.iter().find(|(t, _)| t.contains(&name[..4])).unwrap();
         assert!(
-            label.1.left() - workspace.left() < 12.0,
+            label.1.left() - workspace.left() < 54.0 && label.1.right() <= workspace.right(),
             "{label:?} in {workspace:?}"
         );
     }
@@ -1164,6 +1162,7 @@ fn sidebar_renders_an_expanded_tree() {
     std::fs::write(dir.join("proj/sub/a.rs"), "").unwrap();
     let ctx = egui::Context::default();
     let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    app.home.sidebar_tab = SidebarTab::Files;
     let root = dir.join("proj");
     app.home.workspaces = vec![Workspace {
         id: WorkspaceId::new(),
@@ -1184,7 +1183,9 @@ fn sidebar_renders_an_expanded_tree() {
             )),
             ..Default::default()
         };
-        let mut full = ctx.run_ui(input, |ui| sidebar(&mut app, ui));
+        let mut full = ctx.run_ui(input, |ui| {
+            sidebar(&mut app, ui);
+        });
         full.textures_delta.clear();
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1238,7 +1239,11 @@ fn a_workspace_menu_starts_with_new_session_and_it_starts_one_there() {
         is_open: true,
     };
     app.home.workspaces = vec![ws(other, "alpha"), ws(id, "bravo")];
-    let side = |app: &mut App, ctx: &egui::Context, events| texts_at(app, ctx, events, sidebar);
+    let side = |app: &mut App, ctx: &egui::Context, events| {
+        texts_at(app, ctx, events, |app, ui| {
+            sidebar(app, ui);
+        })
+    };
     side(&mut app, &ctx, vec![]);
     let row = side(&mut app, &ctx, vec![])
         .into_iter()
@@ -1357,6 +1362,7 @@ fn card_cli_providers_deduplicates_multi_members_in_roster_order() {
         members: Vec::new(),
         team_id: None,
         schedule_status: None,
+        archived: false,
     };
     assert_eq!(card_cli_providers(&single), vec![ProviderId::Antigravity]);
 
@@ -1390,6 +1396,7 @@ fn card_cli_providers_deduplicates_multi_members_in_roster_order() {
                 model_id: "gemini-4-neon".into(),
             },
         ],
+        archived: false,
     };
     assert_eq!(
         card_cli_providers(&multi),
@@ -1417,24 +1424,31 @@ fn sidebar_action_buttons_sit_apart_inside_the_narrowest_sidebar() {
         )),
         ..Default::default()
     };
-    let mut out = ctx.run_ui(input, |ui| rects = Some(sidebar::actions_row(&mut app, ui)));
+    let mut out = ctx.run_ui(input, |ui| {
+        rects = Some(sidebar::sidebar_header(&mut app, ui))
+    });
     out.textures_delta.clear();
     let _ = std::fs::remove_dir_all(&dir);
-    let [add, collapse, hide] = rects.unwrap();
-    for r in [add, collapse, hide] {
-        assert_eq!(r.size(), egui::Vec2::splat(26.0), "buttons stay square");
-        assert!(r.min.x >= 0.0 && r.max.x <= inner, "{r:?} leaves the row");
+    let [tabs, add, hide] = rects.unwrap();
+    for r in [tabs, add, hide] {
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= inner + 0.5,
+            "{r:?} leaves the row in {inner}"
+        );
+        assert_eq!(r.height(), 26.0, "header controls share the row height");
     }
     assert!(
-        add.max.x <= collapse.min.x,
-        "add folder overlaps collapse tree"
+        tabs.max.x <= add.min.x,
+        "tab pill overlaps add folder: {tabs:?} / {add:?}"
     );
     assert!(
-        collapse.max.x <= hide.min.x,
-        "collapse tree overlaps the hide arrow"
+        add.max.x <= hide.min.x,
+        "add folder overlaps the hide arrow: {add:?} / {hide:?}"
     );
+    assert_eq!(add.size(), egui::Vec2::splat(26.0), "buttons stay square");
+    assert_eq!(hide.size(), egui::Vec2::splat(26.0), "buttons stay square");
     assert_eq!(hide.max.x, inner, "the hide arrow ends the row");
-    assert_eq!(add.min.y, hide.min.y, "the buttons share one row");
+    assert_eq!(tabs.min.y, hide.min.y, "the controls share one row");
 }
 
 #[test]
@@ -1497,4 +1511,478 @@ fn the_sessions_menu_lists_fork_and_continue_as_multi_session() {
         assert!(find(&texts, label).is_some(), "missing {label}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn default_sidebar_tab_is_sessions() {
+    assert_eq!(HomeState::default().sidebar_tab, SidebarTab::Sessions);
+    assert_eq!(SidebarTab::default(), SidebarTab::Sessions);
+}
+
+fn test_session(ws: WorkspaceId, title: &str) -> xade_core::Session {
+    let now = OffsetDateTime::now_utc();
+    xade_core::Session {
+        id: xade_core::SessionId::new(),
+        workspace_id: ws,
+        provider_id: ProviderId::Claude,
+        provider_session_id: None,
+        origin: SessionOrigin::Xade,
+        title: title.into(),
+        preview_snippet: String::new(),
+        model_id: "claude-sonnet-4-6".into(),
+        effort: xade_core::Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: xade_core::Effort::Default,
+        auto_mode: false,
+        usage: xade_core::UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+    }
+}
+
+#[test]
+fn focusing_a_window_syncs_its_project_without_changing_the_sidebar_tab() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, _ctx, dir) = home_app(&rt, false);
+    let root_a = dir.join("alpha");
+    let root_b = dir.join("bravo");
+    let nested = root_a.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let ws_a = WorkspaceId::new();
+    let ws_b = WorkspaceId::new();
+    let ws = |id, name: &str, root: PathBuf| Workspace {
+        id,
+        root_path: root,
+        display_name: name.into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.home.workspaces = vec![
+        ws(ws_a, "alpha", root_a.clone()),
+        ws(ws_b, "bravo", root_b.clone()),
+    ];
+    assert_eq!(
+        app.workspace_for_path(&root_a.join("nested/file.rs")),
+        Some(ws_a)
+    );
+    let nested_id = WorkspaceId::new();
+    app.home
+        .workspaces
+        .push(ws(nested_id, "nested", nested.clone()));
+    assert_eq!(
+        app.workspace_for_path(&nested.join("file.rs")),
+        Some(nested_id)
+    );
+    app.home.workspaces.pop();
+
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+    let session_a = test_session(ws_a, "Alpha chat");
+    let id_a = session_a.id;
+    app.insert_vm(session_a, Vec::new());
+    app.sync_sidebar_focus();
+    assert!(app.view == View::Workspace);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+    assert_eq!(app.home.scope, Some(ws_a));
+    assert!(app.home.sidebar_expanded.contains(&ws_a));
+    assert!(!app.home.sidebar_expanded.contains(&ws_b));
+
+    let session_b = test_session(ws_b, "Bravo chat");
+    let id_b = session_b.id;
+    app.insert_vm(session_b, Vec::new());
+    app.sync_sidebar_focus();
+    // Switching to another project's session selects it without collapsing already-expanded projects.
+    assert_eq!(app.home.scope, Some(ws_b));
+    assert!(app.home.sidebar_expanded.contains(&ws_a));
+
+    // A manual Files tab and its expanded folders are not changed or collapsed when switching windows.
+    app.home.sidebar_tab = SidebarTab::Files;
+    app.tree.toggle(&root_a);
+    app.tree.toggle(&root_b);
+    let sub_b = root_b.join("sub");
+    std::fs::create_dir_all(&sub_b).unwrap();
+    app.tree.toggle(&sub_b);
+    let sub_a = root_a.join("sub");
+    std::fs::create_dir_all(&sub_a).unwrap();
+    app.tree.toggle(&sub_a);
+    app.focus(WindowKind::Session(id_a));
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    assert_eq!(app.home.scope, Some(ws_a));
+    assert!(app.tree.is_expanded(&root_a));
+    assert!(app.tree.is_expanded(&sub_a));
+    assert!(app.tree.is_expanded(&root_b));
+    assert!(app.tree.is_expanded(&sub_b));
+
+    app.close_tabs(vec![WindowKind::Session(id_a), WindowKind::Session(id_b)]);
+    app.sync_sidebar_focus();
+    assert!(app.focused().is_none());
+    assert!(app.home.sidebar_expanded.is_empty());
+    assert!(!app.tree.has_expanded());
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reopened_session_selects_its_workspace_once_it_has_loaded() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, _ctx, dir) = home_app(&rt, false);
+    let ws = |name: &str| Workspace {
+        id: WorkspaceId::new(),
+        root_path: dir.join(name),
+        display_name: name.into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.home.workspaces = vec![ws("alpha"), ws("bravo")];
+    let bravo = app.home.workspaces[1].id;
+    let session = test_session(bravo, "Reopened chat");
+
+    // The window opens at once; the session arrives from the store some frames later.
+    app.home.scope = None;
+    app.focus(WindowKind::Session(session.id));
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, None);
+    app.insert_vm(session, Vec::new());
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, Some(bravo));
+    assert!(app.home.sidebar_expanded.contains(&bravo));
+
+    // A workspace picked by hand stays while the same window has focus.
+    let alpha = app.home.workspaces[0].id;
+    app.home.scope = Some(alpha);
+    app.sync_sidebar_focus();
+    assert_eq!(app.home.scope, Some(alpha));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn render_sidebar_paths(app: &mut App, ctx: &egui::Context) -> (Vec<String>, usize) {
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 760.0),
+        )),
+        ..Default::default()
+    };
+    let mut full = None;
+    for _ in 0..2 {
+        let mut pass = ctx.run_ui(input(), |ui| {
+            sidebar(app, ui);
+        });
+        pass.textures_delta.clear();
+        full = Some(pass);
+    }
+    let mut full = full.unwrap();
+    fn walk(s: &egui::Shape, texts: &mut Vec<String>, spinners: &mut usize) {
+        match s {
+            egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+            egui::Shape::Path(p)
+                if !p.closed
+                    && p.stroke.width >= 1.4
+                    && p.stroke.color == egui::epaint::ColorMode::Solid(theme::ok()) =>
+            {
+                *spinners += 1;
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts, spinners)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    let mut spinners = 0;
+    full.shapes
+        .iter()
+        .for_each(|c| walk(&c.shape, &mut texts, &mut spinners));
+    full.textures_delta.clear();
+    full.drop_without_applying_deltas();
+    (texts, spinners)
+}
+
+#[test]
+fn streaming_shows_project_and_session_spinners_and_live_sessions_prepend() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    let root = dir.join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = WorkspaceId::new();
+    app.home.workspaces = vec![Workspace {
+        id: ws,
+        root_path: root,
+        display_name: "proj".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    }];
+    let session = test_session(ws, "Streaming chat");
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    app.home.sidebar_expanded.clear();
+    app.home.sidebar_sessions.clear();
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Streaming;
+
+    assert!(app.workspace_has_running(ws));
+    let (texts, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 1, "collapsed project still shows its spinner");
+    assert!(
+        !texts.iter().any(|text| text == "Streaming chat"),
+        "collapsed project hides its sessions: {texts:?}"
+    );
+
+    // The live zero-message session is not in the stored list and still appears expanded.
+    app.home.sidebar_expanded.insert(ws);
+    let (texts, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 2, "project and session spinners: {texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "Streaming chat"),
+        "live session title missing: {texts:?}"
+    );
+
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Idle;
+    assert!(!app.workspace_has_running(ws));
+    let (_, spinners) = render_sidebar_paths(&mut app, &ctx);
+    assert_eq!(spinners, 0, "idle draws no spinner");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Three recent sessions, then five more per page, read from the store only as far as needed; a
+/// closed one that still works stays listed however old it is.
+#[test]
+fn recent_sessions_page_by_three_then_five() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    let workspace = Workspace {
+        id: WorkspaceId::new(),
+        root_path: dir.join("proj"),
+        display_name: "proj".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    let ws = workspace.id;
+    app.writer
+        .send(xade_store::WriteOp::UpsertWorkspace(workspace.clone()))
+        .unwrap();
+    app.home.workspaces = vec![workspace];
+    let mut oldest = None;
+    for n in 0..10 {
+        let mut session = test_session(ws, &format!("Chat {n:02}"));
+        session.updated_at -= time::Duration::minutes(n);
+        oldest = Some(session.clone());
+        app.writer
+            .send(xade_store::WriteOp::InsertSession(session))
+            .unwrap();
+    }
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    app.home.sidebar_expanded.insert(ws);
+
+    let load = |app: &mut App| {
+        app.home.sidebar_sessions.clear();
+        app.refresh_sidebar_sessions(ws);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.home.sidebar_sessions.contains_key(&ws) {
+            assert!(Instant::now() < deadline, "timed out");
+            if let Ok(msg) = app.events_rx.recv_timeout(Duration::from_millis(100)) {
+                app.on_msg(msg);
+            }
+        }
+    };
+    let listed = |app: &mut App| {
+        let (texts, _) = render_sidebar_paths(app, &ctx);
+        let chats: Vec<String> = texts
+            .iter()
+            .filter(|t| t.starts_with("Chat "))
+            .cloned()
+            .collect();
+        // The expanded project's own arrow, then the one that loads more.
+        let arrows = texts.iter().filter(|t| *t == icons::EXPANDED).count();
+        (chats, arrows == 2)
+    };
+
+    load(&mut app);
+    assert_eq!(app.home.sidebar_sessions[&ws].len(), 9, "reads one page on");
+    let (chats, has_more) = listed(&mut app);
+    assert_eq!(chats, ["Chat 00", "Chat 01", "Chat 02"]);
+    assert!(has_more);
+
+    for (shown, left) in [(8, true), (13, false)] {
+        app.home.sidebar_recent_shown.insert(ws, shown);
+        load(&mut app);
+        let (chats, has_more) = listed(&mut app);
+        assert_eq!((chats.len(), has_more), (shown.min(10), left));
+    }
+
+    app.home.sidebar_recent_shown.clear();
+    let oldest = oldest.unwrap();
+    let id = oldest.id;
+    app.insert_vm(oldest, Vec::new());
+    app.sessions.get_mut(&id).unwrap().status = SessionStatus::Streaming;
+    load(&mut app);
+    let (chats, _) = listed(&mut app);
+    assert_eq!(
+        chats,
+        ["Chat 09", "Chat 00", "Chat 01", "Chat 02"],
+        "an open one does not count as recent"
+    );
+    app.layout.panes.clear();
+    let (chats, has_more) = listed(&mut app);
+    assert_eq!(chats, ["Chat 09", "Chat 00", "Chat 01"]);
+    assert!(has_more);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_times_read_as_how_long_ago() {
+    let ago = |d: time::Duration| relative_time(OffsetDateTime::now_utc() - d);
+    assert_eq!(ago(time::Duration::seconds(20)), "just now");
+    assert_eq!(ago(time::Duration::minutes(5)), "5m ago");
+    assert_eq!(ago(time::Duration::hours(20)), "20h ago");
+    assert_eq!(ago(time::Duration::days(2)), "2d ago");
+}
+
+/// Painted texts with their rects, then the min and max painted x.
+type RailRender = (Vec<(String, egui::Rect)>, f32, f32);
+
+#[test]
+fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    app.sidebar_visible = false;
+    app.home.sidebar_tab = SidebarTab::Files;
+
+    let input = |events| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(240.0, 600.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut render = |app: &mut App, events: Vec<egui::Event>| {
+        let mut out = ctx.run_ui(input(events), |ui| sidebar_collapsed(app, ui));
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        fn walk(
+            s: &egui::Shape,
+            texts: &mut Vec<(String, egui::Rect)>,
+            min_x: &mut f32,
+            max_x: &mut f32,
+        ) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let rect = t.galley.rect.translate(t.pos.to_vec2());
+                    texts.push((t.galley.text().to_string(), rect));
+                    *min_x = min_x.min(rect.min.x);
+                    *max_x = max_x.max(rect.max.x);
+                }
+                egui::Shape::Rect(r) => {
+                    *min_x = min_x.min(r.rect.min.x);
+                    *max_x = max_x.max(r.rect.max.x);
+                }
+                egui::Shape::Path(p) => {
+                    for point in &p.points {
+                        *min_x = min_x.min(point.x);
+                        *max_x = max_x.max(point.x);
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, texts, min_x, max_x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            walk(&clipped.shape, &mut texts, &mut min_x, &mut max_x);
+        }
+        out.drop_without_applying_deltas();
+        (texts, min_x, max_x)
+    };
+
+    let (texts, min_x, max_x) = render(&mut app, vec![]);
+    assert!(
+        min_x >= 11.0 && max_x <= 51.0,
+        "collapsed rail clipped: {min_x}..{max_x}"
+    );
+    let sessions_at = texts
+        .iter()
+        .find(|(text, _)| text == icons::OPEN_SESSION)
+        .expect("Sessions rail icon")
+        .1
+        .center();
+    let click = |app: &mut App,
+                 render: &mut dyn FnMut(&mut App, Vec<egui::Event>) -> RailRender,
+                 at: egui::Pos2| {
+        render(app, vec![egui::Event::PointerMoved(at)]);
+        render(
+            app,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        render(
+            app,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+    click(&mut app, &mut render, sessions_at);
+    assert!(app.sidebar_visible);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Sessions);
+
+    app.sidebar_visible = false;
+    app.home.sidebar_tab = SidebarTab::Sessions;
+    let (texts, _, _) = render(&mut app, vec![]);
+    let files_at = texts
+        .iter()
+        .find(|(text, _)| text == icons::FOLDER)
+        .expect("Files rail icon")
+        .1
+        .center();
+    click(&mut app, &mut render, files_at);
+    assert!(app.sidebar_visible);
+    assert_eq!(app.home.sidebar_tab, SidebarTab::Files);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_remote_button_counts_connected_devices_only_when_there_are_some() {
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let draw = |devices: usize| {
+        let mut size = egui::Vec2::ZERO;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            size = super::top_bar::remote_button(ui, devices > 0, devices)
+                .rect
+                .size();
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        (size, texts)
+    };
+    let (idle, texts) = draw(0);
+    assert_eq!(idle.x, idle.y);
+    assert_eq!(texts, vec![icons::REMOTE_RELAY]);
+    let (one, texts) = draw(1);
+    assert!(one.x > idle.x);
+    assert_eq!(one.y, idle.y);
+    assert_eq!(texts, vec![icons::REMOTE_RELAY, "1"]);
 }

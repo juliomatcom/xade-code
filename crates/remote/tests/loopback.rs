@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::VecDeque;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1271,6 +1271,18 @@ async fn phone_pause_and_resume_messages_suspend_and_resume_in_place() {
         panic!("expected Reconnected after resume");
     };
     assert_ne!(reconnect_token, token);
+
+    // Another pause and resume before the phone confirmed that token (pings do not count) keeps
+    // it: rotating again would forget the one before, the only one the phone may have read.
+    phone.send(&ClientMsg::Pause);
+    assert_eq!(next(&mut host).await, HostEvent::Reconnecting);
+    phone.send(&ClientMsg::Resume);
+    assert_eq!(
+        next(&mut host).await,
+        HostEvent::Reconnected {
+            reconnect_token: reconnect_token.clone()
+        }
+    );
     assert_eq!(host.dial_back_attempts(), 0);
     host.send(&HostMsg::Ping).unwrap();
     let frame = tokio::time::timeout(STEP, phone.frames.recv())
@@ -1811,9 +1823,10 @@ async fn fixed_udp_port_is_bound_and_advertised_and_still_pairs() {
 }
 
 /// A stand-in for the worker Worker: each WebSocket that connects is reported by its path and
-/// sent whatever bodies are queued for that path.
+/// sent whatever bodies are queued for that path; each body posted is reported with its path.
 struct FakeWorker {
     url: String,
+    posts: mpsc::UnboundedReceiver<(String, String)>,
     paths: mpsc::UnboundedReceiver<String>,
     bodies: mpsc::UnboundedSender<(String, String)>,
 }
@@ -1825,12 +1838,25 @@ async fn fake_worker() -> FakeWorker {
     let listener = tokio::net::TcpListener::bind((LO, 0)).await.unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let (path_tx, paths) = mpsc::unbounded_channel();
+    let (post_tx, posts) = mpsc::unbounded_channel();
     let (bodies, mut body_rx) = mpsc::unbounded_channel::<(String, String)>();
     tokio::spawn(async move {
         let mut sockets = Vec::new();
         loop {
             tokio::select! {
-                Ok((stream, _)) = listener.accept() => {
+                Ok((mut stream, _)) = listener.accept() => {
+                    let mut buf = vec![0u8; 2048];
+                    let n = stream.peek(&mut buf).await.unwrap();
+                    if buf[..n].starts_with(b"POST ") {
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let n = stream.read(&mut buf).await.unwrap();
+                        let text = String::from_utf8(buf[..n].to_vec()).unwrap();
+                        let path = text.split(' ').nth(1).unwrap().to_string();
+                        let body = text.split("\r\n\r\n").nth(1).unwrap().to_string();
+                        stream.write_all(b"HTTP/1.1 202 Accepted\r\n\r\n").await.unwrap();
+                        let _ = post_tx.send((path, body));
+                        continue;
+                    }
                     let mut path = String::new();
                     let ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, resp: Response| {
                         path = req.uri().path().to_string();
@@ -1851,7 +1877,12 @@ async fn fake_worker() -> FakeWorker {
             }
         }
     });
-    FakeWorker { url, paths, bodies }
+    FakeWorker {
+        url,
+        posts,
+        paths,
+        bodies,
+    }
 }
 
 fn sealed(token: &[u8; 16], answer: &AnswerPayload) -> (String, String) {
@@ -1987,4 +2018,91 @@ async fn approved_phone_reconnects_through_the_worker_only_with_its_pinned_cert(
         next(&mut host).await,
         HostEvent::ClientMessage(ClientMsg::Ping)
     );
+}
+
+/// A STUN server that always sees the host at `addr`.
+async fn stun_seeing(addr: Arc<std::sync::Mutex<SocketAddrV4>>) -> SocketAddr {
+    let socket = UdpSocket::bind((LO, 0)).await.unwrap();
+    let at = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        while let Ok((n, from)) = socket.recv_from(&mut buf).await {
+            assert_eq!(n, 20);
+            let seen = *addr.lock().unwrap();
+            let mut out = vec![0x01, 0x01, 0, 12];
+            out.extend_from_slice(&buf[4..20]);
+            out.extend_from_slice(&[0x00, 0x01, 0, 8, 0, 1]);
+            out.extend_from_slice(&seen.port().to_be_bytes());
+            out.extend_from_slice(&seen.ip().octets());
+            let _ = socket.send_to(&out, from).await;
+        }
+    });
+    at
+}
+
+/// The phone changed network and the computer's public address is no longer the QR's: the phone's
+/// answer is replied to with the address the computer has now, and the phone reconnects.
+#[tokio::test]
+async fn a_reconnecting_phone_is_told_the_computers_new_public_address() {
+    let mut wk = fake_worker().await;
+    let net = NetOptions {
+        worker: Some(wk.url.clone()),
+        ..NetOptions::default()
+    };
+    let mut pending = PendingHost::start_with(LO, vec![LO], Duration::from_secs(30), net)
+        .await
+        .unwrap();
+    let old = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 41000);
+    let new = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 9), 42000);
+    let seen = Arc::new(std::sync::Mutex::new(old));
+    pending.set_stun_target_for_test(stun_seeing(seen.clone()).await);
+    let qr = pending.qr_url().to_string();
+    let sender = pending.answer_sender();
+    let waiter = tokio::spawn(pending.wait_for_answer());
+
+    let provider = str0m::crypto::from_feature_flags();
+    let cert = provider.dtls_provider.generate_certificate().unwrap();
+    let (answer1, mut phone1, runner1) = phone_with_cert(&qr, vec![], Some(cert.clone())).await;
+    sender.submit(answer1).unwrap();
+    let mut host = waiter.await.unwrap().unwrap();
+    tokio::spawn(runner1.run());
+    assert!(matches!(
+        next(&mut host).await,
+        HostEvent::AwaitingApproval { .. }
+    ));
+    host.approve();
+    let token = token_bytes(&host.enable_reconnect());
+    worker_listening(&mut wk, &[token]).await;
+    phone1.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut host).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+    phone1.ctl.send(PhoneCtl::Close).unwrap();
+    assert_eq!(next(&mut host).await, HostEvent::Reconnecting);
+
+    *seen.lock().unwrap() = new;
+    let (answer2, _phone2, runner2) = phone_with_cert(&qr, vec![], Some(cert)).await;
+    wk.bodies.send(sealed(&token, &answer2)).unwrap();
+
+    let ch = worker::Channel::new(&token);
+    let told = tokio::time::timeout(STEP, async {
+        loop {
+            let (path, body) = wk.posts.recv().await.unwrap();
+            assert_eq!(path, format!("/m/{}", ch.reply_id));
+            let addrs = ch.open_addrs(&body, worker::now_ms()).unwrap();
+            if addrs.contains(&new) {
+                return addrs;
+            }
+        }
+    })
+    .await
+    .expect("the new address reaches the phone");
+    assert!(!told.contains(&old), "the stale address is gone: {told:?}");
+
+    tokio::spawn(runner2.run());
+    assert!(matches!(
+        next(&mut host).await,
+        HostEvent::Reconnected { .. }
+    ));
 }

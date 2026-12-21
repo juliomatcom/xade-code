@@ -44,7 +44,7 @@ use xade_core::{
 };
 use xade_runtime::git::{git_status, GitState};
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, MemoryStore, TeamStore};
-use xade_store::{Page, SessionCard, StoreReader, WriteOp, WriterHandle};
+use xade_store::{CardTarget, Page, SessionCard, StoreReader, WriteOp, WriterHandle};
 
 use crate::agents::computer::{Computer, ComputerMsg};
 use crate::agents::memory::{self, SharedMemory};
@@ -146,6 +146,8 @@ struct PendingTheme {
 pub struct App {
     pub view: View,
     pub home: HomeState,
+    /// The view and focused window last reflected in the sidebar's project focus.
+    pub(crate) last_synced_focus: Option<(View, Option<WindowKind>)>,
     /// The one markdown cache every window draws with: building it loads the syntax and theme
     /// sets, too slow to do per window.
     pub md_cache: CommonMarkCache,
@@ -241,6 +243,8 @@ pub struct App {
     pub chord: Chord,
     pub fps: crate::windows::status_bar::FpsMeter,
     pub sidebar_visible: bool,
+    /// Width of the right sidebar panel, shared with the workspace splitter.
+    pub sidebar_width: f32,
     pub keymaps_open: bool,
     /// The Settings window, while it is open.
     pub settings_modal: Option<settings_modal::State>,
@@ -334,7 +338,7 @@ pub struct App {
     background: HashSet<SessionId>,
     /// Multi-sessions opened from Home with Cmd+click (no view switch).
     background_multi: HashSet<MultiSessionId>,
-    events_rx: Receiver<UiMsg>,
+    pub(crate) events_rx: Receiver<UiMsg>,
     pub(crate) bridge: Bridge,
     git_inflight: HashSet<PathBuf>,
     git_stale: HashSet<PathBuf>,
@@ -429,6 +433,7 @@ impl App {
                 pending: pending.clone(),
                 ..HomeState::default()
             },
+            last_synced_focus: None,
             md_cache: crate::chat::rich::markdown::new_cache(),
             sessions: HashMap::new(),
             multi_sessions: HashMap::new(),
@@ -485,6 +490,7 @@ impl App {
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
             sidebar_visible: true,
+            sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
             about_open: false,
@@ -604,6 +610,7 @@ impl App {
         App {
             view: View::Home,
             home: HomeState::default(),
+            last_synced_focus: Some((View::Home, None)),
             md_cache: crate::chat::rich::markdown::new_cache(),
             sessions: HashMap::new(),
             multi_sessions: HashMap::new(),
@@ -659,6 +666,7 @@ impl App {
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
             sidebar_visible: true,
+            sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
             about_open: false,
@@ -956,6 +964,15 @@ impl App {
                 if generation == self.home.generation {
                     self.home.cards = page.items;
                     self.home.total = page.total;
+                }
+            }
+            UiMsg::SidebarSessions {
+                generation,
+                workspace_id,
+                cards,
+            } => {
+                if self.home.sidebar_sessions_gen.get(&workspace_id).copied() == Some(generation) {
+                    self.home.sidebar_sessions.insert(workspace_id, cards);
                 }
             }
             UiMsg::PickerCards { generation, page } => {

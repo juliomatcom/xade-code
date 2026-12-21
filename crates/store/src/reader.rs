@@ -220,6 +220,7 @@ pub(crate) fn card_from_union_row(r: &Row) -> rusqlite::Result<SessionCard> {
         schedule_status: r
             .get::<_, Option<String>>(10)?
             .and_then(|s| ScheduleStatus::from_str(&s)),
+        archived: r.get(11)?,
     })
 }
 
@@ -292,28 +293,32 @@ pub(crate) fn list_sessions(
         "SELECT
             (SELECT COUNT(*) FROM sessions
               WHERE multi_session_id IS NULL
+                AND archived = 0
                 AND (?1 IS NULL OR workspace_id = ?1)
                 AND (?2 IS NULL OR origin = ?2))
             +
             (SELECT COUNT(*) FROM multi_sessions
-              WHERE (?1 IS NULL OR workspace_id = ?1)
+              WHERE archived = 0
+                AND (?1 IS NULL OR workspace_id = ?1)
                 AND (?2 IS NULL OR 'xade' = ?2))",
         params![scope, origin],
         |r| r.get(0),
     )?;
     let mut stmt = tx.prepare(
         "SELECT 's' AS row_kind, id, workspace_id, title, preview_snippet, model_id,
-                updated_at, origin, provider_session_id, provider_id, schedule_status
+                updated_at, origin, provider_session_id, provider_id, schedule_status, archived
          FROM sessions
          WHERE multi_session_id IS NULL
+           AND archived = 0
            AND (?1 IS NULL OR workspace_id = ?1)
            AND (?2 IS NULL OR origin = ?2)
          UNION ALL
          SELECT 'm' AS row_kind, id, workspace_id, title, preview_snippet, '' AS model_id,
                 updated_at, 'xade' AS origin, NULL AS provider_session_id, 'claude' AS provider_id,
-                NULL AS schedule_status
+                NULL AS schedule_status, archived
          FROM multi_sessions
-         WHERE (?1 IS NULL OR workspace_id = ?1)
+         WHERE archived = 0
+           AND (?1 IS NULL OR workspace_id = ?1)
            AND (?2 IS NULL OR 'xade' = ?2)
          ORDER BY updated_at DESC, id
          LIMIT ?3 OFFSET ?4",
@@ -374,7 +379,8 @@ fn import_index(
 const SESSION_COLS: &str = "id, workspace_id, provider_id, provider_session_id, title,
     preview_snippet, model_id, effort, auto_mode, context_tokens_used, context_window_max,
     input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at, updated_at,
-    origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status";
+    origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status,
+    archived";
 
 fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -409,6 +415,7 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
         schedule_status: r
             .get::<_, Option<String>>(22)?
             .and_then(|s| ScheduleStatus::from_str(&s)),
+        archived: r.get(23)?,
     })
 }
 
@@ -461,7 +468,7 @@ fn load_session(conn: &Connection, id: SessionId) -> Result<(Session, Vec<Messag
 }
 
 const MULTI_COLS: &str =
-    "id, workspace_id, title, preview_snippet, created_at, updated_at, team_id";
+    "id, workspace_id, title, preview_snippet, created_at, updated_at, team_id, archived";
 
 fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
     Ok(MultiSession {
@@ -473,6 +480,7 @@ fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
         updated_at: schema::parse_ts(5, &r.get::<_, String>(5)?)?,
         // An unreadable id is no team, like one deleted since.
         team_id: r.get::<_, Option<String>>(6)?.and_then(|t| t.parse().ok()),
+        archived: r.get(7)?,
     })
 }
 

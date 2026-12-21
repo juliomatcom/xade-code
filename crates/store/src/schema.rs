@@ -15,9 +15,15 @@ use xade_core::{
 use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// Archived sessions and multi-sessions are hidden from default lists but stay searchable.
+const V13: &str = "
+ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE multi_sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+";
 
 /// `is_pinned` was never used; it becomes `is_open` and only the most recently opened
 /// workspace stays in the sidebar.
@@ -613,6 +619,40 @@ mod tests {
                 assert_eq!(got, input, "{provider} {table}");
             }
         }
+    }
+
+    #[test]
+    fn v13_marks_existing_sessions_and_multi_sessions_unarchived() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..12] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 12).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO sessions (id, workspace_id, provider_id, title, model_id, effort,
+                created_at, updated_at)
+             VALUES ('s', 'w', 'claude', 't', 'm', 'default', 't', 't');
+             INSERT INTO multi_sessions (id, workspace_id, title, created_at, updated_at)
+             VALUES ('m', 'w', 'team', 't', 't');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let session: bool = conn
+            .query_row("SELECT archived FROM sessions WHERE id = 's'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let multi: bool = conn
+            .query_row(
+                "SELECT archived FROM multi_sessions WHERE id = 'm'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!session);
+        assert!(!multi);
+        assert_eq!(SCHEMA_VERSION, 13);
     }
 
     #[test]

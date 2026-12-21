@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.47.4
+
+- **Workspace selected at launch**: when Xade Code reopens your last session, its workspace is now selected in the top bar and expanded in the sidebar.
+- **Simpler session times**: sidebar sessions always show how long ago they were active, such as `5m ago` or `2d ago`, like the Sessions grid.
+- **Visual polish**: the bottom bar's content is vertically centered, and the sidebar's `OPEN` header matches `RECENT`.
+
+## 0.47.3
+
+- **Clearer Remote Relay button**: the phone button in the top bar now matches the controls beside it, and shows how many devices are connected.
+- **Thinner bottom bar**: the status bar takes less height, with the same text and icon sizes, leaving more room for your sessions.
+- **Tidier Usage overview**: the cards line up in two even columns, without the pie chart that repeated the provider table. The pie is still in the Providers tab.
+
+## 0.47.2
+
+- **Shorter session lists**: each project in the sidebar shows its 3 latest recent sessions, and the arrow below them adds 5 at a time.
+- **Darker sidebar**: the sidebar is now clearly darker than the session windows in both themes. A sidebar color you picked yourself stays.
+- **Clearer new session button**: the button on each sidebar project now has the same icon as Session in the top bar.
+
+## 0.47.1
+
+- **Unified top-bar session pill**: grouped `[Provider | Session | Group Session | Terminal | Search]` into one container and moved the session search box into the Sessions view filter row.
+- **Steady top-bar dropdowns**: fixed the workspace and provider dropdown widths so switching projects or providers never shifts top-bar items, and synced workspace dropdown changes with the sidebar selection.
+- **Sidebar polish**: replaced folder icons on `Sessions` projects with a workspace cube, split open vs. recent sessions under `OPEN` / `RECENT` headers, added a live shared sidebar splitter and compact collapsed rail, kept expanded projects open when switching between sessions, and brightened active pills in light mode.
+
+## 0.47.0
+
+- **Sidebar tabs (`Sessions` and `Files`)**: the left sidebar now opens on a `Sessions` tab by default, with a segmented pill at the top to switch between `Sessions` and `Files`.
+- **Synced project focus**: opening or focusing a window automatically expands its project in both `Sessions` and `Files` without changing the active sidebar tab, and closing the last window collapses all projects and trees.
+- **Live session indicators & provider icons**: active projects and running sessions show a spinner beside their names, and each session row displays its provider icon(s) side-by-side, saved team name when applicable, and last-message date.
+- **Session archive & context menu**: right-click any sidebar session to open, open in a new window, rename, archive (hidden from the sidebar and Sessions grid while staying searchable), or delete.
+
+## 0.46.2
+
+- **Fix**: a phone connected to Remote Relay comes back by itself after switching from Wi-Fi to mobile data. The phone waits until it knows its new address before sending it, and the computer answers with its own current address, so neither depends on what the QR code said.
+- **Fix**: reconnecting from the phone works again after the computer slept or changed network connection for a moment, and in browsers that cannot save the pairing (while the tab stays open).
+
 ## 0.46.1
 
 - **Fix**: a quote or a second paragraph inside a list item now starts on its own line in chats, instead of being squeezed in beside the text before it.

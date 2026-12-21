@@ -29,6 +29,7 @@ fn session() -> Session {
         multi_session_id: None,
         agent_handle: None,
         schedule_status: None,
+        archived: false,
     }
 }
 

@@ -258,7 +258,7 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     });
     cam.run(30);
 
-    // Before the camera rolls: the file tree is open and the solo session is already at work.
+    // Before the camera rolls: the sidebar is open on Sessions and the solo session is already at work.
     open_tree(cam);
     cam.click(&icons::with(icons::AUTO, "Auto: OFF"));
     cam.ui
@@ -522,14 +522,9 @@ fn solo_turn(cam: &mut Camera, start: u32) {
     cam.done(t + 3, FABLE, 52_000);
 }
 
-/// Opens the sidebar's file tree down to the folders the sessions change; changed files turn
-/// yellow as they work.
+/// Lets the sidebar settle on its Sessions tab, where the launched workspace opens by itself and
+/// stays open for the whole video.
 fn open_tree(cam: &mut Camera) {
-    cam.click_containing(&icons::with(icons::COLLAPSED, "acme-store  (1)"));
-    for folder in ["migrations", "src", "routes", "tests", "web"] {
-        cam.run_until_ui(folder, |c| c.ui.query_by_label(folder).is_some());
-        cam.click(folder);
-    }
     cam.run(15);
 }
 

@@ -20,6 +20,9 @@ pub struct MultiSession {
     /// The saved team it was started from or saved as; one deleted since leaves it a one-off.
     #[serde(default)]
     pub team_id: Option<TeamId>,
+    /// Hidden from default session listings while remaining searchable.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// One member requested when creating a multi-session.

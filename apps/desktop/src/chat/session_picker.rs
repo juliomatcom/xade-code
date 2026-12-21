@@ -6,6 +6,7 @@ use xade_store::SessionCard;
 use crate::agents::running;
 use crate::app::App;
 use crate::settings::theme;
+use crate::ui::icons;
 use crate::windows::home;
 use crate::workspace::editor::EditorId;
 use crate::workspace::WindowKind;
@@ -70,6 +71,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .then(|| files.get(st.selected - sessions).map(|f| f.0))
         .flatten();
     let mut changed = false;
+    let mut unarchive = None;
     let resp = crate::ui::modal(ctx, egui::Id::unique("session_picker"))
         .plain()
         .show(ctx, |ui| {
@@ -91,7 +93,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             crate::ui::result_list().show(ui, |ui| {
                 for (i, card) in st.results.iter().enumerate() {
                     let selected = i == st.selected;
-                    let r = row(app, ui, card, selected);
+                    let (r, un) = row(app, ui, card, selected);
+                    if un {
+                        unarchive = Some(card.target);
+                    }
                     if selected && moved {
                         r.scroll_to_me(None);
                     }
@@ -111,6 +116,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(target) = unarchive {
+        for card in &mut st.results {
+            if card.target == target {
+                card.archived = false;
+            }
+        }
+        app.picker = Some(st);
+        app.set_archived(target, false);
+        return;
+    }
     if open.is_some() || open_file.is_some() || resp.should_close() {
         if let Some(card) = open {
             app.request_open(&card, false);
@@ -149,8 +164,9 @@ fn file_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui::Response {
+fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> (egui::Response, bool) {
     let t = &crate::i18n::t().chat;
+    let w = &crate::i18n::t().windows;
     let fill = if selected {
         theme::bg_hover()
     } else {
@@ -193,6 +209,13 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui
                             .color(theme::accent()),
                     );
                 }
+                if card.archived {
+                    ui.label(
+                        RichText::new(w.sidebar_archived_badge)
+                            .small()
+                            .color(theme::text_muted()),
+                    );
+                }
                 ui.label(
                     RichText::new(app.workspace_name(card.workspace_id))
                         .small()
@@ -217,10 +240,22 @@ fn row(app: &App, ui: &mut egui::Ui, card: &SessionCard, selected: bool) -> egui
                 ui.add(egui::Label::new(title).truncate());
             });
         });
-    inner
+    let resp = inner
         .response
         .interact(egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut unarchive = false;
+    resp.context_menu(|ui| {
+        if card.archived
+            && ui
+                .button(icons::with(icons::ARCHIVE, w.sidebar_unarchive))
+                .clicked()
+        {
+            unarchive = true;
+            ui.close();
+        }
+    });
+    (resp, unarchive)
 }
 
 #[cfg(test)]
@@ -244,6 +279,7 @@ mod tests {
             members: Vec::new(),
             team_id: None,
             schedule_status: None,
+            archived: false,
         }
     }
 

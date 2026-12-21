@@ -115,6 +115,7 @@ fn session(ws: WorkspaceId, title: &str, at: OffsetDateTime) -> Session {
         multi_session_id: None,
         agent_handle: None,
         schedule_status: None,
+        archived: false,
     }
 }
 
@@ -201,6 +202,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN member_order;
          ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
+         ALTER TABLE sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
          ALTER TABLE messages DROP COLUMN sender_handle;
@@ -1424,6 +1426,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
         created_at: now,
         updated_at: now,
         team_id: Some(xade_core::TeamId::new()),
+        archived: false,
     };
     let saved_team = multi.team_id;
     let mut m1 = session(f.ws, "opus-1", now);
@@ -1682,6 +1685,7 @@ fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -1776,6 +1780,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
         created_at: now,
         updated_at: now,
         team_id: None,
+        archived: false,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2208,6 +2213,8 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
     conn.execute_batch(
         "ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
+         ALTER TABLE sessions DROP COLUMN archived;
+         ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          PRAGMA user_version = 9;",
     )
@@ -2348,6 +2355,221 @@ fn a_backup_keeps_schedule_status_and_an_older_one_imports_without_it() {
     let old = Fixture::new();
     import_backup(&old, &backup).unwrap();
     assert_eq!(stored_status(&old, scheduled), None);
+}
+
+#[test]
+fn archived_sessions_and_multi_sessions_hide_from_listings_but_stay_searchable() {
+    use xade_core::{MultiSession, MultiSessionId};
+
+    let f = Fixture::new();
+    let solo = f.add_session("Archivable shelf", 20);
+    f.add_message(solo, 1, Role::User, "archived prompt text");
+    f.writer.flush().unwrap();
+    let session_before = block_on(f.reader.load_session(solo)).unwrap().0;
+
+    let mid = MultiSessionId::new();
+    let mut member = session(f.ws, "opus-1", f.base);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Team shelf".into(),
+        preview_snippet: String::new(),
+        created_at: f.base,
+        updated_at: f.base,
+        team_id: None,
+        archived: false,
+    };
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let multi_before = block_on(f.reader.load_multi_session(mid)).unwrap().multi;
+    let listed = block_on(f.reader.list_sessions(None, None, 0, 24)).unwrap();
+    assert_eq!(listed.total, 2);
+    assert!(listed.items.iter().all(|c| !c.archived));
+
+    f.writer
+        .send(WriteOp::SetSessionArchived {
+            id: solo,
+            archived: true,
+        })
+        .unwrap();
+    f.writer
+        .send(WriteOp::SetMultiSessionArchived {
+            id: mid,
+            archived: true,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+
+    let listed = block_on(f.reader.list_sessions(None, None, 0, 24)).unwrap();
+    assert_eq!(listed.total, 0);
+    assert!(listed.items.is_empty());
+
+    let session_after = block_on(f.reader.load_session(solo)).unwrap().0;
+    assert!(session_after.archived);
+    assert_eq!(session_after.updated_at, session_before.updated_at);
+    let multi_after = block_on(f.reader.load_multi_session(mid)).unwrap().multi;
+    assert!(multi_after.archived);
+    assert_eq!(multi_after.updated_at, multi_before.updated_at);
+
+    for q in ["Archivable", "Ar"] {
+        let hits = f.search(None, q);
+        let card = hits
+            .items
+            .iter()
+            .find(|c| c.session_id() == Some(solo))
+            .unwrap();
+        assert!(card.archived, "query {q}");
+    }
+    for q in ["Team", "Te"] {
+        let hits = f.search(None, q);
+        let card = hits
+            .items
+            .iter()
+            .find(|c| c.multi_id() == Some(mid))
+            .unwrap();
+        assert!(card.archived, "query {q}");
+    }
+    assert!(f.search(None, "").items.is_empty());
+
+    f.writer
+        .send(WriteOp::SetSessionArchived {
+            id: solo,
+            archived: false,
+        })
+        .unwrap();
+    f.writer
+        .send(WriteOp::SetMultiSessionArchived {
+            id: mid,
+            archived: false,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let listed = block_on(f.reader.list_sessions(None, None, 0, 24)).unwrap();
+    assert_eq!(listed.total, 2);
+    assert!(listed.items.iter().all(|c| !c.archived));
+    assert_eq!(
+        block_on(f.reader.load_session(solo)).unwrap().0.updated_at,
+        session_before.updated_at
+    );
+    assert_eq!(
+        block_on(f.reader.load_multi_session(mid))
+            .unwrap()
+            .multi
+            .updated_at,
+        multi_before.updated_at
+    );
+}
+
+#[test]
+fn a_backup_preserves_archived_sessions_and_multi_sessions() {
+    let (src, initial) = backup_source();
+    let mid = initial.multi_sessions[0].id;
+    let solo = src.add_session("Archived chat", 10);
+    src.writer
+        .send(WriteOp::SetSessionArchived {
+            id: solo,
+            archived: true,
+        })
+        .unwrap();
+    src.writer
+        .send(WriteOp::SetMultiSessionArchived {
+            id: mid,
+            archived: true,
+        })
+        .unwrap();
+    src.writer.flush().unwrap();
+    let exported = block_on(src.reader.export_backup()).unwrap();
+    assert!(
+        exported
+            .sessions
+            .iter()
+            .find(|s| s.id == solo)
+            .unwrap()
+            .archived
+    );
+    assert!(
+        exported
+            .multi_sessions
+            .iter()
+            .find(|m| m.id == mid)
+            .unwrap()
+            .archived
+    );
+
+    let dest = Fixture::new();
+    import_backup(&dest, &exported).unwrap();
+    dest.writer.flush().unwrap();
+    let restored = block_on(dest.reader.export_backup()).unwrap();
+    assert!(
+        restored
+            .sessions
+            .iter()
+            .find(|s| s.id == solo)
+            .unwrap()
+            .archived
+    );
+    assert!(
+        restored
+            .multi_sessions
+            .iter()
+            .find(|m| m.id == mid)
+            .unwrap()
+            .archived
+    );
+    let listed = block_on(dest.reader.list_sessions(None, None, 0, 50)).unwrap();
+    assert!(listed
+        .items
+        .iter()
+        .all(|c| c.session_id() != Some(solo) && c.multi_id() != Some(mid)));
+    assert!(dest
+        .search(None, "Archived chat")
+        .items
+        .iter()
+        .any(|c| c.session_id() == Some(solo) && c.archived));
+    assert!(dest
+        .search(None, "quokka")
+        .items
+        .iter()
+        .any(|c| c.multi_id() == Some(mid) && c.archived));
+
+    // An older backup JSON without `archived` deserializes and imports as unarchived.
+    let mut json = serde_json::to_value(&exported).unwrap();
+    for s in json["sessions"].as_array_mut().unwrap() {
+        s.as_object_mut().unwrap().remove("archived").unwrap();
+    }
+    for m in json["multi_sessions"].as_array_mut().unwrap() {
+        m.as_object_mut().unwrap().remove("archived").unwrap();
+    }
+    let legacy: xade_store::StoreBackup = serde_json::from_value(json).unwrap();
+    assert!(legacy.sessions.iter().all(|s| !s.archived));
+    assert!(legacy.multi_sessions.iter().all(|m| !m.archived));
+    let old = Fixture::new();
+    import_backup(&old, &legacy).unwrap();
+    old.writer.flush().unwrap();
+    let old_got = block_on(old.reader.export_backup()).unwrap();
+    assert!(
+        !old_got
+            .sessions
+            .iter()
+            .find(|s| s.id == solo)
+            .unwrap()
+            .archived
+    );
+    assert!(
+        !old_got
+            .multi_sessions
+            .iter()
+            .find(|m| m.id == mid)
+            .unwrap()
+            .archived
+    );
 }
 
 #[test]

@@ -801,6 +801,7 @@ pub const PL: Strings = Strings {
         sidebar_workspaces: "Katalogi",
         sidebar_hide: "Ukryj pasek boczny",
         sidebar_show: "Pokaż pasek boczny",
+        sidebar_show_more: "Pokaż więcej",
         sidebar_view_in_explorer: "Pokaż w eksploratorze",
         sidebar_git_changes: "Zmiany w git",
         sidebar_memory: "Pamięć",

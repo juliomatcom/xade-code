@@ -136,7 +136,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | Key | Dark default | Light default | Used for |
 |---|---|---|---|
 | `bg_app` | `#0c0d0f` | `#e3e5e9` | The canvas behind the windows and the sidebar panel; also the top bar. |
-| `bg_sidebar` | `#131417` | `#eff1f3` | The sidebar panel. |
+| `bg_sidebar` | `#08090a` | `#e9ebee` | The sidebar panel. |
 | `bg_status` | `#0c0d0f` | `#e3e5e9` | Bottom status bar fill (the canvas). |
 | `bg_panel` | `#161a20` | `#d8dce1` | Main panel behind the Home grid. |
 | `bg_window` | `#17181b` | `#f7f8fa` | Session window frame and body. |
@@ -146,7 +146,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `bg_raised` | `#1d1e22` | `#ffffff` | Inputs, the message box, chips and popups. |
 | `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and the user's message bubbles; one step away from `bg_raised` and `bg_button`. |
 | `bg_button` | `#1d1e22` | `#ffffff` | Chip-like buttons and dropdowns at rest. |
-| `bg_active` | `#ffffff14` | `#0000000f` | The active tab and the selected part of a segmented control: a translucent lift. |
+| `bg_active` | `#ffffff14` | `#ffffff` | The active tab and the selected part of a segmented control: a lift over its background. |
 | `bg_code_inline` | `#ffffff12` | `#0000000f` | Faint fill behind inline code. |
 | `bg_terminal` | `#111214` | `#eceef1` | Tool and command cards and code blocks in the chat: darker than the window around them. |
 | `border` | `#ffffff17` | `#c0c5cd` | Hairlines, and the borders of dialogs and menus. |

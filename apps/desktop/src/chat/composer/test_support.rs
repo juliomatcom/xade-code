@@ -29,6 +29,7 @@ pub(crate) fn vm(input: String) -> SessionVm {
             multi_session_id: None,
             agent_handle: None,
             schedule_status: None,
+            archived: false,
         },
         cwd: "/tmp".into(),
         active_repo: None,

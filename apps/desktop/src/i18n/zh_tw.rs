@@ -758,6 +758,7 @@ pub const ZH_TW: Strings = Strings {
         sidebar_workspaces: "目錄",
         sidebar_hide: "隱藏側邊欄",
         sidebar_show: "顯示側邊欄",
+        sidebar_show_more: "顯示更多",
         sidebar_view_in_explorer: "在檔案管理員中檢視",
         sidebar_git_changes: "Git 變更",
         sidebar_memory: "記憶",
