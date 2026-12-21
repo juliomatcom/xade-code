@@ -33,7 +33,7 @@ impl eframe::App for App {
     /// waited behind the loading overlay; only a quit that skips it waits here, blocking.
     fn on_exit(&mut self) {
         xade_core::proc::signal_shutdown();
-        self.remote.stop();
+        self.remote.exit(&self.rt);
         self.shutdown_voice();
         self.computer.controller.shutdown();
         self.terminals.close_all();

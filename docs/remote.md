@@ -44,7 +44,7 @@ The phone can dictate a prompt. Transcription is local only: audio goes from the
 - The page on `xadecode.com/remote` is static. It runs in your phone's browser and only receives what your computer sends it over the peer-to-peer link.
 - The link is encrypted, and the 4-digit code ties it to the QR code you scanned. Until you click Allow, Xade Code ignores everything the phone sends and sends it nothing.
 - The QR code includes your computer's public address as well as its local one, plus a one-time token. It expires with the code, but do not share a picture of it.
-- While sharing is active the computer stays awake. Clicking **Disconnect** on either device or closing Xade Code ends the session and invalidates the reconnect token.
+- While sharing is active the computer stays awake. Clicking **Disconnect** on either device ends the session, invalidates the reconnect token and unpairs the phone; closing Xade Code keeps the pairing stored privately on this computer, so reopening Xade Code resumes listening for your paired phone automatically.
 
 ## Away from your network
 

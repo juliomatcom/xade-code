@@ -5,11 +5,31 @@ use std::time::{Duration, Instant};
 use egui::RichText;
 use xade_remote::{format_sas_code, AnswerPayload, LinkMetrics, LinkStage};
 
-use super::relay::{Seed, SeedMulti, SeedSession};
-use super::{Ctl, Deps, Failure, Phase};
+use super::relay::{Deps, Seed, SeedMulti, SeedSession};
+use super::{Ctl, Failure, Phase};
 use crate::app::App;
 use crate::settings::theme;
 use crate::ui::controls;
+
+fn deps(app: &App) -> Deps {
+    Deps {
+        reader: app.reader.clone(),
+        writer: app.writer.clone(),
+        cmd_tx: app.cmd_tx.clone(),
+    }
+}
+
+fn net_options(app: &App) -> xade_remote::NetOptions {
+    xade_remote::NetOptions {
+        udp_port: app.config.remote_udp_port,
+        map_port: app.config.remote_port_mapping,
+        worker: app.config.remote_worker_url.clone(),
+    }
+}
+
+fn pairing_path(app: &App) -> Option<std::path::PathBuf> {
+    app.settings_path().map(|p| super::pairing::file_in_dir(&p))
+}
 
 /// Dark modules of a QR code, row by row.
 pub struct QrMatrix {
@@ -104,21 +124,29 @@ fn seed(app: &App) -> Seed {
 }
 
 pub fn start(app: &mut App, ctx: &egui::Context) {
-    let deps = Deps {
-        reader: app.reader.clone(),
-        writer: app.writer.clone(),
-        cmd_tx: app.cmd_tx.clone(),
-    };
+    let deps = deps(app);
     let seed = seed(app);
     let rt = app.rt.clone();
-    let net = xade_remote::NetOptions {
-        udp_port: app.config.remote_udp_port,
-        map_port: app.config.remote_port_mapping,
-        worker: app.config.remote_worker_url.clone(),
-    };
+    let net = net_options(app);
     let settings = app.settings_path();
+    let pairing_path = pairing_path(app);
     let voice = app.voice.link();
-    app.remote.start(&rt, ctx, deps, seed, net, settings, voice);
+    app.remote
+        .start(&rt, ctx, deps, seed, net, settings, pairing_path, voice);
+    app.remote.sync_launch(app);
+}
+
+/// Resumes listening for the paired phone saved from an earlier run, if any.
+pub fn resume_if_saved(app: &mut App, ctx: &egui::Context) {
+    let deps = deps(app);
+    let seed = seed(app);
+    let rt = app.rt.clone();
+    let net = net_options(app);
+    let settings = app.settings_path();
+    let pairing_path = pairing_path(app);
+    let voice = app.voice.link();
+    app.remote
+        .resume(&rt, ctx, deps, seed, net, settings, pairing_path, voice);
     app.remote.sync_launch(app);
 }
 

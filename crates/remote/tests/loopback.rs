@@ -2106,3 +2106,287 @@ async fn a_reconnecting_phone_is_told_the_computers_new_public_address() {
         HostEvent::Reconnected { .. }
     ));
 }
+
+#[tokio::test]
+async fn resumed_host_accepts_direct_dial_back_and_rotates_token() {
+    let pending = PendingHost::start(LO, vec![LO], Duration::from_secs(30))
+        .await
+        .unwrap();
+    let sender = pending.answer_sender();
+    let qr = pending.qr_url().to_string();
+    let waiter = tokio::spawn(pending.wait_for_answer());
+
+    let provider = str0m::crypto::from_feature_flags();
+    let phone_cert = provider.dtls_provider.generate_certificate().unwrap();
+    let (answer1, mut phone1, runner1) =
+        phone_with_cert(&qr, vec![], Some(phone_cert.clone())).await;
+    let saved_creds = IceCreds {
+        ufrag: answer1.ufrag.clone(),
+        pass: answer1.pwd.clone(),
+    };
+    sender.submit(answer1).unwrap();
+    let mut host = waiter.await.unwrap().unwrap();
+    let runner1_task = tokio::spawn(runner1.run());
+    assert_eq!(
+        next(&mut host).await,
+        HostEvent::AwaitingApproval {
+            sas_code: phone1.sas
+        }
+    );
+    host.approve();
+    let token1 = host.enable_reconnect();
+    let saved = host.pairing().expect("pairing snapshot");
+    assert_eq!(saved.current_token, token1);
+    assert_eq!(saved.previous_token, None);
+    phone1.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut host).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+
+    // Close the desktop without a phone disconnect: the pairing stays saved.
+    host.shutdown();
+    assert!(matches!(next(&mut host).await, HostEvent::Disconnected(_)));
+    drop(host);
+    runner1_task.abort();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut resumed = RemoteHost::resume(LO, vec![LO], NetOptions::default(), saved.clone())
+        .await
+        .unwrap();
+    assert_eq!(resumed.pairing(), Some(saved.clone()));
+
+    // A different DTLS identity with the right credentials is refused.
+    let (_, _wrong_phone, wrong_runner) =
+        phone_with_opts(&qr, vec![], None, Some(saved_creds.clone())).await;
+    let wrong_task = tokio::spawn(wrong_runner.run());
+    assert_no_event(&mut resumed).await;
+    wrong_task.abort();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // The paired phone dials back without a new answer or approval.
+    let (_, mut phone2, runner2) =
+        phone_with_opts(&qr, vec![], Some(phone_cert.clone()), Some(saved_creds)).await;
+    tokio::spawn(runner2.run());
+    let token2 = match next(&mut resumed).await {
+        HostEvent::Reconnected { reconnect_token } => reconnect_token,
+        other => panic!("expected Reconnected, got {other:?}"),
+    };
+    assert_ne!(token2, token1);
+    let updated = resumed.pairing().expect("updated pairing");
+    assert_eq!(updated.current_token, token2);
+    assert_eq!(updated.previous_token, Some(token1.clone()));
+
+    resumed.send(&HostMsg::Ping).unwrap();
+    let frame = tokio::time::timeout(STEP, phone2.frames.recv())
+        .await
+        .expect("phone frame")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<HostMsg>(&frame).unwrap(),
+        HostMsg::Ping
+    );
+    phone2.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut resumed).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+
+    resumed.shutdown();
+    assert!(matches!(
+        next(&mut resumed).await,
+        HostEvent::Disconnected(_)
+    ));
+}
+
+#[tokio::test]
+async fn resumed_host_reconnects_through_the_worker() {
+    let mut wk = fake_worker().await;
+    let net = NetOptions {
+        worker: Some(wk.url.clone()),
+        ..NetOptions::default()
+    };
+    let pending = PendingHost::start_with(LO, vec![LO], Duration::from_secs(30), net.clone())
+        .await
+        .unwrap();
+    let qr = pending.qr_url().to_string();
+    let sender = pending.answer_sender();
+    let waiter = tokio::spawn(pending.wait_for_answer());
+
+    let provider = str0m::crypto::from_feature_flags();
+    let phone_cert = provider.dtls_provider.generate_certificate().unwrap();
+    let (answer1, mut phone1, runner1) =
+        phone_with_cert(&qr, vec![], Some(phone_cert.clone())).await;
+    sender.submit(answer1).unwrap();
+    let mut host = waiter.await.unwrap().unwrap();
+    let runner1_task = tokio::spawn(runner1.run());
+    assert!(matches!(
+        next(&mut host).await,
+        HostEvent::AwaitingApproval { .. }
+    ));
+    host.approve();
+    let token1 = host.enable_reconnect();
+    let token1_bytes = token_bytes(&token1);
+    worker_listening(&mut wk, &[token1_bytes]).await;
+    phone1.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut host).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+    let saved = host.pairing().unwrap();
+
+    host.shutdown();
+    assert!(matches!(next(&mut host).await, HostEvent::Disconnected(_)));
+    drop(host);
+    runner1_task.abort();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut resumed = RemoteHost::resume(LO, vec![LO], net, saved).await.unwrap();
+    worker_listening(&mut wk, &[token1_bytes]).await;
+
+    // An answer sealed under the right token but from another DTLS identity is ignored.
+    let (attacker, _, _) = phone_from_qr(&qr).await;
+    wk.bodies.send(sealed(&token1_bytes, &attacker)).unwrap();
+    assert_no_event(&mut resumed).await;
+
+    let (answer2, mut phone2, runner2) = phone_with_cert(&qr, vec![], Some(phone_cert)).await;
+    wk.bodies.send(sealed(&token1_bytes, &answer2)).unwrap();
+    tokio::spawn(runner2.run());
+    let token2 = match next(&mut resumed).await {
+        HostEvent::Reconnected { reconnect_token } => reconnect_token,
+        other => panic!("expected Reconnected, got {other:?}"),
+    };
+    assert_ne!(token2, token1);
+    assert_eq!(resumed.pairing().unwrap().current_token, token2);
+
+    phone2.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut resumed).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+    resumed.send(&HostMsg::Ping).unwrap();
+    let frame = tokio::time::timeout(STEP, phone2.frames.recv())
+        .await
+        .expect("phone frame")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<HostMsg>(&frame).unwrap(),
+        HostMsg::Ping
+    );
+    resumed.shutdown();
+    assert!(matches!(
+        next(&mut resumed).await,
+        HostEvent::Disconnected(_)
+    ));
+}
+
+#[tokio::test]
+async fn resumed_host_accepts_previous_token_as_well_as_current() {
+    let mut wk = fake_worker().await;
+    let net = NetOptions {
+        worker: Some(wk.url.clone()),
+        ..NetOptions::default()
+    };
+    let pending = PendingHost::start_with(LO, vec![LO], Duration::from_secs(30), net)
+        .await
+        .unwrap();
+    let qr = pending.qr_url().to_string();
+    let sender = pending.answer_sender();
+    let waiter = tokio::spawn(pending.wait_for_answer());
+
+    let provider = str0m::crypto::from_feature_flags();
+    let phone_cert = provider.dtls_provider.generate_certificate().unwrap();
+    let (answer1, _phone1, runner1) = phone_with_cert(&qr, vec![], Some(phone_cert.clone())).await;
+    sender.submit(answer1).unwrap();
+    let mut host = waiter.await.unwrap().unwrap();
+    let runner1_task = tokio::spawn(runner1.run());
+    assert!(matches!(
+        next(&mut host).await,
+        HostEvent::AwaitingApproval { .. }
+    ));
+    host.approve();
+    let token1 = host.enable_reconnect();
+    let token1_bytes = token_bytes(&token1);
+    worker_listening(&mut wk, &[token1_bytes]).await;
+
+    // One reconnect rotates the token and keeps the previous one until the phone confirms.
+    let (answer2, _phone2, runner2) = phone_with_cert(&qr, vec![], Some(phone_cert.clone())).await;
+    wk.bodies.send(sealed(&token1_bytes, &answer2)).unwrap();
+    let runner2_task = tokio::spawn(runner2.run());
+    let token2 = match next(&mut host).await {
+        HostEvent::Reconnected { reconnect_token } => reconnect_token,
+        other => panic!("expected Reconnected, got {other:?}"),
+    };
+    assert_ne!(token2, token1);
+    let token2_bytes = token_bytes(&token2);
+    let saved = host.pairing().expect("pairing snapshot");
+    assert_eq!(saved.current_token, token2);
+    assert_eq!(saved.previous_token.as_deref(), Some(token1.as_str()));
+
+    host.shutdown();
+    assert!(matches!(next(&mut host).await, HostEvent::Disconnected(_)));
+    drop(host);
+    runner1_task.abort();
+    runner2_task.abort();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Resume with the previous token still accepted.
+    let mut wk_prev = fake_worker().await;
+    let net_prev = NetOptions {
+        worker: Some(wk_prev.url.clone()),
+        ..NetOptions::default()
+    };
+    let mut resumed_prev = RemoteHost::resume(LO, vec![LO], net_prev, saved.clone())
+        .await
+        .unwrap();
+    worker_listening(&mut wk_prev, &[token2_bytes, token1_bytes]).await;
+    let (answer3, _phone3, runner3) = phone_with_cert(&qr, vec![], Some(phone_cert.clone())).await;
+    wk_prev
+        .bodies
+        .send(sealed(&token1_bytes, &answer3))
+        .unwrap();
+    let runner3_task = tokio::spawn(runner3.run());
+    let token3 = match next(&mut resumed_prev).await {
+        HostEvent::Reconnected { reconnect_token } => reconnect_token,
+        other => panic!("expected Reconnected with previous token, got {other:?}"),
+    };
+    // The current token was never confirmed by the phone, so rotating keeps it.
+    assert_eq!(token3, token2);
+    resumed_prev.shutdown();
+    assert!(matches!(
+        next(&mut resumed_prev).await,
+        HostEvent::Disconnected(_)
+    ));
+    drop(resumed_prev);
+    runner3_task.abort();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Resume again and reconnect with the saved current token.
+    let mut wk_cur = fake_worker().await;
+    let net_cur = NetOptions {
+        worker: Some(wk_cur.url.clone()),
+        ..NetOptions::default()
+    };
+    let mut resumed_cur = RemoteHost::resume(LO, vec![LO], net_cur, saved)
+        .await
+        .unwrap();
+    worker_listening(&mut wk_cur, &[token2_bytes, token1_bytes]).await;
+    let (answer4, mut phone4, runner4) = phone_with_cert(&qr, vec![], Some(phone_cert)).await;
+    wk_cur.bodies.send(sealed(&token2_bytes, &answer4)).unwrap();
+    tokio::spawn(runner4.run());
+    let token4 = match next(&mut resumed_cur).await {
+        HostEvent::Reconnected { reconnect_token } => reconnect_token,
+        other => panic!("expected Reconnected with current token, got {other:?}"),
+    };
+    assert_eq!(token4, token2);
+    phone4.send(&ClientMsg::Ping);
+    assert_eq!(
+        next(&mut resumed_cur).await,
+        HostEvent::ClientMessage(ClientMsg::Ping)
+    );
+    resumed_cur.shutdown();
+    assert!(matches!(
+        next(&mut resumed_cur).await,
+        HostEvent::Disconnected(_)
+    ));
+}

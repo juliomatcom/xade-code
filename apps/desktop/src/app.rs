@@ -614,6 +614,7 @@ impl App {
         if app.any_available() {
             app.start_import();
         }
+        crate::remote::resume_if_saved(&mut app, &cc.egui_ctx);
         app
     }
 

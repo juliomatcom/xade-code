@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.50.0 - 2026-12-21
+
+### Improvements 🙌
+- **Remote Relay stays paired across restarts**: closing and reopening Xade Code keeps your phone paired and resumes listening automatically; only **Disconnect** on either device unpairs it.
+
 ## 0.49.1 - 2026-12-21
 
 ### Bug Fixes 🐛
