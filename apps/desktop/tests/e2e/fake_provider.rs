@@ -116,6 +116,9 @@ pub const CALC_PROMPT: &str = "CALC[";
 /// A prompt with this is answered with a `<broadcast>` to the second teammate only.
 pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 
+/// A prompt with this gets a short canned reply with no broadcast tags.
+pub const STICKY_PROMPT: &str = "STICKY_REPLY";
+
 /// A prompt with this asks for permission to run a command and answers with the verdict.
 pub const ASK_PERMISSION_PROMPT: &str = "ASK_PERMISSION";
 
@@ -388,7 +391,9 @@ impl AgentProvider for FakeProvider {
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
-                        let reply = if let Some(said) = answered {
+                        let reply = if text.contains(STICKY_PROMPT) {
+                            "Short reply.".to_string()
+                        } else if let Some(said) = answered {
                             said
                         } else if let Some(allow) = verdict {
                             format!("permission allowed: {allow}")

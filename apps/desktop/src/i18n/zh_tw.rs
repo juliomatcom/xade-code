@@ -31,6 +31,8 @@ pub const ZH_TW: Strings = Strings {
         teams_add_model: "新增模型",
         teams_save: "儲存",
         teams_handles_note: "輸入代號即可為成員命名（例如 #leader）；留空則保留自動產生的代號。自動模式會為每個工作階段個別選擇，且不會被儲存。",
+        teams_member_lead: |handle| format!("團隊領導 #{handle}"),
+        teams_member_lead_tip: "團隊領導：新訊息會預設指向此成員的「收件人」標籤。再按一次即可清除。",
         teams_retry: "重試",
         teams_loading: "正在載入團隊",
         teams_instructions_conflict: "instructions.md 自在此開啟後已變更。",

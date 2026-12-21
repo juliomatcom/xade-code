@@ -5,18 +5,14 @@
 use super::*;
 
 #[test]
-fn handle_completion_and_target_prefix_helpers() {
+fn handle_completion_and_target_prefix_stripping() {
     let handles = vec!["opus-1".into(), "sonnet-1".into(), "neon-1".into()];
     assert_eq!(handle_completions("#", &handles), handles);
     assert_eq!(handle_completions("#so", &handles), ["sonnet-1"]);
     assert!(handle_completions("#opus-1: hi", &handles).is_empty());
     assert!(handle_completions("hello", &handles).is_empty());
 
-    let mut input = "plan feature x".to_string();
-    set_target_prefix(&mut input, &handles, "opus-1");
-    assert_eq!(input, "#opus-1: plan feature x");
-    set_target_prefix(&mut input, &handles, "neon-1");
-    assert_eq!(input, "#neon-1: plan feature x");
+    let mut input = "#opus-1: plan feature x".to_string();
     strip_target_prefix(&mut input, &handles);
     assert_eq!(input, "plan feature x");
 }
@@ -421,6 +417,65 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         !Arc::ptr_eq(&c, &d) && d.len() == 3,
         "a member's reply rebuilds it"
     );
+
+    // Tool rows before the last assistant message do not invalidate the feed.
+    let m = members.get_mut(&sid).unwrap();
+    let tool = crate::app::new_message(m, Role::ToolCall, String::new(), Some("t1".into()));
+    m.messages.push(tool);
+    let e = combined_feed(&mut vm, &members);
+    assert!(Arc::ptr_eq(&d, &e), "a tool call must not rebuild the feed");
+}
+
+#[test]
+fn the_sticky_target_starts_at_the_saved_leads_handle() {
+    let mut vm = MultiSessionVm::new(
+        MultiSession {
+            id: xade_core::MultiSessionId::new(),
+            workspace_id: xade_core::WorkspaceId::new(),
+            title: "t".into(),
+            preview_snippet: String::new(),
+            created_at: time::OffsetDateTime::now_utc(),
+            updated_at: time::OffsetDateTime::now_utc(),
+            team_id: None,
+            archived: false,
+        },
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
+        provider_id: ProviderId::Claude,
+        model_id: model.into(),
+        effort: Effort::Default,
+        name: name.into(),
+        lead,
+    };
+    let handles = vec!["boss".to_string(), "opus-1".to_string()];
+    vm.saved_roster = vec![
+        member("claude-sonnet-4-6", "boss", true),
+        member("claude-opus-4-6", "", false),
+    ];
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to.as_deref(), Some("boss"));
+    // A lead handle no longer live falls back to All.
+    let mut vm = MultiSessionVm::new(
+        MultiSession {
+            id: xade_core::MultiSessionId::new(),
+            workspace_id: xade_core::WorkspaceId::new(),
+            title: "t".into(),
+            preview_snippet: String::new(),
+            created_at: time::OffsetDateTime::now_utc(),
+            updated_at: time::OffsetDateTime::now_utc(),
+            team_id: None,
+            archived: false,
+        },
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.saved_roster = vec![member("claude-sonnet-4-6", "gone", true)];
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to, None);
 }
 
 /// Frame cost of a Team feed of 3 members × 150 messages with broadcasts; see `crate::bench`.

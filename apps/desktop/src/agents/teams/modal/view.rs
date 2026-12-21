@@ -24,6 +24,55 @@ pub(super) fn muted(text: impl Into<String>) -> RichText {
     RichText::new(text).small().color(theme::text_muted())
 }
 
+/// A roster row's single-lead toggle, painted dead-center inside `COL_LEAD x ROW_HEIGHT`.
+fn lead_toggle(ui: &mut egui::Ui, on: bool, label: &str, tip: &str) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(
+        egui::vec2(modal::COL_LEAD, modal::ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&resp);
+        let fill = if on {
+            theme::bg_selected()
+        } else if resp.hovered() || resp.is_pointer_button_down_on() {
+            visuals.weak_bg_fill
+        } else {
+            theme::bg_raised()
+        };
+        let edge = if on {
+            theme::accent()
+        } else if resp.hovered() {
+            theme::border_strong()
+        } else {
+            theme::border()
+        };
+        ui.painter().rect(
+            rect,
+            theme::BUTTON_RADIUS,
+            fill,
+            egui::Stroke::new(1.0, edge),
+            egui::StrokeKind::Inside,
+        );
+        let color = if on {
+            theme::accent()
+        } else {
+            theme::text_muted()
+        };
+        let galley = ui.painter().layout_no_wrap(
+            icons::STAR.into(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            color,
+        );
+        let pos = rect.center() - galley.mesh_bounds.center().to_vec2();
+        ui.painter().galley(pos, galley, color);
+    }
+    resp
+}
+
 /// Draws the dialog while it is open.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut modal) = app.teams_modal.take() else {
@@ -314,6 +363,7 @@ pub(super) fn members(
     let handles = crate::agents::teams::member_handles(&form.members);
     let can_remove = form.members.len() > 1;
     let mut remove = None;
+    let mut lead_click = None;
     let titles = modal::roster_header(ui, columns);
     // The note under the rows may wrap; its lines come out of the rows' room, not the dialog's.
     let note = egui::WidgetText::from(muted(t.teams_handles_note))
@@ -332,9 +382,9 @@ pub(super) fn members(
         .show(ui, |ui| {
             for (i, member) in form.members.iter_mut().enumerate() {
                 let usable = modal::usable(app, &providers, member.provider_id, &member.model_id);
+                let handle = handles.get(i).map_or("agent", String::as_str);
                 ui.horizontal(|ui| {
                     modal::cell(ui, modal::COL_HANDLE, |ui| {
-                        let handle = handles.get(i).map_or("agent", String::as_str);
                         modal::handle_field(ui, &mut member.name, handle);
                     });
                     let fields = MemberFields {
@@ -343,6 +393,11 @@ pub(super) fn members(
                         effort: &mut member.effort,
                     };
                     modal::member_fields(app, ui, i, &providers, columns, fields);
+                    let lead_label = (t.teams_member_lead)(handle);
+                    if lead_toggle(ui, member.lead, &lead_label, t.teams_member_lead_tip).clicked()
+                    {
+                        lead_click = Some(i);
+                    }
                     if modal::remove_button(ui, can_remove).clicked() {
                         remove = Some(i);
                     }
@@ -357,6 +412,12 @@ pub(super) fn members(
                 ui.add_space(4.0);
             }
         });
+    if let Some(i) = lead_click {
+        let turning_on = !form.members[i].lead;
+        for (j, member) in form.members.iter_mut().enumerate() {
+            member.lead = turning_on && j == i;
+        }
+    }
     if let Some(i) = remove {
         form.members.remove(i);
         // Its instructions go with it; the others stay with their members.
@@ -380,6 +441,7 @@ pub(super) fn members(
                     model_id: modal::default_spec(app, provider).model_id,
                     effort: Effort::Default,
                     name: String::new(),
+                    lead: false,
                 });
             }
         }

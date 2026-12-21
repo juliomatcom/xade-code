@@ -26,13 +26,13 @@ A member whose provider or model is no longer available is kept as saved and mar
 
 ## Handles
 
-Each member gets a handle made from its model and its place in the saved order, such as `#opus-1`, `#sonnet-1` or `#opus-2`. The dialogs show each member's handle, and you rename it in the Teams dialog only: click the handle field at the start of a row in the **Members** tab (a boxed field after a `#`, with a pencil while it is blank) and type a name (for example `ada`; blank keeps the generated one, shown in grey). Names use letters, digits, `-` and `_`, up to 24 characters, and a repeated name gets a number. The New Multi-Session dialog shows the saved names but does not edit them. A running team keeps the handles it started with. Use it to address a member in a message (`#opus-1: plan this`), and in instructions (`#opus-1 leads`). Members can also message each other directly with `<broadcast to="#handle">`, so instructions can say who talks to whom; see [Multi-Session](multi-session.md#how-the-models-talk).
+Each member gets a handle made from its model and its place in the saved order, such as `#opus-1`, `#sonnet-1` or `#opus-2`. The dialogs show each member's handle, and you rename it in the Teams dialog only: click the handle field at the start of a row in the **Members** tab (a boxed field after a `#`, with a pencil while it is blank) and type a name (for example `ada`; blank keeps the generated one, shown in grey). Names use letters, digits, `-` and `_`, up to 24 characters, and a repeated name gets a number. The New Multi-Session dialog shows the saved names but does not edit them. A running team keeps the handles it started with. Use it to address a member in a message (`#opus-1: plan this`), and in instructions (`#opus-1 leads`). Members can also message each other directly with `<broadcast to="#handle">`, so instructions can say who talks to whom; see [Multi-Session](multi-session.md#how-the-models-talk). Mark one member as the team's lead with the star in the **Members** tab; a new team window's sticky **To:** pill starts on that member's handle.
 
 ## The Teams dialog
 
 The Teams dialog lists your teams on the left, with **New**, **Copy** and **Delete** buttons. The selected team's name is editable. Three tabs show the selected team:
 
-- **Members**: the providers, models and thinking levels, in order.
+- **Members**: the providers, models and thinking levels, in order. The star sets the team's optional single lead.
 - **Instructions**: the editor for `instructions.md`.
 - **Memory**: the team's memory entries, with **Add**, **Edit** and **Delete**, a usage line out of 4 KB, and **Open file**.
 
@@ -40,7 +40,7 @@ Unsaved changes are asked about before you leave.
 
 ## Instructions
 
-`instructions.md` is text you write. Xade Code sends it once, at the top of each member's first prompt in a new team session. This happens whether shared memory is on or off. A blank file sends nothing. There is no size cap.
+`instructions.md` is text you write. Xade Code sends it once in each member's first prompt in a new team session, after any shared memory (so memory comes first when it is on). This happens whether shared memory is on or off. A blank file sends nothing. There is no size cap.
 
 - The chips above the editor pick what you edit: **Everyone** for the part all members read, or a member's handle for a block only that member reads, after the part for everyone. In the file, a line that is exactly `[#handle]` starts that member's block, and the text before the first such line is for everyone; a file without one is all for everyone. A `[#handle]` line inside a code block is plain text.
 - A block follows its member: renaming or removing a member in **Members** moves or removes its block, and **Save** writes the members and the instructions together. A block whose handle no member has shows in the warning color and is sent to nobody.

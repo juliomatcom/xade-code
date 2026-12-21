@@ -115,6 +115,7 @@ impl App {
         self.handle_shortcuts(ctx);
         self.handle_drops(ctx);
         self.reload_config(ctx);
+        self.tick_team_refreshes(ctx);
         self.check_editors(ctx, false);
         self.poll_running();
         self.poll_provider_quota();

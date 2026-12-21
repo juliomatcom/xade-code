@@ -74,6 +74,8 @@ pub(crate) struct TeamMember {
     pub suppress_broadcasts: bool,
     pub queued_user: VecDeque<PendingUserMsg>,
     pub queued_broadcasts: VecDeque<PendingBroadcast>,
+    /// Broadcasts emitted this turn, delivered to teammates only when the turn ends.
+    pub held: Vec<PendingBroadcast>,
 }
 
 pub(crate) struct TeamState {
@@ -119,9 +121,9 @@ fn status_word(status: &SessionStatus) -> &'static str {
     }
 }
 
-/// First-prompt hidden preamble telling a team member its handle, roster, shared workspace, and
-/// the strict user-vs-broadcast channel separation.
-pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, String)]) -> String {
+/// The byte-identical shared part of every team member's first prompt: roster, shared workspace
+/// and the strict user-vs-broadcast channel separation.
+pub(crate) fn team_preamble(roster: &[(String, ProviderId, String)]) -> String {
     let members = roster
         .iter()
         .map(|(handle, provider, model)| {
@@ -140,7 +142,6 @@ pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, Stri
         .join("\n");
     format!(
         "[Team Session Instructions]\n\
-         You are #{my_handle}, part of a multi-model team working together in the same workspace directory.\n\
          Team roster:\n\
          {members}\n\
          \n\
@@ -151,7 +152,15 @@ pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, Stri
          This holds even when the user asked you directly: when you review a teammate's work or find something they must fix, broadcast the findings, because they cannot read your reply.\n\
          4. NEVER use <broadcast> for acknowledgments (\"Got it\", \"Starting\"), status chatter, or messages meant only for the user.\n\
          5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work.\n\
+         6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
          [End Team Session Instructions]"
+    )
+}
+
+/// The member-specific line after the shared prefix and rich-output note.
+pub(crate) fn team_member_identity(handle: &str) -> String {
+    format!(
+        "You are #{handle}, part of a multi-model team working together in the same workspace directory."
     )
 }
 

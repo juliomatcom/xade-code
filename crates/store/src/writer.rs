@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, Message, MultiSession, MultiSessionId, QuotaWindow, Role,
@@ -20,6 +21,11 @@ use crate::throwaway;
 use crate::{BackupImportCounts, StoreBackup, StoreError};
 
 const PREVIEW_CHARS: usize = 800;
+
+/// Most operations coalesced into one writer transaction.
+const BATCH_MAX: usize = 64;
+/// Longest a batch keeps draining already-queued operations.
+const BATCH_WINDOW: Duration = Duration::from_millis(5);
 
 pub enum WriteOp {
     /// Insert, or update display name, last-opened time and `is_open` by `root_path`.
@@ -149,6 +155,21 @@ pub enum WriteOp {
     Poison,
 }
 
+impl WriteOp {
+    /// Whether this op may share one transaction with other queued ops.
+    fn is_batchable(&self) -> bool {
+        matches!(
+            self,
+            WriteOp::InsertMessage(_)
+                | WriteOp::UpdateSession { .. }
+                | WriteOp::MarkSent { .. }
+                | WriteOp::ApplyTurnUsage { .. }
+                | WriteOp::UpsertQuota(_)
+                | WriteOp::InsertTeamMessage(_)
+        )
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PruneCounts {
     pub sessions: u32,
@@ -234,11 +255,33 @@ impl StoreWriter {
             .name("store-writer".into())
             .spawn(move || {
                 let ran = catch_unwind(AssertUnwindSafe(|| {
-                    while let Ok(op) = rx.recv() {
-                        if let WriteOp::Flush(done) = op {
-                            let _ = done.send(());
-                        } else if let Err(e) = apply(&mut conn, op) {
-                            tracing::error!(error = %e, "store write failed");
+                    let mut pending = None;
+                    loop {
+                        let op = match pending.take() {
+                            Some(op) => op,
+                            None => match rx.recv() {
+                                Ok(op) => op,
+                                Err(_) => break,
+                            },
+                        };
+                        if op.is_batchable() {
+                            let (batch, next) = collect_batch(op, &rx);
+                            let ops = batch.len();
+                            if let Err(e) = apply_batch(&mut conn, batch) {
+                                tracing::error!(error = %e, ops, "store batch write failed");
+                            }
+                            pending = next;
+                        } else {
+                            match op {
+                                WriteOp::Flush(done) => {
+                                    let _ = done.send(());
+                                }
+                                op => {
+                                    if let Err(e) = apply_single(&mut conn, op) {
+                                        tracing::error!(error = %e, "store write failed");
+                                    }
+                                }
+                            }
                         }
                     }
                 }));
@@ -254,9 +297,66 @@ impl StoreWriter {
     }
 }
 
-fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
+/// The first batchable op plus every batchable op already queued within the window, stopping at
+/// the limit or the first non-batchable op (returned to run alone afterwards).
+fn collect_batch(first: WriteOp, rx: &mpsc::Receiver<WriteOp>) -> (Vec<WriteOp>, Option<WriteOp>) {
+    let start = Instant::now();
+    let mut batch = vec![first];
+    let mut pending = None;
+    while batch.len() < BATCH_MAX && start.elapsed() < BATCH_WINDOW {
+        match rx.try_recv() {
+            Ok(op) if op.is_batchable() => batch.push(op),
+            Ok(op) => {
+                pending = Some(op);
+                break;
+            }
+            Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+        }
+    }
+    (batch, pending)
+}
+
+fn apply_batch(conn: &mut Connection, batch: Vec<WriteOp>) -> rusqlite::Result<()> {
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now = fmt_ts(OffsetDateTime::now_utc());
+    for op in batch {
+        let sp = tx.savepoint()?;
+        match apply_in_tx(&sp, op, &now) {
+            Ok(()) => sp.commit()?,
+            Err(e) => tracing::error!(error = %e, "store write failed"),
+        }
+    }
+    tx.commit()
+}
+
+fn apply_single(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = fmt_ts(OffsetDateTime::now_utc());
+    match op {
+        WriteOp::PruneThrowaway(reply) => {
+            let counts = prune_throwaway(&tx)?;
+            tx.commit()?;
+            let _ = reply.send(counts);
+            return Ok(());
+        }
+        WriteOp::ImportBackup { backup, reply } => {
+            let outcome = import_backup(&tx, backup).and_then(|counts| {
+                tx.commit()?;
+                Ok(counts)
+            });
+            let _ = reply.send(outcome.map_err(|e| e.to_string()));
+            return Ok(());
+        }
+        WriteOp::Flush(_) => {}
+        #[cfg(debug_assertions)]
+        WriteOp::Poison => panic!("forced store writer failure"),
+        op => apply_in_tx(&tx, op, &now)?,
+    }
+    tx.commit()
+}
+
+fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()> {
+    let tx = conn;
     match op {
         WriteOp::UpsertWorkspace(w) => {
             tx.execute(
@@ -293,7 +393,7 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                     "InsertSession cannot insert a multi-session member".into(),
                 ));
             }
-            insert_session(&tx, &s, 0)?;
+            insert_session(tx, &s, 0)?;
         }
         WriteOp::InsertSessionWithMessages {
             mut session,
@@ -309,8 +409,8 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
             }) {
                 session.preview_snippet = tail_chars(&m.content_text, PREVIEW_CHARS);
             }
-            insert_session(&tx, &session, 0)?;
-            insert_messages(&tx, &session.id.0.to_string(), messages)?;
+            insert_session(tx, &session, 0)?;
+            insert_messages(tx, &session.id.0.to_string(), messages)?;
         }
         WriteOp::MarkSent {
             id,
@@ -333,7 +433,7 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
             usage,
         } => {
             let u = usage.as_ref();
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE sessions SET
                     title = COALESCE(?2, title),
                     reported_cost_usd = CASE WHEN ?3 <> COALESCE(provider_session_id, '')
@@ -351,23 +451,23 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                     cost_usd = COALESCE(?13, cost_usd),
                     updated_at = ?14
                  WHERE id = ?1",
-                params![
-                    id.0.to_string(),
-                    title,
-                    provider_session_id,
-                    model_id,
-                    effort.map(schema::effort_str),
-                    auto_mode,
-                    preview_snippet,
-                    u.map(|u| to_i64(u.context_tokens_used)),
-                    u.map(|u| to_i64(u.context_window_max)),
-                    u.map(|u| to_i64(u.input_tokens)),
-                    u.map(|u| to_i64(u.output_tokens)),
-                    u.map(|u| to_i64(u.cache_read_tokens)),
-                    u.map(|u| u.cost_usd),
-                    now,
-                ],
-            )?;
+            )?
+            .execute(params![
+                id.0.to_string(),
+                title,
+                provider_session_id,
+                model_id,
+                effort.map(schema::effort_str),
+                auto_mode,
+                preview_snippet,
+                u.map(|u| to_i64(u.context_tokens_used)),
+                u.map(|u| to_i64(u.context_window_max)),
+                u.map(|u| to_i64(u.input_tokens)),
+                u.map(|u| to_i64(u.output_tokens)),
+                u.map(|u| to_i64(u.cache_read_tokens)),
+                u.map(|u| u.cost_usd),
+                now,
+            ])?;
         }
         WriteOp::TruncateSessionMessages {
             session_id,
@@ -421,35 +521,38 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
             )?;
         }
         WriteOp::InsertMessage(m) => {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO messages (id, session_id, seq, role, content_text, thinking_text,
                     tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
                     sender_handle)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    m.id.to_string(),
-                    m.session_id.0.to_string(),
-                    m.seq,
-                    schema::role_str(m.role),
-                    m.content_text,
-                    m.thinking_text,
-                    m.tool_name,
-                    m.tool_use_id,
-                    m.tool_payload_json,
-                    m.is_error,
-                    fmt_ts(m.created_at),
-                    m.provider_id.map(schema::provider_str),
-                    m.sender_handle,
-                ],
-            )?;
-            let preview = matches!(m.role, Role::User | Role::Assistant)
-                .then(|| tail_chars(&m.content_text, PREVIEW_CHARS))
-                .filter(|p| !p.is_empty());
-            tx.execute(
-                "UPDATE sessions SET preview_snippet = COALESCE(?2, preview_snippet), updated_at = ?3
-                 WHERE id = ?1",
-                params![m.session_id.0.to_string(), preview, now],
-            )?;
+            )?
+            .execute(params![
+                m.id.to_string(),
+                m.session_id.0.to_string(),
+                m.seq,
+                schema::role_str(m.role),
+                m.content_text,
+                m.thinking_text,
+                m.tool_name,
+                m.tool_use_id,
+                m.tool_payload_json,
+                m.is_error,
+                fmt_ts(m.created_at),
+                m.provider_id.map(schema::provider_str),
+                m.sender_handle,
+            ])?;
+            // Tool rows do not change the session preview or its order.
+            if matches!(m.role, Role::User | Role::Assistant) {
+                let preview = tail_chars(&m.content_text, PREVIEW_CHARS);
+                let preview = (!preview.is_empty()).then_some(preview);
+                tx.prepare_cached(
+                    "UPDATE sessions SET preview_snippet = COALESCE(?2, preview_snippet),
+                        updated_at = ?3
+                     WHERE id = ?1",
+                )?
+                .execute(params![m.session_id.0.to_string(), preview, now])?;
+            }
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {
             let id = session_id.0.to_string();
@@ -470,7 +573,7 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                     total - before
                 }
             });
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE sessions SET
                     input_tokens = input_tokens + ?2,
                     output_tokens = output_tokens + ?3,
@@ -481,38 +584,38 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                     context_window_max = ?7,
                     updated_at = ?8
                  WHERE id = ?1",
-                params![
-                    id,
-                    to_i64(turn.input_tokens),
-                    to_i64(turn.output_tokens),
-                    to_i64(turn.cache_read_tokens),
-                    cost,
-                    to_i64(turn.context_tokens_used),
-                    to_i64(turn.context_window_max),
-                    now,
-                    total,
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                to_i64(turn.input_tokens),
+                to_i64(turn.output_tokens),
+                to_i64(turn.cache_read_tokens),
+                cost,
+                to_i64(turn.context_tokens_used),
+                to_i64(turn.context_window_max),
+                now,
+                total,
+            ])?;
             if turn.input_tokens + turn.output_tokens + turn.cache_read_tokens > 0 || cost.is_some()
             {
                 // Not for imported sessions: an import replaces their messages, so the prompts
                 // sent here could not be told from the rest and counted too.
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO turn_usage (session_id, workspace_id, provider_id, model_id,
                         input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at)
                      SELECT id, workspace_id, provider_id,
                         CASE sent_model_id WHEN '' THEN model_id ELSE sent_model_id END,
                         ?2, ?3, ?4, ?5, ?6
                      FROM sessions WHERE id = ?1 AND origin = 'xade'",
-                    params![
-                        id,
-                        to_i64(turn.input_tokens),
-                        to_i64(turn.output_tokens),
-                        to_i64(turn.cache_read_tokens),
-                        cost,
-                        now,
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    id,
+                    to_i64(turn.input_tokens),
+                    to_i64(turn.output_tokens),
+                    to_i64(turn.cache_read_tokens),
+                    cost,
+                    now,
+                ])?;
             }
         }
         WriteOp::UpsertQuota(q) => {
@@ -535,21 +638,7 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
             session,
             messages,
             workspace_root,
-        } => import_session(&tx, session, messages, &workspace_root)?,
-        WriteOp::PruneThrowaway(reply) => {
-            let counts = prune_throwaway(&tx)?;
-            tx.commit()?;
-            let _ = reply.send(counts);
-            return Ok(());
-        }
-        WriteOp::ImportBackup { backup, reply } => {
-            let outcome = import_backup(&tx, backup).and_then(|counts| {
-                tx.commit()?;
-                Ok(counts)
-            });
-            let _ = reply.send(outcome.map_err(|e| e.to_string()));
-            return Ok(());
-        }
+        } => import_session(tx, session, messages, &workspace_root)?,
         WriteOp::DeleteSession(id) => {
             tx.execute(
                 "DELETE FROM sessions WHERE id = ?1 AND multi_session_id IS NULL",
@@ -558,17 +647,17 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
         }
         WriteOp::InsertMultiSession { multi, members } => {
             let pairs = members.into_iter().map(|m| (m, Vec::new())).collect();
-            insert_multi_session(&tx, multi, pairs, Vec::new())?;
+            insert_multi_session(tx, multi, pairs, Vec::new())?;
         }
         WriteOp::InsertMultiSessionWithHistory {
             multi,
             members,
             team_messages,
         } => {
-            insert_multi_session(&tx, multi, members, team_messages)?;
+            insert_multi_session(tx, multi, members, team_messages)?;
         }
         WriteOp::InsertTeamMessage(tm) => {
-            insert_team_message(&tx, &tm)?;
+            insert_team_message(tx, &tm)?;
             let preview = (!tm.content_text.trim().is_empty())
                 .then(|| tail_chars(&tm.content_text, PREVIEW_CHARS));
             tx.execute(
@@ -622,14 +711,16 @@ fn apply(conn: &mut Connection, op: WriteOp) -> rusqlite::Result<()> {
                 [],
             )?;
         }
-        WriteOp::Flush(_) => {}
+        WriteOp::PruneThrowaway(_) | WriteOp::ImportBackup { .. } | WriteOp::Flush(_) => {
+            unreachable!("operation is handled by apply_single")
+        }
         #[cfg(debug_assertions)]
-        WriteOp::Poison => panic!("forced store writer failure"),
+        WriteOp::Poison => unreachable!("operation is handled by apply_single"),
     }
-    tx.commit()
+    Ok(())
 }
 
-fn insert_session(tx: &Transaction, s: &Session, member_order: i64) -> rusqlite::Result<()> {
+fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
             preview_snippet, model_id, effort, auto_mode, context_tokens_used,
@@ -671,7 +762,7 @@ fn insert_session(tx: &Transaction, s: &Session, member_order: i64) -> rusqlite:
 }
 
 fn insert_messages(
-    tx: &Transaction,
+    tx: &Connection,
     session_id: &str,
     messages: Vec<Message>,
 ) -> rusqlite::Result<()> {
@@ -701,7 +792,7 @@ fn insert_messages(
     Ok(())
 }
 
-fn prune_throwaway(tx: &Transaction) -> rusqlite::Result<PruneCounts> {
+fn prune_throwaway(tx: &Connection) -> rusqlite::Result<PruneCounts> {
     let mut counts = PruneCounts::default();
     let sessions: Vec<(String, String)> = tx
         .prepare(
@@ -735,7 +826,7 @@ fn prune_throwaway(tx: &Transaction) -> rusqlite::Result<PruneCounts> {
 }
 
 fn import_session(
-    tx: &Transaction,
+    tx: &Connection,
     s: Session,
     messages: Vec<Message>,
     root: &Path,
@@ -850,7 +941,7 @@ fn import_session(
     insert_messages(tx, &session_id, messages)
 }
 
-fn import_backup(tx: &Transaction, backup: StoreBackup) -> rusqlite::Result<BackupImportCounts> {
+fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<BackupImportCounts> {
     let mut counts = BackupImportCounts::default();
 
     let mut ws_map: HashMap<WorkspaceId, WorkspaceId> = HashMap::new();
@@ -1019,7 +1110,7 @@ fn import_backup(tx: &Transaction, backup: StoreBackup) -> rusqlite::Result<Back
 }
 
 fn insert_multi_session(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     mut multi: MultiSession,
     members: Vec<(Session, Vec<Message>)>,
     team_messages: Vec<TeamMessage>,
@@ -1095,7 +1186,7 @@ fn insert_multi_session(
     Ok(())
 }
 
-fn insert_team_message(tx: &Transaction<'_>, tm: &TeamMessage) -> Result<(), rusqlite::Error> {
+fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite::Error> {
     let (kind, target_handle, sender_handle, sender_provider, delivery, targets) = match &tm.kind {
         TeamMessageKind::User { target, delivery } => (
             "user",
@@ -1142,4 +1233,214 @@ fn insert_team_message(tx: &Transaction<'_>, tm: &TeamMessage) -> Result<(), rus
 fn tail_chars(s: &str, n: usize) -> String {
     let count = s.chars().count();
     s.chars().skip(count.saturating_sub(n)).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use xade_core::{ProviderId, QuotaKind, QuotaWindow, SessionOrigin, Workspace, WorkspaceId};
+
+    fn open() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.db");
+        let conn = schema::open_writer(&path).unwrap();
+        (dir, conn)
+    }
+
+    fn workspace() -> Workspace {
+        Workspace {
+            id: WorkspaceId::new(),
+            root_path: "/tmp/project".into(),
+            display_name: "project".into(),
+            last_opened_at: OffsetDateTime::now_utc(),
+            is_open: false,
+        }
+    }
+
+    fn session(ws: WorkspaceId) -> Session {
+        let now = OffsetDateTime::now_utc();
+        Session {
+            id: SessionId::new(),
+            workspace_id: ws,
+            provider_id: ProviderId::Claude,
+            provider_session_id: None,
+            origin: SessionOrigin::Xade,
+            title: "t".into(),
+            preview_snippet: "keep".into(),
+            model_id: "m".into(),
+            effort: Effort::Default,
+            sent_model_id: String::new(),
+            sent_effort: Effort::Default,
+            auto_mode: false,
+            usage: UsageTotals::default(),
+            created_at: now,
+            updated_at: now,
+            multi_session_id: None,
+            agent_handle: None,
+            schedule_status: None,
+            archived: false,
+        }
+    }
+
+    fn message(session_id: SessionId, seq: i64, role: Role) -> Message {
+        Message {
+            id: uuid::Uuid::new_v4(),
+            session_id,
+            seq,
+            role,
+            content_text: format!("m{seq}"),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+        }
+    }
+
+    fn quota(n: f32) -> WriteOp {
+        WriteOp::UpsertQuota(QuotaWindow {
+            kind: QuotaKind::FiveHour,
+            utilization_pct: n,
+            resets_at: None,
+        })
+    }
+
+    #[test]
+    fn a_failing_op_rolls_back_alone_within_a_batch() {
+        let (_dir, mut conn) = open();
+        let w = workspace();
+        let ws_id = w.id;
+        apply_single(&mut conn, WriteOp::UpsertWorkspace(w)).unwrap();
+        let s = session(ws_id);
+        let sid = s.id;
+        apply_single(&mut conn, WriteOp::InsertSession(s)).unwrap();
+
+        let first = message(sid, 1, Role::Assistant);
+        let mut dup = first.clone();
+        dup.seq = 2;
+        let third = message(sid, 3, Role::Assistant);
+        let third_id = third.id;
+        apply_batch(
+            &mut conn,
+            vec![
+                WriteOp::InsertMessage(first.clone()),
+                WriteOp::InsertMessage(dup),
+                WriteOp::InsertMessage(third),
+            ],
+        )
+        .unwrap();
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM messages WHERE session_id = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([sid.0.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(ids, [first.id.to_string(), third_id.to_string()]);
+    }
+
+    #[test]
+    fn tool_rows_leave_the_session_preview_and_timestamp_alone() {
+        let (_dir, mut conn) = open();
+        let w = workspace();
+        let ws_id = w.id;
+        apply_single(&mut conn, WriteOp::UpsertWorkspace(w)).unwrap();
+        let s = session(ws_id);
+        let sid = s.id;
+        let updated_at = fmt_ts(s.updated_at);
+        apply_single(&mut conn, WriteOp::InsertSession(s)).unwrap();
+        apply_batch(
+            &mut conn,
+            vec![
+                WriteOp::InsertMessage(message(sid, 1, Role::ToolCall)),
+                WriteOp::InsertMessage(message(sid, 2, Role::ToolResult)),
+            ],
+        )
+        .unwrap();
+
+        let (preview, updated): (String, String) = conn
+            .query_row(
+                "SELECT preview_snippet, updated_at FROM sessions WHERE id = ?1",
+                [sid.0.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(preview, "keep");
+        assert_eq!(updated, updated_at);
+
+        // An assistant row still updates both.
+        apply_batch(
+            &mut conn,
+            vec![WriteOp::InsertMessage(message(sid, 3, Role::Assistant))],
+        )
+        .unwrap();
+        let (preview, updated): (String, String) = conn
+            .query_row(
+                "SELECT preview_snippet, updated_at FROM sessions WHERE id = ?1",
+                [sid.0.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(preview, "m3");
+        assert_ne!(updated, updated_at);
+    }
+
+    #[test]
+    fn flush_waits_for_the_queued_batch_to_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.db");
+        let writer = StoreWriter::spawn(&path).unwrap();
+        let w = workspace();
+        let ws_id = w.id;
+        writer.send(WriteOp::UpsertWorkspace(w)).unwrap();
+        let s = session(ws_id);
+        let sid = s.id;
+        writer.send(WriteOp::InsertSession(s)).unwrap();
+        for seq in 1..=10 {
+            writer
+                .send(WriteOp::InsertMessage(message(sid, seq, Role::Assistant)))
+                .unwrap();
+        }
+        writer.flush().unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                [sid.0.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 10);
+    }
+
+    #[test]
+    fn batch_collection_is_bounded_and_stops_at_non_batchable_ops() {
+        let (tx, rx) = mpsc::channel();
+        for i in 0..100 {
+            tx.send(quota(i as f32)).unwrap();
+        }
+        let first = rx.recv().unwrap();
+        let (batch, pending) = collect_batch(first, &rx);
+        assert!(batch.len() <= BATCH_MAX);
+        assert!(pending.is_none());
+        let rest = std::iter::from_fn(|| rx.try_recv().ok()).count();
+        assert_eq!(batch.len() + rest, 100);
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(quota(1.0)).unwrap();
+        tx.send(quota(2.0)).unwrap();
+        tx.send(WriteOp::Flush(mpsc::channel().0)).unwrap();
+        tx.send(quota(3.0)).unwrap();
+        let first = rx.recv().unwrap();
+        let (batch, pending) = collect_batch(first, &rx);
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(pending, Some(WriteOp::Flush(_))));
+        assert!(matches!(rx.try_recv(), Ok(WriteOp::UpsertQuota(_))));
+    }
 }

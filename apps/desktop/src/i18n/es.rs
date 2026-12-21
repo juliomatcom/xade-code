@@ -30,6 +30,8 @@ pub const ES: Strings = Strings {
         teams_add_model: "Añadir modelo",
         teams_save: "Guardar",
         teams_handles_note: "Escribe un alias para nombrar a un miembro (por ejemplo #leader); si lo dejas vacío, se mantiene el generado. El modo Auto se elige por sesión y no se guarda.",
+        teams_member_lead: |handle| format!("Líder del equipo #{handle}"),
+        teams_member_lead_tip: "Líder del equipo: los mensajes nuevos empiezan en la píldora Para: de este miembro. Haz clic otra vez para quitarlo.",
         teams_retry: "Reintentar",
         teams_loading: "Cargando el equipo",
         teams_instructions_conflict: "instructions.md cambió desde que se abrió aquí.",

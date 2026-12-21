@@ -12,6 +12,11 @@ pub(super) fn unified_composer(
     out: &mut ViewOut,
 ) {
     let (parsed_target, _) = parse_user_target(&vm.input, handles);
+    let sticky_target = vm
+        .sticky_to
+        .clone()
+        .filter(|h| handles.iter().any(|live| live == h));
+    let effective_target = parsed_target.clone().or(sticky_target);
     let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
     let input_focused = ui.memory(|m| m.has_focus(edit_id));
 
@@ -34,7 +39,7 @@ pub(super) fn unified_composer(
         let Some(m) = members.get(&sid) else {
             continue;
         };
-        let matches = parsed_target
+        let matches = effective_target
             .as_deref()
             .is_none_or(|t| m.session.agent_handle.as_deref() == Some(t));
         if !matches {
@@ -284,22 +289,24 @@ pub(super) fn unified_composer(
                     .small()
                     .color(theme::text_muted()),
             );
-            let is_all = parsed_target.is_none();
+            let is_all = effective_target.is_none();
             if ui
                 .selectable_label(is_all, RichText::new(tw.multi_all).small())
                 .clicked()
             {
+                vm.sticky_to = None;
                 strip_target_prefix(&mut vm.input, handles);
                 vm.handle_popup_dismissed = false;
                 vm.focus_input = true;
             }
             for h in handles {
-                let sel = parsed_target.as_deref() == Some(h.as_str());
+                let sel = effective_target.as_deref() == Some(h.as_str());
                 if ui
                     .selectable_label(sel, RichText::new(format!("#{h}")).small())
                     .clicked()
                 {
-                    set_target_prefix(&mut vm.input, handles, h);
+                    vm.sticky_to = Some(h.clone());
+                    strip_target_prefix(&mut vm.input, handles);
                     vm.handle_popup_dismissed = false;
                     vm.focus_input = true;
                 }
@@ -329,8 +336,13 @@ pub(super) fn unified_composer(
     });
 
     if do_send && target_alive && !attaching {
-        let (target, body) = parse_user_target(&vm.input, handles);
+        let (inline_target, body) = parse_user_target(&vm.input, handles);
         if !body.is_empty() {
+            let target = inline_target.clone().or_else(|| {
+                vm.sticky_to
+                    .clone()
+                    .filter(|h| handles.iter().any(|live| live == h))
+            });
             // `/remember` and `/forget` are Xade Code's own: nothing is sent to the team.
             let command = memory::is_command(ui.ctx(), body);
             if let (false, Some(memory)) = (command, SharedMemory::active(ui.ctx())) {
@@ -338,7 +350,12 @@ pub(super) fn unified_composer(
                 memory.lock().clear_notice(window);
             }
             composer::voice::request(ui.ctx(), composer::voice::Request::Forget(owner));
-            let text = std::mem::take(&mut vm.input);
+            let mut text = std::mem::take(&mut vm.input);
+            if inline_target.is_none() {
+                if let Some(handle) = &target {
+                    text = format!("#{handle}: {text}");
+                }
+            }
             vm.attach_note = None;
             vm.handle_popup_dismissed = false;
             // Team feed scrolls when `MultiTeamMessage` arrives; if the user is on a targeted
@@ -421,15 +438,5 @@ pub(super) fn strip_target_prefix(input: &mut String, handles: &[String]) {
     let (target, body) = parse_user_target(input, handles);
     if target.is_some() {
         *input = body.to_string();
-    }
-}
-
-pub(super) fn set_target_prefix(input: &mut String, handles: &[String], handle: &str) {
-    let (_, body) = parse_user_target(input, handles);
-    let body = body.to_string();
-    if body.is_empty() {
-        *input = format!("#{handle}: ");
-    } else {
-        *input = format!("#{handle}: {body}");
     }
 }

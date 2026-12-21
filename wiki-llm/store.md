@@ -1,6 +1,6 @@
 # Store
 - DB is `dirs::data_dir()/xade/workspace.db`; the xade app picks the path and opens it (`xade-store` takes a path).
-- One writer: `StoreWriter` owns the only write connection on a std thread; every `WriteOp` is its own transaction, failures are logged and never fatal; `WriterHandle::flush` waits for pending ops.
+- One writer: `StoreWriter` owns the only write connection on a std thread; already-queued batchable `WriteOp`s share one transaction (each in its own `SAVEPOINT`, up to 64 ops or 5ms) while the rest run alone; failures are logged and never fatal; `WriterHandle::flush` waits for pending ops and commits any open batch first.
 - Readers (`StoreReader`) use their own query-only connection behind a mutex via `spawn_blocking`; WAL lets them run beside the writer.
 - Migrations are keyed by `PRAGMA user_version`; the writer applies them on open, and a newer DB than the code is an error.
 - FTS5 trigram `search_index` is filled only by triggers: session titles, and message text for user/assistant roles.

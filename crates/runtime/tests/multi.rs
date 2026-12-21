@@ -19,7 +19,10 @@ struct TeamProvider {
     spawns: Mutex<Vec<SpawnConfig>>,
     prompts: Mutex<Vec<(String, String)>>,
     replies: Mutex<HashMap<String, Vec<String>>>,
+    blocks: Mutex<HashMap<String, Vec<Vec<String>>>>,
     gates: Mutex<HashMap<String, Arc<Notify>>>,
+    after_text_gates: Mutex<HashMap<String, Arc<Notify>>>,
+    exit_after_text: Mutex<std::collections::HashSet<String>>,
     deleted: Mutex<Vec<String>>,
     next_psid: Mutex<u32>,
 }
@@ -30,7 +33,10 @@ impl TeamProvider {
             spawns: Mutex::default(),
             prompts: Mutex::default(),
             replies: Mutex::default(),
+            blocks: Mutex::default(),
             gates: Mutex::default(),
+            after_text_gates: Mutex::default(),
+            exit_after_text: Mutex::default(),
             deleted: Mutex::default(),
             next_psid: Mutex::new(1),
         }
@@ -45,6 +51,30 @@ impl TeamProvider {
 
     fn set_gate(&self, model: &str, gate: Arc<Notify>) {
         self.gates.lock().unwrap().insert(model.to_string(), gate);
+    }
+
+    fn set_after_text_gate(&self, model: &str, gate: Arc<Notify>) {
+        self.after_text_gates
+            .lock()
+            .unwrap()
+            .insert(model.to_string(), gate);
+    }
+
+    fn set_blocks(&self, model: &str, turns: Vec<Vec<&str>>) {
+        self.blocks.lock().unwrap().insert(
+            model.to_string(),
+            turns
+                .into_iter()
+                .map(|b| b.into_iter().map(str::to_string).collect())
+                .collect(),
+        );
+    }
+
+    fn exit_after_text(&self, model: &str) {
+        self.exit_after_text
+            .lock()
+            .unwrap()
+            .insert(model.to_string());
     }
 
     fn prompts_for(&self, model: &str) -> Vec<String> {
@@ -159,20 +189,67 @@ impl AgentProvider for SharedProvider {
                                 continue;
                             }
                         }
-                        let reply = inner
-                            .replies
-                            .lock()
-                            .unwrap()
-                            .get_mut(&model)
-                            .and_then(|v| {
-                                if v.is_empty() {
-                                    None
-                                } else {
-                                    Some(v.remove(0))
+                        let blocks = inner.blocks.lock().unwrap().get_mut(&model).and_then(|v| {
+                            if v.is_empty() {
+                                None
+                            } else {
+                                Some(v.remove(0))
+                            }
+                        });
+                        let replies = blocks.unwrap_or_else(|| {
+                            vec![inner
+                                .replies
+                                .lock()
+                                .unwrap()
+                                .get_mut(&model)
+                                .and_then(|v| {
+                                    if v.is_empty() {
+                                        None
+                                    } else {
+                                        Some(v.remove(0))
+                                    }
+                                })
+                                .unwrap_or_else(|| format!("ack from {model}"))]
+                        });
+                        for reply in replies {
+                            let _ = ev_tx.send(ProviderEvent::AssistantText { text: reply });
+                        }
+                        if inner.exit_after_text.lock().unwrap().remove(&model) {
+                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                            in_turn = false;
+                            continue;
+                        }
+                        let after_gate =
+                            inner.after_text_gates.lock().unwrap().get(&model).cloned();
+                        if let Some(gate) = after_gate {
+                            loop {
+                                tokio::select! {
+                                    _ = gate.notified() => break,
+                                    next = cmd_rx.recv() => match next {
+                                        Some(SessionCommand::SendPrompt(p)) => {
+                                            inner.prompts.lock().unwrap().push((model.clone(), p));
+                                        }
+                                        Some(SessionCommand::Interrupt) => {
+                                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                                usage: UsageTotals::default(),
+                                                is_error: false,
+                                                interrupted: true,
+                                            });
+                                            in_turn = false;
+                                            break;
+                                        }
+                                        Some(SessionCommand::Shutdown) | None => {
+                                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(0) });
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
                                 }
-                            })
-                            .unwrap_or_else(|| format!("ack from {model}"));
-                        let _ = ev_tx.send(ProviderEvent::AssistantText { text: reply });
+                            }
+                            if !in_turn {
+                                continue;
+                            }
+                        }
                         let _ = ev_tx.send(ProviderEvent::TurnComplete {
                             usage: UsageTotals::default(),
                             is_error: false,
@@ -439,9 +516,15 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     })
     .await;
     let prompts = claude.inner.prompts_for("claude-opus-4-6");
-    let (team, rest) = prompts[0].split_once("\n\n[note]\n").unwrap();
-    assert!(team.contains("You are #opus-1"));
-    assert!(rest.contains("hello"));
+    let prompt = &prompts[0];
+    let at = |what: &str| {
+        prompt
+            .find(what)
+            .unwrap_or_else(|| panic!("no {what} in {prompt}"))
+    };
+    assert!(at("[Team Session Instructions]") < at("[note]"));
+    assert!(at("[note]") < at("You are #opus-1"));
+    assert!(prompt.ends_with("hello"));
 }
 
 #[tokio::test]
@@ -1789,4 +1872,243 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
         )
     })
     .await;
+}
+
+#[tokio::test]
+async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            "<broadcast>first wave</broadcast>",
+            "<broadcast>interrupted wave</broadcast>",
+            "<broadcast>error wave</broadcast>",
+        ],
+    );
+    let first_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", first_gate.clone());
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Held".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, opus_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+
+    // The message enters the Team feed at once, but nobody receives it until the turn ends.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            &e.kind,
+            AppEventKind::MultiTeamMessage { message, .. }
+                if matches!(message.kind, TeamMessageKind::Broadcast { .. })
+        )
+    })
+    .await;
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(broadcast_kinds(&loaded), [Vec::<String>::new()]);
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+
+    // Releasing the turn end delivers it.
+    first_gate.notify_one();
+    h.until(5, |e| {
+        e.session_id.is_some()
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5, "sonnet never woke");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6")[0].contains("first wave"));
+
+    // A held broadcast is cleared by an interrupt and never delivered.
+    let interrupt_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", interrupt_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: interrupt me".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            &e.kind,
+            AppEventKind::MultiTeamMessage { message, .. }
+                if matches!(message.kind, TeamMessageKind::Broadcast { .. })
+        )
+    })
+    .await;
+    h.tx.send(ManagerCmd::Interrupt {
+        session_id: opus_id,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id)
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    // A turn ending in Error still flushes what it held.
+    claude
+        .inner
+        .after_text_gates
+        .lock()
+        .unwrap()
+        .remove("claude-opus-4-6");
+    claude.inner.exit_after_text("claude-opus-4-6");
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: error turn".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "error flush never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6")[1].contains("error wave"));
+}
+
+#[tokio::test]
+async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_blocks(
+        "claude-opus-4-6",
+        vec![vec![
+            "<broadcast>first block</broadcast>",
+            "<broadcast>second block</broadcast>",
+        ]],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(1)).unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Hop".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, sonnet_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[1].id)),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(sonnet_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e.kind,
+            AppEventKind::MultiBroadcastPaused { paused: true, .. }
+        )),
+        "one flush counted more than one hop"
+    );
+    let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("first block") && prompts[0].contains("second block"));
+}
+
+#[tokio::test]
+async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="opus-1">note to self</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let multi_id = create_team(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            e.kind,
+            AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+        )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(broadcast_kinds(&loaded), [vec!["opus-1".to_string()]]);
+    assert!(loaded
+        .team_messages
+        .iter()
+        .any(|m| m.content_text == "note to self"));
 }

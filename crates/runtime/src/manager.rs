@@ -17,7 +17,7 @@ use xade_core::{
     parse_user_target, resolve_targets, AgentProvider, ComputerMcpSpec, Delivery, Effort,
     ImportedSession, MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId,
     ProviderId, Role, SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
-    TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
+    TargetResolution, TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
 };
 use xade_store::{throwaway, StoreReader, WriteOp, WriterHandle};
 
@@ -114,8 +114,10 @@ struct Dormant {
     provider: Arc<dyn AgentProvider>,
     next_seq: i64,
     /// Set while the provider has not stored a session id yet: a fork's history or a team member's
-    /// initial instructions.
+    /// history.
     handoff: Option<String>,
+    /// Shared team rules and roster for a team member's first prompt.
+    team_shared: Option<String>,
     computer_use: Option<ComputerMcpSpec>,
     /// Set for members of a multi-session so waking attaches coordinator signals + generation.
     team: Option<(UnboundedSender<MemberSignal>, u64)>,
@@ -373,6 +375,7 @@ impl SessionManager {
                             if let Some(m) = team.member_mut(session_id) {
                                 m.queued_user.clear();
                                 m.queued_broadcasts.clear();
+                                m.held.clear();
                                 m.interrupt_epoch += 1;
                                 let busy = matches!(
                                     m.status,
@@ -679,7 +682,6 @@ impl SessionManager {
         });
         match spawned {
             Ok(handle) => {
-                let handoff = self.with_preamble(&d.session, d.handoff);
                 let actor = Actor::new(
                     d.session,
                     d.cwd,
@@ -689,7 +691,9 @@ impl SessionManager {
                     handle,
                     d.next_seq,
                 )
-                .with_handoff(handoff)
+                .with_handoff(d.handoff)
+                .with_team_shared(d.team_shared)
+                .with_rich_output(self.preamble.clone())
                 .with_computer_use(d.computer_use)
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
@@ -784,18 +788,6 @@ impl SessionManager {
             team,
         };
         self.places.insert(id, place);
-    }
-
-    /// `handoff` followed by the preamble when `session` has no provider conversation yet. A
-    /// resumed or imported one never gets it: its prompt cache stays as it was.
-    fn with_preamble(&self, session: &Session, handoff: Option<String>) -> Option<String> {
-        if session.provider_session_id.is_some() || session.origin != SessionOrigin::Xade {
-            return handoff;
-        }
-        match (handoff, self.preamble.clone()) {
-            (Some(handoff), Some(preamble)) => Some(format!("{handoff}\n\n{preamble}")),
-            (handoff, preamble) => handoff.or(preamble),
-        }
     }
 
     /// Stores a model, effort, auto-mode or title change for the first spawn.
@@ -1058,7 +1050,6 @@ impl SessionManager {
         let id = session.id;
         let (workspace_id, place_cwd) = (session.workspace_id, cwd.clone());
         self.emit(Some(id), AppEventKind::SessionCreated(session.clone()));
-        let handoff = self.with_preamble(&session, None);
         let actor = Actor::new(
             session,
             cwd,
@@ -1069,7 +1060,7 @@ impl SessionManager {
             1,
         )
         .unstored()
-        .with_handoff(handoff)
+        .with_rich_output(self.preamble.clone())
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
         self.settle(id, workspace_id, &place_cwd, None);
@@ -1570,6 +1561,7 @@ impl SessionManager {
                         provider,
                         next_seq,
                         handoff,
+                        team_shared: None,
                         team: None,
                         computer_use: None,
                         guest_reviews: Vec::new(),
@@ -1879,6 +1871,7 @@ impl SessionManager {
                 suppress_broadcasts: false,
                 queued_user: VecDeque::new(),
                 queued_broadcasts: VecDeque::new(),
+                held: Vec::new(),
             });
         }
 
@@ -1904,8 +1897,7 @@ impl SessionManager {
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
 
-        for ((session, (_, provider)), handle) in sessions.iter().zip(resolved).zip(handles.iter())
-        {
+        for (session, (_, provider)) in sessions.iter().zip(resolved) {
             self.member_to_team.insert(session.id, multi_id);
             self.settle(session.id, workspace_id, &cwd, saved_team.clone());
             self.dormant.insert(
@@ -1915,7 +1907,8 @@ impl SessionManager {
                     cwd: cwd.clone(),
                     provider,
                     next_seq: 1,
-                    handoff: Some(team_preamble(handle, &roster)),
+                    handoff: None,
+                    team_shared: Some(team_preamble(&roster)),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2124,6 +2117,7 @@ impl SessionManager {
                 suppress_broadcasts: false,
                 queued_user: VecDeque::new(),
                 queued_broadcasts: VecDeque::new(),
+                held: Vec::new(),
             });
         }
         let team_messages: Vec<TeamMessage> = filtered
@@ -2177,15 +2171,8 @@ impl SessionManager {
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
 
-        for (((session, msgs), (_, provider)), handle) in
-            member_pairs.iter().zip(resolved).zip(handles.iter())
-        {
-            let preamble = team_preamble(handle, &roster);
-            let handoff = if history.is_empty() {
-                Some(preamble)
-            } else {
-                Some(format!("{preamble}\n\n{history}"))
-            };
+        for ((session, msgs), (_, provider)) in member_pairs.iter().zip(resolved) {
+            let handoff = (!history.is_empty()).then(|| history.clone());
             self.member_to_team.insert(session.id, multi_id);
             self.settle(session.id, workspace_id, &cwd, saved_team.clone());
             self.dormant.insert(
@@ -2196,6 +2183,7 @@ impl SessionManager {
                     provider,
                     next_seq: msgs.len() as i64 + 1,
                     handoff,
+                    team_shared: Some(team_preamble(&roster)),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2328,7 +2316,6 @@ impl SessionManager {
             let handle = session.agent_handle.clone().unwrap_or_default();
             let next_seq = msgs.last().map_or(1, |m| m.seq + 1);
             let handoff = if session.provider_session_id.is_none() {
-                let preamble = team_preamble(&handle, &roster);
                 let own_label = if handle.is_empty() {
                     "assistant".to_string()
                 } else {
@@ -2342,11 +2329,7 @@ impl SessionManager {
                         (msgs.as_slice(), &own_label),
                     ])
                 };
-                if history.is_empty() {
-                    Some(preamble)
-                } else {
-                    Some(format!("{preamble}\n\n{history}"))
-                }
+                (!history.is_empty()).then_some(history)
             } else {
                 None
             };
@@ -2367,6 +2350,7 @@ impl SessionManager {
                             provider,
                             next_seq,
                             handoff,
+                            team_shared: Some(team_preamble(&roster)),
                             team: Some((self.team_tx.clone(), generation)),
                             computer_use: None,
                             guest_reviews: Vec::new(),
@@ -2387,6 +2371,7 @@ impl SessionManager {
                 suppress_broadcasts: false,
                 queued_user: VecDeque::new(),
                 queued_broadcasts: VecDeque::new(),
+                held: Vec::new(),
             });
         }
         self.write(WriteOp::TouchWorkspace(loaded.multi.workspace_id));
@@ -2619,7 +2604,7 @@ impl SessionManager {
                 dispatch_seq,
                 status,
             } => {
-                let should_drain = {
+                let (should_drain, flush_held) = {
                     let Some(team) = self.teams.get_mut(&multi_id) else {
                         return;
                     };
@@ -2630,21 +2615,26 @@ impl SessionManager {
                         return;
                     };
                     // Ignore a stale `Idle` from an earlier turn when a newer prompt/steer is
-                    // already in flight to this actor.
+                    // already in flight to this actor; held broadcasts keep holding.
                     if status == SessionStatus::Idle && dispatch_seq < member.dispatch_seq {
                         return;
                     }
                     member.status = status.clone();
-                    if status == SessionStatus::Idle {
-                        member.suppress_broadcasts = false;
-                        true
-                    } else {
-                        if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
-                            self.live.remove(&session_id);
+                    match status {
+                        SessionStatus::Idle => {
+                            member.suppress_broadcasts = false;
+                            (true, true)
                         }
-                        false
+                        SessionStatus::Error(_) | SessionStatus::Closed => {
+                            self.live.remove(&session_id);
+                            (false, true)
+                        }
+                        _ => (false, false),
                     }
                 };
+                if flush_held {
+                    self.release_held(multi_id, session_id);
+                }
                 if should_drain {
                     self.drain_member(multi_id, session_id);
                 }
@@ -2672,24 +2662,29 @@ impl SessionManager {
                 };
 
                 let mut to_emit = Vec::with_capacity(broadcasts.len());
-                let mut recipients = Vec::new();
-                let mut hit_cap = None;
                 if let Some(team) = self.teams.get_mut(&multi_id) {
                     let handles = team.handles();
-                    let resolved: Vec<(Vec<String>, &str)> = broadcasts
+                    let resolved: Vec<(TargetResolution, &str)> = broadcasts
                         .iter()
                         .map(|b| {
-                            let targets = resolve_targets(&b.targets, &handles, &sender_handle);
-                            if !b.targets.is_empty() && targets.is_empty() {
+                            let resolution = resolve_targets(&b.targets, &handles, &sender_handle);
+                            if matches!(resolution, TargetResolution::All) && !b.targets.is_empty()
+                            {
                                 tracing::warn!(
                                     sender = %sender_handle,
                                     "directed broadcast has no valid target; sending to the whole team"
                                 );
                             }
-                            (targets, b.content.as_str())
+                            (resolution, b.content.as_str())
                         })
                         .collect();
-                    for (targets, content) in &resolved {
+                    for (resolution, content) in &resolved {
+                        let targets = match resolution {
+                            TargetResolution::All => Vec::new(),
+                            TargetResolution::Only(handles) => handles.clone(),
+                            // Nobody: keep the message in the Team feed addressed to the sender.
+                            TargetResolution::Nobody => vec![sender_handle.clone()],
+                        };
                         let tm = TeamMessage {
                             id: Uuid::new_v4(),
                             multi_session_id: multi_id,
@@ -2704,39 +2699,14 @@ impl SessionManager {
                         };
                         team.next_team_seq += 1;
                         to_emit.push(tm);
-                    }
-                    let mut queued_any = false;
-                    for m in &mut team.members {
-                        if m.session_id == session_id
-                            || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                        if let Some(m) =
+                            team.members.iter_mut().find(|m| m.session_id == session_id)
                         {
-                            continue;
-                        }
-                        let mut queued_here = false;
-                        for (targets, content) in &resolved {
-                            if !targets.is_empty() && !targets.contains(&m.handle) {
-                                continue;
-                            }
-                            queued_here = true;
-                            m.queued_broadcasts.push_back(PendingBroadcast {
+                            m.held.push(PendingBroadcast {
                                 sender_handle: sender_handle.clone(),
-                                targets: targets.clone(),
+                                targets,
                                 content: (*content).to_string(),
                             });
-                        }
-                        if queued_here {
-                            queued_any = true;
-                            if m.status == SessionStatus::Idle {
-                                recipients.push(m.session_id);
-                            }
-                        }
-                    }
-                    if queued_any && !team.broadcasts_paused {
-                        if team.consecutive_hops >= self.max_broadcast_hops {
-                            team.broadcasts_paused = true;
-                            hit_cap = Some(team.consecutive_hops);
-                        } else {
-                            team.consecutive_hops += 1;
                         }
                     }
                 }
@@ -2749,24 +2719,6 @@ impl SessionManager {
                             message: tm,
                         },
                     );
-                }
-                if let Some(hops) = hit_cap {
-                    self.emit(
-                        None,
-                        AppEventKind::MultiBroadcastPaused {
-                            multi_id,
-                            paused: true,
-                            hops,
-                        },
-                    );
-                    return;
-                }
-                if self
-                    .teams
-                    .get(&multi_id)
-                    .is_some_and(|t| !t.broadcasts_paused)
-                {
-                    self.drain_wave(multi_id, &recipients);
                 }
             }
             MemberSignal::BroadcastDeferred {
@@ -2809,6 +2761,71 @@ impl SessionManager {
                     }
                 }
             }
+        }
+    }
+
+    /// Moves a finished member's held broadcasts to their recipients, counts one hop for the
+    /// flush, and drains any idle recipients.
+    fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
+        let mut recipients = Vec::new();
+        let mut queued_any = false;
+        let mut hit_cap = None;
+        if let Some(team) = self.teams.get_mut(&multi_id) {
+            let Some(sender_member) = team.member_mut(sender) else {
+                return;
+            };
+            let held = std::mem::take(&mut sender_member.held);
+            if held.is_empty() {
+                return;
+            }
+            for m in &mut team.members {
+                if m.session_id == sender
+                    || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                {
+                    continue;
+                }
+                let mut queued_here = false;
+                for b in &held {
+                    if !b.targets.is_empty() && !b.targets.contains(&m.handle) {
+                        continue;
+                    }
+                    queued_here = true;
+                    m.queued_broadcasts.push_back(b.clone());
+                }
+                if queued_here {
+                    queued_any = true;
+                    if m.status == SessionStatus::Idle {
+                        recipients.push(m.session_id);
+                    }
+                }
+            }
+            if queued_any && !team.broadcasts_paused {
+                if team.consecutive_hops >= self.max_broadcast_hops {
+                    team.broadcasts_paused = true;
+                    hit_cap = Some(team.consecutive_hops);
+                } else {
+                    team.consecutive_hops += 1;
+                }
+            }
+        }
+        if let Some(hops) = hit_cap {
+            self.emit(
+                None,
+                AppEventKind::MultiBroadcastPaused {
+                    multi_id,
+                    paused: true,
+                    hops,
+                },
+            );
+            return;
+        }
+        if queued_any
+            && self
+                .teams
+                .get(&multi_id)
+                .is_some_and(|t| !t.broadcasts_paused)
+        {
+            self.drain_wave(multi_id, &recipients);
         }
     }
 
@@ -2918,6 +2935,7 @@ impl SessionManager {
         for m in &mut team.members {
             m.queued_user.clear();
             m.queued_broadcasts.clear();
+            m.held.clear();
             m.interrupt_epoch += 1;
             let busy = matches!(
                 m.status,

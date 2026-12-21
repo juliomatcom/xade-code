@@ -845,7 +845,7 @@ impl App {
                 vm.messages.push(m);
                 refresh_git = true;
                 // An agent edit may have changed an open file.
-                self.editors.checked = None;
+                self.request_editor_check();
             }
             ProviderEvent::Subagent { event, .. } => match *event {
                 ProviderEvent::AssistantText { text } => {

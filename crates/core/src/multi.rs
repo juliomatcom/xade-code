@@ -419,20 +419,115 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
     segments
 }
 
-/// Resolves a message's requested `to` handles against the team's `handles`: canonical casing,
-/// no sender, no unknown names, no duplicates. Empty `requested` means the whole team (empty
-/// result); so does a request with nothing valid left, so a typo never drops a message its
-/// sender believes was delivered.
-pub fn resolve_targets(requested: &[String], handles: &[String], sender: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for want in requested {
-        if let Some(h) = handles.iter().find(|h| h.eq_ignore_ascii_case(want)) {
-            if !h.eq_ignore_ascii_case(sender) && !out.contains(h) {
-                out.push(h.clone());
+/// What a message's requested `to` handles mean against the team's active handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetResolution {
+    /// The whole team (no request, or a request with nothing valid left).
+    All,
+    /// Canonical handles of the teammates to notify (never the sender).
+    Only(Vec<String>),
+    /// Every requested name resolved to the sender: the message is kept in the Team feed but
+    /// delivered to nobody.
+    Nobody,
+}
+
+/// One requested name against handles, requiring a unique hit: exact, then unique prefix either
+/// way, then edit distance <= 1 for 4+ character handles.
+fn match_one<'a>(want: &str, handles: &'a [String]) -> Option<&'a str> {
+    let want_lower = want.to_lowercase();
+    let exact: Vec<&String> = handles
+        .iter()
+        .filter(|h| h.to_lowercase() == want_lower)
+        .collect();
+    if exact.len() == 1 {
+        return Some(exact[0]);
+    }
+    if !exact.is_empty() {
+        return None;
+    }
+    let prefix: Vec<&String> = handles
+        .iter()
+        .filter(|h| {
+            let hl = h.to_lowercase();
+            hl.starts_with(&want_lower) || want_lower.starts_with(&hl)
+        })
+        .collect();
+    if prefix.len() == 1 {
+        return Some(prefix[0]);
+    }
+    if !prefix.is_empty() || want.chars().count() < 4 {
+        return None;
+    }
+    let fuzzy: Vec<&String> = handles
+        .iter()
+        .filter(|h| h.chars().count() >= 4 && within_one_edit(&h.to_lowercase(), &want_lower))
+        .collect();
+    if fuzzy.len() == 1 {
+        Some(fuzzy[0])
+    } else {
+        None
+    }
+}
+
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
             }
+            if short.len() == long.len() {
+                i += 1;
+            }
+            j += 1;
         }
     }
-    out
+    edits + (long.len() - j) + (short.len() - i) <= 1
+}
+
+/// Resolves a message's requested `to` handles against the team's `handles`: exact, then unique
+/// prefix either way, then edit distance <= 1 for 4+ character handles (requiring a unique hit).
+/// Empty `requested` means the whole team. A resolved teammate wins over unknown or self names;
+/// when no teammate resolves, an unknown/ambiguous name falls back to the whole team, while all
+/// names resolving to the sender mean nobody.
+pub fn resolve_targets(requested: &[String], handles: &[String], sender: &str) -> TargetResolution {
+    if requested.is_empty() {
+        return TargetResolution::All;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut any_bad = false;
+    for want in requested {
+        match match_one(want, handles) {
+            Some(h) if h.eq_ignore_ascii_case(sender) => {}
+            Some(h) => {
+                if !out.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+                    out.push(h.to_string());
+                }
+            }
+            None => any_bad = true,
+        }
+    }
+    if !out.is_empty() {
+        TargetResolution::Only(out)
+    } else if any_bad {
+        TargetResolution::All
+    } else {
+        TargetResolution::Nobody
+    }
 }
 
 /// Extracts non-empty `<broadcast>...</broadcast>` payloads, ignoring fenced markdown code blocks
@@ -635,10 +730,68 @@ mod tests {
         let req = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             resolve_targets(&req(&["NEON-1", "sonnet-1", "neon-1"]), &handles, "opus-1"),
-            ["neon-1", "sonnet-1"]
+            TargetResolution::Only(vec!["neon-1".into(), "sonnet-1".into()])
         );
-        assert!(resolve_targets(&[], &handles, "opus-1").is_empty());
-        assert!(resolve_targets(&req(&["opus-1", "ghost"]), &handles, "opus-1").is_empty());
+        assert_eq!(
+            resolve_targets(&[], &handles, "opus-1"),
+            TargetResolution::All
+        );
+        // Self plus a valid teammate sends only to that teammate.
+        assert_eq!(
+            resolve_targets(&req(&["opus-1", "sonnet-1"]), &handles, "opus-1"),
+            TargetResolution::Only(vec!["sonnet-1".into()])
+        );
+        // Self and an unknown name fall back to the whole team.
+        assert_eq!(
+            resolve_targets(&req(&["opus-1", "ghost"]), &handles, "opus-1"),
+            TargetResolution::All
+        );
+        // Only itself: kept in the Team feed but delivered to nobody.
+        assert_eq!(
+            resolve_targets(&req(&["opus-1"]), &handles, "opus-1"),
+            TargetResolution::Nobody
+        );
+        // A valid teammate wins over unknown names.
+        assert_eq!(
+            resolve_targets(&req(&["ghost", "neon-1"]), &handles, "opus-1"),
+            TargetResolution::Only(vec!["neon-1".into()])
+        );
+    }
+
+    #[test]
+    fn resolve_targets_matches_unique_prefixes_and_typos() {
+        let handles: Vec<String> = ["opus-1", "sonnet-1", "neon-1"].map(String::from).to_vec();
+        let req = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let only = |h: &str| TargetResolution::Only(vec![h.to_string()]);
+        // Unique prefix either way.
+        assert_eq!(
+            resolve_targets(&req(&["son"]), &handles, "opus-1"),
+            only("sonnet-1")
+        );
+        assert_eq!(
+            resolve_targets(&req(&["sonnet-1x"]), &handles, "opus-1"),
+            only("sonnet-1")
+        );
+        // One edit for 4+ character handles.
+        assert_eq!(
+            resolve_targets(&req(&["sonet-1"]), &handles, "opus-1"),
+            only("sonnet-1")
+        );
+        assert_eq!(
+            resolve_targets(&req(&["neon-2"]), &handles, "opus-1"),
+            only("neon-1")
+        );
+        // Ambiguous prefixes or typos fall back to the whole team.
+        let two = vec!["opus-1".to_string(), "opus-2".to_string()];
+        assert_eq!(
+            resolve_targets(&req(&["op"]), &two, "ppus-9"),
+            TargetResolution::All
+        );
+        let near = vec!["sonnet-1".to_string(), "sonnet-2".to_string()];
+        assert_eq!(
+            resolve_targets(&req(&["sonnet-3"]), &near, "opus-1"),
+            TargetResolution::All
+        );
     }
 
     #[test]

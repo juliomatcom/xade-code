@@ -78,6 +78,10 @@ pub struct MultiSessionVm {
     pub broadcasts_paused: bool,
     pub paused_hops: u32,
     pub renaming: Option<String>,
+    /// The sticky To: pill: `None` is All. Initialized from the saved team's lead.
+    pub sticky_to: Option<String>,
+    /// Whether the sticky pill was initialized from the saved roster yet.
+    sticky_to_initialized: bool,
     /// The saved team this is one of, kept by `App::sync_team_links`.
     pub saved_team: Option<TeamRef>,
     /// That team's roster as last saved, kept with it by `App::sync_team_links`; empty for a
@@ -130,6 +134,16 @@ impl MultiSessionVm {
         }
     }
 
+    /// Sets the initial sticky To: target from the saved team's first lead, else All. Runs once.
+    pub fn init_sticky_target(&mut self, handles: &[String]) {
+        if self.sticky_to_initialized {
+            return;
+        }
+        self.sticky_to_initialized = true;
+        self.sticky_to =
+            teams::lead_handle(&self.saved_roster).filter(|h| handles.iter().any(|live| live == h));
+    }
+
     pub fn new(
         multi: MultiSession,
         cwd: PathBuf,
@@ -153,6 +167,8 @@ impl MultiSessionVm {
             broadcasts_paused: false,
             paused_hops: 0,
             renaming: None,
+            sticky_to: None,
+            sticky_to_initialized: false,
             saved_team: None,
             saved_roster: Vec::new(),
             save_sent: None,
@@ -223,6 +239,7 @@ pub fn show(
         .iter()
         .filter_map(|id| members.get(id)?.session.agent_handle.clone())
         .collect();
+    vm.init_sticky_target(&handles);
     egui::Panel::bottom(("multi_composer", vm.multi.id))
         .resizable(false)
         .show_separator_line(false)

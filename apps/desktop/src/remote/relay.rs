@@ -1745,6 +1745,7 @@ mod tests {
             model_id: model.into(),
             effort: xade_core::Effort::High,
             name: String::new(),
+            lead: false,
         };
         let team = xade_core::SavedTeam {
             id: TeamId::new(),

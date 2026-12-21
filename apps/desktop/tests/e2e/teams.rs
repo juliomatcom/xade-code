@@ -82,8 +82,13 @@ fn a_team_is_composed_started_and_copied() {
             .find(what)
             .unwrap_or_else(|| panic!("no {what} in {prompt}"))
     };
-    assert_eq!(at("[Team Instructions]\n#fake-model-1 leads."), 0);
-    assert!(at("[Team Session Instructions]") < at("[Xade Memory]"));
+    assert_eq!(at("[Xade Memory]"), 0);
+    assert!(
+        at("[Team Instructions]\n#fake-model-1 leads.\n[End Team Instructions]")
+            < at("[Team Session Instructions]")
+    );
+    assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
+    assert!(at("[Xade Rich Output]") < at("You are #fake-model-1"));
     assert!(prompt.contains("Team:\n## Style\nBe terse.\n"), "{prompt}");
 
     x.ui.get_by_label(&crew_menu).click();
@@ -321,5 +326,100 @@ fn a_running_team_is_saved_and_then_deleted() {
                 .query_all_by_label_contains("hello team")
                 .next()
                 .is_some()
+    });
+}
+
+/// A saved team's lead opens as the sticky To: pill; an inline `#other:` overrides for one
+/// message only and the next unprefixed message targets the lead again.
+#[test]
+fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
+    use crate::fake_provider::STICKY_PROMPT;
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.fill(en.agents.teams_name_field, "Crew");
+    x.ui.get_by_label(&(en.agents.teams_member_lead)("fake-model-2"))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.ui.get_by_label(en.app.dialog_close).click();
+    x.settle();
+
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.ui.get_all_by_role(Role::ComboBox)
+        .find(|n| format!("{n:?}").contains("one-off"))
+        .expect("the team dropdown")
+        .click();
+    x.settle();
+    x.ui.get_by_label_contains("Crew   #").click();
+    x.settle();
+    x.ui.get_by_label(en.windows.mm_start).click();
+    let crew_menu = icons::with(icons::MULTI, "Crew");
+    x.wait_for("the team's window", |ui| {
+        ui.query_by_label(&crew_menu).is_some()
+    });
+
+    let send = |x: &mut Xade, text: &str, want_prompts: usize| {
+        x.write_where(en.windows.multi_tab_team, text);
+        x.press(Modifiers::COMMAND, Key::Enter);
+        x.wait_until("the teammate's prompt", |x| {
+            x.prompts().len() >= want_prompts
+        });
+        assert_eq!(
+            x.prompts().len(),
+            want_prompts,
+            "extra member woke for {text:?}"
+        );
+        x.prompts()
+    };
+
+    // The window opens targeting the lead without any `#handle:` prefix.
+    let prompts = send(&mut x, &format!("{STICKY_PROMPT} first"), 1);
+    assert!(
+        prompts[0].contains("You are #fake-model-2") && prompts[0].ends_with("STICKY_REPLY first"),
+        "{}",
+        prompts[0]
+    );
+
+    // The pill stays sticky after the input is cleared.
+    let prompts = send(&mut x, &format!("{STICKY_PROMPT} second"), 2);
+    assert_eq!(prompts[1], format!("{STICKY_PROMPT} second"));
+
+    // An inline handle overrides for this message only.
+    let prompts = send(&mut x, &format!("#fake-model-1: {STICKY_PROMPT} other"), 3);
+    assert!(
+        prompts[2].contains("You are #fake-model-1") && prompts[2].ends_with("STICKY_REPLY other"),
+        "{}",
+        prompts[2]
+    );
+
+    // The next unprefixed message targets the sticky lead again.
+    let prompts = send(&mut x, &format!("{STICKY_PROMPT} back"), 4);
+    assert_eq!(prompts[3], format!("{STICKY_PROMPT} back"));
+    let tab_y =
+        x.ui.get_by_label(en.windows.multi_tab_team)
+            .rect()
+            .center()
+            .y;
+    x.ui.get_all_by_label("#fake-model-2")
+        .find(|n| n.rect().y_range().contains(tab_y))
+        .expect("#fake-model-2 tab")
+        .click();
+    x.settle();
+    x.wait_for("the sticky lead's transcript", |ui| {
+        ui.query_all_by_label_contains("STICKY_REPLY back")
+            .next()
+            .is_some()
     });
 }

@@ -41,6 +41,8 @@ pub const PL: Strings = Strings {
         teams_add_model: "Dodaj model",
         teams_save: "Zapisz",
         teams_handles_note: "Wpisz uchwyt, aby nazwać członka (na przykład #leader); puste pole zachowuje wygenerowany. Tryb Auto jest wybierany dla każdej sesji i nie jest zapisywany.",
+        teams_member_lead: |handle| format!("Lider zespołu #{handle}"),
+        teams_member_lead_tip: "Lider zespołu: nowe wiadomości zaczynają od przycisku Do: tego członka. Kliknij ponownie, aby usunąć.",
         teams_retry: "Ponów",
         teams_loading: "Wczytywanie zespołu",
         teams_instructions_conflict: "instructions.md zmieniono od chwili otwarcia tutaj.",

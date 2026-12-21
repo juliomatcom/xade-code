@@ -32,18 +32,37 @@ pub(crate) struct CombinedEntry {
     pub(crate) text: String,
 }
 
-/// The Team feed as last built, and what it was built from: the message count and last id of the
-/// team and of each member, with the member's handle. Messages are only ever appended.
+/// What the Team feed was built from: the team feed length and last id, plus each member's last
+/// assistant message id and handle.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct FeedKey {
+    team_len: usize,
+    team_last: Option<uuid::Uuid>,
+    members: Vec<(Option<uuid::Uuid>, Option<String>)>,
+}
+
+/// The Team feed as last built, and the key that says when to rebuild it.
 #[derive(Default)]
 pub struct FeedCache {
-    pub(super) key: Vec<(usize, Option<uuid::Uuid>, Option<String>)>,
+    pub(super) key: FeedKey,
     pub(super) entries: Arc<Vec<CombinedEntry>>,
 }
 
 impl FeedCache {
     pub fn invalidate(&mut self) {
-        self.key.clear();
+        self.key = FeedKey::default();
     }
+}
+
+/// A member's last finalized assistant message id and handle.
+fn member_key(m: &SessionVm) -> (Option<uuid::Uuid>, Option<String>) {
+    let last_assistant = m
+        .messages
+        .iter()
+        .rev()
+        .find(|msg| msg.role == Role::Assistant)
+        .map(|msg| msg.id);
+    (last_assistant, m.session.agent_handle.clone())
 }
 
 /// Revision hash of everything that builds the Team feed, for `find::update` to detect changes.
@@ -54,8 +73,7 @@ pub(crate) fn feed_revision(vm: &MultiSessionVm, members: &HashMap<SessionId, Se
     vm.team_messages.last().map(|m| m.id).hash(&mut h);
     for sid in &vm.member_ids {
         if let Some(m) = members.get(sid) {
-            m.messages.len().hash(&mut h);
-            m.messages.last().map(|msg| msg.id).hash(&mut h);
+            member_key(m).hash(&mut h);
         }
     }
     h.finish()
@@ -66,19 +84,15 @@ pub(crate) fn combined_feed(
     vm: &mut MultiSessionVm,
     members: &HashMap<SessionId, SessionVm>,
 ) -> Arc<Vec<CombinedEntry>> {
-    let team = (
-        vm.team_messages.len(),
-        vm.team_messages.last().map(|m| m.id),
-        None,
-    );
-    let key: Vec<_> = std::iter::once(team)
-        .chain(vm.member_ids.iter().map(|sid| {
-            members.get(sid).map_or((0, None, None), |m| {
-                let handle = m.session.agent_handle.clone();
-                (m.messages.len(), m.messages.last().map(|m| m.id), handle)
-            })
-        }))
-        .collect();
+    let key = FeedKey {
+        team_len: vm.team_messages.len(),
+        team_last: vm.team_messages.last().map(|m| m.id),
+        members: vm
+            .member_ids
+            .iter()
+            .map(|sid| members.get(sid).map_or((None, None), member_key))
+            .collect(),
+    };
     if vm.feed.key != key {
         vm.feed.entries = Arc::new(collect_combined_feed(vm, members));
         vm.feed.key = key;

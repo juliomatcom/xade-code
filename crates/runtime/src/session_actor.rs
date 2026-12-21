@@ -19,7 +19,9 @@ use xade_core::{
 use xade_store::{WriteOp, WriterHandle};
 
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
-use crate::multi::{format_broadcast_prompt, MemberSignal, PendingBroadcast, PendingUserMsg};
+use crate::multi::{
+    format_broadcast_prompt, team_member_identity, MemberSignal, PendingBroadcast, PendingUserMsg,
+};
 use crate::review::{guest_message, guest_review_context, GuestReview};
 use crate::team::{TeamStore, TeamStoreError};
 use crate::{AppEvent, AppEventKind};
@@ -94,9 +96,15 @@ pub(crate) struct Actor {
     /// Calls of the `computer` tool awaiting their result, which is cleaned before storing.
     computer_calls: HashSet<String>,
     last_error: Option<String>,
-    /// A fork's history, team instructions and the manager's preamble, prepended to the first
-    /// prompt only.
+    /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
+    /// only.
     handoff: Option<String>,
+    /// Shared team rules and roster for a team member's first prompt.
+    team_shared: Option<String>,
+    /// The rich-output note (manager preamble) for a fresh provider conversation.
+    rich_output: Option<String>,
+    /// Whether this provider conversation started fresh (not resumed or imported).
+    fresh: bool,
     /// The hand-off sent and not yet seen processed (no assistant output since). Put back when
     /// the turn ends first (stopped during the handshake, errored), so it is not lost.
     handoff_sent: Option<String>,
@@ -152,6 +160,7 @@ impl Actor {
         handle: SessionHandle,
         next_seq: i64,
     ) -> Self {
+        let fresh = session.provider_session_id.is_none() && session.origin == SessionOrigin::Xade;
         Self {
             session,
             cwd,
@@ -169,6 +178,9 @@ impl Actor {
             computer_calls: HashSet::new(),
             last_error: None,
             handoff: None,
+            team_shared: None,
+            rich_output: None,
+            fresh,
             handoff_sent: None,
             unstored: false,
             announce_stored: false,
@@ -206,6 +218,18 @@ impl Actor {
     /// Text the provider gets in front of the first prompt (see `handoff`).
     pub(crate) fn with_handoff(mut self, handoff: Option<String>) -> Self {
         self.handoff = handoff;
+        self
+    }
+
+    /// Shared team rules and roster for a team member's first prompt.
+    pub(crate) fn with_team_shared(mut self, shared: Option<String>) -> Self {
+        self.team_shared = shared;
+        self
+    }
+
+    /// The rich-output note for a fresh provider conversation.
+    pub(crate) fn with_rich_output(mut self, preamble: Option<String>) -> Self {
+        self.rich_output = preamble;
         self
     }
 
@@ -308,54 +332,79 @@ impl Actor {
         }
     }
 
-    /// Puts the saved team's instructions at the very top of the hand-off, and memory as it is
-    /// now at its end, for a provider conversation that does not exist yet. Called on the first
-    /// real prompt and never again, so a running or resumed conversation is never told anything
-    /// new and its prompt cache stays as it was.
+    /// Builds the first-prompt context for a provider conversation that does not exist yet.
+    /// Team members put the byte-identical shared prefix first (memory, common instructions,
+    /// team rules and roster, rich output), then the member-specific tail (identity, own block),
+    /// then history; standalone sessions keep their history, rich output and memory order.
+    /// Called once, so a resumed conversation is never told anything new.
     async fn add_first_context(&mut self) {
         if std::mem::replace(&mut self.first_context_added, true) {
             return;
         }
-        if self.session.provider_session_id.is_some() || self.session.origin != SessionOrigin::Xade
-        {
+        if !self.fresh {
             return;
         }
-        if let Some(instructions) = self.team_instructions().await {
-            self.handoff = Some(match self.handoff.take() {
-                Some(handoff) => format!("{instructions}\n\n{handoff}"),
-                None => instructions,
-            });
-        }
-        let Some(memory) = self.memory.as_ref().filter(|m| m.is_enabled()) else {
-            return;
-        };
-        match memory.note(self.place()).await {
-            Ok(note) => {
-                self.handoff = Some(match self.handoff.take() {
-                    Some(handoff) => format!("{handoff}\n\n{note}"),
-                    None => note,
-                });
+        let mut memory = None;
+        if let Some(store) = self.memory.as_ref().filter(|m| m.is_enabled()) {
+            match store.note(self.place()).await {
+                Ok(note) => memory = Some(note),
+                Err(e) => self.emit(AppEventKind::Error(e)),
             }
-            Err(e) => self.emit(AppEventKind::Error(e)),
+        }
+        let rich_output = self.rich_output.take();
+        if self.team_shared.is_some() {
+            let (common, member) = self.team_instructions().await;
+            let handle = self.session.agent_handle.as_deref().unwrap_or("assistant");
+            let identity = team_member_identity(handle);
+            let shared = self.team_shared.take();
+            let history = self.handoff.take();
+            self.handoff = Self::join_context([
+                memory,
+                common,
+                shared,
+                rich_output,
+                Some(identity),
+                member,
+                history,
+            ]);
+        } else {
+            let history = self.handoff.take();
+            self.handoff = Self::join_context([history, rich_output, memory]);
         }
     }
 
-    /// The saved team's `[Team Instructions]` note, whether shared memory is on or not: the part
-    /// for everyone and this member's own block, found by its handle.
-    async fn team_instructions(&self) -> Option<String> {
-        let (teams, id) = (self.teams.clone()?, self.saved_team.as_ref()?.id);
-        let handle = self.session.agent_handle.as_deref();
+    /// The saved team's common `[Team Instructions]` block and this member's own block (found by
+    /// its handle), whether shared memory is on or not.
+    async fn team_instructions(&self) -> (Option<String>, Option<String>) {
+        let Some((teams, id)) = self
+            .teams
+            .clone()
+            .zip(self.saved_team.as_ref().map(|t| t.id))
+        else {
+            return (None, None);
+        };
+        let handle = self.session.agent_handle.clone();
         let error = match tokio::task::spawn_blocking(move || teams.read_instructions(id)).await {
-            Ok(Ok((text, _))) => return format_team_instructions(&text, handle),
+            Ok(Ok((text, _))) => return format_team_instructions(&text, handle.as_deref()),
             // Deleted since: the session is a one-off now.
-            Ok(Err(TeamStoreError::NotFound)) => return None,
+            Ok(Err(TeamStoreError::NotFound)) => return (None, None),
             Ok(Err(e)) => e.to_string(),
             Err(e) => e.to_string(),
         };
         self.emit(AppEventKind::Error(format!(
             "Could not read the team instructions: {error}"
         )));
-        None
+        (None, None)
+    }
+
+    fn join_context(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+        let body = parts
+            .into_iter()
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        (!body.is_empty()).then_some(body)
     }
 
     /// Writes the reply's memory tags that need no approval; the others wait in the message for

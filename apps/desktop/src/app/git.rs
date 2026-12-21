@@ -76,17 +76,104 @@ async fn send_statuses(bridge: &Bridge, dirs: Vec<PathBuf>) {
 }
 
 impl App {
-    /// At most one run per directory; a request during a run triggers one more afterwards.
+    /// Whether any open multi-session has a member mid-turn.
+    fn any_team_member_streaming(&self) -> bool {
+        self.multi_sessions.values().any(|m| {
+            m.member_ids.iter().any(|sid| {
+                self.sessions.get(sid).is_some_and(|vm| {
+                    matches!(
+                        vm.status,
+                        SessionStatus::Starting
+                            | SessionStatus::Streaming
+                            | SessionStatus::NeedsApproval
+                    )
+                })
+            })
+        })
+    }
+
+    /// At most one run per directory; a request during a run triggers one more afterwards, and
+    /// while a team streams a directory is refreshed at most every `TEAM_REFRESH_MIN`.
     pub(super) fn refresh_git(&mut self, dir: PathBuf) {
-        if !self.git_inflight.insert(dir.clone()) {
+        if self.git_inflight.contains(&dir) {
             self.git_stale.insert(dir);
             return;
         }
+        if self.any_team_member_streaming() {
+            if let Some(t) = self.git_started.get(&dir) {
+                let elapsed = t.elapsed();
+                if elapsed < TEAM_REFRESH_MIN {
+                    self.git_throttled.insert(dir);
+                    self.bridge
+                        .ctx
+                        .request_repaint_after(TEAM_REFRESH_MIN - elapsed);
+                    return;
+                }
+            }
+        }
+        self.git_throttled.remove(&dir);
+        self.git_inflight.insert(dir.clone());
+        self.git_started.insert(dir.clone(), Instant::now());
         let bridge = self.bridge.clone();
         self.rt.spawn(async move {
             let state = status_rebased(&dir).await;
             bridge.send(git_event(dir, state));
         });
+    }
+
+    /// Marks open editors for a disk check, throttled while a team streams. A trailing check is
+    /// kept and run when the interval elapses or the streaming turn ends.
+    pub(super) fn request_editor_check(&mut self) {
+        if !self.any_team_member_streaming() {
+            self.editors.checked = None;
+            return;
+        }
+        if self.editors_refresh_pending {
+            return;
+        }
+        let too_soon = self
+            .editors
+            .checked
+            .and_then(|t| TEAM_REFRESH_MIN.checked_sub(t.elapsed()));
+        match too_soon {
+            Some(wait) => {
+                self.editors_refresh_pending = true;
+                self.bridge.ctx.request_repaint_after(wait);
+            }
+            None => self.editors.checked = None,
+        }
+    }
+
+    /// Runs the trailing git/editor refreshes that were throttled while a team streamed.
+    pub(super) fn tick_team_refreshes(&mut self, ctx: &egui::Context) {
+        let streaming = self.any_team_member_streaming();
+        if self.editors_refresh_pending {
+            let due = !streaming
+                || self
+                    .editors
+                    .checked
+                    .is_none_or(|t| t.elapsed() >= TEAM_REFRESH_MIN);
+            if due {
+                self.editors_refresh_pending = false;
+                self.editors.checked = None;
+            } else if let Some(t) = self.editors.checked {
+                ctx.request_repaint_after(TEAM_REFRESH_MIN.saturating_sub(t.elapsed()));
+            }
+        }
+        let dirs: Vec<PathBuf> = self.git_throttled.iter().cloned().collect();
+        for dir in dirs {
+            let due = !streaming
+                || self
+                    .git_started
+                    .get(&dir)
+                    .is_none_or(|t| t.elapsed() >= TEAM_REFRESH_MIN);
+            if due {
+                self.git_throttled.remove(&dir);
+                self.refresh_git(dir);
+            } else if let Some(t) = self.git_started.get(&dir) {
+                ctx.request_repaint_after(TEAM_REFRESH_MIN.saturating_sub(t.elapsed()));
+            }
+        }
     }
 
     // ----- the Git window: repos found in a workspace and their statuses -----

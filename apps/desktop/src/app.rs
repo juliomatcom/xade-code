@@ -109,6 +109,8 @@ pub(crate) const QUOTA_PROVIDER: ProviderId = ProviderId::Claude;
 /// How often a provider is asked for its quota; a finished turn asks again sooner.
 const QUOTA_POLL: Duration = Duration::from_secs(300);
 const GIT_REFRESH: Duration = Duration::from_secs(5);
+/// Minimum gap between git/editor refreshes while a team member streams.
+pub(super) const TEAM_REFRESH_MIN: Duration = Duration::from_millis(300);
 /// A running-set change re-imports at most this often.
 const RUNNING_IMPORT_GAP: Duration = Duration::from_secs(30);
 /// How long a warning stays in the status bar.
@@ -342,6 +344,9 @@ pub struct App {
     pub(crate) bridge: Bridge,
     git_inflight: HashSet<PathBuf>,
     git_stale: HashSet<PathBuf>,
+    git_started: HashMap<PathBuf, Instant>,
+    git_throttled: HashSet<PathBuf>,
+    editors_refresh_pending: bool,
     git_dir: Option<PathBuf>,
     git_checked: Instant,
     /// Verified startup release check outcome; `None` while in flight or if check failed.
@@ -420,7 +425,15 @@ impl App {
                 if let Some(tx) = tee.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     let _ = tx.send(ev.clone());
                 }
-                fwd.send(UiMsg::App(Box::new(ev)));
+                if matches!(
+                    &ev.kind,
+                    AppEventKind::Provider(ProviderEvent::TextDelta(_), _)
+                ) {
+                    fwd.send_silent(UiMsg::App(Box::new(ev)));
+                    fwd.ctx.request_repaint_after(Duration::from_millis(33));
+                } else {
+                    fwd.send(UiMsg::App(Box::new(ev)));
+                }
             }
         });
         // Every provider's preflight runs in the background: not offered, and not an error,
@@ -551,6 +564,9 @@ impl App {
             bridge,
             git_inflight: HashSet::new(),
             git_stale: HashSet::new(),
+            git_started: HashMap::new(),
+            git_throttled: HashSet::new(),
+            editors_refresh_pending: false,
             git_dir: None,
             git_checked: Instant::now(),
             update_status: None,
@@ -732,6 +748,9 @@ impl App {
             },
             git_inflight: HashSet::new(),
             git_stale: HashSet::new(),
+            git_started: HashMap::new(),
+            git_throttled: HashSet::new(),
+            editors_refresh_pending: false,
             git_dir: None,
             git_checked: Instant::now(),
             update_status: None,

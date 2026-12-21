@@ -14,6 +14,7 @@ fn team(name: &str) -> SavedTeam {
             model_id: "m".into(),
             effort: Effort::Default,
             name: String::new(),
+            lead: false,
         }],
     }
 }
@@ -119,6 +120,7 @@ fn a_second_editor_trip_keeps_the_parked_draft() {
         team: None,
         save_as: String::new(),
         source_session: None,
+        lead: None,
     });
     app.open_teams(Some(saved.id), Tab::Instructions);
     let mut modal = app.teams_modal.take().unwrap();
@@ -292,6 +294,7 @@ fn starting_a_session_asks_about_changes_then_starts_the_saved_team() {
         team: None,
         save_as: String::new(),
         source_session: None,
+        lead: None,
     });
     modal.form.as_mut().unwrap().members.pop();
     assert!(app.apply_team_action(&mut modal, Action::Go(Leave::Start)));
