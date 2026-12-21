@@ -1,9 +1,9 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | 多模型 AI 團隊。開放、免費、獨立",
+      "title": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
       "description": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。",
-      "ogTitle": "Xade Code | 多模型 AI 團隊。開放、免費、獨立",
+      "ogTitle": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
       "ogDescription": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。"
     },
     "t3": {
