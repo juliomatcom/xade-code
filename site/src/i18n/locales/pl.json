@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | agentowe przestrzenie robocze. Otwarte, darmowe, niezależne",
-      "description": "Xade Code oferuje otwarte, darmowe i niezależne agentowe przestrzenie robocze. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust.",
-      "ogTitle": "Xade Code | agentowe przestrzenie robocze. Otwarte, darmowe, niezależne",
-      "ogDescription": "Xade Code oferuje otwarte, darmowe i niezależne agentowe przestrzenie robocze. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust."
+      "title": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
+      "description": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust.",
+      "ogTitle": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
+      "ogDescription": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust."
     },
     "t3": {
       "title": "Alternatywa dla T3 Code: Xade Code, natywna i 10x mniejsza",
@@ -94,7 +94,7 @@
       "remote": "Zdalnie"
     },
     "footer": {
-      "tagline": "Agentowe przestrzenie robocze. Zespół agentów kodujących w jednym oknie. Natywne Rust, otwarte, darmowe i niezależne.",
+      "tagline": "Wielomodelowe zespoły AI. Zespół agentów kodujących w jednym oknie. Natywne Rust, otwarte, darmowe i niezależne.",
       "viewOnGithub": "Zobacz na GitHub",
       "teams": "Zespoły",
       "localAi": "Lokalne AI",
@@ -128,7 +128,7 @@
   "home": {
     "hero": {
       "eyebrow": "Otwarte, darmowe i niezależne",
-      "title": "Agentowe <gradient>przestrzenie robocze</gradient>",
+      "title": "Koduj z wielomodelowymi <gradient>zespołami AI</gradient>",
       "subtitle": "Użyj własnej subskrypcji. Orkiestruj agentów kodujących w jednym miejscu. Zbuduj własną fabrykę oprogramowania AI, niezależną od dostawców. Kontynuuj z telefonu.",
       "installIn": "Zainstaluj w {{os}}",
       "installXade": "Zainstaluj Xade Code",

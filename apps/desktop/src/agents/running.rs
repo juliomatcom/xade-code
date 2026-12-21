@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use egui::RichText;
 use time::OffsetDateTime;
-use xade_core::{RunState, RunningSession, SessionId};
+use xade_core::{cache_expired, RunState, RunningSession, SessionId, CACHE_TTL_SECS};
 
 use crate::app::App;
 use crate::settings::theme;
@@ -17,9 +17,6 @@ use crate::ui::icons;
 
 /// How often `AgentProvider::running_sessions` is polled.
 pub const POLL: Duration = Duration::from_secs(3);
-/// Claude Code writes 1 h prompt-cache entries. Antigravity and Codex document no fixed TTL;
-/// their recorded turns still hit the cache after 40 and 27 idle minutes, so 1 h holds for all.
-const CACHE_TTL_SECS: i64 = 3600;
 /// Minimum width of the confirm modal's content.
 pub const MODAL_MIN_WIDTH: f32 = 520.0;
 const PULSE_FRAME: Duration = Duration::from_millis(50);
@@ -34,7 +31,7 @@ pub enum CacheKind {
 pub fn cache_label(updated_at: OffsetDateTime, now: OffsetDateTime) -> (String, CacheKind) {
     let elapsed = (now - updated_at).whole_seconds().max(0);
     let t = &crate::i18n::t().agents;
-    if elapsed >= CACHE_TTL_SECS {
+    if cache_expired(updated_at, now) {
         return (t.cache_expired.into(), CacheKind::Expired);
     }
     let left = (CACHE_TTL_SECS - elapsed + 59) / 60;

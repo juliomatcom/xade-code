@@ -3,6 +3,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,13 +14,29 @@ use xade_core::{
 };
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd};
 
+type TurnHook = Box<dyn Fn(&Path) + Send>;
+
+#[derive(Clone)]
+enum SnapshotScript {
+    Reply(String),
+    Empty,
+    Hang(Arc<Notify>),
+}
+
 /// Programmable fake provider that records every spawned config & prompt per model and can
 /// optionally hold turns behind a per-model gate to deterministically test busy queuing/steering.
 struct TeamProvider {
     spawns: Mutex<Vec<SpawnConfig>>,
     prompts: Mutex<Vec<(String, String)>>,
     replies: Mutex<HashMap<String, Vec<String>>>,
+    blocks: Mutex<HashMap<String, Vec<Vec<String>>>>,
     gates: Mutex<HashMap<String, Arc<Notify>>>,
+    after_text_gates: Mutex<HashMap<String, Arc<Notify>>>,
+    exit_after_text: Mutex<std::collections::HashSet<String>>,
+    hooks: Mutex<HashMap<String, Vec<TurnHook>>>,
+    usages: Mutex<HashMap<String, std::collections::VecDeque<UsageTotals>>>,
+    snapshot_scripts: Mutex<HashMap<String, SnapshotScript>>,
+    imports: Mutex<Vec<xade_core::ImportedSession>>,
     deleted: Mutex<Vec<String>>,
     next_psid: Mutex<u32>,
 }
@@ -30,10 +47,35 @@ impl TeamProvider {
             spawns: Mutex::default(),
             prompts: Mutex::default(),
             replies: Mutex::default(),
+            blocks: Mutex::default(),
             gates: Mutex::default(),
+            after_text_gates: Mutex::default(),
+            exit_after_text: Mutex::default(),
+            hooks: Mutex::default(),
+            usages: Mutex::default(),
+            snapshot_scripts: Mutex::default(),
+            imports: Mutex::default(),
             deleted: Mutex::default(),
             next_psid: Mutex::new(1),
         }
+    }
+
+    fn set_imports(&self, imports: Vec<xade_core::ImportedSession>) {
+        self.imports.lock().unwrap().clone_from(&imports);
+    }
+
+    fn set_usage(&self, model: &str, list: Vec<UsageTotals>) {
+        self.usages
+            .lock()
+            .unwrap()
+            .insert(model.to_string(), list.into());
+    }
+
+    fn set_snapshot_script(&self, model: &str, script: SnapshotScript) {
+        self.snapshot_scripts
+            .lock()
+            .unwrap()
+            .insert(model.to_string(), script);
     }
 
     fn set_replies(&self, model: &str, list: Vec<&str>) {
@@ -45,6 +87,39 @@ impl TeamProvider {
 
     fn set_gate(&self, model: &str, gate: Arc<Notify>) {
         self.gates.lock().unwrap().insert(model.to_string(), gate);
+    }
+
+    fn set_after_text_gate(&self, model: &str, gate: Arc<Notify>) {
+        self.after_text_gates
+            .lock()
+            .unwrap()
+            .insert(model.to_string(), gate);
+    }
+
+    fn set_blocks(&self, model: &str, turns: Vec<Vec<&str>>) {
+        self.blocks.lock().unwrap().insert(
+            model.to_string(),
+            turns
+                .into_iter()
+                .map(|b| b.into_iter().map(str::to_string).collect())
+                .collect(),
+        );
+    }
+
+    fn exit_after_text(&self, model: &str) {
+        self.exit_after_text
+            .lock()
+            .unwrap()
+            .insert(model.to_string());
+    }
+
+    fn on_next_turn(&self, model: &str, hook: impl Fn(&Path) + Send + 'static) {
+        self.hooks
+            .lock()
+            .unwrap()
+            .entry(model.to_string())
+            .or_default()
+            .push(Box::new(hook));
     }
 
     fn prompts_for(&self, model: &str) -> Vec<String> {
@@ -100,9 +175,13 @@ impl AgentProvider for SharedProvider {
     fn preflight(&self) -> Result<(), ProviderError> {
         Ok(())
     }
+    fn import_sessions(&self) -> Vec<xade_core::ImportedSession> {
+        self.inner.imports.lock().unwrap().clone()
+    }
 
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let model = cfg.model_id.clone();
+        let cwd = cfg.cwd.clone();
         let psid = cfg.resume.clone().unwrap_or_else(|| {
             let mut n = self.inner.next_psid.lock().unwrap();
             let id = format!("{:?}-{model}-{}", self.id, *n);
@@ -118,6 +197,7 @@ impl AgentProvider for SharedProvider {
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     SessionCommand::SendPrompt(prompt) => {
+                        let is_snapshot = prompt.contains("handoff snapshot");
                         inner.prompts.lock().unwrap().push((model.clone(), prompt));
                         if in_turn {
                             // Steered mid-turn: folded into current turn; no second TurnComplete.
@@ -128,6 +208,67 @@ impl AgentProvider for SharedProvider {
                             provider_session_id: psid.clone(),
                             model_id: model.clone(),
                         });
+                        if is_snapshot {
+                            let script = inner
+                                .snapshot_scripts
+                                .lock()
+                                .unwrap()
+                                .get(&model)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    SnapshotScript::Reply(format!("snapshot for {model}"))
+                                });
+                            match script {
+                                SnapshotScript::Reply(text) => {
+                                    let _ = ev_tx.send(ProviderEvent::AssistantText { text });
+                                }
+                                SnapshotScript::Empty => {
+                                    let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                        text: String::new(),
+                                    });
+                                }
+                                SnapshotScript::Hang(gate) => loop {
+                                    tokio::select! {
+                                        _ = gate.notified() => break,
+                                        next = cmd_rx.recv() => match next {
+                                            Some(SessionCommand::Interrupt) => {
+                                                let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                                    usage: UsageTotals::default(),
+                                                    is_error: false,
+                                                    interrupted: true,
+                                                });
+                                                in_turn = false;
+                                                break;
+                                            }
+                                            Some(SessionCommand::Shutdown) | None => {
+                                                let _ = ev_tx.send(ProviderEvent::Exited { code: Some(0) });
+                                                return;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                },
+                            }
+                            if in_turn {
+                                let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                    usage: UsageTotals::default(),
+                                    is_error: false,
+                                    interrupted: false,
+                                });
+                                in_turn = false;
+                            }
+                            continue;
+                        }
+                        let hook = inner.hooks.lock().unwrap().get_mut(&model).and_then(|v| {
+                            if v.is_empty() {
+                                None
+                            } else {
+                                Some(v.remove(0))
+                            }
+                        });
+                        if let Some(hook) = hook {
+                            hook(&cwd);
+                        }
                         let gate = inner.gates.lock().unwrap().get(&model).cloned();
                         if let Some(gate) = gate {
                             // Keep receiving steered prompts or interrupts until gate opens.
@@ -159,22 +300,76 @@ impl AgentProvider for SharedProvider {
                                 continue;
                             }
                         }
-                        let reply = inner
-                            .replies
+                        let blocks = inner.blocks.lock().unwrap().get_mut(&model).and_then(|v| {
+                            if v.is_empty() {
+                                None
+                            } else {
+                                Some(v.remove(0))
+                            }
+                        });
+                        let replies = blocks.unwrap_or_else(|| {
+                            vec![inner
+                                .replies
+                                .lock()
+                                .unwrap()
+                                .get_mut(&model)
+                                .and_then(|v| {
+                                    if v.is_empty() {
+                                        None
+                                    } else {
+                                        Some(v.remove(0))
+                                    }
+                                })
+                                .unwrap_or_else(|| format!("ack from {model}"))]
+                        });
+                        for reply in replies {
+                            let _ = ev_tx.send(ProviderEvent::AssistantText { text: reply });
+                        }
+                        if inner.exit_after_text.lock().unwrap().remove(&model) {
+                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                            in_turn = false;
+                            continue;
+                        }
+                        let after_gate =
+                            inner.after_text_gates.lock().unwrap().get(&model).cloned();
+                        if let Some(gate) = after_gate {
+                            loop {
+                                tokio::select! {
+                                    _ = gate.notified() => break,
+                                    next = cmd_rx.recv() => match next {
+                                        Some(SessionCommand::SendPrompt(p)) => {
+                                            inner.prompts.lock().unwrap().push((model.clone(), p));
+                                        }
+                                        Some(SessionCommand::Interrupt) => {
+                                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                                usage: UsageTotals::default(),
+                                                is_error: false,
+                                                interrupted: true,
+                                            });
+                                            in_turn = false;
+                                            break;
+                                        }
+                                        Some(SessionCommand::Shutdown) | None => {
+                                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(0) });
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if !in_turn {
+                                continue;
+                            }
+                        }
+                        let usage = inner
+                            .usages
                             .lock()
                             .unwrap()
                             .get_mut(&model)
-                            .and_then(|v| {
-                                if v.is_empty() {
-                                    None
-                                } else {
-                                    Some(v.remove(0))
-                                }
-                            })
-                            .unwrap_or_else(|| format!("ack from {model}"));
-                        let _ = ev_tx.send(ProviderEvent::AssistantText { text: reply });
+                            .and_then(|v| v.pop_front())
+                            .unwrap_or_default();
                         let _ = ev_tx.send(ProviderEvent::TurnComplete {
-                            usage: UsageTotals::default(),
+                            usage,
                             is_error: false,
                             interrupted: false,
                         });
@@ -439,9 +634,15 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     })
     .await;
     let prompts = claude.inner.prompts_for("claude-opus-4-6");
-    let (team, rest) = prompts[0].split_once("\n\n[note]\n").unwrap();
-    assert!(team.contains("You are #opus-1"));
-    assert!(rest.contains("hello"));
+    let prompt = &prompts[0];
+    let at = |what: &str| {
+        prompt
+            .find(what)
+            .unwrap_or_else(|| panic!("no {what} in {prompt}"))
+    };
+    assert!(at("[Team Session Instructions]") < at("[note]"));
+    assert!(at("[note]") < at("You are #opus-1"));
+    assert!(prompt.ends_with("hello"));
 }
 
 #[tokio::test]
@@ -1606,7 +1807,10 @@ async fn wait_turns(h: &mut common::Harness, n: usize) {
                 )
             })
             .await;
-        completed.extend(evs.into_iter().filter_map(|e| e.session_id));
+        completed.extend(evs.into_iter().filter_map(|e| match e.kind {
+            AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _) => e.session_id,
+            _ => None,
+        }));
     }
 }
 
@@ -1789,4 +1993,1212 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
         )
     })
     .await;
+}
+
+#[tokio::test]
+async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            "<broadcast>first wave</broadcast>",
+            "<broadcast>interrupted wave</broadcast>",
+            "<broadcast>error wave</broadcast>",
+        ],
+    );
+    let first_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", first_gate.clone());
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Held".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, opus_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+
+    // The message enters the Team feed at once, but nobody receives it until the turn ends.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            &e.kind,
+            AppEventKind::MultiTeamMessage { message, .. }
+                if matches!(message.kind, TeamMessageKind::Broadcast { .. })
+        )
+    })
+    .await;
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(broadcast_kinds(&loaded), [Vec::<String>::new()]);
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+
+    // Releasing the turn end delivers it.
+    first_gate.notify_one();
+    h.until(5, |e| {
+        e.session_id.is_some()
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5, "sonnet never woke");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6")[0].contains("first wave"));
+
+    // A held broadcast is cleared by an interrupt and never delivered.
+    let interrupt_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", interrupt_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: interrupt me".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            &e.kind,
+            AppEventKind::MultiTeamMessage { message, .. }
+                if matches!(message.kind, TeamMessageKind::Broadcast { .. })
+        )
+    })
+    .await;
+    h.tx.send(ManagerCmd::Interrupt {
+        session_id: opus_id,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id)
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    // A turn ending in Error still flushes what it held.
+    claude
+        .inner
+        .after_text_gates
+        .lock()
+        .unwrap()
+        .remove("claude-opus-4-6");
+    claude.inner.exit_after_text("claude-opus-4-6");
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: error turn".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "error flush never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6")[1].contains("error wave"));
+}
+
+#[tokio::test]
+async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_blocks(
+        "claude-opus-4-6",
+        vec![vec![
+            "<broadcast>first block</broadcast>",
+            "<broadcast>second block</broadcast>",
+        ]],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(1)).unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Hop".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, sonnet_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[1].id)),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(sonnet_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e.kind,
+            AppEventKind::MultiBroadcastPaused { paused: true, .. }
+        )),
+        "one flush counted more than one hop"
+    );
+    let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("first block") && prompts[0].contains("second block"));
+}
+
+#[tokio::test]
+async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="opus-1">note to self</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let multi_id = create_team(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            e.kind,
+            AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+        )
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(broadcast_kinds(&loaded), [vec!["opus-1".to_string()]]);
+    assert!(loaded
+        .team_messages
+        .iter()
+        .any(|m| m.content_text == "note to self"));
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn git_repo(dir: &Path) {
+    assert!(git_ok(dir, &["init", "-q"]));
+    std::fs::write(dir.join("README.md"), "hi\n").unwrap();
+    assert!(git_ok(dir, &["add", "."]));
+    assert!(git_ok(dir, &["commit", "-qm", "init"]));
+}
+
+#[tokio::test]
+async fn a_broadcast_handoff_carries_the_turns_changed_files_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["Work done.\n<broadcast>please review</broadcast>"],
+    );
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        std::fs::write(cwd.join("turn.txt"), "made in this turn\n").unwrap();
+        assert!(git_ok(cwd, &["add", "turn.txt"]));
+        assert!(git_ok(cwd, &["commit", "-qm", "turn work"]));
+    });
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    git_repo(&h.cwd);
+    let multi_id = create_team(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5, "sonnet never woke");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompt = &claude.inner.prompts_for("claude-sonnet-4-6")[0];
+    assert!(
+        prompt.contains("[Changed in the workspace during #opus-1's turn: A turn.txt]"),
+        "{prompt}"
+    );
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::TurnFiles(_)))
+        .await;
+    let changes = evs
+        .iter()
+        .rev()
+        .find_map(|e| match &e.kind {
+            AppEventKind::TurnFiles(changes) => Some(changes),
+            _ => None,
+        })
+        .unwrap();
+    assert!(changes
+        .files
+        .iter()
+        .any(|f| f.committed && f.path.ends_with("turn.txt")));
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_second_turn_without_edits_does_not_repeat_the_first_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            "<broadcast>first turn</broadcast>",
+            "<broadcast>second turn</broadcast>",
+        ],
+    );
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        std::fs::write(cwd.join("turn.txt"), "made in this turn\n").unwrap();
+        assert!(git_ok(cwd, &["add", "turn.txt"]));
+        assert!(git_ok(cwd, &["commit", "-qm", "turn work"]));
+    });
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    git_repo(&h.cwd);
+    let multi_id = create_team(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    for (turn_text, want) in [("first", 1usize), ("second", 2usize)] {
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: format!("#opus-1: {turn_text}"),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        let start = std::time::Instant::now();
+        while claude.inner.prompts_for("claude-sonnet-4-6").len() < want {
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "sonnet turn {want} never woke"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+    assert!(prompts[0].contains("[Changed in the workspace during #opus-1's turn: A turn.txt]"));
+    assert!(prompts[1].contains("second turn"), "{}", prompts[1]);
+    assert!(
+        !prompts[1].contains("[Changed in the workspace during"),
+        "second turn repeated the digest: {}",
+        prompts[1]
+    );
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|p| p.contains("[Changed in the workspace during"))
+            .count(),
+        1
+    );
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn two_members_woken_together_share_a_snapshot_with_their_own_digests() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<broadcast>from opus</broadcast>"]);
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec!["<broadcast>from sonnet</broadcast>"],
+    );
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        std::fs::write(cwd.join("opus.txt"), "opus\n").unwrap();
+    });
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("sonnet.txt"), "sonnet\n").unwrap();
+    });
+    let opus_gate = Arc::new(Notify::new());
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    git_repo(&h.cwd);
+    let multi_id = create_team(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while !(h.cwd.join("opus.txt").exists() && h.cwd.join("sonnet.txt").exists()) {
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "hooks never wrote both files"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Release both turns only after both files exist: with one shared snapshot both turns see
+    // the same change set.
+    {
+        let mut gates = claude.inner.after_text_gates.lock().unwrap();
+        gates.clear();
+    }
+    opus_gate.notify_one();
+    sonnet_gate.notify_one();
+    let opus_digest = "[Changed in the workspace during #opus-1's turn: A opus.txt, A sonnet.txt]";
+    let sonnet_digest =
+        "[Changed in the workspace during #sonnet-1's turn: A opus.txt, A sonnet.txt]";
+    let start = std::time::Instant::now();
+    loop {
+        let seen = {
+            let prompts = claude.inner.prompts.lock().unwrap();
+            prompts.iter().any(|(_, p)| p.contains(opus_digest))
+                && prompts.iter().any(|(_, p)| p.contains(sonnet_digest))
+        };
+        if seen {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5, "missing digest wording");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_digest_survives_a_stale_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            "<broadcast>first work</broadcast>",
+            "<broadcast>second work</broadcast>",
+        ],
+    );
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        for i in 0..24 {
+            std::fs::write(cwd.join(format!("f{i:02}.txt")), "made in turn one\n").unwrap();
+        }
+        assert!(git_ok(cwd, &["add", "."]));
+        assert!(git_ok(cwd, &["commit", "-qm", "first turn work"]));
+    });
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        std::fs::write(cwd.join("second.txt"), "made in turn two\n").unwrap();
+        assert!(git_ok(cwd, &["add", "second.txt"]));
+        assert!(git_ok(cwd, &["commit", "-qm", "second turn work"]));
+    });
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    git_repo(&h.cwd);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Stale".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, opus_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    // The turn is finishing (its git comparison is running) when the steer bumps dispatch_seq;
+    // the actor's old Idle then arrives stale and keeps its held broadcast/digest.
+    h.until(5, |e| {
+        e.session_id == Some(opus_id)
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: second".into(),
+        steer: true,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+        if prompts.iter().any(|p| p.contains("A second.txt")) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5, "second turn never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+    assert_eq!(prompts.len(), 1, "the two held broadcasts did not coalesce");
+    let prompt = &prompts[0];
+    assert!(
+        prompt.contains("[Changed in the workspace during #opus-1's turn: A f00.txt"),
+        "first digest lost: {prompt}"
+    );
+    assert!(
+        prompt.contains("[Changed in the workspace during #opus-1's turn: A second.txt]"),
+        "second digest missing: {prompt}"
+    );
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn team_scratchpad_is_in_the_preamble_and_removed_on_delete_multi() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let multi_id = create_team(&mut h, vec![spec(ProviderId::Claude, "claude-opus-4-6")]).await;
+    let base = xade_runtime::private_temp_dir("xade-team").expect("private temp dir");
+    let scratch = base.join(multi_id.0.to_string());
+    assert!(scratch.is_dir(), "team scratchpad was not created");
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(
+            e.kind,
+            AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+        )
+    })
+    .await;
+    let prompt = &claude.inner.prompts_for("claude-opus-4-6")[0];
+    assert!(prompt.contains(&scratch.display().to_string()), "{prompt}");
+    h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiDeleted { .. }))
+        .await;
+    assert!(!scratch.exists(), "team scratchpad was not removed");
+}
+
+fn usage(used: u64, max: u64) -> UsageTotals {
+    UsageTotals {
+        context_tokens_used: used,
+        context_window_max: max,
+        ..Default::default()
+    }
+}
+
+async fn create_one_member(
+    h: &mut common::Harness,
+) -> (xade_core::MultiSessionId, xade_core::SessionId) {
+    create_one_member_on(h, ProviderId::Claude).await
+}
+
+async fn create_one_member_on(
+    h: &mut common::Harness,
+    provider_id: ProviderId,
+) -> (xade_core::MultiSessionId, xade_core::SessionId) {
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Refresh".into(),
+        members: vec![spec(provider_id, "claude-opus-4-6")],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, sid) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+    // Drain the creation Idle so the next wait sees the member's real turn end.
+    h.until(5, |e| {
+        e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    (multi_id, sid)
+}
+
+async fn send_and_idle(
+    h: &mut common::Harness,
+    multi_id: xade_core::MultiSessionId,
+    sid: xade_core::SessionId,
+    text: &str,
+) -> Vec<AppEvent> {
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: format!("#opus-1: {text}"),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await
+}
+
+async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !check() {
+        assert!(start.elapsed().as_secs() < 5, "{what} timed out");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn cleanup_scratchpad(multi_id: xade_core::MultiSessionId) {
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn high_context_fill_refreshes_lazily_and_deletes_the_old_session_after_first_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "second reply"]);
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![usage(70_000, 100_000), usage(1_000, 100_000)],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    xade_runtime::flush(&h.writer).await;
+    let old_psid = h
+        .reader
+        .load_session(sid)
+        .await
+        .unwrap()
+        .0
+        .provider_session_id
+        .unwrap();
+
+    // Hold the refreshed session before its first output, so the old provider conversation must
+    // still be alive until that output arrives.
+    let gate = Arc::new(Notify::new());
+    claude.inner.set_gate("claude-opus-4-6", gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_for("refreshed member waiting before output", || {
+        claude.inner.prompts_for("claude-opus-4-6").len() == 3
+            && claude.inner.spawns.lock().unwrap().len() == 3
+    })
+    .await;
+    assert!(
+        !claude.inner.deleted.lock().unwrap().contains(&old_psid),
+        "old session must not be deleted before the new session's first output"
+    );
+    claude.inner.gates.lock().unwrap().remove("claude-opus-4-6");
+    gate.notify_one();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e.kind, AppEventKind::MemberRefreshed { session_id, .. } if session_id == sid)),
+        "the UI gets an inline refresh divider"
+    );
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(
+        prompts.len(),
+        3,
+        "first turn, snapshot turn, refreshed turn"
+    );
+    assert!(prompts[0].contains("first"));
+    assert!(
+        prompts[1].contains("handoff snapshot"),
+        "snapshot prompt: {}",
+        prompts[1]
+    );
+    let snapshot = h.forks.join(format!("{}.snapshot.md", sid.0));
+    assert_eq!(
+        std::fs::read_to_string(&snapshot).unwrap(),
+        "snapshot for claude-opus-4-6"
+    );
+    assert!(
+        prompts[2].contains("[Team Session Instructions]"),
+        "{}",
+        prompts[2]
+    );
+    assert!(
+        prompts[2].contains(&format!("@{}", snapshot.display())),
+        "new session reads @snapshot.md: {}",
+        prompts[2]
+    );
+    assert!(prompts[2].contains("second"), "{}", prompts[2]);
+    assert!(
+        !prompts[2].contains("first reply"),
+        "the old transcript is only summarized: {}",
+        prompts[2]
+    );
+    let spawns = claude.inner.spawns.lock().unwrap().clone();
+    assert_eq!(spawns.len(), 3, "member, snapshot, refreshed member");
+    assert!(spawns.iter().all(|s| s.resume.is_none()));
+
+    xade_runtime::flush(&h.writer).await;
+    let new_psid = h
+        .reader
+        .load_session(sid)
+        .await
+        .unwrap()
+        .0
+        .provider_session_id
+        .unwrap();
+    assert_ne!(new_psid, old_psid);
+    wait_for("old provider session deleted", || {
+        claude.inner.deleted.lock().unwrap().contains(&old_psid)
+    })
+    .await;
+    let markers: Vec<_> = std::fs::read_dir(&h.forks)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".throwaway"))
+        .collect();
+    assert!(markers.is_empty(), "throwaway marker cleaned after delete");
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn expired_cache_with_large_context_refreshes_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "after reopen"]);
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![usage(60_000, 200_000), usage(1_000, 200_000)],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    xade_runtime::flush(&h.writer).await;
+
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+        .await;
+    let (_, msgs) = h.reader.load_session(sid).await.unwrap();
+    let seq = msgs.last().map_or(1, |m| m.seq + 1);
+    let old = time::OffsetDateTime::now_utc() - time::Duration::hours(2);
+    h.writer
+        .send(xade_store::WriteOp::InsertMessage(xade_core::Message {
+            id: uuid::Uuid::new_v4(),
+            session_id: sid,
+            seq,
+            role: xade_core::Role::User,
+            content_text: "old prompt".into(),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: old,
+            provider_id: None,
+            sender_handle: None,
+        }))
+        .unwrap();
+    h.writer.flush().unwrap();
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
+        .await;
+    h.until(5, |e| {
+        e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+
+    let _ = send_and_idle(&mut h, multi_id, sid, "second").await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains("handoff snapshot"));
+    let snapshot = h.forks.join(format!("{}.snapshot.md", sid.0));
+    assert!(prompts[2].contains(&format!("@{}", snapshot.display())));
+    assert!(prompts[2].contains("second"));
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 3);
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn warm_or_small_context_does_not_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "second reply"]);
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![usage(60_000, 200_000), usage(60_000, 200_000)],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    let _ = send_and_idle(&mut h, multi_id, sid, "second").await;
+    assert_eq!(
+        claude.inner.prompts_for("claude-opus-4-6").len(),
+        2,
+        "no snapshot turn"
+    );
+    assert_eq!(
+        claude.inner.spawns.lock().unwrap().len(),
+        1,
+        "the existing provider process kept running"
+    );
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_falls_back_to_the_existing_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["first reply", "fallback reply", "third reply"],
+    );
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![
+            usage(70_000, 100_000),
+            usage(70_000, 100_000),
+            usage(70_000, 100_000),
+        ],
+    );
+    claude
+        .inner
+        .set_snapshot_script("claude-opus-4-6", SnapshotScript::Empty);
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    xade_runtime::flush(&h.writer).await;
+    let old_psid = h
+        .reader
+        .load_session(sid)
+        .await
+        .unwrap()
+        .0
+        .provider_session_id
+        .unwrap();
+
+    let evs = send_and_idle(&mut h, multi_id, sid, "second").await;
+    assert!(!evs
+        .iter()
+        .any(|e| matches!(e.kind, AppEventKind::MemberRefreshed { .. })));
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains("handoff snapshot"));
+    assert!(prompts[2].ends_with("second"), "{}", prompts[2]);
+    assert!(!prompts[2].contains("snapshot.md"));
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 2);
+    xade_runtime::flush(&h.writer).await;
+    assert_eq!(
+        h.reader
+            .load_session(sid)
+            .await
+            .unwrap()
+            .0
+            .provider_session_id,
+        Some(old_psid.clone())
+    );
+    assert!(!claude.inner.deleted.lock().unwrap().contains(&old_psid));
+
+    // A failed refresh is not retried on the next wake, even though the context is still full.
+    let _ = send_and_idle(&mut h, multi_id, sid, "third").await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 4);
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|p| p.contains("handoff snapshot"))
+            .count(),
+        1,
+        "no second throwaway turn after a failed refresh"
+    );
+    assert!(prompts[3].ends_with("third"), "{}", prompts[3]);
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 2);
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn an_import_before_the_refreshed_sessions_first_output_skips_the_old_one() {
+    use xade_core::{ImportedMessage, ImportedSession, Role};
+
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "second reply"]);
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![usage(70_000, 100_000), usage(1_000, 100_000)],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    xade_runtime::flush(&h.writer).await;
+    let old_psid = h
+        .reader
+        .load_session(sid)
+        .await
+        .unwrap()
+        .0
+        .provider_session_id
+        .unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    claude.inner.set_imports(vec![ImportedSession {
+        provider_session_id: old_psid.clone(),
+        cwd: h.cwd.clone(),
+        title: "Old conversation".into(),
+        model_id: "claude-opus-4-6".into(),
+        created_at: now,
+        updated_at: now,
+        usage: UsageTotals::default(),
+        messages: vec![ImportedMessage {
+            role: Role::User,
+            content_text: "old prompt".into(),
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: now,
+        }],
+    }]);
+
+    let gate = Arc::new(Notify::new());
+    claude.inner.set_gate("claude-opus-4-6", gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_for("refreshed member waiting before output", || {
+        claude.inner.prompts_for("claude-opus-4-6").len() == 3
+            && claude.inner.spawns.lock().unwrap().len() == 3
+    })
+    .await;
+    let start = std::time::Instant::now();
+    loop {
+        xade_runtime::flush(&h.writer).await;
+        let session = h.reader.load_session(sid).await.unwrap().0;
+        if session.provider_session_id.as_deref() != Some(old_psid.as_str()) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5, "new session never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    h.tx.send(ManagerCmd::Import).unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::ImportDone { pending: 0, .. })
+        })
+        .await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            e.kind,
+            AppEventKind::ImportDone {
+                imported: 0,
+                updated: 0,
+                ..
+            }
+        )),
+        "the old session was not imported between Started and first output"
+    );
+    let index = h.reader.import_index(ProviderId::Claude).await.unwrap();
+    assert!(!index.contains_key(&old_psid));
+
+    claude.inner.gates.lock().unwrap().remove("claude-opus-4-6");
+    gate.notify_one();
+    h.until(5, |e| {
+        e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn stop_cancels_a_pending_refresh_without_delivering_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "must not run"]);
+    claude
+        .inner
+        .set_usage("claude-opus-4-6", vec![usage(70_000, 100_000)]);
+    let gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_snapshot_script("claude-opus-4-6", SnapshotScript::Hang(gate));
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_for("snapshot turn started", || {
+        claude.inner.prompts_for("claude-opus-4-6").len() == 2
+    })
+    .await;
+    h.tx.send(ManagerCmd::Interrupt { session_id: sid })
+        .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(sid) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 2, "the held prompt was dropped");
+    assert_eq!(
+        claude.inner.spawns.lock().unwrap().len(),
+        2,
+        "no refreshed member session spawned"
+    );
+    assert!(!prompts.iter().any(|p| p.contains("second")));
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn a_refreshed_member_does_not_refresh_again_after_its_context_is_zeroed() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["first reply", "refreshed reply", "third reply"],
+    );
+    claude.inner.set_usage(
+        "claude-opus-4-6",
+        vec![
+            usage(70_000, 100_000),
+            usage(1_000, 100_000),
+            usage(1_000, 100_000),
+        ],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, sid) = create_one_member(&mut h).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    let _ = send_and_idle(&mut h, multi_id, sid, "second").await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("second"));
+    let _ = send_and_idle(&mut h, multi_id, sid, "third").await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 4);
+    assert!(prompts[3].contains("third"));
+    assert!(
+        !prompts[3].contains("handoff snapshot") && !prompts[3].contains("snapshot.md"),
+        "no second snapshot turn or re-seed: {}",
+        prompts[3]
+    );
+    assert_eq!(
+        claude.inner.spawns.lock().unwrap().len(),
+        3,
+        "first member, snapshot, refreshed member only"
+    );
+    cleanup_scratchpad(multi_id);
+}
+
+#[tokio::test]
+async fn close_and_delete_cancel_a_pending_refresh() {
+    for close in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = SharedProvider::new(ProviderId::Claude);
+        claude
+            .inner
+            .set_replies("claude-opus-4-6", vec!["first reply", "must not run"]);
+        claude
+            .inner
+            .set_usage("claude-opus-4-6", vec![usage(70_000, 100_000)]);
+        let gate = Arc::new(Notify::new());
+        claude
+            .inner
+            .set_snapshot_script("claude-opus-4-6", SnapshotScript::Hang(gate));
+        let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+        let (multi_id, sid) = create_one_member(&mut h).await;
+        send_and_idle(&mut h, multi_id, sid, "first").await;
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: "#opus-1: second".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        wait_for("snapshot turn started", || {
+            claude.inner.prompts_for("claude-opus-4-6").len() == 2
+        })
+        .await;
+        if close {
+            h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+            h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+                .await;
+        } else {
+            h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
+            h.until(5, |e| matches!(e.kind, AppEventKind::MultiDeleted { .. }))
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let prompts = claude.inner.prompts_for("claude-opus-4-6");
+        assert_eq!(prompts.len(), 2, "pending prompt dropped");
+        assert!(
+            !prompts.iter().any(|p| p.contains("second")),
+            "pending prompt must not be delivered after cancel"
+        );
+        assert_eq!(claude.inner.spawns.lock().unwrap().len(), 2);
+        cleanup_scratchpad(multi_id);
+    }
+}
+
+#[tokio::test]
+async fn copilot_is_skipped_by_lazy_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let copilot = SharedProvider::new(ProviderId::Copilot);
+    copilot
+        .inner
+        .set_replies("claude-opus-4-6", vec!["first reply", "second reply"]);
+    copilot
+        .inner
+        .set_usage("claude-opus-4-6", vec![usage(70_000, 100_000)]);
+    let mut h = common::start(dir.path(), Arc::new(copilot.clone())).await;
+    let (multi_id, sid) = create_one_member_on(&mut h, ProviderId::Copilot).await;
+    send_and_idle(&mut h, multi_id, sid, "first").await;
+    let _ = send_and_idle(&mut h, multi_id, sid, "second").await;
+    assert_eq!(
+        copilot.inner.prompts_for("claude-opus-4-6").len(),
+        2,
+        "no snapshot turn"
+    );
+    assert_eq!(
+        copilot.inner.spawns.lock().unwrap().len(),
+        1,
+        "Copilot keeps its existing session"
+    );
+    cleanup_scratchpad(multi_id);
 }

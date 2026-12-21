@@ -121,6 +121,13 @@ pub const CALC_PROMPT: &str = "CALC[";
 /// A prompt with this is answered with a `<broadcast>` to the second teammate only.
 pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 
+/// A prompt with this gets a short canned reply with no broadcast tags.
+pub const STICKY_PROMPT: &str = "STICKY_REPLY";
+
+/// A prompt with this broadcasts mid-turn, then edits and commits `committed.txt` after the gate.
+pub const TURN_DIGEST_PROMPT: &str = "COMMIT_AND_BROADCAST";
+pub const TURN_DIGEST_BROADCAST: &str = "mid-turn broadcast";
+
 /// A prompt with this asks for permission to run a command and answers with the verdict.
 pub const ASK_PERMISSION_PROMPT: &str = "ASK_PERMISSION";
 
@@ -287,6 +294,35 @@ impl AgentProvider for FakeProvider {
                                 structured_json: None,
                             });
                         }
+                        if text.contains(TURN_DIGEST_PROMPT) {
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!("Working on it.\n<broadcast>{TURN_DIGEST_BROADCAST}</broadcast>"),
+                            });
+                            gate.notified().await;
+                            let _ =
+                                std::fs::write(cwd.join("committed.txt"), "committed in turn\n");
+                            let git = |args: &[&str]| {
+                                std::process::Command::new("git")
+                                    .arg("-C")
+                                    .arg(&cwd)
+                                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                                    .args(["-c", "commit.gpgsign=false"])
+                                    .args(args)
+                                    .stdin(std::process::Stdio::null())
+                                    .stdout(std::process::Stdio::null())
+                                    .stderr(std::process::Stdio::null())
+                                    .status()
+                                    .is_ok_and(|s| s.success())
+                            };
+                            let _ = git(&["add", "committed.txt"]);
+                            let _ = git(&["commit", "-qm", "turn work"]);
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
                         if text.contains(HOLD_PROMPT) {
                             loop {
                                 match cmd_rx.recv().await {
@@ -393,7 +429,9 @@ impl AgentProvider for FakeProvider {
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
-                        let reply = if let Some(said) = answered {
+                        let reply = if text.contains(STICKY_PROMPT) {
+                            "Short reply.".to_string()
+                        } else if let Some(said) = answered {
                             said
                         } else if let Some(allow) = verdict {
                             format!("permission allowed: {allow}")

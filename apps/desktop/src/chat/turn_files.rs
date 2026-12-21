@@ -1,198 +1,12 @@
-//! Files a turn changed, found by comparing the working tree before and after it. Unlike the
-//! per-call view of `changes_summary`, this sees edits made through Bash too. Each file keeps its
-//! exact state before and after, so a rewind can put the tree back as it was.
+//! Rewind plans for the files a turn changed. The shared snapshot and change detection live in
+//! `xade-runtime::turn_files`; this keeps the rewind plan and its disk application.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
 
-use similar::{ChangeTag, TextDiff};
-use tokio::process::Command;
-use tokio::time::timeout;
-use xade_runtime::git::{git_status, toplevel, GitState};
-
-/// Bigger or non-UTF-8 files are left out.
-const MAX_BYTES: u64 = 512 * 1024;
-
-/// What one path held at one moment. `Unreadable` (over the size limit or not UTF-8) can be
-/// neither diffed nor restored.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum FileState {
-    /// Not there.
-    #[default]
-    Missing,
-    Text(String),
-    Unreadable,
-}
-
-impl FileState {
-    fn text(&self) -> &str {
-        match self {
-            FileState::Text(t) => t,
-            _ => "",
-        }
-    }
-}
-
-/// What the changed files of a repo held at one moment.
-pub struct Snapshot {
-    top: PathBuf,
-    files: HashMap<PathBuf, FileState>,
-}
-
-/// What a finished turn changed in the working tree.
-#[derive(Clone, Debug, Default)]
-pub struct TurnChanges {
-    /// The user message that started the turn.
-    pub prompt_id: Option<uuid::Uuid>,
-    /// The turn ended with no snapshot to compare against, so what it changed is unknown:
-    /// nothing before it can be rewound without leaving its edits behind.
-    pub untracked: bool,
-    pub files: Vec<TurnFile>,
-}
-
-/// One file a turn changed, with both versions for the diff.
-#[derive(Clone, Debug, Default)]
-pub struct TurnFile {
-    pub path: PathBuf,
-    pub added: usize,
-    pub removed: usize,
-    /// The text before and after; empty when the file was missing or unreadable then.
-    pub old: String,
-    pub new: String,
-    pub old_state: FileState,
-    pub new_state: FileState,
-}
-
-/// The state of `path` on disk now.
-pub fn read_state(path: &Path) -> FileState {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return FileState::Missing;
-    };
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return FileState::Unreadable;
-    }
-    match std::fs::read(path).map(String::from_utf8) {
-        Ok(Ok(text)) => FileState::Text(text),
-        Ok(Err(_)) => FileState::Unreadable,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileState::Missing,
-        Err(_) => FileState::Unreadable,
-    }
-}
-
-/// The repo's changed files and their state; `None` outside a git repo.
-pub async fn snapshot(dir: &Path) -> Option<Snapshot> {
-    let GitState::Repo { changed, .. } = git_status(dir).await else {
-        return None;
-    };
-    let top = toplevel(dir).await?;
-    // A workspace may be a folder of a bigger repo: only its own files count.
-    let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    // `changed` also lists parent folders and deleted files: folders are no file, a deleted one
-    // is `Missing`.
-    let in_root: Vec<PathBuf> = changed
-        .into_iter()
-        .filter(|p| p.starts_with(&root))
-        .collect();
-    // A deleted folder is no longer a directory to ask, but it is the parent of a listed path.
-    let parents: BTreeSet<&Path> = in_root.iter().flat_map(|p| p.ancestors().skip(1)).collect();
-    let files = in_root
-        .iter()
-        .filter(|p| !p.is_dir() && !parents.contains(p.as_path()))
-        .map(|p| (p.clone(), read_state(p)))
-        .collect();
-    Some(Snapshot { top, files })
-}
-
-/// The state of `path` in HEAD: `Missing` when it is not there (a new file), `Unreadable` when
-/// git could not say, so nothing is ever deleted on a guess.
-async fn committed(top: &Path, path: &Path) -> FileState {
-    let Ok(rel) = path.strip_prefix(top) else {
-        return FileState::Unreadable;
-    };
-    let git_rel = if cfg!(windows) {
-        rel.to_string_lossy().replace('\\', "/")
-    } else {
-        rel.to_string_lossy().into_owned()
-    };
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(top)
-        .arg("show")
-        .arg(format!("HEAD:{git_rel}"))
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    xade_core::proc::LeadGroup::no_window(&mut cmd);
-    match timeout(Duration::from_secs(2), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => {
-            if out.stdout.len() as u64 > MAX_BYTES {
-                return FileState::Unreadable;
-            }
-            match String::from_utf8(out.stdout) {
-                Ok(text) => FileState::Text(text),
-                Err(_) => FileState::Unreadable,
-            }
-        }
-        // Git ran and does not have it: a file the repo has never had.
-        Ok(Ok(_)) => FileState::Missing,
-        _ => FileState::Unreadable,
-    }
-}
-
-fn count(old: &str, new: &str) -> (usize, usize) {
-    let diff = TextDiff::from_lines(old, new);
-    diff.iter_all_changes()
-        .fold((0, 0), |(a, r), c| match c.tag() {
-            ChangeTag::Insert => (a + 1, r),
-            ChangeTag::Delete => (a, r + 1),
-            ChangeTag::Equal => (a, r),
-        })
-}
-
-/// Files whose state differs from `base`, by path. A file that was clean at `base` is compared
-/// with HEAD; one dirty then, with its state then. Created and deleted files are included.
-/// Also returns the snapshot it took, which can start the next turn.
-pub async fn since(base: &Snapshot, dir: &Path) -> (Vec<TurnFile>, Option<Snapshot>) {
-    let Some(now) = snapshot(dir).await else {
-        return (Vec::new(), None);
-    };
-    // A file dirty at the start and clean now (committed, reverted, or created and removed) is
-    // not in `now`: what it holds is on disk.
-    let paths: BTreeSet<&PathBuf> = now.files.keys().chain(base.files.keys()).collect();
-    let mut out = Vec::new();
-    for path in paths {
-        let new_state = match now.files.get(path) {
-            Some(state) => state.clone(),
-            None => read_state(path),
-        };
-        let old_state = match base.files.get(path) {
-            Some(state) => state.clone(),
-            None => committed(&base.top, path).await,
-        };
-        // Two unreadable states cannot be told apart, except for a file that was clean at the
-        // start: it is dirty now, so it changed.
-        let hidden_change = old_state == FileState::Unreadable
-            && new_state == FileState::Unreadable
-            && !base.files.contains_key(path);
-        if old_state == new_state && !hidden_change {
-            continue;
-        }
-        let (added, removed) = count(old_state.text(), new_state.text());
-        out.push(TurnFile {
-            path: path.clone(),
-            added,
-            removed,
-            old: old_state.text().to_string(),
-            new: new_state.text().to_string(),
-            old_state,
-            new_state,
-        });
-    }
-    (out, Some(now))
-}
+pub use xade_runtime::turn_files::{
+    read_state, since, snapshot, FileState, Snapshot, TurnChanges, TurnFile,
+};
 
 /// What a rewind does to one file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +82,7 @@ pub fn apply_rewind(plan: &RewindPlan) -> RewindReport {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -280,96 +95,6 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok, "git {args:?}");
-    }
-
-    #[tokio::test]
-    async fn a_turn_lists_edited_new_and_already_dirty_files_but_not_untouched_ones() {
-        let dir = std::env::temp_dir().join(format!("xade-turn-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
-        git(&dir, &["init", "-q"]);
-        for f in ["a.txt", "b.txt", "c.txt"] {
-            std::fs::write(dir.join(f), "one\ntwo\n").unwrap();
-        }
-        git(&dir, &["add", "."]);
-        git(&dir, &["commit", "-qm", "init"]);
-        // Dirty before the turn: only a change during it counts.
-        std::fs::write(dir.join("b.txt"), "one\ntwo\nthree\n").unwrap();
-        std::fs::write(dir.join("c.txt"), "one\ntwo\nbefore\n").unwrap();
-        let base = snapshot(&dir).await.expect("a repo");
-
-        std::fs::write(dir.join("a.txt"), "one\nTWO\n").unwrap();
-        std::fs::write(dir.join("c.txt"), "one\ntwo\nbefore\nafter\n").unwrap();
-        std::fs::write(dir.join("new.txt"), "x\ny\nz\n").unwrap();
-        let files = since(&base, &dir).await.0;
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let got: Vec<_> = files
-            .iter()
-            .map(|f| {
-                (
-                    f.path.file_name().unwrap().to_str().unwrap(),
-                    f.added,
-                    f.removed,
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            vec![("a.txt", 1, 1), ("c.txt", 1, 0), ("new.txt", 3, 0)]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_workspace_inside_a_bigger_repo_lists_only_its_own_files() {
-        let dir = std::env::temp_dir().join(format!("xade-turn-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("sub_a")).unwrap();
-        std::fs::create_dir_all(dir.join("sub_b")).unwrap();
-        let dir = dir.canonicalize().unwrap();
-        git(&dir, &["init", "-q"]);
-        for f in ["sub_a/a.txt", "sub_b/b.txt"] {
-            std::fs::write(dir.join(f), "one\n").unwrap();
-        }
-        git(&dir, &["add", "."]);
-        git(&dir, &["commit", "-qm", "init"]);
-        let base = snapshot(&dir.join("sub_a")).await.expect("a repo");
-
-        std::fs::write(dir.join("sub_a/a.txt"), "one\ntwo\n").unwrap();
-        std::fs::write(dir.join("sub_b/b.txt"), "one\ntwo\n").unwrap();
-        let files = since(&base, &dir.join("sub_a")).await.0;
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let got: Vec<_> = files
-            .iter()
-            .map(|f| f.path.file_name().unwrap().to_str().unwrap())
-            .collect();
-        assert_eq!(got, ["a.txt"]);
-    }
-
-    #[tokio::test]
-    async fn the_snapshot_since_returns_starts_the_next_turn_without_double_counting() {
-        let dir = repo(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
-        let base = snapshot(&dir).await.unwrap();
-        std::fs::write(dir.join("a.txt"), "a1\n").unwrap();
-        let (first, next) = since(&base, &dir).await;
-        assert_eq!(first.len(), 1);
-        // The next turn begins where the first ended: only b.txt is its edit.
-        std::fs::write(dir.join("b.txt"), "b1\n").unwrap();
-        let (second, _) = since(&next.unwrap(), &dir).await;
-        let names: Vec<_> = second
-            .iter()
-            .map(|f| f.path.file_name().unwrap().to_str().unwrap())
-            .collect();
-        assert_eq!(names, ["b.txt"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn outside_a_repo_there_is_no_snapshot() {
-        let dir = std::env::temp_dir().join(format!("xade-turn-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(snapshot(&dir).await.is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A repo with `files` committed, and its canonical path.
@@ -394,7 +119,7 @@ mod tests {
         edit();
         TurnChanges {
             prompt_id: Some(uuid::Uuid::new_v4()),
-            files: since(&base, dir).await.0,
+            files: since(&base, dir).await.files,
             ..Default::default()
         }
     }
@@ -590,6 +315,53 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.join("blob.bin")).unwrap(),
             [0xfe, 0xff, 0x01]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_edits_and_commits_shows_non_zero_card_counts() {
+        let dir = repo(&[("a.txt", "one\n")]);
+        let base = snapshot(&dir).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "turn edit"]);
+        let diff = since(&base, &dir).await;
+        let files: Vec<crate::chat::changes_summary::FileChange> = diff
+            .files
+            .iter()
+            .map(crate::chat::changes_summary::FileChange::from)
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].added, files[0].removed), (2, 1));
+
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::chat::changes_summary::show_with_review(
+                ui,
+                uuid::Uuid::nil(),
+                &dir,
+                &files,
+                crate::chat::changes_summary::Source::Tree,
+                &[],
+            );
+        });
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, t: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(x) => t.push(x.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, t)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        let joined = texts.join("|");
+        assert!(joined.contains("1 file changed"), "{joined}");
+        assert!(
+            joined.contains("+2") && joined.contains("\u{2212}1"),
+            "{joined}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

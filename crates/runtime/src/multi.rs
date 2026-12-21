@@ -1,9 +1,23 @@
 //! Multi-session team state, preambles, and broadcast queueing/routing helpers.
 
 use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Arc;
 
 use time::OffsetDateTime;
-use xade_core::{MultiSession, MultiSessionId, ProviderId, SessionId, SessionStatus};
+use tokio::sync::{watch, OnceCell};
+use xade_core::{
+    Delivery, MultiSession, MultiSessionId, ProviderId, SessionId, SessionStatus, UsageTotals,
+};
+
+use crate::turn_files::Snapshot;
+
+/// One working-tree snapshot shared by every member woken by the same send or wave.
+pub(crate) type WaveSnapshot = Arc<OnceCell<Option<Arc<Snapshot>>>>;
+
+pub(crate) fn wave_snapshot() -> WaveSnapshot {
+    Arc::new(OnceCell::new())
+}
 
 /// Consecutive agent-to-agent broadcast hops allowed before auto-delivery pauses for user review,
 /// until `ManagerCmd::SetMaxBroadcastHops` says otherwise.
@@ -17,6 +31,22 @@ pub(crate) enum MemberSignal {
         session_id: SessionId,
         dispatch_seq: u64,
         status: SessionStatus,
+        snapshot: Option<MemberSnapshot>,
+    },
+    /// Background agents running changed while the actor kept its status.
+    Background {
+        multi_id: MultiSessionId,
+        generation: u64,
+        session_id: SessionId,
+        running: u32,
+    },
+    /// A manager-spawned lazy context refresh finished; `Ok` means the snapshot file is written.
+    Refreshed {
+        multi_id: MultiSessionId,
+        generation: u64,
+        session_id: SessionId,
+        run: u64,
+        result: Result<(), String>,
     },
     AssistantText {
         multi_id: MultiSessionId,
@@ -43,6 +73,14 @@ pub(crate) enum MemberSignal {
         epoch: u64,
         msg: PendingUserMsg,
     },
+    /// The workspace change digest for the turn that just emitted broadcasts; attached to the
+    /// sender's held broadcasts before its `Status(Idle)` arrives.
+    WorkspaceDigest {
+        multi_id: MultiSessionId,
+        generation: u64,
+        session_id: SessionId,
+        digest: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +89,8 @@ pub(crate) struct PendingBroadcast {
     /// Canonical handles it was addressed to; empty for the whole team.
     pub targets: Vec<String>,
     pub content: String,
+    /// Workspace change digest from the sender's turn, shown only in the recipient prompt.
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,10 +99,42 @@ pub(crate) struct PendingUserMsg {
     pub context: Option<String>,
 }
 
+/// What the actor last knew that the manager needs for lazy-refresh decisions.
+#[derive(Debug, Clone)]
+pub(crate) struct MemberSnapshot {
+    pub provider_session_id: Option<String>,
+    pub usage: UsageTotals,
+    pub background: u32,
+}
+
+/// A dispatch held while the member's lazy context refresh runs.
+pub(crate) enum PendingDispatch {
+    User {
+        text: String,
+        delivery: Option<Delivery>,
+        context: Option<String>,
+        dispatch_seq: u64,
+        epoch: u64,
+    },
+    Broadcast {
+        batch: Vec<PendingBroadcast>,
+        dispatch_seq: u64,
+        epoch: u64,
+    },
+}
+
+pub(crate) struct RefreshState {
+    pub run: u64,
+    pub cancel: watch::Sender<bool>,
+    pub old_provider_session_id: String,
+    pub pending: PendingDispatch,
+}
+
 pub(crate) struct TeamMember {
     pub session_id: SessionId,
     pub handle: String,
     pub provider_id: ProviderId,
+    pub model_id: String,
     pub status: SessionStatus,
     /// Monotonic counter bumped on every dispatch to this member so stale `Idle` signals from
     /// an earlier turn cannot prematurely drain queues after a newer send/steer.
@@ -74,6 +146,20 @@ pub(crate) struct TeamMember {
     pub suppress_broadcasts: bool,
     pub queued_user: VecDeque<PendingUserMsg>,
     pub queued_broadcasts: VecDeque<PendingBroadcast>,
+    /// Broadcasts emitted this turn, delivered to teammates only when the turn ends.
+    pub held: Vec<PendingBroadcast>,
+    /// Last message timestamp on open, then each accepted `Idle` (never `sessions.updated_at`).
+    pub last_active: Option<OffsetDateTime>,
+    pub provider_session_id: Option<String>,
+    pub context_tokens_used: u64,
+    pub context_window_max: u64,
+    pub background: u32,
+    /// The lazy context refresh in progress, if any, with the dispatch waiting for it.
+    pub refresh: Option<RefreshState>,
+    /// A refresh failed on this open team; do not retry it until the team is reopened.
+    pub refresh_failed: bool,
+    /// Old provider conversation to delete after the refreshed session's first output.
+    pub stale_provider_session: Option<String>,
 }
 
 pub(crate) struct TeamState {
@@ -119,9 +205,12 @@ fn status_word(status: &SessionStatus) -> &'static str {
     }
 }
 
-/// First-prompt hidden preamble telling a team member its handle, roster, shared workspace, and
-/// the strict user-vs-broadcast channel separation.
-pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, String)]) -> String {
+/// The byte-identical shared part of every team member's first prompt: roster, shared workspace
+/// and the strict user-vs-broadcast channel separation.
+pub(crate) fn team_preamble(
+    roster: &[(String, ProviderId, String)],
+    scratchpad: Option<&Path>,
+) -> String {
     let members = roster
         .iter()
         .map(|(handle, provider, model)| {
@@ -138,9 +227,17 @@ pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, Stri
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let scratch = scratchpad
+        .map(|dir| {
+            format!(
+                "\n6. Shared team scratchpad for notes and large specs: {}",
+                dir.display()
+            )
+        })
+        .unwrap_or_default();
+    let broadcast_rule = if scratchpad.is_some() { 7 } else { 6 };
     format!(
         "[Team Session Instructions]\n\
-         You are #{my_handle}, part of a multi-model team working together in the same workspace directory.\n\
          Team roster:\n\
          {members}\n\
          \n\
@@ -150,8 +247,16 @@ pub(crate) fn team_preamble(my_handle: &str, roster: &[(String, ProviderId, Stri
          3. Only use <broadcast> when teammates need to act on or know something (e.g. a plan hand-off, completed deliverable, API contract, blocking question, or review findings).\n\
          This holds even when the user asked you directly: when you review a teammate's work or find something they must fix, broadcast the findings, because they cannot read your reply.\n\
          4. NEVER use <broadcast> for acknowledgments (\"Got it\", \"Starting\"), status chatter, or messages meant only for the user.\n\
-         5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work.\n\
+         5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work.{scratch}\n\
+         {broadcast_rule}. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
          [End Team Session Instructions]"
+    )
+}
+
+/// The member-specific line after the shared prefix and rich-output note.
+pub(crate) fn team_member_identity(handle: &str) -> String {
+    format!(
+        "You are #{handle}, part of a multi-model team working together in the same workspace directory."
     )
 }
 
@@ -162,9 +267,15 @@ pub(crate) fn format_broadcast_prompt(
     status_summary: &str,
 ) -> (String, String, String) {
     let mut unique_senders: Vec<&str> = Vec::new();
+    let mut digests: Vec<&str> = Vec::new();
     for b in batch {
         if !unique_senders.contains(&b.sender_handle.as_str()) {
             unique_senders.push(b.sender_handle.as_str());
+        }
+        if let Some(digest) = b.digest.as_deref() {
+            if !digests.contains(&digest) {
+                digests.push(digest);
+            }
         }
     }
     let sender_handle = unique_senders.join(", ");
@@ -199,8 +310,13 @@ pub(crate) fn format_broadcast_prompt(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    let changed = if digests.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{}", digests.join("\n"))
+    };
     let prompt_text = format!(
-        "[Team broadcast | status: {status_summary} | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"#handle\">...</broadcast>]\n\n{body}"
+        "[Team broadcast | status: {status_summary} | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"#handle\">...</broadcast>]\n\n{body}{changed}"
     );
     (sender_handle, display_text, prompt_text)
 }

@@ -1,7 +1,7 @@
 {
   "name": "Xade Code",
   "short_name": "Xade Code",
-  "description": "Xade Code gives you open, free and independent agentic workspaces. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one native Rust app.",
+  "description": "Xade Code gives you open, free and independent multi-model AI teams. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one native Rust app.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#020617",

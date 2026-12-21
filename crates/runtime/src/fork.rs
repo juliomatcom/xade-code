@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use time::OffsetDateTime;
 use tokio::sync::mpsc::UnboundedSender;
@@ -17,9 +18,96 @@ use xade_store::{StoreReader, WriteOp, WriterHandle};
 use crate::handoff::{
     mention, remove_all, resume_path, snapshot_path, transcript_path, write_private,
 };
-use crate::throwaway::{extract, supported_effort, PermissionPolicy, Throwaway, Throwaways};
-use crate::transcript::transcript;
+use crate::throwaway::{
+    extract, extract_capped, supported_effort, PermissionPolicy, Throwaway, Throwaways,
+};
+use crate::transcript::{transcript, transcript_capped, REFRESH_TRANSCRIPT_MAX_BYTES};
 use crate::{flush, AppEvent, AppEventKind};
+
+/// A lazy context refresh's snapshot turn may take at most this long before falling back to the
+/// existing provider session.
+pub(crate) const REFRESH_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bundled prompt for the throwaway turn that compresses a team member's conversation into the
+/// handoff snapshot a fresh provider session starts from.
+pub(crate) const REFRESH_SNAPSHOT_PROMPT: &str = "Read the attached previous conversation and write a compact handoff snapshot for a fresh session that must continue this work. Keep the goal, decisions, constraints, changed files, verified results, open problems, and the exact next step. Output only the snapshot text.";
+
+/// Runs the one-turn throwaway conversation that writes a member's `<id>.snapshot.md`.
+pub(crate) struct RefreshJob {
+    pub provider: Arc<dyn AgentProvider>,
+    pub provider_id: ProviderId,
+    pub writer: WriterHandle,
+    pub reader: StoreReader,
+    pub dir: PathBuf,
+    pub events: UnboundedSender<AppEvent>,
+    pub throwaways: Throwaways,
+    pub cwd: PathBuf,
+    pub session_id: SessionId,
+    pub cancel: watch::Receiver<bool>,
+}
+
+impl RefreshJob {
+    pub(crate) async fn run(self) -> Result<(), String> {
+        flush(&self.writer).await;
+        let (session, messages) = self
+            .reader
+            .load_session(self.session_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let handle = session.agent_handle.as_deref().unwrap_or("assistant");
+        let label = format!("#{handle}");
+        let history = transcript_capped(&messages, &label, REFRESH_TRANSCRIPT_MAX_BYTES);
+        if history.trim().is_empty() {
+            return Err("the member has no conversation to summarize".into());
+        }
+        let dir = self.dir.clone();
+        let path = transcript_path(&dir, self.session_id);
+        let to_write = (path.clone(), history);
+        tokio::task::spawn_blocking(move || write_private(&to_write.0, &to_write.1))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let cfg = SpawnConfig {
+            cwd: self.cwd,
+            model_id: session.model_id.clone(),
+            effort: session.effort,
+            auto_mode: false,
+            resume: None,
+            computer_use: None,
+        };
+        let prompt = format!("{}\n\n{REFRESH_SNAPSHOT_PROMPT}", mention(&path));
+        let throwaway = Throwaway {
+            provider: self.provider_id,
+            owner: self.session_id,
+            dir: Some(dir.clone()),
+            throwaways: self.throwaways,
+            events: self.events,
+        };
+        let snapshot = extract_capped(
+            self.provider,
+            cfg,
+            prompt,
+            PermissionPolicy::DenyAll,
+            self.cancel,
+            throwaway,
+            REFRESH_SNAPSHOT_TIMEOUT,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .text
+        .trim()
+        .to_string();
+        if snapshot.is_empty() {
+            return Err("the snapshot was empty".into());
+        }
+        let path = snapshot_path(&dir, self.session_id);
+        tokio::task::spawn_blocking(move || write_private(&path, &snapshot))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
 
 pub(crate) struct ForkJob {
     pub providers: Vec<Arc<dyn AgentProvider>>,

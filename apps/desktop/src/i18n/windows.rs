@@ -674,6 +674,10 @@ pub struct Strings {
     pub multi_paused: fn(u32) -> String,
     /// Button resuming paused broadcasts.
     pub multi_resume: &'static str,
+    /// Banner: at least one member's prompt cache expired (with the warning icon).
+    pub multi_cache_expired: fn(&str) -> String,
+    /// Inline divider where a member's context was refreshed.
+    pub multi_context_refreshed: &'static str,
     /// Strip text before the members awaiting approval (without the warning icon).
     pub multi_awaiting: &'static str,
     /// Button jumping to a member awaiting approval.
@@ -728,10 +732,14 @@ pub struct Strings {
     pub multi_to_members: fn(&str, &str) -> String,
     /// Badge of a broadcast between models.
     pub multi_model_to_model: &'static str,
-    /// Composer hint while the target is busy.
+    /// Composer hint while targeting all models and a member is busy.
     pub multi_hint_busy: fn(&str) -> String,
-    /// Composer hint with the send key.
+    /// Composer hint while targeting one handle and it is busy (`handle`, `keys`).
+    pub multi_hint_busy_to: fn(&str, &str) -> String,
+    /// Composer hint while targeting all models with the send key.
     pub multi_hint_send: fn(&str) -> String,
+    /// Composer hint while targeting one handle with the send key (`handle`, `key`).
+    pub multi_hint_send_to: fn(&str, &str) -> String,
     /// Label of the button stopping every member, after its stop square.
     pub multi_stop_all: &'static str,
     /// Tooltip and accessible name of the stop-all button.
@@ -1324,6 +1332,10 @@ pub const EN: Strings = Strings {
     mm_start: "Start Multi-Session",
     multi_paused: |hops| format!("Broadcast auto-delivery paused after {hops} consecutive hops."),
     multi_resume: "Resume broadcasts",
+    multi_cache_expired: |handles| {
+        format!("Cache expired for {handles}: the next message to them will cost more than usual")
+    },
+    multi_context_refreshed: "Context refreshed",
     multi_awaiting: "Awaiting approval:",
     multi_review: |handle| format!("Review #{handle}"),
     multi_close: "Close multi-session",
@@ -1352,7 +1364,9 @@ pub const EN: Strings = Strings {
     multi_to_members: |sender, targets| format!("#{sender} \u{2192} {targets}"),
     multi_model_to_model: "Model-to-model",
     multi_hint_busy: |keys| format!("Message all models or #handle: ({keys})"),
+    multi_hint_busy_to: |handle, keys| format!("Message #{handle} ({keys})"),
     multi_hint_send: |key| format!("Message all models or #handle: ({key} to send)"),
+    multi_hint_send_to: |handle, key| format!("Message #{handle} ({key} to send)"),
     multi_stop_all: "All",
     multi_stop_all_tip: "Stop all running models and clear queued broadcasts",
     multi_target_not_running: "Target model is not running",

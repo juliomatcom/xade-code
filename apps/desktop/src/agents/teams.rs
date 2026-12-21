@@ -40,6 +40,7 @@ pub fn live_roster(
                 model_id: vm.session.model_id.clone(),
                 effort: vm.session.effort,
                 name: chosen.unwrap_or_default().to_string(),
+                lead: saved.and_then(|s| s.get(i)).is_some_and(|m| m.lead),
             }
         })
         .collect();
@@ -64,12 +65,13 @@ pub fn live_roster(
     roster
 }
 
-/// Whether two rosters start the same members: provider, model, effort and resulting handle.
-/// A blank name and the handle it generates are the same.
+/// Whether two rosters start the same members: provider, model, effort, lead and resulting
+/// handle. A blank name and the handle it generates are the same.
 pub fn same_roster(a: &[SavedTeamMember], b: &[SavedTeamMember]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
-            (x.provider_id, &x.model_id, x.effort) == (y.provider_id, &y.model_id, y.effort)
+            (x.provider_id, &x.model_id, x.effort, x.lead)
+                == (y.provider_id, &y.model_id, y.effort, y.lead)
         })
         && member_handles(a) == member_handles(b)
 }
@@ -96,6 +98,12 @@ pub fn member_handles(members: &[SavedTeamMember]) -> Vec<String> {
         .map(|m| (m.model_id.as_str(), m.name.as_str()))
         .collect();
     xade_core::assign_named_handles(&named)
+}
+
+/// The handle of the roster's first lead member, if any.
+pub fn lead_handle(members: &[SavedTeamMember]) -> Option<String> {
+    let index = members.iter().position(|m| m.lead)?;
+    member_handles(members).into_iter().nth(index)
 }
 
 /// `#opus-1 · #neon-1`: the handles a roster gets.
@@ -255,6 +263,7 @@ mod tests {
             model_id: model.into(),
             effort: Effort::Default,
             name: String::new(),
+            lead: false,
         };
         let mut roster = [member("claude-opus-4-6"), member("claude-opus-4-6")];
         assert_eq!(handle_list(&roster), "#opus-1 \u{b7} #opus-2");
@@ -282,6 +291,7 @@ mod tests {
             model_id: model.into(),
             effort: Effort::Default,
             name: name.into(),
+            lead: false,
         }
     }
 
@@ -325,6 +335,28 @@ mod tests {
         // With nothing saved, the roster still reproduces the live handles.
         let roster = roster_of(live_pair(), None);
         assert_eq!(member_handles(&roster), ["opus-1", "opus-2"]);
+    }
+
+    #[test]
+    fn the_first_marked_lead_wins_and_custom_handles_resolve() {
+        let mut roster = [
+            member("claude-sonnet-4-6", "boss"),
+            member("claude-opus-4-6", ""),
+            member("claude-opus-4-6", ""),
+        ];
+        assert_eq!(lead_handle(&roster), None);
+        roster[2].lead = true;
+        assert_eq!(lead_handle(&roster).as_deref(), Some("opus-2"));
+        roster[0].lead = true;
+        assert_eq!(lead_handle(&roster).as_deref(), Some("boss"));
+        let vms = vec![
+            live("claude-sonnet-4-6", "boss"),
+            live("claude-opus-4-6", "opus-1"),
+            live("claude-opus-4-6", "opus-2"),
+        ];
+        let roster = roster_of(vms, Some(&roster));
+        let leads: Vec<bool> = roster.iter().map(|m| m.lead).collect();
+        assert_eq!(leads, [true, false, true]);
     }
 
     #[test]
@@ -401,6 +433,7 @@ mod tests {
                 model_id: "old".into(),
                 effort: Effort::Default,
                 name: String::new(),
+                lead: false,
             }],
         };
         let mut after = before.clone();
@@ -415,6 +448,7 @@ mod tests {
                 team: Some(before.id),
                 save_as: String::new(),
                 source_session: None,
+                lead: None,
             };
             if edited {
                 dialog.rows[0].model_id = "mine".into();

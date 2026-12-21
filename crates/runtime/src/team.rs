@@ -380,6 +380,7 @@ mod tests {
                 model_id: "opus".into(),
                 effort: Effort::High,
                 name: String::new(),
+                lead: false,
             }],
         }
     }

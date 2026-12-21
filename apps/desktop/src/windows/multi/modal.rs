@@ -24,6 +24,7 @@ const COL_PROVIDER: f32 = 132.0;
 const COL_MODEL: f32 = 228.0;
 const COL_EFFORT: f32 = 96.0;
 const COL_AUTO: f32 = 96.0;
+pub(crate) const COL_LEAD: f32 = 28.0;
 pub(crate) const COL_REMOVE: f32 = 28.0;
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
 
@@ -38,6 +39,8 @@ pub struct MultiCreateState {
     pub save_as: String,
     /// Single session being promoted to a multi-session, if any.
     pub source_session: Option<SessionId>,
+    /// The row index of the picked team's lead, kept across row edits.
+    pub lead: Option<usize>,
 }
 
 impl MultiCreateState {
@@ -48,18 +51,34 @@ impl MultiCreateState {
         self.save_as.clear();
         if let Some(team) = team {
             self.rows = crate::agents::teams::team_specs(team);
+            self.lead = team.members.iter().position(|m| m.lead);
         }
+    }
+
+    /// Removes row `idx`, keeping the lead on the same member when another row goes.
+    pub(crate) fn remove_row(&mut self, idx: usize) {
+        if idx >= self.rows.len() {
+            return;
+        }
+        self.rows.remove(idx);
+        self.lead = match self.lead {
+            Some(lead) if lead == idx => None,
+            Some(lead) if lead > idx => Some(lead - 1),
+            lead => lead,
+        };
     }
 
     /// The rows as a team saves them.
     fn roster(&self) -> Vec<SavedTeamMember> {
         self.rows
             .iter()
-            .map(|r| SavedTeamMember {
+            .enumerate()
+            .map(|(i, r)| SavedTeamMember {
                 provider_id: r.provider_id,
                 model_id: r.model_id.clone(),
                 effort: r.effort,
                 name: r.name.clone(),
+                lead: self.lead == Some(i),
             })
             .collect()
     }
@@ -100,6 +119,7 @@ impl MultiCreateState {
             team: None,
             save_as: String::new(),
             source_session: None,
+            lead: None,
         })
     }
 
@@ -131,6 +151,7 @@ impl MultiCreateState {
             team: None,
             save_as: String::new(),
             source_session: Some(vm.session.id),
+            lead: None,
         })
     }
 }
@@ -763,8 +784,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     });
 
     if let Some(idx) = remove_idx {
-        if st.rows.len() > 1 && idx < st.rows.len() {
-            st.rows.remove(idx);
+        if st.rows.len() > 1 {
+            st.remove_row(idx);
         }
     }
     if add_row {
@@ -865,5 +886,52 @@ mod tests {
     #[test]
     fn clicking_the_hash_focuses_the_handle() {
         field_is_focused_after_clicking("#");
+    }
+
+    #[test]
+    fn updating_a_team_keeps_its_lead_through_row_removal() {
+        let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
+            provider_id: ProviderId::Claude,
+            model_id: model.into(),
+            effort: Effort::Default,
+            name: name.into(),
+            lead,
+        };
+        let saved = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: vec![
+                member("claude-opus-4-6", "first", false),
+                member("claude-sonnet-4-6", "lead", true),
+                member("claude-haiku-4-5", "third", false),
+            ],
+        };
+        let mut state = MultiCreateState {
+            workspace_id: WorkspaceId::new(),
+            cwd: "/tmp".into(),
+            title: String::new(),
+            rows: Vec::new(),
+            team: None,
+            save_as: String::new(),
+            source_session: None,
+            lead: None,
+        };
+        state.pick(Some(&saved));
+        assert_eq!(state.lead, Some(1));
+        state.remove_row(0);
+        assert_eq!(state.lead, Some(0));
+        let roster = state.roster();
+        assert_eq!(roster.len(), 2);
+        assert!(roster[0].lead && !roster[1].lead);
+        assert_eq!(roster[0].name, "lead");
+        // Switching to one-off keeps both rows and the lead for Save as.
+        state.pick(None);
+        assert_eq!(state.rows.len(), 2);
+        assert_eq!(state.lead, Some(0));
+        assert!(state.roster()[0].lead);
+        // Removing the lead itself clears it.
+        state.remove_row(0);
+        assert_eq!(state.lead, None);
+        assert!(state.roster().iter().all(|m| !m.lead));
     }
 }

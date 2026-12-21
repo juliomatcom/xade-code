@@ -46,6 +46,10 @@ pub struct Strings {
     pub teams_save: &'static str,
     /// Note under the members list.
     pub teams_handles_note: &'static str,
+    /// Accessible name of a roster row's lead toggle, with the row's handle.
+    pub teams_member_lead: fn(&str) -> String,
+    /// Tooltip of a roster row's lead toggle.
+    pub teams_member_lead_tip: &'static str,
     /// Button that retries loading the team.
     pub teams_retry: &'static str,
     /// Shown while the team files load.
@@ -344,6 +348,8 @@ pub const EN: Strings = Strings {
     teams_add_model: "Add model",
     teams_save: "Save",
     teams_handles_note: "Type in a handle to name a member (for example #leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
+    teams_member_lead: |handle| format!("Team lead #{handle}"),
+    teams_member_lead_tip: "Team lead: new prompts open on this member's To: pill. Click again to clear.",
     teams_retry: "Retry",
     teams_loading: "Loading the team",
     teams_instructions_conflict: "instructions.md changed since it was opened here.",

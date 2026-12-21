@@ -17,6 +17,9 @@ pub struct SavedTeamMember {
     /// The handle the user chose (`sanitize_handle` cleans it); blank keeps the generated one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// The team's optional lead; the first lead wins when more than one is marked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,26 +193,28 @@ pub fn join_team_instructions(parts: &TeamInstructions) -> String {
     pieces.join("\n\n")
 }
 
-/// The note member `handle` starts with, from the user's `instructions.md`: the common part, then
-/// its own block (handles compared ignoring ASCII case). `None` when that is all blank.
-pub fn format_team_instructions(raw: &str, handle: Option<&str>) -> Option<String> {
+/// The common `[Team Instructions]` block and the `handle` member's own block, from the user's
+/// `instructions.md` (handles compared ignoring ASCII case). Each is `None` when blank.
+pub fn format_team_instructions(
+    raw: &str,
+    handle: Option<&str>,
+) -> (Option<String>, Option<String>) {
     let parts = split_team_instructions(raw);
+    let common = (!parts.common.is_empty()).then(|| {
+        format!(
+            "[Team Instructions]\n{}\n[End Team Instructions]",
+            parts.common
+        )
+    });
     let own = handle.and_then(|handle| {
         parts
             .members
             .iter()
             .find(|(h, _)| h.eq_ignore_ascii_case(handle))
-            .map(|(_, block)| (handle, block))
             .filter(|(_, block)| !block.is_empty())
+            .map(|(_, block)| format!("Only for you (#{handle}):\n{block}"))
     });
-    let mut body = parts.common;
-    if let Some((handle, block)) = own {
-        if !body.is_empty() {
-            body.push_str("\n\n");
-        }
-        body.push_str(&format!("Only for you (#{handle}):\n{block}"));
-    }
-    (!body.is_empty()).then(|| format!("[Team Instructions]\n{body}\n[End Team Instructions]"))
+    (common, own)
 }
 
 #[cfg(test)]
@@ -228,6 +233,7 @@ mod tests {
                     model_id: (*m).into(),
                     effort: Effort::XHigh,
                     name: String::new(),
+                    lead: false,
                 })
                 .collect(),
         }
@@ -260,6 +266,12 @@ mod tests {
              \"members\":[{\"provider_id\":\"claude\",\"model_id\":\"m\",\"auto_mode\":true}]}";
         let read: SavedTeam = serde_json::from_str(edited).unwrap();
         assert_eq!(read.members[0].effort, Effort::Default);
+        assert!(!read.members[0].lead);
+        let mut led = team("Review", &["m"]);
+        led.members[0].lead = true;
+        let json = serde_json::to_string(&led).unwrap();
+        assert!(json.contains("\"lead\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<SavedTeam>(&json).unwrap(), led);
     }
 
     #[test]
@@ -275,15 +287,18 @@ mod tests {
     #[test]
     fn blank_instructions_add_nothing() {
         for blank in ["", "  \n\t\n", "\n[#a-1]\n  \n"] {
-            assert_eq!(format_team_instructions(blank, Some("a-1")), None);
+            assert_eq!(format_team_instructions(blank, Some("a-1")), (None, None));
         }
         // A file without blocks is all common, and sent as it always was.
         let old = "\n#opus-1 leads.\n";
         assert!(split_team_instructions(old).members.is_empty());
         for handle in [None, Some("opus-1")] {
             assert_eq!(
-                format_team_instructions(old, handle).as_deref(),
-                Some("[Team Instructions]\n#opus-1 leads.\n[End Team Instructions]")
+                format_team_instructions(old, handle),
+                (
+                    Some("[Team Instructions]\n#opus-1 leads.\n[End Team Instructions]".into()),
+                    None
+                )
             );
         }
     }
@@ -292,16 +307,22 @@ mod tests {
     fn each_member_reads_the_common_part_and_only_its_own_block() {
         let raw = "Be brief.\n\n[#lead]\nReview.\n\n[#dev]\nImplement.\n";
         assert_eq!(
-            format_team_instructions(raw, Some("LEAD")).as_deref(),
-            Some("[Team Instructions]\nBe brief.\n\nOnly for you (#LEAD):\nReview.\n[End Team Instructions]")
+            format_team_instructions(raw, Some("LEAD")),
+            (
+                Some("[Team Instructions]\nBe brief.\n[End Team Instructions]".into()),
+                Some("Only for you (#LEAD):\nReview.".into())
+            )
         );
         assert_eq!(
-            format_team_instructions(raw, Some("other")).as_deref(),
-            Some("[Team Instructions]\nBe brief.\n[End Team Instructions]")
+            format_team_instructions(raw, Some("other")),
+            (
+                Some("[Team Instructions]\nBe brief.\n[End Team Instructions]".into()),
+                None
+            )
         );
         assert_eq!(
-            format_team_instructions("[#dev]\nImplement.", Some("dev")).as_deref(),
-            Some("[Team Instructions]\nOnly for you (#dev):\nImplement.\n[End Team Instructions]")
+            format_team_instructions("[#dev]\nImplement.", Some("dev")),
+            (None, Some("Only for you (#dev):\nImplement.".into()))
         );
     }
 

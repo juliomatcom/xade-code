@@ -219,8 +219,9 @@ impl RewindStore {
         let _held = lock(&guard);
         let built = (|| {
             make_dir(&self.blobs(id))?;
-            let mut out = Vec::with_capacity(files.len());
-            for f in files {
+            let rewound: Vec<&TurnFile> = files.iter().filter(|f| !f.committed).collect();
+            let mut out = Vec::with_capacity(rewound.len());
+            for f in rewound {
                 out.push(StoredTurnFile {
                     path: f.path.clone(),
                     old: self.stored(id, &f.old_state)?,
@@ -516,6 +517,21 @@ mod tests {
 
     fn blobs(store: &RewindStore, id: SessionId) -> usize {
         std::fs::read_dir(store.blobs(id)).map_or(0, Iterator::count)
+    }
+
+    #[test]
+    fn committed_only_files_are_excluded_from_the_rewind_record() {
+        let root = temp();
+        let store = RewindStore::new(root.clone());
+        let id = sid();
+        let mut committed = file("committed.rs", text("a\n"), text("b\n"));
+        committed.committed = true;
+        let kept = file("kept.rs", text("a\n"), text("b\n"));
+        let turn = store.record_turn(id, Some(uuid::Uuid::new_v4()), 4, &[committed, kept]);
+        assert!(!turn.untracked);
+        let paths: Vec<_> = turn.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, [PathBuf::from("kept.rs")]);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -12,6 +12,11 @@ pub(super) fn unified_composer(
     out: &mut ViewOut,
 ) {
     let (parsed_target, _) = parse_user_target(&vm.input, handles);
+    let sticky_target = vm
+        .sticky_to
+        .clone()
+        .filter(|h| handles.iter().any(|live| live == h));
+    let effective_target = parsed_target.clone().or(sticky_target);
     let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
     let input_focused = ui.memory(|m| m.has_focus(edit_id));
 
@@ -34,7 +39,7 @@ pub(super) fn unified_composer(
         let Some(m) = members.get(&sid) else {
             continue;
         };
-        let matches = parsed_target
+        let matches = effective_target
             .as_deref()
             .is_none_or(|t| m.session.agent_handle.as_deref() == Some(t));
         if !matches {
@@ -133,10 +138,18 @@ pub(super) fn unified_composer(
     };
 
     let tw = &crate::i18n::t().windows;
-    let hint = if target_busy {
-        (tw.multi_hint_busy)(&keymap::running_send_hint(env.send_on_enter, env.send_mode))
-    } else {
-        (tw.multi_hint_send)(&keymap::send_hint_key(env.send_on_enter))
+    let hint = match (effective_target.as_deref(), target_busy) {
+        (Some(handle), true) => (tw.multi_hint_busy_to)(
+            handle,
+            &keymap::running_send_hint(env.send_on_enter, env.send_mode),
+        ),
+        (Some(handle), false) => {
+            (tw.multi_hint_send_to)(handle, &keymap::send_hint_key(env.send_on_enter))
+        }
+        (None, true) => {
+            (tw.multi_hint_busy)(&keymap::running_send_hint(env.send_on_enter, env.send_mode))
+        }
+        (None, false) => (tw.multi_hint_send)(&keymap::send_hint_key(env.send_on_enter)),
     };
     let has_body = !parse_user_target(&vm.input, handles).1.is_empty();
     let can_send = has_body && target_alive && !attaching;
@@ -150,6 +163,9 @@ pub(super) fn unified_composer(
     composer::voice::take_escape(ui, &voice);
     composer::show_attach_note(ui, &mut vm.attach_note);
     card::notice(ui, WindowKind::MultiSession(vm.multi.id));
+    if let Some(note) = cache_expired_note(vm, members, time::OffsetDateTime::now_utc()) {
+        composer::note_frame(ui, &note);
+    }
     let mut attach = false;
     let input_box = controls::message_box(input_focused).show(ui, |ui| {
         ui.vertical(|ui| {
@@ -284,22 +300,24 @@ pub(super) fn unified_composer(
                     .small()
                     .color(theme::text_muted()),
             );
-            let is_all = parsed_target.is_none();
+            let is_all = effective_target.is_none();
             if ui
                 .selectable_label(is_all, RichText::new(tw.multi_all).small())
                 .clicked()
             {
+                vm.sticky_to = None;
                 strip_target_prefix(&mut vm.input, handles);
                 vm.handle_popup_dismissed = false;
                 vm.focus_input = true;
             }
             for h in handles {
-                let sel = parsed_target.as_deref() == Some(h.as_str());
+                let sel = effective_target.as_deref() == Some(h.as_str());
                 if ui
                     .selectable_label(sel, RichText::new(format!("#{h}")).small())
                     .clicked()
                 {
-                    set_target_prefix(&mut vm.input, handles, h);
+                    vm.sticky_to = Some(h.clone());
+                    strip_target_prefix(&mut vm.input, handles);
                     vm.handle_popup_dismissed = false;
                     vm.focus_input = true;
                 }
@@ -329,8 +347,13 @@ pub(super) fn unified_composer(
     });
 
     if do_send && target_alive && !attaching {
-        let (target, body) = parse_user_target(&vm.input, handles);
+        let (inline_target, body) = parse_user_target(&vm.input, handles);
         if !body.is_empty() {
+            let target = inline_target.clone().or_else(|| {
+                vm.sticky_to
+                    .clone()
+                    .filter(|h| handles.iter().any(|live| live == h))
+            });
             // `/remember` and `/forget` are Xade Code's own: nothing is sent to the team.
             let command = memory::is_command(ui.ctx(), body);
             if let (false, Some(memory)) = (command, SharedMemory::active(ui.ctx())) {
@@ -338,7 +361,12 @@ pub(super) fn unified_composer(
                 memory.lock().clear_notice(window);
             }
             composer::voice::request(ui.ctx(), composer::voice::Request::Forget(owner));
-            let text = std::mem::take(&mut vm.input);
+            let mut text = std::mem::take(&mut vm.input);
+            if inline_target.is_none() {
+                if let Some(handle) = &target {
+                    text = format!("#{handle}: {text}");
+                }
+            }
             vm.attach_note = None;
             vm.handle_popup_dismissed = false;
             // Team feed scrolls when `MultiTeamMessage` arrives; if the user is on a targeted
@@ -401,6 +429,42 @@ pub(super) fn handle_popup(
     }
 }
 
+/// Warning above the team composer when at least one active member's prompt cache expired.
+pub(super) fn cache_expired_note(
+    vm: &MultiSessionVm,
+    members: &HashMap<SessionId, SessionVm>,
+    now: time::OffsetDateTime,
+) -> Option<String> {
+    let handles: Vec<String> = vm
+        .member_ids
+        .iter()
+        .filter_map(|sid| {
+            let member = members.get(sid)?;
+            if matches!(
+                member.status,
+                SessionStatus::Closed | SessionStatus::Error(_)
+            ) || member.session.usage.context_tokens_used == 0
+            {
+                return None;
+            }
+            let last_active = member
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role != Role::System)
+                .map_or(member.session.updated_at, |m| m.created_at);
+            xade_core::cache_expired(last_active, now)
+                .then(|| format!("#{}", member.session.agent_handle.as_deref().unwrap_or("?")))
+        })
+        .collect();
+    if handles.is_empty() {
+        return None;
+    }
+    Some((crate::i18n::t().windows.multi_cache_expired)(
+        &handles.join(", "),
+    ))
+}
+
 pub(super) fn handle_completions(input: &str, handles: &[String]) -> Vec<String> {
     let trimmed = input.trim_start();
     let Some(rest) = trimmed.strip_prefix('#') else {
@@ -421,15 +485,5 @@ pub(super) fn strip_target_prefix(input: &mut String, handles: &[String]) {
     let (target, body) = parse_user_target(input, handles);
     if target.is_some() {
         *input = body.to_string();
-    }
-}
-
-pub(super) fn set_target_prefix(input: &mut String, handles: &[String], handle: &str) {
-    let (_, body) = parse_user_target(input, handles);
-    let body = body.to_string();
-    if body.is_empty() {
-        *input = format!("#{handle}: ");
-    } else {
-        *input = format!("#{handle}: {body}");
     }
 }

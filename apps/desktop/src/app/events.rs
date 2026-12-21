@@ -504,32 +504,46 @@ impl App {
                         vm.background = 0;
                     }
                     // A turn that ends in failure, or without its `TurnComplete`, still changed
-                    // files: compare them like any other.
-                    if (matches!(vm.status, SessionStatus::Error(_))
-                        || (vm.status == SessionStatus::Idle && was_busy))
-                        && vm.rewind.turn_prompt.is_some()
-                    {
-                        crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
-                    } else if matches!(vm.status, SessionStatus::Error(_)) {
-                        vm.turn_snapshotting = false;
-                        vm.turn_base = None;
-                    }
-                    if vm.status == SessionStatus::Streaming && !vm.turn_snapshotting {
-                        vm.turn_snapshotting = true;
-                        let (dir, bridge) = (vm.cwd.clone(), self.bridge.clone());
-                        self.rt.spawn(async move {
-                            let base = crate::chat::turn_files::snapshot(&dir).await;
-                            bridge.send(UiMsg::TurnBase {
-                                session: id,
-                                base,
-                                before_send: false,
+                    // files: compare them like any other. Team members get TurnFiles from the
+                    // runtime actor instead.
+                    if vm.session.multi_session_id.is_none() {
+                        if (matches!(vm.status, SessionStatus::Error(_))
+                            || (vm.status == SessionStatus::Idle && was_busy))
+                            && vm.rewind.turn_prompt.is_some()
+                        {
+                            crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                        } else if matches!(vm.status, SessionStatus::Error(_)) {
+                            vm.turn_snapshotting = false;
+                            vm.turn_base = None;
+                        }
+                        if vm.status == SessionStatus::Streaming && !vm.turn_snapshotting {
+                            vm.turn_snapshotting = true;
+                            let (dir, bridge) = (vm.cwd.clone(), self.bridge.clone());
+                            self.rt.spawn(async move {
+                                let base = crate::chat::turn_files::snapshot(&dir).await;
+                                bridge.send(UiMsg::TurnBase {
+                                    session: id,
+                                    base,
+                                    before_send: false,
+                                });
                             });
-                        });
+                        }
                     }
                     // While the turn's snapshot comparison runs, the queue waits for it.
                     if vm.status == SessionStatus::Idle && !vm.rewind.settling {
                         let ctx = (&self.rt, &self.bridge, &self.cmd_tx);
                         crate::app::rewind::send_queued(vm, None, ctx, self.editors.ide_context());
+                    }
+                }
+            }
+            (Some(id), AppEventKind::TurnFiles(changes)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    if let Some(anchor) = vm.messages.last().map(|m| m.id) {
+                        let mut changes = changes;
+                        crate::app::rewind::keep_own_files(vm, anchor, &mut changes);
+                        if !changes.files.is_empty() {
+                            vm.turn_files.insert(anchor, changes);
+                        }
                     }
                 }
             }
@@ -544,6 +558,27 @@ impl App {
                     }
                     vm.messages.push(msg);
                     vm.error = None;
+                }
+            }
+            (Some(id), AppEventKind::MemberRefreshed { .. }) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.session.usage.context_tokens_used = 0;
+                    let seq = vm.messages.iter().map(|m| m.seq).max().unwrap_or(0) + 1;
+                    vm.messages.push(Message {
+                        id: uuid::Uuid::new_v4(),
+                        session_id: id,
+                        seq,
+                        role: Role::System,
+                        content_text: crate::i18n::t().windows.multi_context_refreshed.into(),
+                        thinking_text: None,
+                        tool_name: None,
+                        tool_use_id: None,
+                        tool_payload_json: None,
+                        is_error: false,
+                        created_at: time::OffsetDateTime::now_utc(),
+                        provider_id: None,
+                        sender_handle: None,
+                    });
                 }
             }
             (Some(id), AppEventKind::UserMessage { message }) => {
@@ -845,7 +880,7 @@ impl App {
                 vm.messages.push(m);
                 refresh_git = true;
                 // An agent edit may have changed an open file.
-                self.editors.checked = None;
+                self.request_editor_check();
             }
             ProviderEvent::Subagent { event, .. } => match *event {
                 ProviderEvent::AssistantText { text } => {
@@ -913,7 +948,9 @@ impl App {
                 // The turn may have redrawn a picture the chat shows.
                 self.media.refresh_files();
                 quota_stale = true;
-                crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                if vm.session.multi_session_id.is_none() {
+                    crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                }
                 vm.subagent_msgs.clear();
                 vm.view_subagents = false;
                 vm.sync.transcript.own_write = std::time::SystemTime::now();
@@ -931,7 +968,11 @@ impl App {
             }
             ProviderEvent::Exited { .. } => vm.status_text = None,
             ProviderEvent::BackgroundAgents { running } => vm.background = running,
-            ProviderEvent::Started { .. } | ProviderEvent::Quota(_) => {}
+            ProviderEvent::Started {
+                provider_session_id,
+                ..
+            } => vm.session.provider_session_id = Some(provider_session_id),
+            ProviderEvent::Quota(_) => {}
         }
         if let Some(mid) = invalidate_multi {
             if let Some(multi) = self.multi_sessions.get_mut(&mid) {

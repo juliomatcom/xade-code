@@ -158,8 +158,13 @@ pub(super) fn render_multi_assistant(
                 targets,
                 content: body,
             } => {
-                // The label shows who actually received it: a typo or self-target reaches all.
-                let targets = xade_core::resolve_targets(targets, team_handles, sender);
+                // The label shows who actually received it, including a self-only message
+                // addressed to its sender.
+                let targets = match xade_core::resolve_targets(targets, team_handles, sender) {
+                    xade_core::TargetResolution::All => Vec::new(),
+                    xade_core::TargetResolution::Only(targets) => targets,
+                    xade_core::TargetResolution::Nobody => vec![sender.to_string()],
+                };
                 egui::Frame::new()
                     .fill(theme::broadcast_bg())
                     .stroke(egui::Stroke::new(1.0, theme::broadcast_border()))

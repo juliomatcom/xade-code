@@ -2,7 +2,7 @@
 
 <div align="center"><h1 align="center">Xade Code</h1></div>
 
-<p align="center"><strong>Agentic workspaces. Open, Free and Independent.</strong></p>
+<p align="center"><strong>Code with Multi-Model AI Teams. Open, Free and Independent.</strong></p>
 
 <p align="center"><a href="#install"><b>Install</b></a> · <a href="#downloads"><b>Downloads</b></a> · <a href="https://github.com/juliomatcom/xade-code/releases/latest"><b>Releases</b></a> · <a href="docs/README.md"><b>Docs</b></a></p>
 

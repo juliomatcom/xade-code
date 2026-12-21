@@ -24,14 +24,15 @@ pub use memory::{
     MemoryOp, MemoryRejectReason, MemoryScope, MemorySegment, MemorySlashCmd, MemoryTag,
 };
 pub use model::{
-    Delivery, Effort, ImportedMessage, ImportedSession, Message, ModelOption, QuotaGroup,
-    QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session, SessionOrigin, SessionStatus,
-    SpawnConfig, UsageTotals, Workspace,
+    cache_expired, Delivery, Effort, ImportedMessage, ImportedSession, Message, ModelOption,
+    QuotaGroup, QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session, SessionOrigin,
+    SessionStatus, SpawnConfig, UsageTotals, Workspace, CACHE_TTL_SECS,
 };
 pub use multi::{
     assign_handles, assign_named_handles, extract_broadcasts, is_handle_char, parse_user_target,
     resolve_targets, sanitize_handle, short_model_slug, split_broadcast_segments, BroadcastPayload,
-    MultiMemberBadge, MultiMemberSpec, MultiSession, TeamMessage, TeamMessageKind, TextSegment,
+    MultiMemberBadge, MultiMemberSpec, MultiSession, TargetResolution, TeamMessage,
+    TeamMessageKind, TextSegment,
 };
 pub use provider::{AgentProvider, SessionHandle};
 pub use schedule::{
