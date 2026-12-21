@@ -148,7 +148,14 @@ impl Ctx {
             let Some(request_id) = request else {
                 return all;
             };
-            send(h, SessionCommand::RespondPermission { request_id, allow });
+            send(
+                h,
+                SessionCommand::RespondPermission {
+                    request_id,
+                    allow,
+                    updated_input: None,
+                },
+            );
         }
     }
 

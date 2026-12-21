@@ -5,6 +5,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::settings::changelog::{self, Release};
+
 /// The install page: where the Update dialog sends someone whose update failed.
 pub const INSTALL_URL: &str = "https://xadecode.com/#install";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -26,8 +28,8 @@ pub enum UpdateStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
-    /// Markdown release notes from GitHub `/releases/latest` `body` (empty if absent).
-    pub notes: String,
+    /// The release notes from GitHub `/releases/latest` `body` (empty if absent).
+    pub notes: Vec<Release>,
     /// GitHub release page URL (falls back to `INSTALL_URL`).
     pub url: String,
 }
@@ -71,7 +73,7 @@ pub fn compare_version(tag: &str, current: &str) -> Option<UpdateStatus> {
     Some(if latest > cur {
         UpdateStatus::Available(ReleaseInfo {
             version: format!("{}.{}.{}", latest.0, latest.1, latest.2),
-            notes: String::new(),
+            notes: Vec::new(),
             url: INSTALL_URL.into(),
         })
     } else {
@@ -98,7 +100,7 @@ pub fn extract_status(body: &str, current: &str) -> Option<UpdateStatus> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         };
-        release.notes = text("body").unwrap_or_default().into();
+        release.notes = changelog::parse_body(text("body").unwrap_or_default());
         if let Some(url) = text("html_url").filter(|u| u.starts_with("https://")) {
             release.url = url.into();
         }
@@ -333,7 +335,7 @@ mod tests {
     fn available(version: &str) -> UpdateStatus {
         UpdateStatus::Available(ReleaseInfo {
             version: version.into(),
-            notes: String::new(),
+            notes: Vec::new(),
             url: INSTALL_URL.into(),
         })
     }
@@ -389,13 +391,16 @@ mod tests {
 
     #[test]
     fn a_release_carries_its_notes_and_page() {
-        let full = r#"{"tag_name":"v0.11.0-build.105","body":"  ## New\n- a thing\n ",
+        let full = r#"{"tag_name":"v0.11.0-build.105","body":"  ### New ✨\n- a thing\n\n---\n\nAutomated build of abc.\n ",
             "html_url":"https://github.com/juliomatcom/xade-code/releases/tag/v0.11.0-build.105"}"#;
         let Some(UpdateStatus::Available(release)) = extract_status(full, "0.10.0") else {
             panic!("an update");
         };
         assert_eq!(release.version, "0.11.0");
-        assert_eq!(release.notes, "## New\n- a thing");
+        assert_eq!(release.notes.len(), 1);
+        assert_eq!(release.notes[0].sections.len(), 1);
+        assert_eq!(release.notes[0].sections[0].kind, changelog::Kind::New);
+        assert_eq!(release.notes[0].sections[0].body, "- a thing");
         assert_eq!(
             release.url,
             "https://github.com/juliomatcom/xade-code/releases/tag/v0.11.0-build.105"

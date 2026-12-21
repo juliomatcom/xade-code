@@ -9,6 +9,7 @@ pub mod model;
 pub mod multi;
 pub mod proc;
 pub mod provider;
+pub mod question;
 pub mod schedule;
 mod slug;
 pub mod team;

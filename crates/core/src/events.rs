@@ -9,6 +9,9 @@ pub enum SessionCommand {
     RespondPermission {
         request_id: String,
         allow: bool,
+        /// The input the tool runs with instead of the one it asked with, as JSON (an answered
+        /// `question`); providers whose tools take none ignore it.
+        updated_input: Option<String>,
     },
     /// Live toggle; no respawn.
     SetAutoMode(bool),

@@ -100,6 +100,7 @@ fn vm() -> SessionVm {
             tool_name: "Write".into(),
             input_json: String::new(),
             reviewable: false,
+            question: None,
         }),
         input: "draft".into(),
         error: Some("boom".into()),

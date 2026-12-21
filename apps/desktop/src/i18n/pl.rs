@@ -235,6 +235,11 @@ pub const PL: Strings = Strings {
         whats_new_reset: "Czcionka i kolory zostały zresetowane do nowych domyślnych. Poprzednie ustawienia są zapisane tutaj:",
         whats_new_copy_path: "Kopiuj ścieżkę",
         whats_new_open_backup: "Otwórz kopię zapasową",
+        release_version: |version| format!("Wersja {version}"),
+        release_date: full_date,
+        release_new: "Nowości",
+        release_improvements: "Ulepszenia",
+        release_fixes: "Poprawki błędów",
         status_not_installed: "Nie zainstalowano",
         status_not_signed_in: "Nie zalogowano",
         status_ok: "OK",
@@ -335,7 +340,10 @@ pub const PL: Strings = Strings {
         composer_placeholder_queue: |key| format!("Wiadomość ({key}, aby dodać do kolejki)"),
         composer_placeholder_send: |key| format!("Wiadomość ({key}, aby wysłać)"),
         composer_placeholder_streaming: |keys| format!("Wiadomość ({keys})"),
-        composer_queued_line: |line| format!("W kolejce: {line}"),
+        composer_queued: "W kolejce",
+        composer_steer: "Wstrzyknij",
+        composer_steer_tip: "Wyślij od razu do działającej tury, bez czekania na jej zakończenie",
+        composer_steer_waiting: "Tura nie odczytuje teraz wiadomości; ta zostanie wysłana po jej zakończeniu",
         composer_send: "Wyślij",
         composer_stop: "Zatrzymaj",
         composer_thinking_tip: "Myślenie",
@@ -402,6 +410,8 @@ pub const PL: Strings = Strings {
         tool_group_count: |n| format!("{n} {}", plural(n, "wywołanie narzędzia", "wywołania narzędzia", "wywołań narzędzia")),
         tool_group_failed: |n| format!("Błędy: {n}"),
         tool_review: "Przejrzyj zmiany (oczekuje na zatwierdzenie)",
+        tool_question: "Pytanie",
+        tool_no_answer: "Brak odpowiedzi",
         tool_show_all: "Pokaż wszystko",
         ..chat::EN
     },
@@ -714,6 +724,13 @@ pub const PL: Strings = Strings {
         session_approve: "Zatwierdź",
         session_approve_auto: "Zatwierdź i włącz Auto",
         session_deny: "Odmów",
+        question_step: |n, total| format!("{n} z {total}"),
+        question_previous_tip: "Poprzednie pytanie",
+        question_next_tip: "Następne pytanie",
+        question_type_answer: "Wpisz odpowiedź",
+        question_skip: "Pomiń",
+        question_next: "Dalej",
+        question_submit: "Wyślij",
         session_subagent_title: "Subagent",
         session_subagent_note: "To subagent pracujący dla głównego czatu. Tylko do odczytu.",
         bar_fps_tip: "Klatki na sekundę. Bezczynność: szybkość, jaką Xade Code może utrzymać, na podstawie czasu CPU ostatniej klatki.",
@@ -1148,6 +1165,41 @@ pub const PL: Strings = Strings {
     },
     ..EN
 };
+
+/// `niedziela, 20 grudnia 2026`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    const DAYS: [&str; 7] = [
+        "poniedziałek",
+        "wtorek",
+        "środa",
+        "czwartek",
+        "piątek",
+        "sobota",
+        "niedziela",
+    ];
+    const MONTHS: [&str; 12] = [
+        "stycznia",
+        "lutego",
+        "marca",
+        "kwietnia",
+        "maja",
+        "czerwca",
+        "lipca",
+        "sierpnia",
+        "września",
+        "października",
+        "listopada",
+        "grudnia",
+    ];
+    format!(
+        "{}, {} {} {}",
+        DAYS[date.weekday().num_days_from_monday() as usize],
+        date.day(),
+        MONTHS[date.month0() as usize],
+        date.year()
+    )
+}
 
 #[cfg(test)]
 mod tests {

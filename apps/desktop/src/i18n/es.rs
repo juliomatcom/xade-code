@@ -222,6 +222,11 @@ pub const ES: Strings = Strings {
         whats_new_reset: "La tipografía y los colores se restablecieron a los nuevos valores predeterminados. Los ajustes anteriores se guardan aquí:",
         whats_new_copy_path: "Copiar ruta",
         whats_new_open_backup: "Abrir copia de seguridad",
+        release_version: |version| format!("Versión {version}"),
+        release_date: full_date,
+        release_new: "Novedades",
+        release_improvements: "Mejoras",
+        release_fixes: "Correcciones",
         status_not_installed: "No instalado",
         status_not_signed_in: "Sin sesión iniciada",
         status_ok: "Correcto",
@@ -326,7 +331,10 @@ pub const ES: Strings = Strings {
         composer_placeholder_queue: |key| format!("Mensaje ({key} para poner en cola)"),
         composer_placeholder_send: |key| format!("Mensaje ({key} para enviar)"),
         composer_placeholder_streaming: |keys| format!("Mensaje ({keys})"),
-        composer_queued_line: |line| format!("En cola: {line}"),
+        composer_queued: "En cola",
+        composer_steer: "Dirigir",
+        composer_steer_tip: "Enviar ahora al turno en curso, sin esperar a que termine",
+        composer_steer_waiting: "El turno no está leyendo mensajes ahora; este se envía cuando termine",
         composer_send: "Enviar",
         composer_stop: "Detener",
         composer_thinking_tip: "Razonamiento",
@@ -395,6 +403,8 @@ pub const ES: Strings = Strings {
         tool_group_count: |n| format!("{n} {}", if n == 1 { "llamada a herramienta" } else { "llamadas a herramientas" }),
         tool_group_failed: |n| format!("{n} con error"),
         tool_review: "Revisar cambios (pendiente de aprobación)",
+        tool_question: "Pregunta",
+        tool_no_answer: "Sin respuesta",
         tool_show_all: "Mostrar todo",
         ..chat::EN
     },
@@ -710,6 +720,13 @@ pub const ES: Strings = Strings {
         session_approve: "Aprobar",
         session_approve_auto: "Aprobar y activar Auto",
         session_deny: "Denegar",
+        question_step: |n, total| format!("{n} de {total}"),
+        question_previous_tip: "Pregunta anterior",
+        question_next_tip: "Pregunta siguiente",
+        question_type_answer: "Escribe tu respuesta",
+        question_skip: "Omitir",
+        question_next: "Siguiente",
+        question_submit: "Enviar",
         session_subagent_title: "Subagente",
         session_subagent_note: "Es un subagente que trabaja para el chat principal. Solo lectura.",
         bar_fps_tip: "Fotogramas por segundo. Inactiva: la tasa que Xade Code podría sostener, según el tiempo de CPU del último fotograma.",
@@ -1144,3 +1161,38 @@ pub const ES: Strings = Strings {
     },
     ..EN
 };
+
+/// `domingo, 20 de diciembre de 2026`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    const DAYS: [&str; 7] = [
+        "lunes",
+        "martes",
+        "miércoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "domingo",
+    ];
+    const MONTHS: [&str; 12] = [
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+    ];
+    format!(
+        "{}, {} de {} de {}",
+        DAYS[date.weekday().num_days_from_monday() as usize],
+        date.day(),
+        MONTHS[date.month0() as usize],
+        date.year()
+    )
+}

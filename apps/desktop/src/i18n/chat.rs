@@ -70,10 +70,16 @@ pub struct Strings {
     pub composer_placeholder_send: fn(&str) -> String,
     /// Input hint while the model streams (the keys hint).
     pub composer_placeholder_streaming: fn(&str) -> String,
-    /// One queued message (its first line).
-    pub composer_queued_line: fn(&str) -> String,
+    /// Title of the messages waiting above the input.
+    pub composer_queued: &'static str,
     /// Accessible name of the send button.
     pub composer_send: &'static str,
+    /// Button of a queued message: send it into the running turn now.
+    pub composer_steer: &'static str,
+    /// Hover text of a queued message's Steer button.
+    pub composer_steer_tip: &'static str,
+    /// Hover text of Steer while the turn is not reading messages.
+    pub composer_steer_waiting: &'static str,
     /// Hover text of the stop button.
     pub composer_stop: &'static str,
     pub composer_stop_review: fn(&str) -> String,
@@ -197,6 +203,10 @@ pub struct Strings {
     pub tool_group_failed: fn(usize) -> String,
     /// Button reviewing a code change awaiting approval.
     pub tool_review: &'static str,
+    /// Name of the card of a question the model asked.
+    pub tool_question: &'static str,
+    /// A question of that card that got no answer.
+    pub tool_no_answer: &'static str,
     /// Shows the whole output of a tool call.
     pub tool_show_all: &'static str,
     /// Search input hint inside the model picker popup.
@@ -252,8 +262,12 @@ pub const EN: Strings = Strings {
     composer_placeholder_queue: |key| format!("Message ({key} to queue)"),
     composer_placeholder_send: |key| format!("Message ({key} to send)"),
     composer_placeholder_streaming: |keys| format!("Message ({keys})"),
-    composer_queued_line: |line| format!("Queued: {line}"),
+    composer_queued: "Queued",
     composer_send: "Send",
+    composer_steer: "Steer",
+    composer_steer_tip: "Send into the running turn now, without waiting for it to end",
+    composer_steer_waiting:
+        "The turn is not reading messages right now; this one is sent when it ends",
     composer_stop: "Stop",
     composer_stop_review: |name| format!("Stop review from {name}"),
     composer_thinking_tip: "Thinking",
@@ -330,6 +344,8 @@ pub const EN: Strings = Strings {
     tool_group_count: |n| format!("{n} tool calls"),
     tool_group_failed: |n| format!("{n} failed"),
     tool_review: "Review changes (awaiting approval)",
+    tool_question: "Question",
+    tool_no_answer: "No answer",
     tool_show_all: "Show all",
     model_search_hint: "Search models",
     model_search_empty: "No matching models",

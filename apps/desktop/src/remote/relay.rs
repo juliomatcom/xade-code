@@ -937,6 +937,7 @@ impl Relay {
                         request_id,
                         allow,
                         enable_auto,
+                        updated_input: None,
                     });
                 }
                 Vec::new()
@@ -1349,6 +1350,12 @@ impl Relay {
                 m.is_error = is_error;
                 m.tool_payload = payload;
                 self.message_event(sid, m)
+            }
+            // A question is answered at the desktop: the phone has no options to pick from.
+            ProviderEvent::PermissionRequest { tool_name, .. }
+                if tool_name == xade_core::question::TOOL =>
+            {
+                Vec::new()
             }
             ProviderEvent::PermissionRequest {
                 request_id,

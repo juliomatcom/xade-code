@@ -12,6 +12,7 @@ Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` 
 ## Stdin (we send)
 - Prompt: `{"type":"user","session_id":"<id or empty>","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":…}]}}`.
 - Allow: `{"type":"control_response","response":{"subtype":"success","request_id":R,"response":{"behavior":"allow","updatedInput":<input>}}}`; deny: `…"response":{"behavior":"deny","message":"…"}`.
+- `AskUserQuestion` is answered by allowing it with `updatedInput` = its input plus `answers` (`{"<question text>": "<answer>"}`; several labels are joined with `", "`, any other text is taken as written) (fixture `ask_question`, CLI 2.1.352); allowed with the input as it came it reads no answer and says so without an error (`ask_question_skip`).
 - `@path` and `@"path with spaces"` in the prompt text are expanded by the CLI itself (fixtures `at_mention`, `at_mention_spaces`): the file is read with no tool call or permission prompt.
 - Images (`@red.png`, inside or outside the cwd) are expanded the same way (fixtures `at_image`, `at_image_outside`); PDFs and binaries are not: the model reaches for Read/Bash (fixtures `at_pdf`, `at_binary`), which can raise permission prompts.
 - A prompt written while a turn runs is folded into it at the next tool boundary; one `result` ends both (fixture `steer`).
@@ -25,6 +26,7 @@ Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` 
 - Thinking text is not exposed: `thinking_display:"updates"`, deltas and finalized blocks are empty; `system/thinking_tokens` gives `estimated_tokens`.
 - `user` frames from the CLI carry `tool_result` blocks (`tool_use_id`, `content`, `is_error`) plus a `tool_use_result` object; Edit/Write include `originalFile` and `structuredPatch` (hunks with old/new line numbers).
 - `control_request/can_use_tool`: `request_id`, `tool_name`, `input`, `tool_use_id`, `description`, `permission_suggestions`. Arrives after the tool's `assistant` frame. Read-only tools (e.g. `ls`) may run without asking.
+- `AskUserQuestion` asks through `can_use_tool` too, with `requires_user_interaction: true` and `input.questions[]` (`question`, `header`, `multiSelect`, `options[{label, description}]`); its result's `tool_use_result` is `{questions, answers}` (`ask_question`).
 - `rate_limit_event.rate_limit_info.unifiedWindows.{five_hour,seven_day}`: `utilization` (0–1), `resetsAt` (epoch s).
 - `result`: `subtype`, `is_error`, `total_cost_usd` (running total of the conversation, carried on by `--resume`: two_turns, resume; `usage` is per turn), `usage`, `modelUsage[model].contextWindow`, `permission_denials`. After an interrupt: `subtype:"error_during_execution"`, `is_error:true`, preceded by a `user` text frame `[Request interrupted by user]` — treat as interrupted, not an error.
 - Context used = last `assistant.message.usage` input + cache_read + cache_creation tokens. A turn's stored input is input + cache_creation.
@@ -37,8 +39,8 @@ Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` 
 - `user` `tool_result` → `ToolResult` (`tool_use_result` → `structured_json`); `user` text frames ignored.
 - `rate_limit_event` → one `Quota` per `unifiedWindows` entry (utilization × 100).
 - `result` → `TurnComplete`; `interrupted` comes from the command loop's flag, not the frame, and `is_error` is cleared when interrupted.
-- `control_request/can_use_tool` → `PermissionRequest`; in auto mode the reader allows it itself and emits nothing.
-- A manual allow echoes the stored original `input` as `updatedInput`; deny sends "Denied by user".
+- `control_request/can_use_tool` → `PermissionRequest`; in auto mode the reader allows it itself and emits nothing, except `AskUserQuestion` (`xade_core::question`), which always reaches the user.
+- A manual allow sends `RespondPermission.updated_input` as `updatedInput` when it is set (an answered question), else the stored original `input`; deny sends "Denied by user".
 - Unknown or unparsable frames are skipped.
 
 ## Transcripts (`crates/claude/src/transcript.rs`, fixture `fixtures/transcripts/`)

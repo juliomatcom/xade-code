@@ -8,6 +8,7 @@ use xade_runtime::ManagerCmd;
 use crate::agents::running;
 use crate::app::SessionVm;
 use crate::chat::media::MediaCache;
+use crate::chat::question::Outcome;
 use crate::chat::{composer, conversation};
 use crate::settings::theme;
 use crate::ui::controls;
@@ -645,9 +646,19 @@ pub(crate) fn status_dot(ui: &mut egui::Ui, status: &SessionStatus) {
     resp.on_hover_text(tip);
 }
 
-/// Approve / Deny for tools that are not reviewed in the diff modal.
+/// Approve / Deny for tools that are not reviewed in the diff modal; a question from the model
+/// has its options instead.
 pub(crate) fn banner(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
-    let Some(p) = vm.pending_permission.as_ref() else {
+    if let Some(answer) = question_banner(ui, vm) {
+        let _ = env.cmd_tx.send(answer);
+        vm.pending_permission = None;
+        return;
+    }
+    let Some(p) = vm
+        .pending_permission
+        .as_ref()
+        .filter(|p| p.question.is_none())
+    else {
         return;
     };
     let t = &crate::i18n::t().windows;
@@ -701,12 +712,32 @@ pub(crate) fn banner(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             request_id,
             allow,
             enable_auto,
+            updated_input: None,
         });
         if enable_auto {
             vm.session.auto_mode = true;
         }
         vm.pending_permission = None;
     }
+}
+
+/// The model's pending question, if there is one; the answer to send once the user has decided.
+/// Skipping allows the tool with the input as it came, which it reads as no answer.
+fn question_banner(ui: &mut egui::Ui, vm: &mut SessionVm) -> Option<ManagerCmd> {
+    let session_id = vm.session.id;
+    let p = vm.pending_permission.as_mut()?;
+    let outcome = crate::chat::question::show(ui, p.question.as_mut()?)?;
+    let updated_input = match outcome {
+        Outcome::Answer(answers) => xade_core::question::answered(&p.input_json, &answers),
+        Outcome::Skip => None,
+    };
+    Some(ManagerCmd::RespondPermission {
+        session_id,
+        request_id: p.request_id.clone(),
+        allow: true,
+        enable_auto: false,
+        updated_input,
+    })
 }
 
 /// The subagent chat in its own floating window: read-only, so no composer, with a note saying

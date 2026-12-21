@@ -221,6 +221,11 @@ pub const ZH_TW: Strings = Strings {
         whats_new_reset: "你的字型與顏色已重設為新的預設值。你先前的設定已儲存於此：",
         whats_new_copy_path: "複製路徑",
         whats_new_open_backup: "開啟備份",
+        release_version: |version| format!("版本 {version}"),
+        release_date: full_date,
+        release_new: "新功能",
+        release_improvements: "改進",
+        release_fixes: "錯誤修正",
         status_not_installed: "未安裝",
         status_not_signed_in: "未登入",
         status_ok: "正常",
@@ -313,7 +318,10 @@ pub const ZH_TW: Strings = Strings {
         composer_placeholder_queue: |key| format!("訊息（{key} 排隊）"),
         composer_placeholder_send: |key| format!("訊息（{key} 傳送）"),
         composer_placeholder_streaming: |keys| format!("訊息（{keys}）"),
-        composer_queued_line: |line| format!("排隊中：{line}"),
+        composer_queued: "排隊中",
+        composer_steer: "引導",
+        composer_steer_tip: "立即傳送至執行中的回合，不必等它結束",
+        composer_steer_waiting: "此回合目前未讀取訊息；此訊息會在回合結束後傳送",
         composer_send: "傳送",
         composer_stop: "停止",
         composer_thinking_tip: "思考",
@@ -376,6 +384,8 @@ pub const ZH_TW: Strings = Strings {
         tool_group_count: |n| format!("{n} 次工具呼叫"),
         tool_group_failed: |n| format!("{n} 次失敗"),
         tool_review: "檢閱變更（等待核准）",
+        tool_question: "問題",
+        tool_no_answer: "未回答",
         tool_show_all: "顯示全部",
         ..chat::EN
     },
@@ -671,6 +681,13 @@ pub const ZH_TW: Strings = Strings {
         session_approve: "核准",
         session_approve_auto: "核准並啟用自動模式",
         session_deny: "拒絕",
+        question_step: |n, total| format!("{n} / {total}"),
+        question_previous_tip: "上一題",
+        question_next_tip: "下一題",
+        question_type_answer: "輸入你的答案",
+        question_skip: "略過",
+        question_next: "下一步",
+        question_submit: "送出",
         session_subagent_title: "子代理",
         session_subagent_note: "這是為主對話工作的子代理。唯讀。",
         bar_fps_tip: "每秒影格數。閒置時：Xade Code 能維持的速率，依上一影格的 CPU 時間計算。",
@@ -1104,3 +1121,24 @@ pub const ZH_TW: Strings = Strings {
     },
     ..EN
 };
+
+/// `2026年12月20日 星期日`.
+fn full_date(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    const DAYS: [&str; 7] = [
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+        "星期日",
+    ];
+    format!(
+        "{}年{}月{}日 {}",
+        date.year(),
+        date.month(),
+        date.day(),
+        DAYS[date.weekday().num_days_from_monday() as usize]
+    )
+}

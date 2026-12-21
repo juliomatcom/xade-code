@@ -6,6 +6,7 @@ pub mod delete;
 pub mod file_action;
 pub mod help;
 pub mod quit;
+pub mod release_notes;
 pub mod review;
 pub mod rewind;
 pub mod status;

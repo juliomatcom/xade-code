@@ -61,6 +61,7 @@ async fn main() {
                             permissions.pop_front().map(|request_id| SessionCommand::RespondPermission {
                                 request_id,
                                 allow: line == "y",
+                                updated_input: None,
                             })
                         }
                         _ => { outstanding += 1; Some(SessionCommand::SendPrompt(line)) }

@@ -3,6 +3,7 @@
 
 use egui::RichText;
 
+use crate::app::dialogs::release_notes;
 use crate::app::{App, UiMsg};
 use crate::settings::theme;
 use crate::settings::update::{self, ReleaseInfo, UpdateStatus};
@@ -111,14 +112,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .fill(theme::bg_panel())
                 .stroke(egui::Stroke::new(1.0, theme::border()))
                 .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                .inner_margin(10)
+                .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical()
                         .id_salt("update_notes")
                         .max_height(NOTES_MAX_HEIGHT)
                         .show(ui, |ui| {
-                            crate::chat::rich::markdown::markdown(
+                            release_notes::show(
                                 ui,
                                 &mut app.md_cache,
                                 "update_notes",
@@ -246,7 +247,9 @@ mod tests {
         let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
         app.update_status = Some(UpdateStatus::Available(ReleaseInfo {
             version: "9.9.9".into(),
-            notes: "## Fixes\n- a thing that was fixed".into(),
+            notes: crate::settings::changelog::parse_body(
+                "### Bug Fixes 🐛\n- a thing that was fixed\n\n---\n\nAutomated build of abc.",
+            ),
             url: "https://github.com/juliomatcom/xade-code/releases/tag/v9.9.9".into(),
         }));
         app.update_modal = UpdateModal { open: true, phase };
@@ -311,7 +314,10 @@ mod tests {
             "{shown:?}"
         );
         assert!(has(&shown, "v9.9.9"), "{shown:?}");
+        assert!(has(&shown, "Bug Fixes"), "{shown:?}");
         assert!(has(&shown, "a thing that was fixed"), "{shown:?}");
+        // The build note under the rule is for the release page.
+        assert!(!has(&shown, "Automated build"), "{shown:?}");
         assert!(has(&shown, "Install v9.9.9"), "{shown:?}");
         assert!(has(&shown, "Release page"), "{shown:?}");
         assert!(!has(&shown, "Restart Xade Code"));

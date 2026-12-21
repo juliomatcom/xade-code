@@ -41,6 +41,8 @@ fn turns(ev: &[ProviderEvent]) -> Vec<&ProviderEvent> {
 #[test]
 fn every_fixture_parses_without_error() {
     for name in [
+        "ask_question",
+        "ask_question_skip",
         "background_agent",
         "background_agent_interrupt",
         "background_agent_nested",
@@ -181,6 +183,116 @@ fn tool_deny() {
             ..
         }
     ));
+}
+
+/// The question tool asks through a permission request that holds the questions, and its result
+/// holds what was answered.
+#[test]
+fn ask_question() {
+    use xade_core::question;
+    let ev = run("ask_question");
+    let use_idx = ev
+        .iter()
+        .position(|e| matches!(e, ProviderEvent::ToolUse { name, .. } if name == question::TOOL))
+        .expect("the question's tool use");
+    let (req_idx, input) = ev
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| match e {
+            ProviderEvent::PermissionRequest {
+                tool_name,
+                input_json,
+                ..
+            } if tool_name == question::TOOL => Some((i, input_json)),
+            _ => None,
+        })
+        .expect("the question's request");
+    assert!(use_idx < req_idx);
+    let questions = question::parse(input).expect("questions");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].header, "Color");
+    assert!(!questions[0].multi_select && questions[1].multi_select);
+    assert_eq!(questions[1].options.len(), 3);
+    assert!(!questions[0].options[0].description.is_empty());
+
+    let result = ev
+        .iter()
+        .find_map(|e| match e {
+            ProviderEvent::ToolResult {
+                structured_json: Some(json),
+                is_error: false,
+                ..
+            } => Some(json),
+            _ => None,
+        })
+        .expect("the question's result");
+    assert_eq!(
+        question::answers(result),
+        [
+            ("Which color do you prefer?".to_string(), "Blue".to_string()),
+            (
+                "Which sizes do you want?".to_string(),
+                "Small, Medium".to_string()
+            ),
+        ]
+    );
+}
+
+/// What the recorder sent back for the question: the input as it came plus `answers`, which is
+/// what `question::answered` builds.
+#[test]
+fn ask_question_is_answered_with_the_input_plus_the_answers() {
+    use xade_core::question;
+    let path = format!(
+        "{}/fixtures/ask_question.ndjson",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let frames: Vec<Value> = std::fs::read_to_string(path)
+        .expect("fixture")
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).expect("line"))
+        .collect();
+    let asked = frames
+        .iter()
+        .find(|l| l["dir"] == "out" && l["frame"]["request"]["tool_name"] == question::TOOL)
+        .expect("the request");
+    let sent = frames
+        .iter()
+        .find(|l| l["dir"] == "in" && l["frame"]["type"] == "control_response")
+        .expect("the answer");
+    let answers = [
+        ("Which color do you prefer?".to_string(), "Blue".to_string()),
+        (
+            "Which sizes do you want?".to_string(),
+            "Small, Medium".to_string(),
+        ),
+    ];
+    let built = question::answered(&asked["frame"]["request"]["input"].to_string(), &answers)
+        .expect("an input");
+    assert_eq!(
+        serde_json::from_str::<Value>(&built).expect("json"),
+        sent["frame"]["response"]["response"]["updatedInput"]
+    );
+}
+
+/// Allowed with the input as it came, the tool reads no answer and says so without an error.
+#[test]
+fn ask_question_skip() {
+    let ev = run("ask_question_skip");
+    let (output, json) = ev
+        .iter()
+        .find_map(|e| match e {
+            ProviderEvent::ToolResult {
+                output,
+                structured_json: Some(json),
+                is_error: false,
+                ..
+            } => Some((output, json)),
+            _ => None,
+        })
+        .expect("the question's result");
+    assert_eq!(output, "The user did not answer the questions.");
+    assert!(xade_core::question::answers(json).is_empty());
 }
 
 #[test]

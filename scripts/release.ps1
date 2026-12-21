@@ -48,13 +48,29 @@ function Retry([scriptblock]$Action) {
   throw 'gh failed after 5 attempts'
 }
 
+# The release body, as scripts/release-notes.sh prints it: this version's CHANGELOG.md section,
+# then a rule and the build note.
+function ReleaseNotes([string]$Note) {
+  $Lines = @()
+  $On = $false
+  foreach ($Line in [System.IO.File]::ReadAllLines((Join-Path $Root 'CHANGELOG.md'))) {
+    if ($Line.StartsWith('## ')) { $On = ($Line -split '\s+')[1] -eq $Version; continue }
+    if ($On) { $Lines += $Line }
+  }
+  $Notes = ($Lines -join "`n").Trim()
+  if (-not $Notes) { throw "CHANGELOG.md has no notes for $Version" }
+  $File = Join-Path $Dist 'release-notes.md'
+  [System.IO.File]::WriteAllText($File, "$Notes`n`n---`n`n$Note`n")
+  $File
+}
+
 gh release view $Tag *> $null
 if ($LASTEXITCODE -eq 0) {
   Retry { gh release upload $Tag $Asset --clobber }
 } else {
+  $NotesFile = ReleaseNotes "Local build of $Sha. Unsigned: on Windows, SmartScreen > More info > Run anyway the first time."
   Retry {
-    gh release create $Tag $Asset --target $Sha --title "Xade $Version" `
-      --notes "Local build of $Sha. Unsigned: on Windows, SmartScreen > More info > Run anyway the first time."
+    gh release create $Tag $Asset --target $Sha --title "Xade $Version" --notes-file $NotesFile
   }
 }
 Write-Host "Released $(Split-Path -Leaf $Asset) to $Tag"
