@@ -7125,6 +7125,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "xade-sandbox"
+version = "0.51.1"
+dependencies = [
+ "pollster",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wgpu",
+ "xade-core",
+]
+
+[[package]]
 name = "xade-store"
 version = "0.51.1"
 dependencies = [
