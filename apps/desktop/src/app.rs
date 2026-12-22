@@ -63,6 +63,7 @@ use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message;
 use crate::chat::rich::path_links::PathLinks;
 use crate::chat::session_picker::{self, PickerState};
+use crate::chat::shader::ShaderOwner;
 use crate::settings::backup;
 use crate::settings::backup_modal;
 use crate::settings::config::{self, Config};

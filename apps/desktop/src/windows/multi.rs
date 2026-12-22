@@ -21,6 +21,7 @@ use crate::chat::media::MediaCache;
 use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::PathLinks;
+use crate::chat::shader::ShaderOwner;
 use crate::chat::{composer, conversation};
 use crate::settings::config::SendMode;
 use crate::settings::keymap::{self, Action};

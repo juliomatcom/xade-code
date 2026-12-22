@@ -300,7 +300,13 @@ impl SandboxClient {
             Ok(Ok(hello)) => hello,
             Ok(Err(error)) => {
                 fail_startup(cmd_tx, stdin, &mut child, reader);
-                return Err(error);
+                // The child finds its GPU before Hello, so exiting first means it found none.
+                return Err(match error {
+                    SandboxError::Protocol(ProtocolError::UnexpectedEof) => {
+                        SandboxError::StartupExited
+                    }
+                    error => error,
+                });
             }
             Err(RecvTimeoutError::Timeout) => {
                 fail_startup(cmd_tx, stdin, &mut child, reader);

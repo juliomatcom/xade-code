@@ -171,6 +171,42 @@ pub struct Strings {
     pub rich_building_canvas: &'static str,
     /// Streaming card of a canvas (title).
     pub rich_building_canvas_titled: fn(&str) -> String,
+    /// Streaming card of a shader without title.
+    pub rich_building_shader: &'static str,
+    /// Streaming card of a shader (title).
+    pub rich_building_shader_titled: fn(&str) -> String,
+    /// Badge of a shader card.
+    pub rich_shader_badge: &'static str,
+    /// Title of a shader that has none.
+    pub rich_shader_title: &'static str,
+    /// Starts the shader.
+    pub rich_shader_run: &'static str,
+    /// Stops the running shader.
+    pub rich_shader_stop: &'static str,
+    /// Badge when the shader runs on a CPU renderer.
+    pub rich_shader_software: &'static str,
+    /// Tooltip of the software badge.
+    pub rich_shader_software_tip: &'static str,
+    /// Hint in the viewport before the shader starts.
+    pub rich_shader_idle: &'static str,
+    /// Shown when the shader process exits without an error message.
+    pub rich_shader_exited: &'static str,
+    /// Shown when the shader returns a frame with an invalid size.
+    pub rich_shader_bad_frame: &'static str,
+    /// Shown when the worker channel closes without an event.
+    pub rich_shader_worker_disconnected: &'static str,
+    /// No usable GPU and software fallback failed.
+    pub rich_shader_error_no_gpu: &'static str,
+    /// A shader startup, init, or frame timeout.
+    pub rich_shader_error_timeout: &'static str,
+    /// The child crashed, a protocol error happened, or the worker disconnected.
+    pub rich_shader_error_crashed: &'static str,
+    /// The child process could not be started.
+    pub rich_shader_error_start: &'static str,
+    /// Toggle showing the raw error text.
+    pub rich_shader_details: &'static str,
+    /// Toggle hiding the raw error text.
+    pub rich_shader_hide_details: &'static str,
     /// Badge of a canvas card.
     pub rich_canvas_badge: &'static str,
     /// Title of a canvas that has none.
@@ -332,6 +368,24 @@ pub const EN: Strings = Strings {
     picker_title: "Open session",
     rich_building_canvas: "Building canvas\u{2026}",
     rich_building_canvas_titled: |title| format!("Building canvas: {title}\u{2026}"),
+    rich_building_shader: "Building shader\u{2026}",
+    rich_building_shader_titled: |title| format!("Building shader: {title}\u{2026}"),
+    rich_shader_badge: "SHADER",
+    rich_shader_title: "Shader",
+    rich_shader_run: "Run",
+    rich_shader_stop: "Stop",
+    rich_shader_software: "Software",
+    rich_shader_software_tip: "Running on a CPU renderer (software mode)",
+    rich_shader_idle: "Press Run to start",
+    rich_shader_exited: "Shader process exited",
+    rich_shader_bad_frame: "Shader returned an invalid frame",
+    rich_shader_worker_disconnected: "Worker channel disconnected",
+    rich_shader_error_no_gpu: "This device can't run shader views.",
+    rich_shader_error_timeout: "The shader took too long and was stopped.",
+    rich_shader_error_crashed: "The shader view stopped unexpectedly.",
+    rich_shader_error_start: "Couldn't start the shader view.",
+    rich_shader_details: "Details",
+    rich_shader_hide_details: "Hide details",
     rich_canvas_badge: "CANVAS",
     rich_canvas_title: "Interactive Canvas",
     rich_close: "Close",

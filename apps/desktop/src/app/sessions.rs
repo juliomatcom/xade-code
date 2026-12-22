@@ -623,6 +623,15 @@ impl App {
     }
 
     pub(super) fn drop_multi_session(&mut self, id: MultiSessionId) {
+        let member_ids = self
+            .multi_sessions
+            .get(&id)
+            .map(|vm| vm.member_ids.clone())
+            .unwrap_or_default();
+        self.media.shaders.stop_owner(ShaderOwner::Multi(id));
+        for sid in member_ids {
+            self.media.shaders.stop_owner(ShaderOwner::Session(sid));
+        }
         self.background_multi.remove(&id);
         self.restoring.remove(&Saved::MultiSession(id));
         if let Some(vm) = self.multi_sessions.remove(&id) {

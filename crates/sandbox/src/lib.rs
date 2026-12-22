@@ -49,6 +49,21 @@ impl Default for SandboxTimeouts {
     }
 }
 
+/// User-facing class of a sandbox failure; the raw error text stays for Details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerErrorKind {
+    /// No usable GPU, and the software fallback failed.
+    NoGpu,
+    /// Startup, shader init, or frame timeout.
+    Timeout,
+    /// Child crashed, protocol error, or runtime failure.
+    Crashed,
+    /// Child could not be started.
+    Start,
+    /// Shader compilation/runtime error (shown in full, not summarized).
+    Shader,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SandboxError {
     #[error("failed to spawn sandbox child: {0}")]
@@ -77,6 +92,93 @@ pub enum SandboxError {
     AlreadyInitialized,
     #[error("sandbox startup failed in default mode: {first}; software fallback: {second}")]
     StartupFallbackFailed { first: String, second: String },
+    /// The child exited before its handshake: it could not set up a GPU or software renderer.
+    #[error("sandbox child exited before it was ready")]
+    StartupExited,
     #[error("wgpu: {0}")]
     Wgpu(String),
+}
+
+impl SandboxError {
+    /// The small error class the UI shows instead of the raw technical text.
+    pub fn kind(&self) -> WorkerErrorKind {
+        match self {
+            Self::StartupExited | Self::StartupFallbackFailed { .. } | Self::Wgpu(_) => {
+                WorkerErrorKind::NoGpu
+            }
+            Self::StartupTimeout(_) | Self::InitTimeout(_) | Self::FrameTimeout(_) => {
+                WorkerErrorKind::Timeout
+            }
+            Self::Spawn(_) | Self::Io(_) => WorkerErrorKind::Start,
+            Self::Init(_) | Self::Runtime(_) => WorkerErrorKind::Shader,
+            Self::Protocol(_)
+            | Self::Closed
+            | Self::ReplyClosed
+            | Self::NotInitialized
+            | Self::AlreadyInitialized => WorkerErrorKind::Crashed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ProtocolError;
+
+    #[test]
+    fn every_sandbox_error_maps_to_its_kind() {
+        let cases: Vec<(SandboxError, WorkerErrorKind)> = vec![
+            (
+                SandboxError::Spawn(std::io::Error::other("nope")),
+                WorkerErrorKind::Start,
+            ),
+            (
+                SandboxError::Io(std::io::Error::other("nope")),
+                WorkerErrorKind::Start,
+            ),
+            (
+                SandboxError::StartupFallbackFailed {
+                    first: "a".into(),
+                    second: "b".into(),
+                },
+                WorkerErrorKind::NoGpu,
+            ),
+            (SandboxError::StartupExited, WorkerErrorKind::NoGpu),
+            (
+                SandboxError::Wgpu("no adapter".into()),
+                WorkerErrorKind::NoGpu,
+            ),
+            (
+                SandboxError::StartupTimeout(Duration::from_secs(1)),
+                WorkerErrorKind::Timeout,
+            ),
+            (
+                SandboxError::InitTimeout(Duration::from_secs(1)),
+                WorkerErrorKind::Timeout,
+            ),
+            (
+                SandboxError::FrameTimeout(Duration::from_secs(1)),
+                WorkerErrorKind::Timeout,
+            ),
+            (
+                SandboxError::Protocol(ProtocolError::UnexpectedEof),
+                WorkerErrorKind::Crashed,
+            ),
+            (SandboxError::Closed, WorkerErrorKind::Crashed),
+            (SandboxError::ReplyClosed, WorkerErrorKind::Crashed),
+            (SandboxError::NotInitialized, WorkerErrorKind::Crashed),
+            (SandboxError::AlreadyInitialized, WorkerErrorKind::Crashed),
+            (
+                SandboxError::Init("compile error".into()),
+                WorkerErrorKind::Shader,
+            ),
+            (
+                SandboxError::Runtime("runtime error".into()),
+                WorkerErrorKind::Shader,
+            ),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(error.kind(), kind, "{error}");
+        }
+    }
 }

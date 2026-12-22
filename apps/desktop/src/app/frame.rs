@@ -54,6 +54,7 @@ impl eframe::App for App {
             }
         }
         self.stop_local_servers();
+        self.media.shaders.stop_all();
         // Last: whatever asking did not end, including the children a CLI started itself.
         xade_core::proc::kill_descendants();
     }
@@ -110,6 +111,9 @@ impl App {
         for multi_id in team_saves {
             self.start_saving_team(multi_id);
         }
+        self.media.shaders.poll_workers(ctx);
+        self.media.shaders.handle_escape(ctx);
+        self.media.shaders.release_on_click_outside(ctx);
         self.guard_close(ctx);
         crate::workspace::tab_drag::cancel_on_escape(self, ctx);
         self.handle_shortcuts(ctx);
@@ -304,6 +308,9 @@ impl App {
         // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
         // Settings panel's Esc handler close it too.
         let modal_open = ctx.memory(|m| m.top_modal_layer().is_some());
+        if modal_open {
+            self.media.shaders.release_focus();
+        }
         session_picker::show(self, &ctx);
         file_picker::show(self, &ctx);
         running::confirm_modal(self, &ctx);
@@ -341,11 +348,15 @@ impl App {
             self.keymaps_open = false;
         }
         message::lightbox(&ctx, &self.media);
-        self.run_chat_jobs();
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            self.media.shaders.release_focus();
+        }
+        self.run_chat_jobs(&ctx);
     }
 
-    /// Runs the loads and browser opens the chats asked for this frame, off the UI thread.
-    pub(super) fn run_chat_jobs(&self) {
+    /// Runs the loads, browser opens and shader pauses the chats asked for this frame.
+    pub(super) fn run_chat_jobs(&self, ctx: &egui::Context) {
+        self.media.shaders.end_frame(ctx);
         for job in self.media.canvases.take_jobs() {
             let bridge = self.bridge.clone();
             self.rt.spawn_blocking(move || {

@@ -493,6 +493,8 @@ const MAX_KNOWN_SIZES: usize = 1024;
 pub struct MediaCache {
     /// The pages chat opens in the browser, shared the same way.
     pub canvases: Canvases,
+    /// Shader cards and their one live sandbox worker.
+    pub shaders: crate::chat::shader::ShaderHost,
     inner: RefCell<Inner>,
 }
 

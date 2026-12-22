@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::client::SandboxClient;
 use crate::protocol::{FrameReq, Hello, InitShader};
-use crate::{SandboxError, SandboxTimeouts};
+use crate::{SandboxError, SandboxTimeouts, WorkerErrorKind};
 
 /// Latest-wins frame and parameter update submitted by the UI thread.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +62,10 @@ pub enum WorkerEvent {
         height: u32,
         frame_ms: f32,
     },
-    Error(String),
+    Error {
+        kind: WorkerErrorKind,
+        message: String,
+    },
     Exited,
 }
 
@@ -202,14 +205,28 @@ fn worker_main(
     let mut client = match SandboxClient::spawn_with_timeouts(&program, &args, timeouts) {
         Ok(client) => client,
         Err(error) => {
-            emit(&event_tx, &on_event, WorkerEvent::Error(error.to_string()));
+            emit(
+                &event_tx,
+                &on_event,
+                WorkerEvent::Error {
+                    kind: error.kind(),
+                    message: error.to_string(),
+                },
+            );
             emit(&event_tx, &on_event, WorkerEvent::Exited);
             return;
         }
     };
     let hello = client.hello().clone();
     if let Err(error) = client.init_shader(&init) {
-        emit(&event_tx, &on_event, WorkerEvent::Error(error.to_string()));
+        emit(
+            &event_tx,
+            &on_event,
+            WorkerEvent::Error {
+                kind: error.kind(),
+                message: error.to_string(),
+            },
+        );
         drop(client);
         emit(&event_tx, &on_event, WorkerEvent::Exited);
         return;
@@ -284,7 +301,14 @@ fn worker_main(
                 );
             }
             Err(error) => {
-                emit(&event_tx, &on_event, WorkerEvent::Error(error.to_string()));
+                emit(
+                    &event_tx,
+                    &on_event,
+                    WorkerEvent::Error {
+                        kind: error.kind(),
+                        message: error.to_string(),
+                    },
+                );
                 break;
             }
         }

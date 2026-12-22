@@ -274,6 +274,7 @@ pub(super) fn team_feed(
                             media,
                             cwd: &vm.cwd,
                             find: chat_find.as_mut(),
+                            shader_owner: ShaderOwner::Multi(vm.multi.id),
                         };
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
@@ -349,6 +350,7 @@ pub(super) fn team_feed(
                                     media,
                                     cwd: &vm.cwd,
                                     find: None,
+                                    shader_owner: ShaderOwner::Multi(vm.multi.id),
                                 };
                                 background::backed(ui, |ui| {
                                     view.live(ui, ("team_live", sid.0), &member.live_text);

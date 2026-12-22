@@ -679,6 +679,7 @@ impl App {
     }
 
     pub(super) fn drop_session(&mut self, id: SessionId) {
+        self.media.shaders.stop_owner(ShaderOwner::Session(id));
         self.sessions.remove(&id);
         self.computer.forget(id);
         self.drop_window(WindowKind::Session(id));

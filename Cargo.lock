@@ -6926,6 +6926,7 @@ dependencies = [
  "xade-opencode",
  "xade-remote",
  "xade-runtime",
+ "xade-sandbox",
  "xade-store",
 ]
 

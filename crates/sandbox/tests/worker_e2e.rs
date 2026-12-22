@@ -181,7 +181,9 @@ fn recv_event(worker: &SandboxWorker, timeout: Duration) -> Result<WorkerEvent, 
 fn expect_ready(worker: &SandboxWorker) -> Result<xade_sandbox::Hello, DynError> {
     match recv_event(worker, Duration::from_secs(10))? {
         WorkerEvent::Ready(hello) => Ok(hello),
-        WorkerEvent::Error(error) => Err(format!("worker errored during init: {error}").into()),
+        WorkerEvent::Error { message, .. } => {
+            Err(format!("worker errored during init: {message}").into())
+        }
         other => Err(format!("expected Ready, got {other:?}").into()),
     }
 }
@@ -196,7 +198,7 @@ fn recv_frame_notification(
             height,
             frame_ms,
         } => Ok((width, height, frame_ms)),
-        WorkerEvent::Error(error) => Err(format!("worker error: {error}").into()),
+        WorkerEvent::Error { message, .. } => Err(format!("worker error: {message}").into()),
         other => Err(format!("expected Frame event, got {other:?}").into()),
     }
 }
@@ -319,7 +321,7 @@ fn worker_reports_bad_shader_error() -> Result<(), DynError> {
     };
     let worker = spawn_worker(init)?;
     let message = match recv_event(&worker, Duration::from_secs(10))? {
-        WorkerEvent::Error(message) => message,
+        WorkerEvent::Error { message, .. } => message,
         WorkerEvent::Exited => return Err("worker exited without an error message".into()),
         other => return Err(format!("expected Error, got {other:?}").into()),
     };
@@ -500,8 +502,8 @@ fn worker_callback_flag_try_recv_receives_200_frames() -> Result<(), DynError> {
         loop {
             match worker.events().try_recv() {
                 Ok(WorkerEvent::Frame { .. }) => got_notification = true,
-                Ok(WorkerEvent::Error(error)) => {
-                    return Err(format!("frame {index}: worker error: {error}").into());
+                Ok(WorkerEvent::Error { message, .. }) => {
+                    return Err(format!("frame {index}: worker error: {message}").into());
                 }
                 Ok(WorkerEvent::Exited) => {
                     return Err(format!("frame {index}: worker exited early").into());
