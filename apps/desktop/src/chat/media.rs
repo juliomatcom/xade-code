@@ -206,9 +206,9 @@ fn load(source: &Source, slot: &Slot, limits: Limits) -> Result<Decoded, String>
             let svg = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
-            (read_file(path)?, svg)
+            (read_file(path, MAX_BYTES)?, svg)
         }
-        Source::Url(url) => fetch(url)?,
+        Source::Url(url) => fetch(url, MAX_BYTES, HTTP_TIMEOUT)?,
     };
     if svg {
         decode_svg(&bytes, width, limits)
@@ -226,50 +226,51 @@ fn load(source: &Source, slot: &Slot, limits: Limits) -> Result<Decoded, String>
     }
 }
 
-/// At most `MAX_BYTES` of `reader`; more is an error.
-fn read_capped(reader: impl Read) -> Result<Vec<u8>, String> {
+/// At most `max` bytes of `reader`; more is an error.
+fn read_capped(reader: impl Read, max: usize) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     reader
-        .take(MAX_BYTES as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_BYTES {
-        return Err((crate::i18n::t().chat.media_too_large)(
-            MAX_BYTES / (1024 * 1024),
-        ));
+    if bytes.len() > max {
+        return Err((crate::i18n::t().chat.media_too_large)(max / (1024 * 1024)));
     }
     Ok(bytes)
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+fn read_file(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     // Checked before opening: a pipe or a device would block or never end.
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err(crate::i18n::t().chat.media_not_a_file.into());
     }
-    if meta.len() > MAX_BYTES as u64 {
-        return Err((crate::i18n::t().chat.media_too_large)(
-            MAX_BYTES / (1024 * 1024),
-        ));
+    if meta.len() > max as u64 {
+        return Err((crate::i18n::t().chat.media_too_large)(max / (1024 * 1024)));
     }
-    read_capped(std::fs::File::open(path).map_err(|e| e.to_string())?)
+    read_capped(std::fs::File::open(path).map_err(|e| e.to_string())?, max)
 }
 
 /// The body of a web address and whether it is an SVG.
-fn fetch(url: &str) -> Result<(Vec<u8>, bool), String> {
+fn fetch(url: &str, max: usize, timeout: Duration) -> Result<(Vec<u8>, bool), String> {
     if !is_web_url(url) {
         return Err(crate::i18n::t().chat.media_http_only.into());
     }
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
-            .timeout_global(Some(HTTP_TIMEOUT))
             .max_redirects(MAX_REDIRECTS)
             .user_agent(USER_AGENT)
             .build()
             .into()
     });
-    let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
+    let mut response = agent
+        .get(url)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .call()
+        .map_err(|e| e.to_string())?;
     let typed_svg = response
         .headers()
         .get("content-type")
@@ -277,8 +278,44 @@ fn fetch(url: &str) -> Result<(Vec<u8>, bool), String> {
         .is_some_and(|v| v.to_ascii_lowercase().contains("svg"));
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let named_svg = path.to_ascii_lowercase().ends_with(".svg");
-    let bytes = read_capped(response.body_mut().as_reader())?;
+    let bytes = read_capped(response.body_mut().as_reader(), max)?;
     Ok((bytes, typed_svg || named_svg))
+}
+
+/// Originals of window backgrounds are photos larger than what chat shows.
+const PICTURE_BYTES: usize = 30 * 1024 * 1024;
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `fetch` with the limits of a window background. Blocking.
+pub(crate) fn fetch_picture(url: &str) -> Result<(Vec<u8>, bool), String> {
+    fetch(url, PICTURE_BYTES, PICTURE_TIMEOUT)
+}
+
+/// The bytes of a window background's file. Blocking.
+pub(crate) fn read_picture(path: &Path) -> Result<Vec<u8>, String> {
+    read_file(path, PICTURE_BYTES)
+}
+
+/// A window background's pixels, at most `max_side` wide or tall; an SVG is drawn that wide.
+/// A panic in a decoder becomes an error. Blocking.
+pub(crate) fn decode_picture(
+    bytes: &[u8],
+    svg: bool,
+    max_side: u32,
+) -> Result<egui::ColorImage, String> {
+    let limits = Limits {
+        max_side,
+        pixels_per_point: 1.0,
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        if svg {
+            decode_svg(bytes, max_side, limits)
+        } else {
+            decode_raster(bytes, max_side, max_side)
+        }
+    }))
+    .unwrap_or_else(|_| Err(crate::i18n::t().chat.media_decoder_crashed.into()))
+    .map(|decoded| decoded.image)
 }
 
 /// System fonts plus the bundled one. Built on first use, on a worker thread: scanning the
@@ -320,6 +357,17 @@ fn svg_options() -> &'static usvg::Options<'static> {
     })
 }
 
+/// For an SVG with no text: no slow font scan.
+fn svg_options_without_fonts() -> &'static usvg::Options<'static> {
+    static OPTIONS: OnceLock<usvg::Options<'static>> = OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        let mut options = usvg::Options::default();
+        // An SVG reads nothing outside itself.
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        options
+    })
+}
+
 /// Rasterizes at `width` pixels, narrower when that would be taller than the window can hold.
 fn decode_svg(bytes: &[u8], width: u32, limits: Limits) -> Result<Decoded, String> {
     let hint = SizeHint::Size {
@@ -327,7 +375,14 @@ fn decode_svg(bytes: &[u8], width: u32, limits: Limits) -> Result<Decoded, Strin
         height: limits.max_side,
         maintain_aspect_ratio: true,
     };
-    let image = egui_extras::image::load_svg_bytes_with_size(bytes, hint, svg_options())?;
+    // Compressed or not UTF-8, the text would not be seen here, so those get the fonts too.
+    let has_text = std::str::from_utf8(bytes).map_or(true, |svg| svg.contains("text"));
+    let options = if has_text {
+        svg_options()
+    } else {
+        svg_options_without_fonts()
+    };
+    let image = egui_extras::image::load_svg_bytes_with_size(bytes, hint, options)?;
     let size = Vec2::new(image.width() as f32, image.height() as f32) / limits.pixels_per_point;
     Ok(Decoded {
         image,
@@ -697,7 +752,9 @@ pub(crate) mod tests {
         let in_workspace = MediaKey::image("a.png", &home.join("Downloads"));
         assert_eq!(in_workspace, MediaKey::File(outside));
         assert!(is_web_url("HTTPS://x.y") && !is_web_url("data:x") && !is_web_url("ftp://x"));
-        assert!(fetch("ftp://x.y/a.png").unwrap_err().contains("http"));
+        assert!(fetch("ftp://x.y/a.png", MAX_BYTES, HTTP_TIMEOUT)
+            .unwrap_err()
+            .contains("http"));
     }
 
     #[test]
@@ -804,13 +861,16 @@ pub(crate) mod tests {
     #[test]
     fn web_images_are_fetched_capped_and_typed() {
         let (url, server) = serve("image/png", png(3, 2));
-        let (bytes, svg) = fetch(&url).unwrap();
+        let (bytes, svg) = fetch(&url, MAX_BYTES, HTTP_TIMEOUT).unwrap();
         assert_eq!((bytes, svg), (png(3, 2), false));
         assert!(server.join().unwrap().contains("user-agent: xade\r\n"));
         let (url, _server) = serve("image/svg+xml", b"<svg/>".to_vec());
-        assert!(fetch(&url).unwrap().1);
+        assert!(fetch(&url, MAX_BYTES, HTTP_TIMEOUT).unwrap().1);
         let (url, _server) = serve("image/png", vec![0; MAX_BYTES + 1]);
-        assert_eq!(fetch(&url).unwrap_err(), "larger than 10 MB");
+        assert_eq!(
+            fetch(&url, MAX_BYTES, HTTP_TIMEOUT).unwrap_err(),
+            "larger than 10 MB"
+        );
     }
 
     fn run_jobs(cache: &MediaCache, ctx: &egui::Context) -> usize {

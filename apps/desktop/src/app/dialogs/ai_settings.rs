@@ -1,19 +1,23 @@
-//! The floating Configure with AI panel: provider/model pickers, transcript, live visual
-//! preview controls and the Ask/Stop turn.
+//! The floating Configure with AI panel, laid out like a session: transcript, message box, then
+//! the provider and model pickers with the Undo, Discard and Save icons.
 
 use egui::{RichText, Stroke};
 use xade_core::{Effort, ProviderId};
 
 use crate::app::ai_settings::AiSettingsErrorKind;
 use crate::app::App;
-use crate::chat::composer::{effort_choices, effort_label};
+use crate::chat::composer::{self, effort_choices, effort_label};
 use crate::settings::ai;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
+use crate::windows::multi::modal::with_provider_icon;
 
-const WIDTH: f32 = 380.0;
-const MAX_HEIGHT: f32 = 500.0;
-const TRANSCRIPT_MAX_HEIGHT: f32 = 260.0;
+const WIDTH: f32 = 540.0;
+const MAX_HEIGHT: f32 = 680.0;
+/// The transcript keeps this height even when empty, so the panel never changes size as it fills.
+const TRANSCRIPT_HEIGHT: f32 = 360.0;
+const INPUT_MAX_ROWS: usize = 4;
+const ICON_BUTTON: f32 = 28.0;
 
 #[derive(Default)]
 struct Actions {
@@ -72,48 +76,110 @@ fn color_swatch(ui: &mut egui::Ui, value: &str) {
     );
 }
 
-fn diff_row(ui: &mut egui::Ui, t: &crate::i18n::settings::Strings, diff: &ai::ChangeDiff) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+/// A square icon button; `tip` is its hover text and accessible name.
+fn action_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    primary: bool,
+    glyph: &str,
+    tip: &str,
+) -> egui::Response {
+    let button = if primary {
+        controls::primary_button("")
+    } else {
+        controls::icon_button(ui, glyph)
+    };
+    let resp = ui.add_enabled(enabled, button.min_size(egui::Vec2::splat(ICON_BUTTON)));
+    if primary {
+        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+        controls::paint_centered_glyph(ui, resp.rect, glyph, size, theme::on_accent());
+    } else {
+        let color = if enabled {
+            ui.style().interact(&resp).text_color()
+        } else {
+            theme::text_ignored()
+        };
+        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+        controls::paint_centered_glyph(ui, resp.rect, glyph, size, color);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    resp.on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
+/// The changes of a reply as a card with aligned columns.
+fn diff_card(
+    ui: &mut egui::Ui,
+    t: &crate::i18n::settings::Strings,
+    id: egui::Id,
+    diffs: &[ai::ChangeDiff],
+) {
+    let small = |text: &str, color| RichText::new(text).small().color(color);
+    egui::Frame::new()
+        .fill(theme::bg_raised())
+        .stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().interact_size.y = 18.0;
+            egui::Grid::new(id)
+                .num_columns(3)
+                .spacing(egui::vec2(16.0, 2.0))
+                .show(ui, |ui| {
+                    for diff in diffs {
+                        ui.label(small(&diff.path, theme::text_muted()));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            color_swatch(ui, &diff.old);
+                            ui.label(small(&diff.old, theme::text_muted()));
+                            ui.label(small("→", theme::text_muted()));
+                            color_swatch(ui, &diff.new);
+                            ui.label(small(&diff.new, theme::text()));
+                        });
+                        if diff.visual {
+                            ui.label("");
+                        } else {
+                            controls::badge(ui, t.ai_on_save, theme::warn());
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// What an empty transcript shows: what the panel is for, and requests to start from.
+fn empty_state(ui: &mut egui::Ui, t: &crate::i18n::settings::Strings, input: &mut String) -> bool {
+    let mut picked = false;
+    ui.add_space(72.0);
+    ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new(format!("{}:", diff.path))
-                .monospace()
-                .small()
-                .color(theme::text_muted()),
+            RichText::new(icons::WHATS_NEW)
+                .size(30.0)
+                .color(theme::accent()),
         );
-        color_swatch(ui, &diff.old);
-        ui.label(
-            RichText::new(&diff.old)
-                .monospace()
-                .small()
-                .color(theme::text()),
-        );
-        ui.label(RichText::new("→").small().color(theme::text_muted()));
-        color_swatch(ui, &diff.new);
-        ui.label(
-            RichText::new(&diff.new)
-                .monospace()
-                .small()
-                .color(theme::text()),
-        );
-        if !diff.visual {
-            ui.label(
-                RichText::new(t.ai_on_save)
-                    .small()
-                    .color(theme::text_muted()),
-            );
+        ui.add_space(6.0);
+        ui.label(theme::title(t.ai_empty, 15.0));
+        ui.add_space(12.0);
+        for example in t.ai_examples {
+            let row = egui::Button::new(RichText::new(example).color(theme::text_muted()))
+                .min_size(egui::vec2(280.0, 30.0));
+            if ui.add(row).clicked() {
+                *input = example.to_string();
+                picked = true;
+            }
         }
     });
+    picked
 }
 
 fn error_box(ui: &mut egui::Ui, message: &str, detail: Option<&str>) {
     ui.add_space(4.0);
     egui::Frame::new()
         .fill(theme::danger().gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, theme::danger()))
-        .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-        .inner_margin(egui::Margin::same(8))
+        .corner_radius(theme::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             let response = ui.add(
                 egui::Label::new(
                     RichText::new(icons::with(icons::WARNING, message))
@@ -132,8 +198,8 @@ fn user_bubble(ui: &mut egui::Ui, text: &str) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
         egui::Frame::new()
             .fill(theme::bg_hover())
-            .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
-            .inner_margin(egui::Margin::symmetric(8, 5))
+            .corner_radius(theme::CARD_RADIUS)
+            .inner_margin(egui::Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.set_max_width((WIDTH - 80.0).max(120.0));
                 ui.add(egui::Label::new(RichText::new(text).color(theme::text())).wrap());
@@ -144,6 +210,7 @@ fn user_bubble(ui: &mut egui::Ui, text: &str) {
 fn transcript_entry(
     ui: &mut egui::Ui,
     t: &crate::i18n::settings::Strings,
+    index: usize,
     entry: &mut crate::app::ai_settings::AiSettingsEntry,
     actions: &mut Actions,
 ) {
@@ -158,19 +225,9 @@ fn transcript_entry(
         }
         ui.add(egui::Label::new(text).wrap());
     }
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         if entry.undone {
-            egui::Frame::new()
-                .fill(theme::bg_panel())
-                .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
-                .inner_margin(egui::Margin::symmetric(5, 1))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(t.ai_undone)
-                            .small()
-                            .color(theme::text_muted()),
-                    );
-                });
+            controls::badge(ui, t.ai_undone, theme::text_muted());
         }
         if !entry.diffs.is_empty() {
             let arrow = if entry.expanded {
@@ -184,32 +241,26 @@ fn transcript_entry(
             } else {
                 (t.ai_active_changes)(entry.diffs.len())
             };
-            if ui
-                .button(RichText::new(format!("{arrow} {label}")).small())
-                .clicked()
-            {
+            let toggle = egui::Button::new(
+                RichText::new(format!("{arrow} {label}"))
+                    .small()
+                    .color(theme::text_muted()),
+            )
+            .frame_when_inactive(false);
+            if ui.add(toggle).clicked() {
                 entry.expanded = !entry.expanded;
+            }
+        }
+        if let Some(request) = &entry.feature_request {
+            let tip = t.ai_open_feature_request;
+            if action_button(ui, true, false, icons::EXTERNAL_LINK, tip).clicked() {
+                actions.open_url = Some(ai::feature_request_url(request));
             }
         }
     });
     if entry.expanded {
-        ui.add_space(2.0);
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 18.0;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for diff in &entry.diffs {
-                diff_row(ui, t, diff);
-            }
-        });
-    }
-    if let Some(request) = &entry.feature_request {
         ui.add_space(4.0);
-        if ui
-            .button(icons::with(icons::EXTERNAL_LINK, t.ai_open_feature_request))
-            .clicked()
-        {
-            actions.open_url = Some(ai::feature_request_url(request));
-        }
+        diff_card(ui, t, ui.scope_id().with(("ai_diffs", index)), &entry.diffs);
     }
 }
 
@@ -259,8 +310,8 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(theme::bg_window())
         .corner_radius(egui::CornerRadius::ZERO)
-        .stroke(Stroke::new(1.0, theme::border()))
-        .inner_margin(egui::Margin::same(12));
+        .stroke(Stroke::new(1.0, theme::border_strong()))
+        .inner_margin(egui::Margin::same(16));
     let mut actions = Actions::default();
     let mut picker_changed = false;
     let input_id = egui::Id::unique("ai_settings_input");
@@ -298,20 +349,14 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
                 .sum();
 
             ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icons::WHATS_NEW)
+                        .size(17.0)
+                        .color(theme::accent()),
+                );
                 ui.label(theme::title(t.ai_title, 16.0));
                 if live_preview {
-                    egui::Frame::new()
-                        .fill(theme::bg_button())
-                        .stroke(Stroke::new(1.0, theme::accent()))
-                        .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
-                        .inner_margin(egui::Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(t.ai_live_preview)
-                                    .small()
-                                    .color(theme::text()),
-                            );
-                        });
+                    controls::badge(ui, t.ai_live_preview, theme::ok());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -326,17 +371,148 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
                 });
             });
 
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .id_salt("ai_settings_transcript")
+                .max_height(TRANSCRIPT_HEIGHT)
+                .min_scrolled_height(TRANSCRIPT_HEIGHT)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state.entries.is_empty()
+                        && !running
+                        && state.error.is_none()
+                        && disk_error.is_none()
+                        && empty_state(ui, t, &mut state.input)
+                    {
+                        state.focus_input = true;
+                    }
+                    for (index, entry) in state.entries.iter_mut().enumerate() {
+                        transcript_entry(ui, t, index, entry, &mut actions);
+                        ui.add_space(12.0);
+                    }
+                    if let Some(job) = &state.in_flight {
+                        user_bubble(ui, &job.request);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            crate::ui::spinner(ui, 12.0);
+                            ui.label(
+                                RichText::new(t.ai_working)
+                                    .small()
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                    }
+                    let error = match (disk_error.as_deref(), state.error.as_ref()) {
+                        (Some(disk), _) => Some((disk.to_string(), None)),
+                        (None, Some(error)) => Some(match error.kind {
+                            AiSettingsErrorKind::Plain => (error.detail.clone(), None),
+                            AiSettingsErrorKind::Reply => {
+                                (t.ai_error_reply.to_string(), Some(error.detail.clone()))
+                            }
+                            AiSettingsErrorKind::Contrast => {
+                                (t.ai_error_contrast.to_string(), Some(error.detail.clone()))
+                            }
+                        }),
+                        _ => None,
+                    };
+                    if let Some((message, detail)) = &error {
+                        error_box(ui, message, detail.as_deref());
+                    } else if state.saved_note {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(icons::with(icons::APPROVE, t.ai_saved))
+                                .small()
+                                .color(theme::ok()),
+                        );
+                    }
+                    if std::mem::take(&mut state.scroll_to_end) {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
+                });
+
             ui.add_space(6.0);
-            ui.add_enabled_ui(!running && !saving, |ui| {
-                ui.horizontal(|ui| {
+            let can_ask =
+                !saving && !running && disk_error.is_none() && !state.input.trim().is_empty();
+            let input_focused = ui.memory(|m| m.has_focus(input_id));
+            if input_focused && ui.input_mut(take_plain_enter) && can_ask {
+                actions.ask = true;
+            }
+            controls::message_box(input_focused).show(ui, |ui| {
+                let row = ui.text_style_height(&egui::TextStyle::Body);
+                let width = ui.available_width();
+                let edit_width = width - composer::BUTTON_SIZE - ui.spacing().item_spacing.x;
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let rows = ui
+                    .painter()
+                    .layout(state.input.clone(), font, theme::text(), edit_width)
+                    .rows
+                    .len()
+                    .clamp(1, INPUT_MAX_ROWS);
+                let input_height = rows as f32 * row;
+                let size = egui::vec2(width, input_height.max(composer::BUTTON_SIZE));
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    if running {
+                        if composer::stop_button(ui, "", t.ai_stop).clicked() {
+                            actions.stop = true;
+                        }
+                    } else if composer::send_button(ui, can_ask)
+                        .on_hover_text(t.ai_ask)
+                        .clicked()
+                    {
+                        actions.ask = true;
+                    }
+                    let resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(edit_width, input_height),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("ai_settings_input_scroll")
+                                    .max_height(input_height)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut state.input)
+                                                .id(input_id)
+                                                .frame(egui::Frame::NONE)
+                                                .desired_width(edit_width)
+                                                .desired_rows(1)
+                                                .hint_text(t.ai_input_hint),
+                                        )
+                                    })
+                                    .inner
+                            },
+                        )
+                        .inner;
+                    if state.focus_input {
+                        resp.request_focus();
+                        state.focus_input = false;
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            let can_change = has_active && !saving;
+            let can_save = has_active && !saving && !running && disk_error.is_none();
+            ui.horizontal(|ui| {
+                let actions_width = 3.0 * (ICON_BUTTON + ui.spacing().item_spacing.x) + 8.0;
+                ui.add_enabled_ui(!running && !saving, |ui| {
                     egui::ComboBox::from_id_salt("ai_settings_provider")
-                        .selected_text(provider_name(provider))
-                        .width(100.0)
+                        .selected_text(with_provider_icon(
+                            ui.ctx(),
+                            provider,
+                            provider_name(provider),
+                        ))
+                        .width(130.0)
                         .truncate()
                         .show_ui(ui, |ui| {
                             for pick in &picks {
                                 if ui
-                                    .selectable_label(provider == pick.id, pick.name)
+                                    .selectable_label(
+                                        provider == pick.id,
+                                        with_provider_icon(ui.ctx(), pick.id, pick.name),
+                                    )
                                     .clicked()
                                     && provider != pick.id
                                 {
@@ -363,13 +539,14 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
                         .any(|level| *level != Effort::Default);
                     if has_models {
                         let spacing = ui.spacing().item_spacing.x;
-                        let effort_width = 84.0;
+                        let effort_width = 110.0;
                         let reserved = if show_effort {
                             effort_width + spacing
                         } else {
                             0.0
                         };
-                        let model_width = (ui.available_width() - reserved).max(60.0);
+                        let model_width =
+                            (ui.available_width() - reserved - actions_width).clamp(60.0, 180.0);
                         let options: Vec<crate::ui::search_select::SearchOption<'_>> = models
                             .iter()
                             .map(|m| crate::ui::search_select::SearchOption {
@@ -403,7 +580,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
                     if efforts.iter().any(|level| *level != Effort::Default) {
                         egui::ComboBox::from_id_salt("ai_settings_effort")
                             .selected_text(effort_label(effort))
-                            .width(84.0)
+                            .width(110.0)
                             .truncate()
                             .show_ui(ui, |ui| {
                                 for level in &efforts {
@@ -419,153 +596,20 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
                             });
                     }
                 });
-            });
-
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical()
-                .id_salt("ai_settings_transcript")
-                .max_height(TRANSCRIPT_MAX_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if state.entries.is_empty() && !running && state.error.is_none() {
-                        ui.label(RichText::new(t.ai_empty).small().color(theme::text_muted()));
-                    }
-                    for entry in &mut state.entries {
-                        transcript_entry(ui, t, entry, &mut actions);
-                        ui.add_space(6.0);
-                    }
-                    if let Some(job) = &state.in_flight {
-                        user_bubble(ui, &job.request);
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            crate::ui::spinner(ui, 12.0);
-                            ui.label(
-                                RichText::new(t.ai_working)
-                                    .small()
-                                    .color(theme::text_muted()),
-                            );
-                        });
-                    }
-                    let error = match (disk_error.as_deref(), state.error.as_ref()) {
-                        (Some(disk), _) => Some((disk.to_string(), None)),
-                        (None, Some(error)) => Some(match error.kind {
-                            AiSettingsErrorKind::Plain => (error.detail.clone(), None),
-                            AiSettingsErrorKind::Reply => {
-                                (t.ai_error_reply.to_string(), Some(error.detail.clone()))
-                            }
-                            AiSettingsErrorKind::Contrast => {
-                                (t.ai_error_contrast.to_string(), Some(error.detail.clone()))
-                            }
-                        }),
-                        _ => None,
-                    };
-                    if let Some((message, detail)) = &error {
-                        error_box(ui, message, detail.as_deref());
-                    } else if state.saved_note {
-                        ui.add_space(4.0);
-                        egui::Frame::new()
-                            .fill(theme::bg_raised())
-                            .stroke(Stroke::new(1.0, theme::ok()))
-                            .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                            .inner_margin(egui::Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(icons::with(icons::APPROVE, t.ai_saved))
-                                        .small()
-                                        .color(theme::ok()),
-                                );
-                            });
-                    }
-                    if std::mem::take(&mut state.scroll_to_end) {
-                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-                    }
-                });
-
-            ui.add_space(6.0);
-            let can_ask =
-                !saving && !running && disk_error.is_none() && !state.input.trim().is_empty();
-            let input_focused = ui.memory(|m| m.has_focus(input_id));
-            if input_focused && ui.input_mut(take_plain_enter) && can_ask {
-                actions.ask = true;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                if running {
-                    if ui
-                        .add_enabled(
-                            !saving,
-                            controls::stop_button(icons::with(icons::STOP, t.ai_stop)),
-                        )
-                        .clicked()
-                    {
-                        actions.stop = true;
-                    }
-                } else if ui
-                    .add_enabled(can_ask, controls::primary_button(t.ai_ask))
-                    .clicked()
-                {
-                    actions.ask = true;
-                }
-                let edit_width = ui.available_width();
-                let max_input_height = 4.0 * ui.text_style_height(&egui::TextStyle::Body);
-                let resp = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(edit_width, max_input_height),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("ai_settings_input_scroll")
-                                .max_height(max_input_height)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut state.input)
-                                            .id(input_id)
-                                            .desired_width(edit_width)
-                                            .desired_rows(1)
-                                            .hint_text(t.ai_input_hint),
-                                    )
-                                })
-                                .inner
-                        },
-                    )
-                    .inner;
-                if state.focus_input {
-                    resp.request_focus();
-                    state.focus_input = false;
-                }
-            });
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
-            let can_change = has_active && !saving;
-            let can_save = has_active && !saving && !running && disk_error.is_none();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(can_change, egui::Button::new(t.ai_undo))
-                    .clicked()
-                {
-                    actions.undo = true;
-                }
-                if ui
-                    .add_enabled(can_change, egui::Button::new(t.ai_revert))
-                    .clicked()
-                {
-                    actions.revert = true;
-                }
-                if active_changes > 0 {
-                    ui.label(
-                        RichText::new((t.ai_active_changes)(active_changes))
-                            .small()
-                            .color(theme::text_muted()),
-                    );
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(can_save, controls::primary_button(t.ai_save))
-                        .clicked()
-                    {
+                    let save_tip = if has_active {
+                        (t.ai_save_changes)(active_changes)
+                    } else {
+                        t.ai_save.to_string()
+                    };
+                    if action_button(ui, can_save, true, icons::APPROVE, &save_tip).clicked() {
                         actions.save = true;
+                    }
+                    if action_button(ui, can_change, false, icons::TRASH, t.ai_revert).clicked() {
+                        actions.revert = true;
+                    }
+                    if action_button(ui, can_change, false, icons::REWIND, t.ai_undo).clicked() {
+                        actions.undo = true;
                     }
                 });
             });
@@ -731,13 +775,9 @@ mod tests {
             "make it blue",
             "Blue and bigger.",
             "2 changes",
-            "theme.bg_app:",
-            "font_size:",
-            "Open feature request on GitHub",
+            "theme.bg_app",
+            "font_size",
             "bad answer",
-            "Undo",
-            "Revert",
-            "Save",
         ] {
             assert!(all.contains(needle), "{needle} missing in {all}");
         }
@@ -842,7 +882,6 @@ mod tests {
         let all = shown.join("|");
         assert!(all.contains("pending request"), "{all}");
         assert!(all.contains("Asking the model…"), "{all}");
-        assert!(all.contains("Stop"), "{all}");
 
         let input = egui::RawInput {
             screen_rect: Some(screen),

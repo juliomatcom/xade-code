@@ -354,6 +354,25 @@ fn matching_menu_theme_and_language_choices_are_written_after_a_preview() {
 }
 
 #[test]
+fn a_theme_with_a_picture_waits_for_the_picture() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir, _) = ai_app(&rt);
+    // Never applied here: the palette is shared by every test.
+    app.set_theme_mode(Mode::Sunset);
+    assert!(!app.pending_theme_ready(), "the picture is only asked for");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !app.pending_theme_ready() && Instant::now() < deadline {
+        pump(&mut app);
+    }
+    let picture = app.pending_theme.as_ref().unwrap().picture.as_ref();
+    assert!(matches!(picture.unwrap().loaded, Some(Ok(_))));
+
+    app.set_theme_mode(Mode::Light);
+    assert!(app.pending_theme_ready(), "no picture to wait for");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn failed_save_keeps_active_patches_intact() {
     let _globals = Globals;
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -483,7 +502,7 @@ fn unreadable_soft_theme_retries_once_then_reports_contrast_with_detail() {
         panic!("not AskReadOnly");
     };
     assert!(prompt.contains("needs at least"), "{prompt}");
-    assert!(prompt.contains("theme.text"), "{prompt}");
+    assert!(prompt.contains("theme_custom.text"), "{prompt}");
     reply
         .send(Ok(xade_runtime::ExtractOutput {
             text: bad.into(),

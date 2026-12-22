@@ -33,19 +33,6 @@ pub(super) const COPILOT_SYMBOL: &[u8] = include_bytes!("../../../../../assets/c
 
 pub(super) const LOCAL_SYMBOL: &[u8] = include_bytes!("../../../../../assets/local-symbol.png");
 
-/// Tint applied when drawing a provider's CLI symbol: white-on-transparent PNGs (OpenAI, OpenCode, Grok, GitHub Copilot)
-/// tint with `theme::text()` so they stay legible on both dark and light themes.
-pub(crate) fn symbol_tint(provider: ProviderId) -> egui::Color32 {
-    match provider {
-        ProviderId::Codex
-        | ProviderId::OpenCode
-        | ProviderId::Grok
-        | ProviderId::Copilot
-        | ProviderId::Local => theme::text(),
-        ProviderId::Claude | ProviderId::Antigravity => egui::Color32::WHITE,
-    }
-}
-
 /// Tint applied when drawing a provider's company symbol: Anomaly's PNG is white on opaque black,
 /// so only the white-on-transparent marks (OpenAI, xAI, GitHub) are tinted, and on the light theme Anthropic's
 /// off-white one.
@@ -99,8 +86,17 @@ pub(crate) fn github_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     symbol(ctx, "github_symbol", GITHUB_SYMBOL)
 }
 
-/// The logo of a provider's CLI, the avatar of its messages.
+/// The logo of a provider's CLI, the avatar of its messages, with a thin outline, black on dark
+/// themes and white on light ones: it reads on every background picture and is drawn without a tint.
 pub(crate) fn cli_symbol(ctx: &egui::Context, provider: ProviderId) -> Option<egui::TextureHandle> {
+    cli_outlined(ctx, provider, theme::mode() == theme::Mode::Light)
+}
+
+fn cli_outlined(
+    ctx: &egui::Context,
+    provider: ProviderId,
+    light: bool,
+) -> Option<egui::TextureHandle> {
     let (name, png) = match provider {
         ProviderId::Claude => ("claude_code_symbol", CLAUDE_CODE_SYMBOL),
         ProviderId::Antigravity => ("antigravity_symbol", ANTIGRAVITY_SYMBOL),
@@ -111,7 +107,98 @@ pub(crate) fn cli_symbol(ctx: &egui::Context, provider: ProviderId) -> Option<eg
         // Local has no company behind it: its own mark serves both.
         ProviderId::Local => ("local_symbol", LOCAL_SYMBOL),
     };
-    symbol(ctx, name, png)
+    let id = egui::Id::unique(("symbol_outlined", name, light));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let image = outlined_image(provider, decode(name, png)?, light);
+    let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// `symbol` with its black or white (`light`) outline.
+fn outlined_image(
+    provider: ProviderId,
+    mut symbol: egui::ColorImage,
+    light: bool,
+) -> egui::ColorImage {
+    if !light {
+        return outlined(&symbol, egui::Color32::BLACK);
+    }
+    // The other marks are white, which a white outline would hide.
+    if !matches!(provider, ProviderId::Claude | ProviderId::Antigravity) {
+        for p in &mut symbol.pixels {
+            *p = egui::Color32::from_black_alpha(p.a());
+        }
+    }
+    outlined(&symbol, egui::Color32::WHITE)
+}
+
+/// How far the outline reaches past the symbol, and the room the image gets for it on each side,
+/// in pixels of the symbol's image.
+const OUTLINE: f32 = 4.0;
+const OUTLINE_MARGIN: usize = 5;
+
+/// `symbol` with a `fill` outline that follows its shape; the holes inside it are filled too.
+fn outlined(symbol: &egui::ColorImage, fill: egui::Color32) -> egui::ColorImage {
+    let [w, h] = [
+        symbol.width() + 2 * OUTLINE_MARGIN,
+        symbol.height() + 2 * OUTLINE_MARGIN,
+    ];
+    // How much of each pixel the outline covers: the symbol's own shape, grown by a round brush.
+    let mut cover = vec![0.0_f32; w * h];
+    let reach = OUTLINE_MARGIN as isize;
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let brush = (OUTLINE + 0.5 - (dx as f32).hypot(dy as f32)).clamp(0.0, 1.0);
+            if brush == 0.0 {
+                continue;
+            }
+            for y in 0..symbol.height() {
+                for x in 0..symbol.width() {
+                    let alpha = f32::from(symbol[(x, y)].a()) / 255.0;
+                    let at =
+                        (y as isize + reach + dy) as usize * w + (x as isize + reach + dx) as usize;
+                    cover[at] = cover[at].max(alpha * brush);
+                }
+            }
+        }
+    }
+    // What the outside reaches from a corner keeps its soft edge; the rest is inside.
+    let mut outside = vec![false; w * h];
+    let mut next = vec![0];
+    while let Some(at) = next.pop() {
+        if std::mem::replace(&mut outside[at], true) || cover[at] >= 0.5 {
+            continue;
+        }
+        let (x, y) = (at % w, at / w);
+        next.extend((x > 0).then(|| at - 1));
+        next.extend((x + 1 < w).then(|| at + 1));
+        next.extend((y > 0).then(|| at - w));
+        next.extend((y + 1 < h).then(|| at + w));
+    }
+    let mut image = egui::ColorImage::filled([w, h], egui::Color32::TRANSPARENT);
+    for (at, pixel) in image.pixels.iter_mut().enumerate() {
+        *pixel = fill.gamma_multiply(if outside[at] { cover[at] } else { 1.0 });
+    }
+    for y in 0..symbol.height() {
+        for x in 0..symbol.width() {
+            let at = (x + OUTLINE_MARGIN, y + OUTLINE_MARGIN);
+            image[at] = image[at].blend(symbol[(x, y)]);
+        }
+    }
+    image
+}
+
+fn decode(name: &str, png: &[u8]) -> Option<egui::ColorImage> {
+    let icon = eframe::icon_data::from_png_bytes(png)
+        .map_err(|e| tracing::warn!("{name} not loaded: {e}"))
+        .ok()?;
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    ))
 }
 
 /// A symbol as a texture, decoded and uploaded on first use.
@@ -124,13 +211,7 @@ pub(super) fn symbol(
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);
     }
-    let icon = eframe::icon_data::from_png_bytes(png)
-        .map_err(|e| tracing::warn!("{name} not loaded: {e}"))
-        .ok()?;
-    let image = egui::ColorImage::from_rgba_unmultiplied(
-        [icon.width as usize, icon.height as usize],
-        &icon.rgba,
-    );
+    let image = decode(name, png)?;
     let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     Some(tex)
@@ -213,6 +294,40 @@ mod symbol_tests {
     }
 
     #[test]
+    fn an_outline_follows_the_shape_of_a_symbol_and_fills_its_holes() {
+        use egui::Color32;
+        // An L (a column and a foot) with a hole in the foot.
+        let mut symbol = egui::ColorImage::filled([80, 80], Color32::TRANSPARENT);
+        for y in 0..80 {
+            for x in 0..80 {
+                let hole = (30..50).contains(&x) && (50..70).contains(&y);
+                if (x < 20 || y >= 40) && !hole {
+                    symbol[(x, y)] = Color32::RED;
+                }
+            }
+        }
+        for fill in [Color32::BLACK, Color32::WHITE] {
+            let image = super::outlined(&symbol, fill);
+            assert_eq!(image.size, [90, 90]);
+            assert_eq!(image[(10, 45)], Color32::RED);
+            assert_eq!(image[(27, 20)], fill, "beside the column");
+            assert_eq!(image[(60, 20)], Color32::TRANSPARENT, "the open corner");
+            assert_eq!(image[(45, 65)], fill, "the hole");
+        }
+    }
+
+    #[test]
+    fn white_marks_turn_dark_in_a_light_outline() {
+        use egui::Color32;
+        let white = egui::ColorImage::filled([80, 80], Color32::WHITE);
+        let ink = |provider, light| super::outlined_image(provider, white.clone(), light)[(45, 45)];
+        assert_eq!(ink(ProviderId::Codex, true), Color32::BLACK);
+        assert_eq!(ink(ProviderId::Codex, false), Color32::WHITE);
+        // Colored marks keep their colors.
+        assert_eq!(ink(ProviderId::Claude, true), Color32::WHITE);
+    }
+
+    #[test]
     fn every_company_and_cli_symbol_decodes_into_its_own_cached_texture() {
         let ctx = egui::Context::default();
         let mut ids = std::collections::HashSet::new();
@@ -225,25 +340,19 @@ mod symbol_tests {
             ProviderId::Copilot,
             ProviderId::Local,
         ] {
-            for load in [super::company_symbol, super::cli_symbol] {
-                let tex = load(&ctx, p).expect("symbol");
-                assert_eq!(tex.size(), [80, 80]);
+            for (load, side) in [
+                (super::company_symbol as fn(&_, _) -> _, 80),
+                (|ctx, p| super::cli_outlined(ctx, p, false), 90),
+            ] {
+                let tex: egui::TextureHandle = load(&ctx, p).expect("symbol");
+                assert_eq!(tex.size(), [side, side]);
                 let again = load(&ctx, p).expect("cached second call");
                 assert_eq!(tex.id(), again.id(), "cached, not reloaded");
                 ids.insert(tex.id());
             }
         }
-        // Claude, Antigravity, OpenCode, Grok and Copilot have distinct company + CLI marks; Codex shares OpenAI's,
-        // and Local has one mark for both.
-        assert_eq!(ids.len(), 12);
-        assert_eq!(
-            super::symbol_tint(ProviderId::Grok),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
-            super::symbol_tint(ProviderId::Copilot),
-            crate::settings::theme::text()
-        );
+        // One company mark and one CLI mark each.
+        assert_eq!(ids.len(), 14);
         assert_eq!(
             super::company_symbol_tint(ProviderId::Copilot),
             crate::settings::theme::text()
@@ -253,29 +362,16 @@ mod symbol_tests {
             crate::settings::theme::text()
         );
         assert_eq!(
-            super::symbol_tint(ProviderId::OpenCode),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
             super::company_symbol_tint(ProviderId::OpenCode),
             egui::Color32::WHITE
-        );
-        assert_eq!(
-            super::symbol_tint(ProviderId::Local),
-            crate::settings::theme::text()
         );
         assert_eq!(
             super::company_symbol_tint(ProviderId::Local),
             crate::settings::theme::text()
         );
         assert_eq!(
-            super::symbol_tint(ProviderId::Codex),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
             super::company_symbol_tint(ProviderId::Codex),
             crate::settings::theme::text()
         );
-        assert_eq!(super::symbol_tint(ProviderId::Claude), egui::Color32::WHITE);
     }
 }

@@ -261,7 +261,7 @@ pub fn show(
     }
     let mut review = false;
     egui::Frame::new()
-        .fill(theme::bg_terminal())
+        .fill(theme::glass(theme::bg_terminal()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
@@ -334,7 +334,7 @@ fn question_card(
         return false;
     }
     egui::Frame::new()
-        .fill(theme::bg_terminal())
+        .fill(theme::glass(theme::bg_terminal()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
@@ -464,7 +464,7 @@ pub fn group(ui: &mut egui::Ui, cache: &mut CommonMarkCache, calls: &[GroupCall]
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let info = group_info(calls);
     let header = egui::Frame::new()
-        .fill(theme::bg_terminal())
+        .fill(theme::glass(theme::bg_terminal()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {

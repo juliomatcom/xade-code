@@ -1473,3 +1473,39 @@ fn a_new_session_is_saved_only_once_it_is_stored() {
     assert_eq!(labels[&id.0].title, "Fix the login");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn switching_tabs_saves_the_active_tab_per_pane() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let file = crate::windows::saved::path(&dir.join("settings.json"));
+    app.windows_file = Some(file.clone());
+    app.open_git_window();
+    app.open_usage();
+    app.open_database();
+    let initial = wait_for_layout(&file, |l| l.panes.len() == 1 && l.panes[0].tabs.len() == 3);
+    assert_eq!(initial.panes[0].active, 2);
+
+    // Switching via shortcut saves the new active tab.
+    app.run_action(Action::FocusWindow(1));
+    let after_focus = wait_for_layout(&file, |l| l.panes[0].active == 0);
+    assert_eq!(after_focus.panes[0].active, 0);
+
+    // Cycling tabs saves the new active tab.
+    app.run_action(Action::NextWindow);
+    let after_cycle = wait_for_layout(&file, |l| l.panes[0].active == 1);
+    assert_eq!(after_cycle.panes[0].active, 1);
+
+    // Restoring from that saved layout reopens the pane on the saved active tab.
+    let (mut restored, dir2) = two_provider_app(&rt);
+    restored.restore_windows(file.clone());
+    assert_eq!(restored.layout.panes.len(), 1);
+    assert_eq!(restored.layout.panes[0].active, 1);
+    assert_eq!(
+        restored.layout.panes[0].active_tab(),
+        Some(WindowKind::Usage)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}

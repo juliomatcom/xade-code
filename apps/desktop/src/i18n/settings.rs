@@ -83,6 +83,12 @@ pub struct Strings {
     pub theme_dark: &'static str,
     /// Theme menu entry: light.
     pub theme_light: &'static str,
+    /// The deep-sea theme with a picture behind the windows; a name, kept in most languages.
+    pub theme_abyss: &'static str,
+    /// The light theme with a sunset glow behind the windows.
+    pub theme_sunset: &'static str,
+    /// Theme menu entry: the user's own theme.
+    pub theme_custom: &'static str,
     /// Composer hint verb: queue the message.
     pub send_queue: &'static str,
     /// Composer hint verb: steer the running turn.
@@ -238,6 +244,8 @@ pub struct Strings {
     pub sm_code_font_family_desc: &'static str,
     pub sm_font_size: &'static str,
     pub sm_font_size_desc: &'static str,
+    pub sm_terminal_transparency: &'static str,
+    pub sm_terminal_transparency_desc: &'static str,
     pub sm_send_on_enter: &'static str,
     pub sm_send_on_enter_desc: &'static str,
     pub sm_send_while_running: &'static str,
@@ -284,6 +292,18 @@ pub struct Strings {
     pub sm_terminal_shell_using: fn(&str) -> String,
     /// Settings window: what a color token paints, by its settings.json key.
     pub sm_color_desc: fn(&str) -> &'static str,
+    /// Colors tab: the picture behind windows.
+    pub sm_background: &'static str,
+    pub sm_background_desc: &'static str,
+    pub sm_background_hint: &'static str,
+    /// The picture behind windows could not be shown (why).
+    pub background_failed: fn(&str) -> String,
+    /// Configure with AI: a reply's background could not be had (why).
+    pub ai_background_failed: fn(&str) -> String,
+    /// Configure with AI: no picture was found (the words searched).
+    pub ai_background_none: fn(&str) -> String,
+    /// Configure with AI: a found picture's title, author and license.
+    pub ai_background_credit: fn(&str, &str, &str) -> String,
     /// Configure with AI panel title.
     pub ai_title: &'static str,
     /// Configure with AI: chip while visual preview patches are active.
@@ -310,6 +330,10 @@ pub struct Strings {
     pub ai_undone: &'static str,
     /// Configure with AI: empty transcript hint.
     pub ai_empty: &'static str,
+    /// Configure with AI: requests the empty panel offers to start from.
+    pub ai_examples: [&'static str; 4],
+    /// Configure with AI: hover text of Save with pending changes (how many).
+    pub ai_save_changes: fn(usize) -> String,
     /// Configure with AI: feature request link button.
     pub ai_open_feature_request: &'static str,
     /// Configure with AI: list of changes when active (total, on Save).
@@ -390,13 +414,15 @@ pub const EN: Strings = Strings {
     sm_show_fps: "Show frame rate",
     sm_show_fps_desc: "Shows the frame rate in the status bar. Off by default.",
     sm_theme_mode: "Theme",
-    sm_theme_mode_desc: "Whether the dark or the light colors are shown. Dark by default.",
+    sm_theme_mode_desc: "Which colors are shown. Abyss also has a picture behind the windows. Dark by default.",
     sm_font_family: "Interface font",
     sm_font_family_desc: "The font of the interface and chat: a bundled family or one installed on this computer. Blank uses the default, Inter.",
     sm_code_font_family: "Code font",
     sm_code_font_family_desc: "The font of code and file windows: a bundled family or an installed one. Blank uses the default, JetBrains Mono.",
     sm_font_size: "Font size",
     sm_font_size_desc: "The size of the interface text in points, from 9 to 28. The default is 13.5.",
+    sm_terminal_transparency: "Terminal transparency",
+    sm_terminal_transparency_desc: "How much of the background picture shows through terminal windows, from 0% (solid) to 80%. It has no effect without a picture. The default is 40%.",
     sm_send_on_enter: "Send with Enter",
     sm_send_on_enter_desc: "Plain Enter sends your message and Shift+Enter adds a new line. Off swaps them. On by default.",
     sm_send_while_running: "Sending while a turn runs",
@@ -440,6 +466,15 @@ pub const EN: Strings = Strings {
     sm_save_failed: |e| format!("Could not save settings ({e})"),
     sm_terminal_shell_using: |shell| format!("Currently using: {shell}"),
     sm_color_desc: color_desc,
+    sm_background: "Background image",
+    sm_background_desc: "A picture behind chats and other windows, dimmed so text stays readable. Files and diffs stay plain. Configure with AI can find or draw one.",
+    sm_background_hint: "File or web address",
+    background_failed: |reason| format!("Background image not shown: {reason}"),
+    ai_background_failed: |reason| format!("The background image could not be added: {reason}"),
+    ai_background_none: |query| format!("no pictures found for \"{query}\""),
+    ai_background_credit: |title, author, license| {
+        format!("Image: \"{title}\" by {author} ({license}), found with Openverse.")
+    },
     language_auto: "Auto (system)",
     language_not_saved: |reason| format!("Language not saved: {reason}"),
     keymap_new_session: "New session in the selected workspace",
@@ -480,6 +515,9 @@ pub const EN: Strings = Strings {
     keymaps_hint: "Press ? outside a text field to open this list.",
     theme_dark: "Dark",
     theme_light: "Light",
+    theme_abyss: "Abyss",
+    theme_sunset: "Sunset Light",
+    theme_custom: "Custom",
     send_queue: "queue",
     send_steer: "steer",
     send_running_hint: |key, verb, other_key, other_verb| {
@@ -573,13 +611,20 @@ pub const EN: Strings = Strings {
     ai_model_hint: "A fast, lightweight model is plenty for settings — no need for a frontier model.",
     ai_ask: "Ask",
     ai_stop: "Stop",
-    ai_undo: "Undo",
-    ai_revert: "Revert",
+    ai_undo: "Undo last change",
+    ai_revert: "Discard all changes",
     ai_save: "Save",
     ai_saved: "Saved",
     ai_working: "Asking the model…",
     ai_undone: "Undone",
-    ai_empty: "Ask for any setting in settings.json.",
+    ai_empty: "What would you like to change?",
+    ai_examples: [
+        "Create a Matrix theme",
+        "Put a misty forest behind my windows",
+        "Make the text larger",
+        "Use 4 spaces for tabs",
+    ],
+    ai_save_changes: |n| format!("Save {}", plural(n, "change", "changes")),
     ai_open_feature_request: "Open feature request on GitHub",
     ai_on_save: "on Save",
     ai_changes_active: |total, on_save| {

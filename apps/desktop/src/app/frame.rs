@@ -258,6 +258,7 @@ impl App {
         // The canvas: panels inset by an outer margin leave it showing around them.
         ui.painter()
             .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, theme::bg_app());
+        background::paint_canvas(ui, ui.max_rect());
         home::top_bar(self, ui);
         match status_bar::show(self, ui) {
             status_bar::Click::None => {}
@@ -288,7 +289,7 @@ impl App {
             },
         };
         let frame = egui::Frame::new()
-            .fill(theme::bg_app())
+            .fill(background::fill_or_clear(ui.ctx(), theme::bg_app()))
             .inner_margin(margin);
         egui::CentralPanel::default()
             .frame(frame)

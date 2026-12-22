@@ -81,6 +81,7 @@ pub enum Setting {
     FontFamily,
     CodeFontFamily,
     FontSize,
+    TerminalTransparency,
     SendOnEnter,
     SendWhileRunning,
     InputBreakAll,
@@ -104,7 +105,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 28] = [
+    pub const ALL: [Setting; 29] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -113,6 +114,7 @@ impl Setting {
         Setting::FontFamily,
         Setting::CodeFontFamily,
         Setting::FontSize,
+        Setting::TerminalTransparency,
         Setting::SendOnEnter,
         Setting::SendWhileRunning,
         Setting::InputBreakAll,
@@ -147,6 +149,7 @@ impl Setting {
             Setting::FontFamily => "font_family",
             Setting::CodeFontFamily => "code_font_family",
             Setting::FontSize => "font_size",
+            Setting::TerminalTransparency => "terminal_transparency",
             Setting::SendOnEnter => "send_on_enter",
             Setting::SendWhileRunning => "send_while_running",
             Setting::InputBreakAll => "input_break_all",
@@ -179,7 +182,8 @@ impl Setting {
             Setting::ThemeMode
             | Setting::FontFamily
             | Setting::CodeFontFamily
-            | Setting::FontSize => Tab::Appearance,
+            | Setting::FontSize
+            | Setting::TerminalTransparency => Tab::Appearance,
             Setting::SendOnEnter
             | Setting::SendWhileRunning
             | Setting::InputBreakAll
@@ -209,6 +213,10 @@ impl Setting {
             Setting::FontFamily => (|t| t.sm_font_family, |t| t.sm_font_family_desc),
             Setting::CodeFontFamily => (|t| t.sm_code_font_family, |t| t.sm_code_font_family_desc),
             Setting::FontSize => (|t| t.sm_font_size, |t| t.sm_font_size_desc),
+            Setting::TerminalTransparency => (
+                |t| t.sm_terminal_transparency,
+                |t| t.sm_terminal_transparency_desc,
+            ),
             Setting::SendOnEnter => (|t| t.sm_send_on_enter, |t| t.sm_send_on_enter_desc),
             Setting::SendWhileRunning => (
                 |t| t.sm_send_while_running,
@@ -353,6 +361,19 @@ pub fn matches(query: &str, texts: &[&str]) -> bool {
 /// Whether a plain setting matches the search: its title, description or key.
 pub fn setting_matches(s: Setting, query: &str) -> bool {
     matches(query, &[s.title(), s.desc(), s.key()])
+}
+
+/// Whether the background picture matches the search.
+pub fn background_matches(query: &str) -> bool {
+    let t = &crate::i18n::t().settings;
+    matches(
+        query,
+        &[
+            t.sm_background,
+            t.sm_background_desc,
+            crate::settings::theme::BACKGROUND_KEY,
+        ],
+    )
 }
 
 /// Whether a color matches the search: its name, description or key.

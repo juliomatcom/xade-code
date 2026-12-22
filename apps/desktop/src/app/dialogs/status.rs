@@ -149,9 +149,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         ui.painter().circle_filled(rect.center(), 4.0, *color);
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), *id) {
                             ui.add(
-                                egui::Image::new(&tex)
-                                    .tint(conversation::symbol_tint(*id))
-                                    .fit_to_exact_size(egui::vec2(14.0, 14.0)),
+                                egui::Image::new(&tex).fit_to_exact_size(egui::vec2(14.0, 14.0)),
                             );
                         }
                         ui.label(*name);

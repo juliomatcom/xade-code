@@ -2,6 +2,7 @@
 //! stack, live visual preview, Undo/Revert, Save and the Ask task.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc::UnboundedSender, oneshot, watch};
@@ -12,6 +13,7 @@ use super::App;
 use crate::app::dialogs::review::initial_choice;
 use crate::app::msg::UiMsg;
 use crate::settings::ai::{self, AiReply, ChangeDiff, FeatureRequest, TurnSummary};
+use crate::settings::background;
 use crate::settings::config::{self, config_json, defaults_schema, Config};
 
 /// One turn in the AI Settings transcript.
@@ -101,6 +103,7 @@ pub(crate) struct AiSettingsState {
     pub model_id: String,
     pub effort: Effort,
     pub temp_dir: Option<tempfile::TempDir>,
+    pub searches: Arc<Mutex<background::Searches>>,
     pub input: String,
     pub focus_input: bool,
     pub focus_panel: bool,
@@ -120,6 +123,7 @@ impl AiSettingsState {
             model_id,
             effort,
             temp_dir: None,
+            searches: Arc::default(),
             input: String::new(),
             focus_input: false,
             focus_panel: false,
@@ -463,10 +467,25 @@ impl App {
         let Some(cwd) = cwd else {
             return false;
         };
+        let searches = self
+            .ai_settings
+            .as_ref()
+            .map(|state| Arc::clone(&state.searches))
+            .unwrap_or_default();
+        let data_dir = self.review_prefs_path.parent().map(Path::to_path_buf);
         let cmd_tx = self.cmd_tx.clone();
         let bridge = self.bridge.clone();
         let handle = self.rt.spawn(async move {
-            let result = ask_once(&cmd_tx, provider, &model_id, effort, cwd, prompt).await;
+            let mut result = ask_once(&cmd_tx, provider, &model_id, effort, cwd, prompt).await;
+            if let (Ok(raw), Some(dir)) = (&result, data_dir) {
+                let raw = raw.clone();
+                // A picture the reply asks for is fetched or saved before the preview.
+                result = tokio::task::spawn_blocking(move || {
+                    background::resolve_reply(raw, &dir, &searches)
+                })
+                .await
+                .map_err(|e| e.to_string());
+            }
             bridge.send(UiMsg::AiSettingsResult { epoch, result });
         });
         if let Some(state) = self.ai_settings.as_mut() {
@@ -563,11 +582,17 @@ impl App {
         request: &str,
         raw: &str,
     ) -> Result<AiSettingsEntry, AiSettingsError> {
-        let reply = ai::parse_reply(raw).map_err(AiSettingsError::reply)?;
-        let (base_cfg, base_json) = self.ai_base().map_err(AiSettingsError::plain)?;
+        let mut reply = ai::parse_reply(raw).map_err(AiSettingsError::reply)?;
+        let (mut base_cfg, base_json) = self.ai_base().map_err(AiSettingsError::plain)?;
+        let custom = ai::into_custom(&mut reply.changes, &base_cfg);
         let (after_cfg, _) = ai::apply_and_validate(&base_json, &[&reply.changes])
             .map_err(AiSettingsError::reply)?;
-        ai::check_contrast(&after_cfg, &reply.changes).map_err(AiSettingsError::contrast)?;
+        let asked = custom.as_ref().map_or(&reply.changes, |c| &c.asked);
+        ai::check_contrast(&after_cfg, asked).map_err(AiSettingsError::contrast)?;
+        // Listed against what the user sees now, not against an older custom theme.
+        if let Some(custom) = custom {
+            base_cfg.theme_custom = custom.base;
+        }
         let diffs = ai::diff_configs(&base_cfg, &after_cfg);
         let mut entry = AiSettingsEntry::new(request.to_string(), &reply, diffs);
         if entry.diffs.is_empty() {

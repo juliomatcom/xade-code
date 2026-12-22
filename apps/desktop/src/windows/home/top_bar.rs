@@ -1,6 +1,7 @@
 //! The top bar: view toggle, search, scope and provider dropdowns.
 
 use super::*;
+use crate::settings::background;
 
 /// Height of every chip and control in the top bar: the standard button height.
 pub(super) fn top_bar_item_height(ui: &egui::Ui) -> f32 {
@@ -96,11 +97,11 @@ pub(super) fn remote_button(ui: &mut egui::Ui, sharing: bool, devices: usize) ->
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
         let fill = if down {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
-            theme::bg_button()
+            theme::button_fill()
         };
         let border = if resp.has_focus() {
             theme::accent()
@@ -163,7 +164,7 @@ pub(super) fn ghost_icon_sized(
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
         let fill = if down {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -205,7 +206,7 @@ pub(super) fn ghost_icon_sized(
 pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     let frame = egui::Frame::new()
-        .fill(theme::bg_app())
+        .fill(background::fill_or_clear(ui.ctx(), theme::bg_app()))
         .inner_margin(egui::Margin::symmetric(12, 0));
     egui::Panel::top("top_bar")
         .frame(frame)
@@ -279,7 +280,8 @@ pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
-/// The gear at the top right: click opens `settings.json`, right-click offers the defaults.
+/// The gear at the top right: click opens `settings.json`, right-click offers Configure
+/// with AI and the defaults.
 pub(super) fn settings_button(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     let gear = ghost_icon(ui, icons::SETTINGS, icons::SETTINGS, false)
@@ -291,7 +293,14 @@ pub(super) fn settings_button(app: &mut App, ui: &mut egui::Ui) {
     }
     gear.context_menu(|ui| {
         if ui
-            .button(t.top_restore_settings)
+            .button(icons::with(icons::WHATS_NEW, t.menu_configure_ai))
+            .clicked()
+        {
+            app.open_ai_settings(None);
+            ui.close();
+        }
+        if ui
+            .button(icons::with(icons::RETRY, t.top_restore_settings))
             .on_hover_text(t.top_restore_settings_tip)
             .clicked()
         {
@@ -370,7 +379,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
     let inner_h = item_h - 6.0;
     let pad_y = ((inner_h - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).max(0.0);
     let group = egui::Frame::new()
-        .fill(theme::bg_button())
+        .fill(theme::button_fill())
         .corner_radius(theme::BUTTON_RADIUS)
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
@@ -384,7 +393,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                     .add_enabled(
                         enabled,
                         egui::Button::new(icons::with(icons::NEW_SESSION, t.top_session))
-                            .fill(theme::bg_active())
+                            .fill(theme::active_fill())
                             .with_class(theme::TINTED_CLASS)
                             .min_size(egui::vec2(0.0, inner_h)),
                     )
@@ -443,14 +452,10 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
 pub(crate) fn provider_icon(ctx: &egui::Context, id: ProviderId) -> Option<egui::Image<'static>> {
     let tex = crate::chat::conversation::cli_symbol(ctx, id)?;
     let size = egui::vec2(PROVIDER_ICON_SIZE, PROVIDER_ICON_SIZE);
-    Some(
-        egui::Image::new((tex.id(), size))
-            .tint(crate::chat::conversation::symbol_tint(id))
-            .fit_to_exact_size(size),
-    )
+    Some(egui::Image::new((tex.id(), size)).fit_to_exact_size(size))
 }
 
-pub(super) const PROVIDER_ICON_SIZE: f32 = 14.0;
+pub(super) const PROVIDER_ICON_SIZE: f32 = 16.0;
 
 /// Picks the provider of new sessions; hidden unless two or more providers are available
 /// (including the Local setup entry when Local is not ready yet).

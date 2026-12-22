@@ -79,7 +79,14 @@ impl Metrics {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, id: TerminalId, vm: &mut TerminalVm, focused: bool) -> ViewOut {
+/// `fill` is the pane's: transparent when the background picture shows behind the terminal.
+pub fn show(
+    ui: &mut egui::Ui,
+    id: TerminalId,
+    vm: &mut TerminalVm,
+    focused: bool,
+    fill: Color32,
+) -> ViewOut {
     let out = ViewOut::default();
     let title = icons::with(icons::TERMINAL, &vm.title);
     header::header(ui, &|_| {}, |ui| {
@@ -119,6 +126,7 @@ pub fn show(ui: &mut egui::Ui, id: TerminalId, vm: &mut TerminalVm, focused: boo
         ui,
         vm,
         area,
+        fill,
         rect,
         cell,
         &font,
@@ -537,6 +545,7 @@ fn paint(
     ui: &egui::Ui,
     vm: &TerminalVm,
     area: Rect,
+    fill: Color32,
     rect: Rect,
     cell: Metrics,
     font: &FontId,
@@ -545,7 +554,7 @@ fn paint(
 ) {
     let painter = ui.painter_at(area);
     let background = theme::terminal_bg();
-    painter.rect_filled(area, theme::pane_bottom_radius(), background);
+    painter.rect_filled(area, theme::pane_bottom_radius(), fill);
     let exit = vm.shared.exit();
     let parser = vm.shared.parser();
     let screen = parser.screen();

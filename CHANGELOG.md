@@ -4,6 +4,14 @@
 
 ### New ✨
 - **Configure with AI**: describe the settings you want changed in plain language and preview visual changes live before saving. Open the panel from the top-left menu, the Settings window, or `/config [request]` in any chat (including Multi-Session with `#member /config ...`). Undo, revert or save when ready; when a setting isn't supported yet, open a prefilled GitHub feature request in one click.
+- **Background images**: put one picture behind the whole app, from the sidebar to your chats. Ask **Configure with AI** to find one on the internet or draw one to match your theme, or set your own file or web address in **Settings > Colors**. Pictures are dimmed so text stays readable, and **Settings > Appearance > Terminal transparency** sets how much shows through terminals.
+- **Abyss theme**: a new deep-sea theme with glowing jellyfish behind your windows. Pick it from **Theme** in the top-left menu.
+- **Sunset Light theme**: the light colors with a soft sunset glow fading into blue sky behind the whole app. Pick it from **Theme** in the top-left menu.
+- **Clearer model icons**: each CLI's icon now has a thin outline, black on dark themes and white on light ones, so it stands out on every theme and background.
+- **Custom theme**: a look you make with **Configure with AI** is saved as **Custom** in the Theme menu, so the built-in themes stay as they were. Start one from **Theme > Make with AI** in the top-left menu.
+
+### Bug Fixes 🐛
+- **Remember the active tab per window**: switching tabs by clicking, using shortcuts, or picking an open window now saves the active tab in each pane so Xade reopens on the last tab you were viewing.
 
 ## 0.51.4 - 2026-12-22
 

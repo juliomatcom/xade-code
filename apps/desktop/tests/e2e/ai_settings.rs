@@ -8,7 +8,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use crate::fake_provider::{
-    CONFIG_HOLD_PROMPT, CONFIG_LONG_ERROR_PROMPT, CONFIG_MATRIX_PROMPT, CONFIG_MIXED_PROMPT,
+    CONFIG_BACKGROUND_PROMPT, CONFIG_HOLD_PROMPT, CONFIG_LONG_ERROR_PROMPT, CONFIG_MATRIX_PROMPT,
+    CONFIG_MIXED_PROMPT,
 };
 use crate::support::Xade;
 
@@ -61,7 +62,7 @@ fn config_slash_command_previews_live_and_saves_to_settings() {
         Some(r#"{"font_size":13.5}"#),
         "live preview does not write settings.json"
     );
-    x.ui.get_by_label(ai().ai_save).click();
+    x.ui.get_by_label(&(ai().ai_save_changes)(1)).click();
     x.settle();
     x.wait_for("Saved confirmation", |ui| {
         ui.query_by_label_contains(ai().ai_saved).is_some()
@@ -70,6 +71,122 @@ fn config_slash_command_previews_live_and_saves_to_settings() {
         x.read_data("settings.json")
             .is_some_and(|text| text.contains("\"font_size\":16.0"))
     });
+}
+
+#[test]
+fn gear_right_click_opens_the_panel() {
+    let mut x = Xade::start_with_settings([1280.0, 800.0], "{}");
+    x.ui.get_by_label(xade::icons::SETTINGS).click_secondary();
+    x.settle();
+    x.ui.get_by_label_contains(xade::i18n::EN.windows.menu_configure_ai)
+        .click();
+    x.wait_for("the Configure with AI panel", |ui| {
+        ui.query_all_by_label(ai().ai_title).next().is_some()
+    });
+}
+
+#[test]
+fn a_drawn_background_is_previewed_and_saved_as_a_file() {
+    let mut x = Xade::start_with_settings([1280.0, 800.0], "{}");
+    open_config(&mut x, Some(CONFIG_BACKGROUND_PROMPT));
+    x.wait_for("the background reply", |ui| {
+        ui.query_by_label("Drew a sunset.").is_some()
+    });
+    // The picture and the switch to the custom theme.
+    x.ui.get_by_label(&(ai().ai_save_changes)(2)).click();
+    x.wait_until("settings.json to name the picture", |x| {
+        x.read_data("settings.json")
+            .is_some_and(|text| text.contains("\"background_image\": \"backgrounds/"))
+    });
+}
+
+/// Writes the background screenshots; run by hand like `ai_settings_screenshot`.
+#[test]
+#[ignore = "writes screenshots for a person to look at"]
+fn background_screenshot() {
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, theme) in [
+        ("abyss", egui::Theme::Dark),
+        ("dark", egui::Theme::Dark),
+        ("light", egui::Theme::Light),
+        ("sunset", egui::Theme::Light),
+    ] {
+        let mut x = Xade::start_prepared_rendered_with_settings(
+            &[("README.md", "hello")],
+            [1400.0, 860.0],
+            theme,
+            &format!(r#"{{"theme_mode":"{name}"}}"#),
+            |_| {},
+        );
+        // Abyss and Sunset ship with a picture.
+        if name == "dark" {
+            open_config(&mut x, Some(CONFIG_BACKGROUND_PROMPT));
+            x.wait_for("the background reply", |ui| {
+                ui.query_by_label("Drew a sunset.").is_some()
+            });
+            x.ui.get_by_label(&(ai().ai_save_changes)(2)).click();
+            x.wait_for("Saved confirmation", |ui| {
+                ui.query_by_label_contains(ai().ai_saved).is_some()
+            });
+            close_panel(&mut x);
+        }
+        // Decoding runs on another thread, slowly in a debug build.
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            x.ui.step();
+        }
+        shot(&mut x, &dir.join(format!("background_{name}_1_empty.png")));
+        x.write(
+            "The retry queue:\n\n- waits `200 ms`, then doubles\n- gives up after **5** tries\n\n```rust\nfn delay(attempt: u32) -> u64 {\n    200 * 2u64.pow(attempt)\n}\n```\n\n| Try | Delay |\n|---|---|\n| 1 | 200 ms |\n| 2 | 400 ms |\n| 3 | 800 ms |",
+        );
+        x.press(Modifiers::COMMAND, Key::Enter);
+        x.settle();
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            x.ui.step();
+        }
+        shot(&mut x, &dir.join(format!("background_{name}_2_chat.png")));
+        x.press(Modifiers::COMMAND, Key::B);
+        x.settle();
+        shot(&mut x, &dir.join(format!("background_{name}_3_rail.png")));
+        x.press(Modifiers::COMMAND, Key::B);
+        x.settle();
+        // Several windows and Home: one picture runs through them all.
+        let w = &xade::i18n::EN.windows;
+        x.ui.get_by_label(w.top_multi).click();
+        x.wait_for("the New Multi-Session modal", |ui| {
+            ui.query_by_label(w.mm_start).is_some()
+        });
+        x.ui.get_by_label(w.mm_start).click();
+        x.wait_for("the Multi-Session window", |ui| {
+            ui.query_by_label(w.multi_tab_team).is_some()
+        });
+        x.write_where(w.multi_tab_team, "#fake-model-1: TRIGGER_BROADCAST");
+        x.press(Modifiers::COMMAND, Key::Enter);
+        x.wait_for("the team's replies", |ui| {
+            ui.query_by_label_contains("Received team broadcast!")
+                .is_some()
+        });
+        x.open_files();
+        x.open_in_new_window("README.md");
+        shot(&mut x, &dir.join(format!("background_{name}_4_multi.png")));
+        x.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            x.ui.step();
+        }
+        shot(
+            &mut x,
+            &dir.join(format!("background_{name}_6_terminal.png")),
+        );
+        let home = xade::icons::with(xade::icons::HOME, w.top_home);
+        x.ui.get_by_label(&home).click();
+        x.settle();
+        shot(&mut x, &dir.join(format!("background_{name}_5_home.png")));
+    }
 }
 
 fn shot(x: &mut Xade, path: &Path) {
@@ -152,7 +269,7 @@ fn ai_settings_screenshot() {
         x.wait_for("the reply", |ui| {
             ui.query_by_label("Made the text larger.").is_some()
         });
-        x.ui.get_by_label(ai().ai_save).click();
+        x.ui.get_by_label(&(ai().ai_save_changes)(1)).click();
         x.settle();
         x.wait_for("Saved confirmation", |ui| {
             ui.query_by_label_contains(ai().ai_saved).is_some()

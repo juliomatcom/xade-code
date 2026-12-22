@@ -364,7 +364,7 @@ impl App {
     /// keeps saving. With no working provider nothing reopens and nothing is saved, so the list
     /// survives; with `restore_windows` off nothing reopens and the saved list is emptied on the
     /// next change.
-    pub(super) fn restore_windows(&mut self, file: PathBuf) {
+    pub(crate) fn restore_windows(&mut self, file: PathBuf) {
         if !self.any_available() {
             // A provider still checking may make it possible once it reports.
             if !self.home.pending.is_empty() {
@@ -603,6 +603,7 @@ impl App {
             pane.collapsed = false;
         }
         self.raise = Some(id);
+        self.save_windows();
     }
 
     pub(crate) fn request_composer_focus(&mut self, kind: WindowKind) {
@@ -952,7 +953,7 @@ impl App {
     }
 
     /// Draws the loading overlay while quitting or changing themes, and applies a pending theme
-    /// once it is on screen. Runs after everything else, so nothing drawn in this frame sees
+    /// once it is on screen and the theme's picture is loaded. Runs after everything else, so nothing drawn in this frame sees
     /// the new theme.
     pub(super) fn loading_overlay(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
@@ -963,10 +964,8 @@ impl App {
             loading::show(ctx, crate::i18n::t().app.loading_theme);
             let shown = *pending.shown.get_or_insert(frame);
             // A later frame, in a pass egui will not throw away.
-            if frame > shown && !ctx.will_discard() {
-                if let Some(pending) = self.pending_theme.take() {
-                    self.apply_config(ctx, pending.config);
-                }
+            if self.pending_theme_ready() && frame > shown && !ctx.will_discard() {
+                self.apply_pending_theme(ctx);
             }
         } else {
             return;

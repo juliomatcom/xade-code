@@ -504,7 +504,7 @@ fn queued_rows(ui: &mut egui::Ui, vm: &mut SessionVm, can_steer: bool) -> Option
     let mut steer = None;
     let mut cancel = None;
     egui::Frame::new()
-        .fill(theme::bg_terminal())
+        .fill(theme::glass(theme::bg_terminal()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {

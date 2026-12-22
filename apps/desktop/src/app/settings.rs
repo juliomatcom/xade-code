@@ -303,11 +303,125 @@ impl App {
                 self.pending_theme = Some(PendingTheme {
                     config: next,
                     shown: None,
+                    picture: None,
                 });
             }
             None => self.apply_config(&ctx, next),
         }
         ctx.request_repaint();
+    }
+
+    /// The background picture `config`'s theme asks for.
+    fn background_request(&self, config: &Config) -> Option<background::Request> {
+        let palette = config.palette();
+        Some(background::Request {
+            source: palette.background_image.clone()?,
+            data_dir: self.review_prefs_path.parent()?.to_path_buf(),
+            window: palette.bg_window,
+            text: palette.text,
+            muted: palette.text_muted,
+        })
+    }
+
+    /// Loads the theme's background picture off the UI thread when it, or the colors it must suit,
+    /// changed. The plain color shows meanwhile, then the picture fades in.
+    pub(super) fn sync_background(&mut self, ctx: &egui::Context) {
+        let request = self.background_request(&self.config);
+        if request == self.window_background {
+            return;
+        }
+        self.window_background = request.clone();
+        background::set(ctx, None);
+        if let Some(request) = request {
+            self.load_background(request);
+        }
+    }
+
+    fn load_background(&self, request: background::Request) {
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            let result = background::load(&request);
+            bridge.send(UiMsg::BackgroundLoaded {
+                request: Box::new(request),
+                result,
+            });
+        });
+    }
+
+    pub(super) fn on_background_loaded(
+        &mut self,
+        request: &background::Request,
+        result: Result<egui::ColorImage, String>,
+    ) {
+        let waiting = self.pending_theme.as_mut().and_then(|p| p.picture.as_mut());
+        if let Some(picture) = waiting.filter(|p| p.request == *request) {
+            picture.loaded = Some(result);
+            return;
+        }
+        if self.window_background.as_ref() != Some(request) {
+            return;
+        }
+        match result {
+            Ok(image) => background::set(&self.bridge.ctx, Some(image)),
+            Err(e) => self.warn((crate::i18n::t().settings.background_failed)(&e)),
+        }
+    }
+
+    /// Whether the pending theme can show at once: its picture, asked for here, is loaded, not
+    /// needed, or slower than anyone should wait for (a download).
+    pub(super) fn pending_theme_ready(&mut self) -> bool {
+        const LONGEST_WAIT: Duration = Duration::from_secs(6);
+        let Some(pending) = &self.pending_theme else {
+            return false;
+        };
+        let request = self.background_request(&pending.config);
+        let Some(request) = request.filter(|r| self.window_background.as_ref() != Some(r)) else {
+            return true;
+        };
+        match &pending.picture {
+            Some(p) if p.request == request => {
+                p.loaded.is_some() || p.asked.elapsed() > LONGEST_WAIT
+            }
+            _ => {
+                self.load_background(request.clone());
+                if let Some(pending) = &mut self.pending_theme {
+                    pending.picture = Some(PendingPicture {
+                        request,
+                        asked: Instant::now(),
+                        loaded: None,
+                    });
+                }
+                false
+            }
+        }
+    }
+
+    /// Applies the pending theme together with its picture. One still loading fades in later.
+    pub(super) fn apply_pending_theme(&mut self, ctx: &egui::Context) {
+        let Some(PendingTheme {
+            config, picture, ..
+        }) = self.pending_theme.take()
+        else {
+            return;
+        };
+        let wanted = self.background_request(&config);
+        let picture = picture
+            .filter(|p| wanted.as_ref() == Some(&p.request) && self.window_background != wanted);
+        let Some(picture) = picture else {
+            self.apply_config(ctx, config);
+            return;
+        };
+        // Already loaded or on its way: applying the config must not ask for it again.
+        self.window_background = Some(picture.request);
+        self.apply_config(ctx, config);
+        match picture.loaded {
+            Some(Ok(image)) => background::set_at_once(ctx, image),
+            Some(Err(e)) => {
+                background::set(ctx, None);
+                self.warn((crate::i18n::t().settings.background_failed)(&e));
+            }
+            None => background::set(ctx, None),
+        }
     }
 
     /// Switches to the `mode` preset and records it in `settings.json` off the UI thread.

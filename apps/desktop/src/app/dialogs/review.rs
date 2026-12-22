@@ -413,11 +413,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         ui.set_min_width(MIN_WIDTH);
         ui.horizontal(|ui| {
             if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
-                ui.add(
-                    egui::Image::new(&tex)
-                        .tint(conversation::symbol_tint(provider))
-                        .fit_to_exact_size(egui::vec2(18.0, 18.0)),
-                );
+                ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(18.0, 18.0)));
             }
             ui.label(theme::title((t.review_modal_title)(name), 18.0));
         });

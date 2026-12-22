@@ -260,6 +260,11 @@ pub enum UiMsg {
         epoch: u64,
         result: Result<String, String>,
     },
+    /// The picture behind windows is ready, or why it is not.
+    BackgroundLoaded {
+        request: Box<crate::settings::background::Request>,
+        result: Result<egui::ColorImage, String>,
+    },
     /// The sessions ended after a quit, or `SHUTDOWN_LIMIT` passed.
     ShutdownDone,
     /// A folder read for the file tree finished.

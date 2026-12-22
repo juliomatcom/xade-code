@@ -69,7 +69,7 @@ use crate::settings::config::{self, Config};
 use crate::settings::keymap::{self, Action, Chord};
 use crate::settings::keymaps_modal;
 use crate::settings::settings_modal;
-use crate::settings::theme;
+use crate::settings::{background, theme};
 use crate::ui::file_picker::{self, FilePicker};
 use crate::ui::loading;
 use crate::windows::database::DatabaseVm;
@@ -147,6 +147,14 @@ struct PendingTheme {
     config: Config,
     /// The frame the overlay was first drawn in.
     shown: Option<u64>,
+    /// The theme's picture, once asked for: the overlay stays until it is here.
+    picture: Option<PendingPicture>,
+}
+
+struct PendingPicture {
+    request: background::Request,
+    asked: Instant,
+    loaded: Option<Result<egui::ColorImage, String>>,
 }
 
 pub struct App {
@@ -372,6 +380,8 @@ pub struct App {
     pub update_status: Option<crate::settings::update::UpdateStatus>,
     /// The pictures chat shows, shared by every window.
     pub(crate) media: MediaCache,
+    /// The picture asked for behind windows; one loaded for anything else is dropped.
+    pub(crate) window_background: Option<background::Request>,
     /// Every scheduled task, as last reported.
     pub(crate) schedules: Vec<xade_core::ScheduledTask>,
     /// The Schedules dialog, while open.
@@ -598,6 +608,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
             saved_teams: Vec::new(),
@@ -790,6 +801,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
             saved_teams: Vec::new(),
@@ -920,6 +932,7 @@ impl App {
             != (&self.config.voice_cli_path, &self.config.voice_model);
         let restore_changed = next.restore_windows != self.config.restore_windows;
         self.config = next;
+        self.sync_background(ctx);
         if restore_changed {
             // The list on disk follows: emptied when off, written from the open windows when on.
             self.save_windows();
@@ -1180,6 +1193,9 @@ impl App {
             UiMsg::EditorsChecked(changed) => self.on_editors_checked(changed),
             UiMsg::ConfigChecked { mtime, loaded } => self.on_config_checked(mtime, loaded),
             UiMsg::AiSettingsSaved(result) => self.on_ai_settings_saved(*result),
+            UiMsg::BackgroundLoaded { request, result } => {
+                self.on_background_loaded(&request, result);
+            }
             UiMsg::AiSettingsResult { epoch, result } => self.on_ai_settings_result(epoch, result),
             UiMsg::DirListed { path, result } => self.tree.loaded(&path, result),
             UiMsg::UpdateChecked(status) => self.update_status = Some(status),

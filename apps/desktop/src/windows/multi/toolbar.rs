@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn paused_banner(ui: &mut egui::Ui, vm: &MultiSessionVm, env: &Env) {
     let tw = &crate::i18n::t().windows;
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::warn()))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -49,7 +49,7 @@ pub(super) fn approval_jump_strip(
         return;
     }
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::warn()))
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
@@ -115,11 +115,7 @@ pub(super) fn header(
         }
         for pid in &cli_providers {
             if let Some(tex) = conversation::cli_symbol(ui.ctx(), *pid) {
-                ui.add(
-                    egui::Image::new(&tex)
-                        .tint(conversation::symbol_tint(*pid))
-                        .fit_to_exact_size(egui::vec2(14.0, 14.0)),
-                );
+                ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)));
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

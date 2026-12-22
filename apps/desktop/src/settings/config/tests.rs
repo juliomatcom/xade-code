@@ -132,6 +132,16 @@ fn tab_settings_default_to_two_spaces_and_are_checked() {
 }
 
 #[test]
+fn terminal_transparency_is_a_whole_percent_within_range() {
+    let parse = |v: &str| Config::parse(&format!(r#"{{"terminal_transparency":{v}}}"#));
+    assert_eq!(parse("0").unwrap().terminal_transparency, 0);
+    assert_eq!(parse("80").unwrap().terminal_transparency, 80);
+    for bad in ["81", "-1", "0.5", "null", "\"40\""] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn word_wrap_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().word_wrap);
     assert!(!Config::parse(r#"{"word_wrap":false}"#).unwrap().word_wrap);
@@ -912,6 +922,7 @@ fn changed_config() -> Config {
     let mut theme = Palette::default();
     theme.set_color("accent", egui::Color32::from_rgb(1, 2, 3));
     let mut light = Palette::preset(Mode::Light);
+    light.background_image = Some("~/sea.jpg".into());
     light.set_color(
         "bg_app",
         egui::Color32::from_rgba_unmultiplied(9, 8, 7, 100),
@@ -930,6 +941,7 @@ fn changed_config() -> Config {
         input_break_all: false,
         restore_windows: false,
         terminal_shell: Some(PathBuf::from("/bin/zsh")),
+        terminal_transparency: 15,
         shared_memory: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),
@@ -948,6 +960,18 @@ fn changed_config() -> Config {
         theme_mode: Mode::Light,
         theme,
         theme_light: light,
+        theme_abyss: Palette {
+            background_image: None,
+            ..Palette::preset(Mode::Abyss)
+        },
+        theme_sunset: Palette {
+            background_image: None,
+            ..Palette::preset(Mode::Sunset)
+        },
+        theme_custom: Palette {
+            background_image: Some("backgrounds/a.svg".into()),
+            ..Palette::preset(Mode::Light)
+        },
     }
 }
 

@@ -53,7 +53,7 @@ pub(super) fn error_block(ui: &mut egui::Ui, session_id: SessionId, msg: &str) {
         })
         .body(|ui| {
             egui::Frame::new()
-                .fill(theme::bg_terminal())
+                .fill(theme::glass(theme::bg_terminal()))
                 .stroke(egui::Stroke::new(1.0, theme::border()))
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {

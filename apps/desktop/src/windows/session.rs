@@ -10,7 +10,7 @@ use crate::app::SessionVm;
 use crate::chat::media::MediaCache;
 use crate::chat::question::Outcome;
 use crate::chat::{composer, conversation};
-use crate::settings::theme;
+use crate::settings::{background, theme};
 use crate::ui::controls;
 use crate::ui::icons;
 use crate::windows::{header, home};
@@ -74,7 +74,7 @@ pub fn show(
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
-                .fill(theme::bg_window())
+                .fill(background::body_fill(ui.ctx()))
                 // Its bottom corners are the pane's: square ones would poke out of them.
                 .corner_radius(theme::pane_bottom_radius())
                 .inner_margin(egui::Margin::same(8)),
@@ -164,11 +164,7 @@ fn header(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env, out: &mut ViewOut) {
                             .on_hover_text(vm.cwd.display().to_string());
                     }
                     if let Some(tex) = conversation::cli_symbol(ui.ctx(), vm.session.provider_id) {
-                        ui.add(
-                            egui::Image::new(&tex)
-                                .tint(conversation::symbol_tint(vm.session.provider_id))
-                                .fit_to_exact_size(egui::vec2(14.0, 14.0)),
-                        );
+                        ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)));
                     }
                     // Leaves room for the button after it: a long model name truncates instead
                     // of pushing the button out of the header.
@@ -407,11 +403,8 @@ pub(crate) fn review_targets_menu(
     let t = &crate::i18n::t().windows;
     let mut chosen = None;
     for (id, name) in targets {
-        let icon = conversation::cli_symbol(ui.ctx(), id).map(|tex| {
-            egui::Image::new(&tex)
-                .tint(conversation::symbol_tint(id))
-                .fit_to_exact_size(egui::vec2(14.0, 14.0))
-        });
+        let icon = conversation::cli_symbol(ui.ctx(), id)
+            .map(|tex| egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)));
         let button =
             egui::Button::opt_image_and_text(icon, Some((t.session_review_to)(name).into()));
         if ui.add(button).clicked() {
@@ -602,7 +595,7 @@ fn fork_strips(ui: &mut egui::Ui, vm: &SessionVm) -> bool {
     let mut reload = false;
     if running::updated_elsewhere(t.mtime, t.own_write, idle) {
         egui::Frame::new()
-            .fill(theme::bg_raised())
+            .fill(theme::glass(theme::bg_raised()))
             .stroke(egui::Stroke::new(1.0, theme::warn()))
             .inner_margin(egui::Margin::symmetric(10, 2))
             .show(ui, |ui| {
@@ -670,7 +663,7 @@ pub(crate) fn banner(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     let mut respond = None;
     let mut review = false;
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::warn()))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {

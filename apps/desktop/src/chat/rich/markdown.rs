@@ -173,8 +173,8 @@ pub(crate) fn blocks(text: &str) -> Vec<Block> {
 /// Token colors of code blocks on the `mode` preset; no background, the block keeps its own.
 pub fn load_code_theme(mode: Mode) -> Option<Theme> {
     let file = match mode {
-        Mode::Dark => CODE_THEME_FILE,
-        Mode::Light => CODE_THEME_LIGHT_FILE,
+        Mode::Dark | Mode::Abyss | Mode::Custom => CODE_THEME_FILE,
+        Mode::Light | Mode::Sunset => CODE_THEME_LIGHT_FILE,
     };
     ThemeSet::load_from_reader(&mut std::io::Cursor::new(file))
         .map_err(|e| tracing::warn!("code theme not loaded: {e}"))
@@ -214,8 +214,8 @@ fn highlight(font: &egui::FontId, plain: Color32, mode: Mode, lang: &str, code: 
         .unwrap_or("");
     let syntax = ps.find_syntax_by_token(token);
     let theme = match mode {
-        Mode::Dark => CODE_THEME_DARK_SET.as_ref(),
-        Mode::Light => CODE_THEME_LIGHT_SET.as_ref(),
+        Mode::Dark | Mode::Abyss | Mode::Custom => CODE_THEME_DARK_SET.as_ref(),
+        Mode::Light | Mode::Sunset => CODE_THEME_LIGHT_SET.as_ref(),
     };
     let (Some(theme), Some(syntax)) = (theme, syntax) else {
         job.append(code, 0.0, format(plain));
@@ -351,7 +351,8 @@ fn code_view(ui: &mut egui::Ui, lang: &str, code: &str, find: Option<BlockFind<'
 /// code theme sets no background, so blocks take egui's `extreme_bg_color`.
 fn prepare(ui: &mut egui::Ui) {
     ui.set_max_width((ui.available_width() - CODE_BLOCK_OVERSHOOT).max(40.0));
-    ui.visuals_mut().extreme_bg_color = crate::settings::theme::bg_terminal();
+    ui.visuals_mut().extreme_bg_color =
+        crate::settings::theme::glass(crate::settings::theme::bg_terminal());
     // Code blocks drawn by the viewer: rounded cards without an outline.
     ui.visuals_mut().widgets.noninteractive.corner_radius =
         egui::CornerRadius::same(crate::settings::theme::CARD_RADIUS);
@@ -882,7 +883,7 @@ fn table_view(ui: &mut egui::Ui, table: &Table, find: Option<BlockFind<'_>>) -> 
         }
     }
     let widths = column_widths(&natural, avail.max(TABLE_FLOOR_COL * cols as f32));
-    let stripe = ui.visuals().faint_bg_color;
+    let stripe = crate::settings::theme::glass(ui.visuals().faint_bg_color);
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (r, row) in jobs.iter().enumerate() {

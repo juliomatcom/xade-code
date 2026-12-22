@@ -34,8 +34,9 @@ fn every_managed_key_has_a_row_a_color_or_a_shortcut() {
     let rows: Vec<&str> = Setting::ALL.iter().map(|s| s.key()).collect();
     for (key, value) in config::config_json(&Config::default()) {
         match value {
-            serde_json::Value::Object(block) if key == "theme" || key == "theme_light" => {
-                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len());
+            serde_json::Value::Object(block) if key.starts_with("theme") => {
+                // Every color, plus the background picture.
+                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len() + 1);
             }
             serde_json::Value::Object(block) if key == "shortcuts" => {
                 assert_eq!(block.len(), keymap::default_shortcuts().len());
@@ -123,7 +124,9 @@ fn colors_and_shortcuts_reset_one_at_a_time_or_a_whole_preset() {
     draft.reset_color(Mode::Light, "accent", &defaults);
     assert!(draft.color_same(Mode::Light, "accent", &defaults));
     assert!(!draft.color_same(Mode::Light, "text", &defaults));
+    *draft.text_mut("theme_light.background_image") = "~/sea.jpg".into();
     draft.reset_colors(Mode::Light, &defaults);
+    assert_eq!(draft.text("theme_light.background_image"), "");
     assert!(draft.color_same(Mode::Light, "text", &defaults));
     draft.reset_shortcut("new_file", &defaults);
     assert!(draft.shortcut_same("new_file", &defaults));

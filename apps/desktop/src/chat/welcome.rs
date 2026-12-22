@@ -2,7 +2,7 @@
 //! Drawn from the empty state alone; it is never a message, so nothing is stored and it is gone
 //! on reopen once the conversation has history.
 
-use crate::chat::conversation::{cli_symbol, symbol_tint};
+use crate::chat::conversation::cli_symbol;
 use crate::settings::theme;
 use eframe::egui::{self, RichText};
 use xade_core::ProviderId;
@@ -20,11 +20,7 @@ pub fn show(ui: &mut egui::Ui, clis: &[ProviderId], message: &str) {
             for id in clis {
                 if let Some(tex) = cli_symbol(ui.ctx(), *id) {
                     let size = egui::vec2(ICON, ICON);
-                    ui.add(
-                        egui::Image::new((tex.id(), size))
-                            .tint(symbol_tint(*id))
-                            .fit_to_exact_size(size),
-                    );
+                    ui.add(egui::Image::new((tex.id(), size)).fit_to_exact_size(size));
                 }
             }
         });

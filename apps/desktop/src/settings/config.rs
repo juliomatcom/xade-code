@@ -12,7 +12,7 @@ use xade_local::DEFAULT_DISABLED_TOOLS;
 
 use crate::i18n::Locale;
 use crate::settings::keymap::{self, Keymap};
-use crate::settings::theme::{Mode, Palette};
+use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY};
 use crate::voice::models::DEFAULT_MODEL_ID;
 
 mod file;
@@ -113,6 +113,9 @@ pub struct Config {
     pub restore_windows: bool,
     /// The shell of terminal windows: a path or program name, `None` for the system's.
     pub terminal_shell: Option<PathBuf>,
+    /// How much of the background picture shows through terminal windows, in percent (0 to
+    /// `MAX_TERMINAL_TRANSPARENCY`).
+    pub terminal_transparency: u8,
     /// Memory that sessions share, kept in `memory/` beside this file.
     pub shared_memory: bool,
     /// `local_ai.disabled_tools`: tools new Local AI sessions deny so the agent's prompt stays
@@ -154,6 +157,12 @@ pub struct Config {
     pub theme: Palette,
     /// The `theme_light` block: the same for the light preset.
     pub theme_light: Palette,
+    /// The `theme_abyss` block: the same for Abyss.
+    pub theme_abyss: Palette,
+    /// The `theme_sunset` block: the same for Sunset.
+    pub theme_sunset: Palette,
+    /// The `theme_custom` block: the user's own theme, on the dark preset.
+    pub theme_custom: Palette,
 }
 
 impl Config {
@@ -164,15 +173,26 @@ impl Config {
 
     /// The colors of the preset in use.
     pub fn palette(&self) -> &Palette {
-        match self.theme_mode {
+        self.palette_of(self.theme_mode)
+    }
+
+    /// The colors of `mode`.
+    pub fn palette_of(&self, mode: Mode) -> &Palette {
+        match mode {
             Mode::Dark => &self.theme,
             Mode::Light => &self.theme_light,
+            Mode::Abyss => &self.theme_abyss,
+            Mode::Sunset => &self.theme_sunset,
+            Mode::Custom => &self.theme_custom,
         }
     }
 }
 
 /// `max_broadcast_hops` when `settings.json` does not set it.
 pub const DEFAULT_MAX_BROADCAST_HOPS: u32 = 20;
+const DEFAULT_TERMINAL_TRANSPARENCY: u8 = 40;
+/// Past this the terminal's own colors stop being readable over a picture.
+pub const MAX_TERMINAL_TRANSPARENCY: u8 = 80;
 
 impl Default for Config {
     fn default() -> Self {
@@ -190,6 +210,7 @@ impl Default for Config {
             input_break_all: true,
             restore_windows: true,
             terminal_shell: None,
+            terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
@@ -211,6 +232,9 @@ impl Default for Config {
             theme_mode: Mode::default(),
             theme: Palette::default(),
             theme_light: Palette::preset(Mode::Light),
+            theme_abyss: Palette::preset(Mode::Abyss),
+            theme_sunset: Palette::preset(Mode::Sunset),
+            theme_custom: Palette::preset(Mode::Custom),
         }
     }
 }
@@ -268,6 +292,20 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.word_wrap = *b,
             Some(_) => return Err("word_wrap must be true or false".into()),
+        }
+        match obj.get("terminal_transparency") {
+            None => {}
+            Some(v) => match v
+                .as_u64()
+                .filter(|n| *n <= u64::from(MAX_TERMINAL_TRANSPARENCY))
+            {
+                Some(n) => cfg.terminal_transparency = n as u8,
+                None => {
+                    return Err(format!(
+                        "terminal_transparency must be a whole number from 0 to {MAX_TERMINAL_TRANSPARENCY}"
+                    ))
+                }
+            },
         }
         match obj.get("editor") {
             None | Some(Value::Null) => {}
@@ -462,7 +500,7 @@ impl Config {
                 cfg.theme_mode = Mode::ALL
                     .into_iter()
                     .find(|m| v.as_str() == Some(m.key()))
-                    .ok_or("theme_mode must be \"dark\" or \"light\"")?;
+                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\" or \"custom\"")?;
             }
         }
         match obj.get("theme") {
@@ -475,6 +513,21 @@ impl Config {
             None => {}
             Some(Value::Object(map)) => cfg.theme_light = Palette::parse(Mode::Light, map)?,
             Some(_) => return Err("theme_light must be an object of hex colors".into()),
+        }
+        match obj.get("theme_abyss") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_abyss = Palette::parse(Mode::Abyss, map)?,
+            Some(_) => return Err("theme_abyss must be an object of hex colors".into()),
+        }
+        match obj.get("theme_sunset") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_sunset = Palette::parse(Mode::Sunset, map)?,
+            Some(_) => return Err("theme_sunset must be an object of hex colors".into()),
+        }
+        match obj.get("theme_custom") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_custom = Palette::parse(Mode::Custom, map)?,
+            Some(_) => return Err("theme_custom must be an object of hex colors".into()),
         }
         Ok(cfg)
     }

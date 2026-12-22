@@ -7,12 +7,15 @@ use egui::Color32;
 use serde_json::{Map, Value};
 
 use crate::settings::config::{config_json_value, defaults_schema, Config};
-use crate::settings::theme::{self, Mode};
+use crate::settings::theme::{self, Mode, Palette};
 
 /// Top-level settings keys applied to the live app as a visual preview before Save.
 pub const VISUAL_KEYS: &[&str] = &[
     "theme",
     "theme_light",
+    "theme_abyss",
+    "theme_sunset",
+    "theme_custom",
     "theme_mode",
     "font_family",
     "code_font_family",
@@ -22,6 +25,7 @@ pub const VISUAL_KEYS: &[&str] = &[
     "word_wrap",
     "show_fps",
     "input_break_all",
+    "terminal_transparency",
 ];
 
 /// Whether `path` (a top-level key or a dotted nested path) is part of the visual preview.
@@ -94,6 +98,16 @@ pub struct TurnSummary {
     pub undone: bool,
 }
 
+/// How a reply gives `background_image`; `background::resolve_reply` turns it into a file.
+const BACKGROUND_RULES: &str = "\
+- `background_image` in a theme block is the picture behind windows. In a reply it can be: \
+`\"search:<2 to 4 English words>\"` for a photo or artwork from the internet (Xade searches openly licensed images and downloads one; never invent an image address; for a dark theme add a word such as night or dark), \
+a complete `<svg ...>` string you draw yourself, a web address or file path the user gave you, `\"builtin:abyss\"` (dark jellyfish), `\"builtin:sunset\"` (soft sunset glow in a blue sky), or null for a plain color.\n\
+- Set `background_image` when the user asks for a background, and with every whole new theme unless they want it plain. Use a search when they want a photo, a real subject or something from the internet; otherwise draw an SVG in the theme's own colors.\n\
+- A drawn background is `viewBox=\\\"0 0 1600 1000\\\"` with `preserveAspectRatio=\\\"xMidYMid slice\\\"`, fills the whole canvas, uses gradients, blur and simple shapes, has no text, scripts or external images, and stays under 6000 characters. Keep it calm, and close to `bg_window` near the bottom, where the message box is.\n\
+- Xade itself dims the picture so text stays readable; do not promise how bright it looks, and do not repeat the image credit, which Xade adds to the note.\n\
+- If the user wants another picture, search again with the same words to get the next result, or other words for a different subject.\n\n";
+
 /// The prompt for one Configure with AI turn, embedding the docs, current settings, defaults
 /// schema, previous turns and the optional retry error.
 pub fn build_prompt(
@@ -121,14 +135,15 @@ pub fn build_prompt(
     );
     out.push_str("- `null` is a literal value (for example a key whose default is null), never a delete instruction.\n");
     out.push_str(
-        "- Edit the current mode's theme block unless the user explicitly asks to switch mode.\n",
+        "- Colors and `background_image` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss and Sunset Light stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
     );
     out.push_str(
         "- Code syntax highlighting uses fixed themes per mode; it is not configurable.\n",
     );
     out.push_str("- All changes are proposals until the user presses Save; never claim in the note that something was saved.\n");
     out.push_str("- Every changed key must exist in the defaults schema, with the exact key name and block nesting.\n");
-    out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n\n");
+    out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n");
+    out.push_str(BACKGROUND_RULES);
     out.push_str("## Settings documentation\n\n");
     out.push_str(include_str!("../../../../docs/settings.md"));
     out.push_str("\n\n## Current mode\n\n");
@@ -168,7 +183,7 @@ pub fn build_prompt(
 
 /// Extracts the JSON object from `raw`: first `{` to last `}`, which also handles fenced
 /// replies and code fences inside string values.
-fn extract_json(raw: &str) -> &str {
+pub(crate) fn extract_json(raw: &str) -> &str {
     let trimmed = raw.trim();
     match (trimmed.find('{'), trimmed.rfind('}')) {
         (Some(start), Some(end)) if start < end => &trimmed[start..=end],
@@ -221,6 +236,79 @@ pub fn parse_reply(raw: &str) -> Result<AiReply, String> {
         note,
         feature_request,
     })
+}
+
+/// What `into_custom` made of a reply.
+pub struct CustomTheme {
+    /// The palette the custom theme starts from.
+    pub base: Palette,
+    /// The reply's changes with only the colors it named, for `check_contrast`.
+    pub asked: Map<String, Value>,
+}
+
+/// Moves the colors `changes` sets for the theme in use into `theme_custom` and switches to it, so
+/// the shipped themes stay as they are. The rest of the custom theme is what the user sees now.
+/// `None` when `changes` makes no theme; putting a shipped one back to its defaults is not one.
+pub fn into_custom(changes: &mut Map<String, Value>, current: &Config) -> Option<CustomTheme> {
+    let asked_mode = changes.get("theme_mode").and_then(Value::as_str);
+    let mode = Mode::ALL
+        .into_iter()
+        .find(|m| asked_mode == Some(m.key()))
+        .unwrap_or(current.theme_mode);
+    let custom = Mode::Custom.block();
+    let source = if changes.contains_key(custom) {
+        custom
+    } else {
+        mode.block()
+    };
+    let Some(Value::Object(colors)) = changes.get(source) else {
+        return None;
+    };
+    if colors.is_empty() || (source != custom && resets(colors, mode)) {
+        return None;
+    }
+    let colors = colors.clone();
+    let seen = if source == custom {
+        current.theme_mode
+    } else {
+        mode
+    };
+    let mut base = current.palette_of(seen).clone();
+    // A light theme asked for on a dark one (or the reverse) starts from the preset that suits it.
+    let window = colors
+        .get("bg_window")
+        .and_then(Value::as_str)
+        .and_then(theme::parse_hex);
+    if let Some(window) = window.filter(|w| theme::is_light(*w) != theme::is_light(base.bg_window))
+    {
+        base = Palette::preset(if theme::is_light(window) {
+            Mode::Light
+        } else {
+            Mode::Dark
+        });
+    }
+    changes.remove(source);
+    changes.insert("theme_mode".into(), Mode::Custom.key().into());
+    let mut asked = changes.clone();
+    asked.insert(custom.into(), Value::Object(colors.clone()));
+    let mut whole: Map<String, Value> = base
+        .entries()
+        .into_iter()
+        .map(|(key, hex)| (key.to_string(), hex.into()))
+        .collect();
+    whole.insert(
+        theme::BACKGROUND_KEY.into(),
+        base.background_image.clone().into(),
+    );
+    whole.extend(colors);
+    changes.insert(custom.into(), Value::Object(whole));
+    Some(CustomTheme { base, asked })
+}
+
+/// Whether every value of `colors` is what `mode` ships with.
+fn resets(colors: &Map<String, Value>, mode: Mode) -> bool {
+    let preset = Palette::preset(mode);
+    Palette::parse(mode, colors).is_ok_and(|palette| palette == preset)
 }
 
 /// Recursively rejects keys in `patch` that are not in `schema` (a defaults `config_json` map).
@@ -283,12 +371,12 @@ const TEXT_BACKGROUNDS: &[&str] = &[
 ];
 const ACCENT_BACKGROUNDS: &[&str] = &["accent", "accent_fill", "danger"];
 
-/// Checks contrast only for color pairs touched by `patch`'s `theme` or `theme_light` block.
+/// Checks contrast only for color pairs touched by `patch`'s theme blocks.
 /// Alpha-filled keys (`bg_active`, `bg_row_selected`, `bg_code_inline`) are never checked.
 /// Reports every failing pair (and any touched non-opaque checked color, once) in one error.
 pub fn check_contrast(cfg: &Config, patch: &Map<String, Value>) -> Result<(), String> {
     let mut errors = Vec::new();
-    for (block, palette) in [("theme", &cfg.theme), ("theme_light", &cfg.theme_light)] {
+    for (block, palette) in Mode::ALL.map(|mode| (mode.block(), cfg.palette_of(mode))) {
         let Some(Value::Object(touched)) = patch.get(block) else {
             continue;
         };
@@ -512,6 +600,60 @@ mod tests {
         let mut patch = Map::new();
         patch.insert(mode.block().to_string(), Value::Object(block));
         patch
+    }
+
+    fn custom(changes: &str, current: &Config) -> (Config, Option<CustomTheme>) {
+        let mut changes = serde_json::from_str(changes).unwrap();
+        let made = into_custom(&mut changes, current);
+        let base = config_json_value(current).to_string();
+        (apply_and_validate(&base, &[&changes]).unwrap().0, made)
+    }
+
+    #[test]
+    fn colors_from_a_reply_become_the_custom_theme() {
+        let abyss = Config {
+            theme_mode: Mode::Abyss,
+            ..Config::default()
+        };
+        // Whichever block the model picks: only the custom theme changes, from what is on screen.
+        for block in ["theme_abyss", "theme_custom"] {
+            let reply = format!(r##"{{"{block}":{{"accent":"#ff00aa"}}}}"##);
+            let (after, made) = custom(&reply, &abyss);
+            let mut expected = Palette::preset(Mode::Abyss);
+            expected.accent = Color32::from_rgb(255, 0, 170);
+            assert_eq!(after.theme_mode, Mode::Custom);
+            assert_eq!(after.theme_custom, expected);
+            assert_eq!(after.theme_abyss, abyss.theme_abyss);
+            let made = made.unwrap();
+            assert_eq!(made.base, abyss.theme_abyss);
+            assert_eq!(made.asked["theme_custom"].as_object().unwrap().len(), 1);
+            // The next change builds on the custom theme.
+            let (next, _) = custom(r##"{"theme_custom":{"text":"#ffffff"}}"##, &after);
+            assert_eq!(next.theme_custom.accent, expected.accent);
+        }
+        // A light theme asked for on a dark one is filled in from Light.
+        let (light, _) = custom(r##"{"theme_custom":{"bg_window":"#ffeeff"}}"##, &abyss);
+        assert_eq!(light.theme_custom.text, Palette::preset(Mode::Light).text);
+        assert_eq!(light.theme_custom.background_image, None);
+    }
+
+    #[test]
+    fn replies_that_make_no_theme_leave_the_custom_one_alone() {
+        let mut abyss = Config {
+            theme_mode: Mode::Abyss,
+            ..Config::default()
+        };
+        abyss.theme_abyss.accent = Color32::RED;
+        let (after, made) = custom(r#"{"theme_mode":"light","font_size":15}"#, &abyss);
+        assert!(made.is_none());
+        assert_eq!(after.theme_mode, Mode::Light);
+        // Putting a shipped theme back to its defaults stays in its own block.
+        let reset = theme::to_hex(Palette::preset(Mode::Abyss).accent);
+        let reply = format!(r#"{{"theme_abyss":{{"accent":"{reset}"}}}}"#);
+        let (after, made) = custom(&reply, &abyss);
+        assert!(made.is_none());
+        assert_eq!(after.theme_mode, Mode::Abyss);
+        assert_eq!(after.theme_abyss, Palette::preset(Mode::Abyss));
     }
 
     #[test]
@@ -857,7 +999,7 @@ mod tests {
     #[test]
     fn filter_visual_patch_keeps_only_preview_keys() {
         let patch: Map<String, Value> = serde_json::from_str(
-            r##"{"theme":{"bg_app":"#000000"},"theme_light":{"bg_app":"#ffffff"},"theme_mode":"light","font_family":"Menlo","code_font_family":"Courier","font_size":16,"language":"es","show_whitespace":false,"word_wrap":false,"show_fps":true,"input_break_all":false,"restore_windows":false,"terminal_shell":"/bin/zsh","voice":{"cli_path":null},"shortcuts":{"new_session":"cmd+alt+n"},"remote":{"udp_port":47832},"send_on_enter":false,"editor":{"tab_size":4}}"##,
+            r##"{"theme":{"bg_app":"#000000"},"theme_light":{"bg_app":"#ffffff"},"theme_mode":"light","font_family":"Menlo","code_font_family":"Courier","font_size":16,"language":"es","show_whitespace":false,"word_wrap":false,"show_fps":true,"input_break_all":false,"terminal_transparency":20,"restore_windows":false,"terminal_shell":"/bin/zsh","voice":{"cli_path":null},"shortcuts":{"new_session":"cmd+alt+n"},"remote":{"udp_port":47832},"send_on_enter":false,"editor":{"tab_size":4}}"##,
         )
         .unwrap();
         let visual = filter_visual_patch(&patch);
@@ -873,6 +1015,7 @@ mod tests {
             "word_wrap",
             "show_fps",
             "input_break_all",
+            "terminal_transparency",
         ] {
             assert!(visual.contains_key(key), "{key}");
             assert!(is_visual_key(key));

@@ -312,9 +312,7 @@ pub(super) fn team_feed(
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
-                            egui::Image::new(&tex)
-                                .tint(conversation::symbol_tint(provider))
-                                .paint_at(ui, rect);
+                            egui::Image::new(&tex).paint_at(ui, rect);
                         }
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
@@ -352,7 +350,9 @@ pub(super) fn team_feed(
                                     cwd: &vm.cwd,
                                     find: None,
                                 };
-                                view.live(ui, ("team_live", sid.0), &member.live_text);
+                                background::backed(ui, |ui| {
+                                    view.live(ui, ("team_live", sid.0), &member.live_text);
+                                });
                             } else if let Some(text) = member
                                 .status_text
                                 .clone()
@@ -392,7 +392,7 @@ pub(super) fn combined_entry_row(
         CombinedKind::User { target, delivery } => conversation::bubble(
             ui,
             conversation::Side::Right,
-            theme::bg_hover(),
+            theme::glass(theme::bg_hover()),
             egui::Stroke::NONE,
             |ui| {
                 let to = target
@@ -429,11 +429,9 @@ pub(super) fn combined_entry_row(
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                 if let Some(tex) = conversation::cli_symbol(ui.ctx(), *provider) {
-                    egui::Image::new(&tex)
-                        .tint(conversation::symbol_tint(*provider))
-                        .paint_at(ui, rect);
+                    egui::Image::new(&tex).paint_at(ui, rect);
                 }
-                ui.vertical(|ui| {
+                background::backed(ui, |ui| {
                     ui.label(RichText::new(handle).small().strong().color(theme::text()));
                     let chat = Chat {
                         place,
@@ -442,7 +440,6 @@ pub(super) fn combined_entry_row(
                     };
                     card::message(ui, view, &chat, entry.id, &entry.text)
                 })
-                .inner
             })
             .inner
         }
@@ -456,15 +453,13 @@ pub(super) fn combined_entry_row(
             conversation::bubble(
                 ui,
                 conversation::Side::Left,
-                theme::broadcast_bg(),
+                theme::glass(theme::broadcast_bg()),
                 egui::Stroke::new(1.0, theme::broadcast_border()),
                 |ui| {
                     ui.horizontal(|ui| {
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), *sender_provider) {
                             ui.add(
-                                egui::Image::new(&tex)
-                                    .tint(conversation::symbol_tint(*sender_provider))
-                                    .fit_to_exact_size(egui::vec2(14.0, 14.0)),
+                                egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)),
                             );
                         }
                         ui.label(

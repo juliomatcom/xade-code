@@ -390,7 +390,7 @@ impl Canvas<'_> {
         let was_open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut open = was_open;
         egui::Frame::new()
-            .fill(theme::bg_raised())
+            .fill(theme::glass(theme::bg_raised()))
             .corner_radius(theme::CARD_RADIUS)
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
@@ -537,7 +537,7 @@ impl Picture<'_> {
                         .file_name()
                         .map_or(self.title.into(), |n| n.to_string_lossy());
                     egui::Frame::new()
-                        .fill(theme::bg_panel())
+                        .fill(theme::glass(theme::bg_panel()))
                         .corner_radius(theme::CARD_RADIUS)
                         .inner_margin(8)
                         .show(ui, |ui| {
@@ -552,7 +552,7 @@ impl Picture<'_> {
                 }
                 Some(MediaState::Failed(reason)) => {
                     egui::Frame::new()
-                        .fill(theme::bg_raised())
+                        .fill(theme::glass(theme::bg_raised()))
                         .corner_radius(theme::CARD_RADIUS)
                         .inner_margin(8)
                         .show(ui, |ui| {
@@ -627,7 +627,7 @@ fn skeleton(
             )
     });
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .corner_radius(theme::CARD_RADIUS)
         .show(ui, |ui| {
             let layout = egui::Layout::top_down(egui::Align::Center);

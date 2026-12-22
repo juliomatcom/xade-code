@@ -227,18 +227,14 @@ fn card(ui: &mut egui::Ui, row: &Row) -> Option<GuideAction> {
         State::Failed(_) => (t.guide_not_working, theme::danger()),
     };
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::border()))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 if let Some(tex) = conversation::cli_symbol(ui.ctx(), row.id) {
-                    ui.add(
-                        egui::Image::new(&tex)
-                            .tint(conversation::symbol_tint(row.id))
-                            .fit_to_exact_size(egui::vec2(16.0, 16.0)),
-                    );
+                    ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(16.0, 16.0)));
                 }
                 ui.label(RichText::new(setup.name).strong());
                 ui.label(RichText::new(status).small().color(color));
@@ -280,7 +276,7 @@ fn command(ui: &mut egui::Ui, step: &str, text: &str) {
             },
         );
         egui::Frame::new()
-            .fill(theme::bg_terminal())
+            .fill(theme::glass(theme::bg_terminal()))
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {

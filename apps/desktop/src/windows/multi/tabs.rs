@@ -28,7 +28,7 @@ pub(super) fn tab_item(
         .interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if selected {
-        prepared.frame.fill = theme::bg_active();
+        prepared.frame.fill = theme::active_fill();
     } else if resp.hovered() {
         prepared.frame.fill = theme::bg_hover();
     }
@@ -105,7 +105,7 @@ pub(super) fn tab_bar(
                 widths.push(
                     16.0 + 10.0
                         + 5.0
-                        + if has_icon { 12.0 + 5.0 } else { 0.0 }
+                        + if has_icon { 15.0 + 5.0 } else { 0.0 }
                         + 5.0
                         + DOTS_WIDTH
                         + tab_label_width(ui, &label),
@@ -151,9 +151,7 @@ pub(super) fn tab_bar(
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), m.session.provider_id)
                         {
                             ui.add(
-                                egui::Image::new(&tex)
-                                    .tint(conversation::symbol_tint(m.session.provider_id))
-                                    .fit_to_exact_size(egui::vec2(12.0, 12.0)),
+                                egui::Image::new(&tex).fit_to_exact_size(egui::vec2(15.0, 15.0)),
                             );
                         }
                         ui.label(label);

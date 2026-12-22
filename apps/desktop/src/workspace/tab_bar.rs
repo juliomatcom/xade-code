@@ -194,7 +194,7 @@ fn menu_dots_button(ui: &mut egui::Ui, id: Id, tip: &str) -> egui::Response {
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
         let fill = if down {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -276,9 +276,9 @@ fn tab_ui(
     let fill = if needs_approval {
         theme::warn_bg()
     } else if active {
-        theme::bg_active()
+        theme::active_fill()
     } else if hovered {
-        theme::bg_active().gamma_multiply(0.5)
+        theme::active_fill().gamma_multiply(0.5)
     } else {
         Color32::TRANSPARENT
     };
@@ -415,29 +415,28 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
         ui.painter().circle_filled(rect.center(), 3.5, color);
     };
     match icon {
-        TabIcon::Session { status, provider } => match provider
-            .and_then(|p| crate::chat::conversation::cli_symbol(ui.ctx(), p).map(|t| (p, t)))
-        {
-            Some((p, tex)) => {
-                egui::Image::new(&tex)
-                    .tint(crate::chat::conversation::symbol_tint(p))
-                    .fit_to_exact_size(rect.size())
-                    .paint_at(ui, rect);
-                // The status rides on the symbol's corner.
-                let corner = Rect::from_center_size(rect.right_bottom(), vec2(6.0, 6.0));
-                ui.painter()
-                    .circle_filled(corner.center(), 3.0, theme::bg_app());
-                let small = Rect::from_center_size(corner.center(), vec2(5.0, 5.0));
-                let color = match status {
-                    SessionStatus::Streaming => theme::accent(),
-                    SessionStatus::NeedsApproval => theme::warn(),
-                    SessionStatus::Error(_) => theme::danger(),
-                    _ => theme::text_muted(),
-                };
-                ui.painter().circle_filled(small.center(), 2.5, color);
+        TabIcon::Session { status, provider } => {
+            match provider.and_then(|p| crate::chat::conversation::cli_symbol(ui.ctx(), p)) {
+                Some(tex) => {
+                    egui::Image::new(&tex)
+                        .fit_to_exact_size(rect.size())
+                        .paint_at(ui, rect);
+                    // The status rides on the symbol's corner.
+                    let corner = Rect::from_center_size(rect.right_bottom(), vec2(6.0, 6.0));
+                    ui.painter()
+                        .circle_filled(corner.center(), 3.0, theme::bg_app());
+                    let small = Rect::from_center_size(corner.center(), vec2(5.0, 5.0));
+                    let color = match status {
+                        SessionStatus::Streaming => theme::accent(),
+                        SessionStatus::NeedsApproval => theme::warn(),
+                        SessionStatus::Error(_) => theme::danger(),
+                        _ => theme::text_muted(),
+                    };
+                    ui.painter().circle_filled(small.center(), 2.5, color);
+                }
+                None => dot(ui, status),
             }
-            None => dot(ui, status),
-        },
+        }
         TabIcon::Multi { status } => dot(ui, status),
         TabIcon::Editor { dirty } => {
             if *dirty {

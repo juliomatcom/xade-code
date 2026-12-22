@@ -1,6 +1,8 @@
 //! Theme tokens, dark and light; the only place that names colors. Each one can be overridden in
-//! settings.json: the `theme` block for dark, `theme_light` for light.
+//! settings.json: the `theme` block for dark, `theme_light`,
+//! `theme_abyss`, `theme_sunset` and `theme_custom` for the others.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 
 use egui::class::{ClassName, HasClasses as _};
@@ -11,7 +13,54 @@ use egui::{
 };
 use serde_json::{Map, Value};
 
-use crate::settings::config;
+use crate::settings::{background, config};
+
+/// Whether a picture shows behind the windows (`background::set`).
+static PICTURE: AtomicBool = AtomicBool::new(false);
+/// How much of its own color a surface keeps over the picture.
+const GLASS: f32 = 0.6;
+/// The same for a selected segment, which often lies on a see-through button group.
+const ACTIVE_GLASS: f32 = 0.4;
+
+pub(crate) fn set_picture(shown: bool) {
+    PICTURE.store(shown, Ordering::Relaxed);
+}
+
+/// `fill` for a card, bubble, code block or message box in a window's body: see-through while a
+/// picture shows behind the window. Never for popups and modals, which cover other content.
+pub fn glass(fill: Color32) -> Color32 {
+    if PICTURE.load(Ordering::Relaxed) {
+        fill.gamma_multiply(GLASS)
+    } else {
+        fill
+    }
+}
+
+/// The fill of a button at rest: `bg_button`, see-through over a picture.
+pub fn button_fill() -> Color32 {
+    glass(bg_button())
+}
+
+/// The fill of an active tab or a selected segment: `bg_active`, see-through over a picture unless
+/// the color already is.
+pub fn active_fill() -> Color32 {
+    let fill = bg_active();
+    if fill.is_opaque() && PICTURE.load(Ordering::Relaxed) {
+        fill.gamma_multiply(ACTIVE_GLASS)
+    } else {
+        fill
+    }
+}
+
+/// One sRGB channel as linear light, for WCAG luminance.
+pub(crate) fn linear_channel(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
 
 /// Hex of `c` as written in settings.json: `#rrggbb`, or `#rrggbbaa` when not opaque.
 pub(crate) fn to_hex(c: Color32) -> String {
@@ -44,16 +93,32 @@ pub enum Mode {
     #[default]
     Dark,
     Light,
+    /// Deep-sea colors with a picture behind the windows.
+    Abyss,
+    /// The light colors with a sunset glow behind the windows.
+    Sunset,
+    /// The user's own theme, where Configure with AI puts the colors it makes. Dark or light by
+    /// its colors.
+    Custom,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 2] = [Mode::Dark, Mode::Light];
+    pub const ALL: [Mode; 5] = [
+        Mode::Dark,
+        Mode::Light,
+        Mode::Abyss,
+        Mode::Sunset,
+        Mode::Custom,
+    ];
 
     /// The `theme_mode` value in settings.json.
     pub fn key(self) -> &'static str {
         match self {
             Mode::Dark => "dark",
             Mode::Light => "light",
+            Mode::Abyss => "abyss",
+            Mode::Sunset => "sunset",
+            Mode::Custom => "custom",
         }
     }
 
@@ -62,6 +127,9 @@ impl Mode {
         match self {
             Mode::Dark => crate::i18n::t().settings.theme_dark,
             Mode::Light => crate::i18n::t().settings.theme_light,
+            Mode::Abyss => crate::i18n::t().settings.theme_abyss,
+            Mode::Sunset => crate::i18n::t().settings.theme_sunset,
+            Mode::Custom => crate::i18n::t().settings.theme_custom,
         }
     }
 
@@ -70,13 +138,16 @@ impl Mode {
         match self {
             Mode::Dark => "theme",
             Mode::Light => "theme_light",
+            Mode::Abyss => "theme_abyss",
+            Mode::Sunset => "theme_sunset",
+            Mode::Custom => "theme_custom",
         }
     }
 
     fn egui(self) -> Theme {
         match self {
-            Mode::Dark => Theme::Dark,
-            Mode::Light => Theme::Light,
+            Mode::Dark | Mode::Abyss | Mode::Custom => Theme::Dark,
+            Mode::Light | Mode::Sunset => Theme::Light,
         }
     }
 }
@@ -86,12 +157,74 @@ static PALETTE: LazyLock<RwLock<(Mode, Palette)>> =
     LazyLock::new(|| RwLock::new((Mode::default(), Palette::default())));
 
 pub fn set_palette(mode: Mode, palette: Palette) {
+    let mode = match mode {
+        Mode::Sunset => Mode::Light,
+        Mode::Custom if is_light(palette.bg_window) => Mode::Light,
+        Mode::Custom => Mode::Dark,
+        preset => preset,
+    };
     *PALETTE.write().unwrap_or_else(|e| e.into_inner()) = (mode, palette);
 }
 
+/// Whether `background` calls for dark text.
+pub fn is_light(background: Color32) -> bool {
+    let luminance = 0.2126 * linear_channel(background.r())
+        + 0.7152 * linear_channel(background.g())
+        + 0.0722 * linear_channel(background.b());
+    // Black and white text stand out equally at this luminance.
+    luminance > 0.179
+}
+
+/// The preset the interface looks like: `Light` for Sunset, and `Dark` or `Light` for the custom
+/// theme by its colors.
 pub fn mode() -> Mode {
     PALETTE.read().unwrap_or_else(|e| e.into_inner()).0
 }
+
+/// The key of a theme block that is not a color: the picture behind windows.
+pub const BACKGROUND_KEY: &str = "background_image";
+
+/// What Abyss changes from the dark preset.
+const ABYSS: &[(&str, &str)] = &[
+    ("bg_app", "#03090d"),
+    ("bg_sidebar", "#02060a"),
+    ("bg_status", "#03090d"),
+    ("bg_panel", "#0c1d26"),
+    ("bg_window", "#061118"),
+    ("bg_selected", "#0c4650"),
+    ("bg_row_selected", "#22d3c524"),
+    ("bg_file", "#050e14"),
+    ("bg_raised", "#0b1a22"),
+    ("bg_hover", "#132a35"),
+    ("bg_button", "#0b1a22"),
+    ("bg_terminal", "#040c12"),
+    ("border", "#9fe8f01f"),
+    ("border_strong", "#2b5260"),
+    ("border_light", "#7fa3ad"),
+    ("text", "#d9e8ec"),
+    ("text_muted", "#8ba6b0"),
+    ("text_ignored", "#66808a"),
+    ("accent", "#14a3a0"),
+    ("accent_fill", "#0b7274"),
+    ("accent_hover", "#22c7bd"),
+    ("ok", "#4fd8c0"),
+    ("ok_bg", "#0d3a3a"),
+    ("cache_fresh", "#5cc0b4"),
+    ("whitespace", "#1f3640"),
+    ("broadcast_bg", "#1b1830"),
+    ("broadcast_border", "#54497f"),
+];
+
+/// What Sunset changes from the light preset: darker text, which lies right on the picture in the
+/// bars and the sidebar.
+const SUNSET: &[(&str, &str)] = &[
+    ("text_muted", "#2b323b"),
+    ("text_ignored", "#3a424c"),
+    ("accent", "#02432f"),
+    ("ok", "#02432f"),
+    ("warn", "#4f3100"),
+    ("danger", "#7a0c14"),
+];
 
 /// Declares every color once: the key it has in settings.json's theme blocks (also the name of
 /// the function that reads it) and its dark and light defaults.
@@ -100,6 +233,9 @@ macro_rules! palette {
         #[derive(Clone, Debug, PartialEq)]
         pub struct Palette {
             $(pub $name: Color32,)*
+            /// The picture behind windows: a file, a web address or a shipped one; `None` is the
+            /// plain `bg_window`.
+            pub background_image: Option<String>,
         }
 
         impl Default for Palette {
@@ -113,14 +249,25 @@ macro_rules! palette {
             pub fn preset(mode: Mode) -> Palette {
                 let pick = |dark, light| {
                     let hex = match mode {
-                        Mode::Dark => dark,
-                        Mode::Light => light,
+                        Mode::Dark | Mode::Abyss | Mode::Custom => dark,
+                        Mode::Light | Mode::Sunset => light,
                     };
                     parse_hex(hex).unwrap_or(Color32::MAGENTA)
                 };
-                Palette {
+                let mut palette = Palette {
                     $($name: pick($dark, $light),)*
+                    background_image: None,
+                };
+                let (changes, picture) = match mode {
+                    Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
+                    Mode::Sunset => (SUNSET, Some(background::BUILTIN_SUNSET)),
+                    Mode::Dark | Mode::Light | Mode::Custom => (&[][..], None),
+                };
+                for (key, hex) in changes {
+                    palette.set_color(key, parse_hex(hex).unwrap_or(Color32::MAGENTA));
                 }
+                palette.background_image = picture.map(str::to_string);
+                palette
             }
 
             /// Every color of `mode`'s preset as hex, keyed as in settings.json and in the order
@@ -167,6 +314,19 @@ macro_rules! palette {
                         })?;
                     }
                 )*
+                match map.get(BACKGROUND_KEY) {
+                    None => {}
+                    Some(Value::Null) => palette.background_image = None,
+                    Some(Value::String(s)) => {
+                        let s = s.trim();
+                        palette.background_image = (!s.is_empty()).then(|| s.to_string());
+                    }
+                    Some(_) => {
+                        return Err(format!(
+                            "{block}.{BACKGROUND_KEY} must be null, a file path or a web address"
+                        ))
+                    }
+                }
                 Ok(palette)
             }
         }
@@ -352,7 +512,7 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
             frame.stroke.color = match args.state {
                 WidgetState::Noninteractive => Color32::TRANSPARENT,
                 WidgetState::Inactive => {
-                    if frame.fill == bg_button() {
+                    if frame.fill == button_fill() {
                         border()
                     } else {
                         Color32::TRANSPARENT
@@ -379,7 +539,7 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
             } else if matches!(args.state, WidgetState::Hovered) {
                 bg_hover()
             } else {
-                bg_active()
+                active_fill()
             };
         }
         if !in_menu {
@@ -407,7 +567,7 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
                 WidgetState::Inactive => border(),
                 WidgetState::Hovered | WidgetState::Active => border_strong(),
             };
-            frame.fill = if idle { bg_button() } else { bg_hover() };
+            frame.fill = if idle { button_fill() } else { bg_hover() };
         }
         style
     }
@@ -487,8 +647,8 @@ pub fn refresh(ctx: &egui::Context) {
 
 fn visuals(mode: Mode) -> Visuals {
     let mut v = match mode {
-        Mode::Dark => Visuals::dark(),
-        Mode::Light => Visuals::light(),
+        Mode::Dark | Mode::Abyss | Mode::Custom => Visuals::dark(),
+        Mode::Light | Mode::Sunset => Visuals::light(),
     };
     // Subpixel binning blurs vertical stems on 1x/fractional-DPI displays; snap glyphs instead.
     v.text_options.subpixel_binning = false;
@@ -511,7 +671,7 @@ fn visuals(mode: Mode) -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(1.0, text());
     for s in [&mut w.inactive, &mut w.open] {
         s.bg_fill = accent();
-        s.weak_bg_fill = bg_button();
+        s.weak_bg_fill = button_fill();
         s.bg_stroke = Stroke::new(1.0, border());
         s.fg_stroke = Stroke::new(1.0, text());
     }
@@ -596,8 +756,8 @@ pub fn terminal_color(color: vt100::Color, fg: bool) -> Color32 {
         vt100::Color::Default => terminal_bg(),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(i @ 0..=15) => match mode() {
-            Mode::Dark => ANSI_DARK[usize::from(i)],
-            Mode::Light => ANSI_LIGHT[usize::from(i)],
+            Mode::Dark | Mode::Abyss | Mode::Custom => ANSI_DARK[usize::from(i)],
+            Mode::Light | Mode::Sunset => ANSI_LIGHT[usize::from(i)],
         },
         // The 6×6×6 color cube.
         vt100::Color::Idx(i @ 16..=231) => {
@@ -844,6 +1004,8 @@ mod palette_tests {
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
             let preset = Palette::preset(mode);
+            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset);
+            assert_eq!(preset.background_image.is_some(), pictured);
             assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
             assert!(luminance(preset.bg_sidebar) < luminance(preset.bg_window));
         }
@@ -865,6 +1027,18 @@ mod palette_tests {
             }
         };
         0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    }
+
+    #[test]
+    fn sunset_text_is_readable_on_the_sky() {
+        let p = Palette::preset(Mode::Sunset);
+        // The blue behind the ends of the bottom bar, as drawn.
+        let sky = Color32::from_rgb(139, 171, 203);
+        let contrast = |c| (luminance(sky) + 0.05) / (luminance(c) + 0.05);
+        for c in [p.text, p.text_muted, p.accent, p.ok, p.warn, p.danger] {
+            assert!(contrast(c) >= 4.5, "{} {}", to_hex(c), contrast(c));
+        }
+        assert!(contrast(p.text_ignored) >= 4.0);
     }
 
     #[test]
@@ -913,7 +1087,11 @@ mod palette_tests {
 
     #[test]
     fn the_terminal_colors_are_readable_in_both_presets() {
-        for (mode, ansi) in [(Mode::Dark, ANSI_DARK), (Mode::Light, ANSI_LIGHT)] {
+        for (mode, ansi) in [
+            (Mode::Dark, ANSI_DARK),
+            (Mode::Light, ANSI_LIGHT),
+            (Mode::Abyss, ANSI_DARK),
+        ] {
             let bg = Palette::preset(mode).bg_file;
             // Black (0 and 8) is meant to sit close to the background.
             for i in (1..8).chain(9..16) {

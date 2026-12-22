@@ -184,7 +184,9 @@ pub fn streaming_card(ui: &mut egui::Ui, kind: StreamKind, title: Option<&str>, 
         (StreamKind::Canvas, Some(title)) => (t.rich_building_canvas_titled)(title).into(),
     };
     egui::Frame::new()
-        .fill(crate::settings::theme::bg_raised())
+        .fill(crate::settings::theme::glass(
+            crate::settings::theme::bg_raised(),
+        ))
         .corner_radius(crate::settings::theme::CARD_RADIUS)
         .inner_margin(8)
         .show(ui, |ui| {

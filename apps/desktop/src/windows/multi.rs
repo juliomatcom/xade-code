@@ -24,7 +24,7 @@ use crate::chat::rich::path_links::PathLinks;
 use crate::chat::{composer, conversation};
 use crate::settings::config::SendMode;
 use crate::settings::keymap::{self, Action};
-use crate::settings::theme;
+use crate::settings::{background, theme};
 use crate::ui::controls;
 use crate::ui::icons;
 use crate::ui::scroll_list::{self, RowSpec};
@@ -245,7 +245,7 @@ pub fn show(
         .show_separator_line(false)
         .frame(
             egui::Frame::new()
-                .fill(theme::bg_window())
+                .fill(background::body_fill(ui.ctx()))
                 // Its bottom corners are the pane's: square ones would poke out of them.
                 .corner_radius(theme::pane_bottom_radius())
                 .inner_margin(egui::Margin::same(8)),
@@ -290,26 +290,17 @@ pub fn show(
             // click the chat text underneath, while the tabs on top still take theirs.
             let cover = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), bar_height));
             bar.interact(cover, bar_id.with("cover"), egui::Sense::click_and_drag());
-            let veil = theme::bg_window().gamma_multiply(0.9);
-            let shown = egui::Frame::new().fill(veil).show(&mut bar, |ui| {
+            let veil = bar.painter().add(egui::Shape::Noop);
+            let shown = egui::Frame::new().show(&mut bar, |ui| {
                 ui.set_width(ui.available_width());
                 tab_bar(ui, vm, members, env);
                 if vm.active_tab == MultiTab::Team {
                     approval_jump_strip(ui, vm, members);
                 }
             });
-            // The veil fades out below the bar instead of ending on a hard line.
             let rect = shown.response.rect;
-            let fade =
-                egui::Rect::from_min_size(rect.left_bottom(), egui::vec2(rect.width(), 18.0));
-            let mut mesh = egui::Mesh::default();
-            mesh.colored_vertex(fade.left_top(), veil);
-            mesh.colored_vertex(fade.right_top(), veil);
-            mesh.colored_vertex(fade.right_bottom(), egui::Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.left_bottom(), egui::Color32::TRANSPARENT);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            bar.painter().add(mesh);
+            bar.painter()
+                .set(veil, background::bar_veil(ui.ctx(), rect));
             let height = rect.height();
             if height != bar_height {
                 ui.ctx().data_mut(|d| d.insert_temp(bar_id, height));

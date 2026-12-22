@@ -124,6 +124,7 @@ pub const STICKY_PROMPT: &str = "STICKY_REPLY";
 pub const CONFIG_MATRIX_PROMPT: &str = "use a matrix theme";
 pub const CONFIG_MIXED_PROMPT: &str = "mix preview and save changes";
 pub const CONFIG_LONG_ERROR_PROMPT: &str = "make an unreadable theme";
+pub const CONFIG_BACKGROUND_PROMPT: &str = "draw a background";
 pub const CONFIG_HOLD_PROMPT: &str = "preview a slow change";
 
 fn ai_settings_reply(prompt: &str) -> String {
@@ -135,6 +136,11 @@ fn ai_settings_reply(prompt: &str) -> String {
     if prompt.contains(CONFIG_LONG_ERROR_PROMPT) {
         return format!(
             r##"{{"changes":{{"{block}":{{"text":"#000000","bg_app":"#000000","bg_sidebar":"#000000","bg_panel":"#000000","bg_window":"#000000","bg_file":"#000000","bg_raised":"#000000","bg_button":"#000000","accent":"#ffffff","accent_fill":"#ffffff","danger":"#ffffff","on_accent":"#ffffff"}}}},"note":"Make it black."}}"##
+        );
+    }
+    if prompt.contains(CONFIG_BACKGROUND_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"background_image":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 1000'><defs><radialGradient id='g'><stop offset='0' stop-color='#ffd9a0'/><stop offset='1' stop-color='#803060'/></radialGradient></defs><rect width='1600' height='1000' fill='#803060'/><circle cx='1000' cy='350' r='420' fill='url(#g)'/></svg>"}}}},"note":"Drew a sunset."}}"##
         );
     }
     if prompt.contains(CONFIG_MIXED_PROMPT) {

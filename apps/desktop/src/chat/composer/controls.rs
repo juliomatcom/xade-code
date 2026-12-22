@@ -28,7 +28,7 @@ pub(crate) fn attach_button(ui: &mut egui::Ui) -> bool {
     if ui.is_rect_visible(rect) {
         let down = resp.is_pointer_button_down_on();
         let fill = if down {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -77,12 +77,8 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     ui.spacing_mut().interact_size.y = height.max(ui.spacing().interact_size.y);
     ui.horizontal(|ui| {
         if let Some(tex) = conversation::cli_symbol(ui.ctx(), vm.session.provider_id) {
-            ui.add(
-                egui::Image::new(&tex)
-                    .tint(conversation::symbol_tint(vm.session.provider_id))
-                    .fit_to_exact_size(egui::Vec2::splat(CLI_MARK)),
-            )
-            .on_hover_text(provider.map_or(t.composer_agent, |p| p.display_name()));
+            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::Vec2::splat(CLI_MARK)))
+                .on_hover_text(provider.map_or(t.composer_agent, |p| p.display_name()));
         }
         let options: Vec<crate::ui::search_select::SearchOption<'_>> = models
             .iter()
@@ -158,7 +154,11 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
         let (label, fill, fg) = if on {
             (t.composer_auto_on, theme::ok_bg(), theme::ok())
         } else {
-            (t.composer_auto_off, theme::bg_button(), theme::text_muted())
+            (
+                t.composer_auto_off,
+                theme::button_fill(),
+                theme::text_muted(),
+            )
         };
         let mut pill = egui::Button::new(pill_label(ui, icons::AUTO, Some(label), fg)).fill(fill);
         if on {
@@ -206,7 +206,11 @@ fn computer_pill(ui: &mut egui::Ui, vm: &SessionVm) {
     let (label, fill, fg) = if vm.computer_on {
         (t.computer_pill_on, theme::warn_bg(), theme::warn())
     } else {
-        (t.computer_pill_off, theme::bg_button(), theme::text_muted())
+        (
+            t.computer_pill_off,
+            theme::button_fill(),
+            theme::text_muted(),
+        )
     };
     let job = pill_label(ui, icons::COMPUTER, (!compact).then_some(label), fg);
     let tip = if compact {

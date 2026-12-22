@@ -18,7 +18,7 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     };
     if none_usable && failing.is_empty() {
         egui::Frame::new()
-            .fill(theme::bg_raised())
+            .fill(theme::glass(theme::bg_raised()))
             .stroke(egui::Stroke::new(1.0, theme::danger()))
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
@@ -31,7 +31,7 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     }
     for (id, text) in failing {
         egui::Frame::new()
-            .fill(theme::bg_raised())
+            .fill(theme::glass(theme::bg_raised()))
             .stroke(egui::Stroke::new(1.0, theme::danger()))
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
@@ -254,9 +254,9 @@ pub(super) fn card_ui(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let fill = if resp.hovered() {
-        theme::bg_hover()
+        theme::glass(theme::bg_hover())
     } else {
-        theme::bg_raised()
+        theme::glass(theme::bg_raised())
     };
     ui.painter().rect(
         rect,
@@ -363,9 +363,7 @@ pub(super) fn card_ui(
             egui::vec2(CLI_ICON_SIZE, CLI_ICON_SIZE),
         );
         if let Some(tex) = crate::chat::conversation::cli_symbol(ui.ctx(), pid) {
-            egui::Image::new(&tex)
-                .tint(crate::chat::conversation::symbol_tint(pid))
-                .paint_at(ui, icon_rect);
+            egui::Image::new(&tex).paint_at(ui, icon_rect);
         }
         icon_right -= CLI_ICON_SIZE + CLI_ICON_GAP;
     }

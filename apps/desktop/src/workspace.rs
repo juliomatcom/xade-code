@@ -28,7 +28,7 @@ use crate::agents::teams::modal::Tab;
 use crate::app::{App, SessionVm};
 use crate::chat::media::MediaCache;
 use crate::settings::config::SendMode;
-use crate::settings::theme;
+use crate::settings::{background, theme};
 use crate::windows::changes_review_window::{self, ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::database::{self, DatabaseVm};
 use crate::windows::git::{self as git_window, GitWindowVm};
@@ -163,7 +163,8 @@ macro_rules! env {
 /// session is still opening, so the pane never collapses or flashes empty.
 fn paint_session_loading(ui: &mut egui::Ui, rect: egui::Rect) {
     let painter = ui.painter();
-    painter.rect_filled(rect, theme::pane_bottom_radius(), theme::bg_window());
+    let fill = background::body_fill(ui.ctx());
+    painter.rect_filled(rect, theme::pane_bottom_radius(), fill);
     let loading = crate::i18n::t().app.loading;
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = painter.layout_no_wrap(loading.to_owned(), font, theme::text_muted());
@@ -657,6 +658,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             | WindowKind::ChangesReview(_) => theme::bg_window(),
             WindowKind::Editor(_) | WindowKind::Terminal(_) => theme::bg_file(),
         };
+        // Files and diffs stay plain: code is colored for one flat color. A terminal shows as much
+        // of the picture as its own setting says.
+        let transparency = app.config.terminal_transparency;
+        let pictured = !collapsed
+            && match kind {
+                WindowKind::Editor(_) | WindowKind::ChangesReview(_) => false,
+                WindowKind::Terminal(_) => transparency > 0,
+                _ => true,
+            };
+        let fill = if pictured {
+            background::fill_or_clear(&ctx, fill)
+        } else {
+            fill
+        };
         let win = window(
             wid,
             fill,
@@ -695,6 +710,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.style_mut().visuals.widgets.active.bg_stroke =
                     style_before.visuals.widgets.active.bg_stroke;
                 ctx.set_global_style(Arc::clone(&style_before));
+                if pictured {
+                    let veil = match kind {
+                        // Chats back their own text, so the picture stays clear around it.
+                        WindowKind::Session(_) | WindowKind::MultiSession(_) => None,
+                        WindowKind::Terminal(_) => Some(background::terminal_veil(transparency)),
+                        _ => Some(background::reading_veil()),
+                    };
+                    background::paint(ui, ui.max_rect(), veil);
+                }
                 bar_out = egui::Panel::top(wid.with("tabs"))
                     .exact_size(TAB_BAR_HEIGHT)
                     .resizable(false)
@@ -724,7 +748,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         highlights.extend(o.highlight);
                     }
                     Some(Taken::Terminal(id, vm)) => {
-                        out = terminal::view::show(ui, *id, vm, focused);
+                        out = terminal::view::show(ui, *id, vm, focused, fill);
                     }
                     Some(Taken::Guide(vm)) => {
                         out = guide::show(ui, vm, &guide_rows);
@@ -982,6 +1006,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for (pane_id, idx) in activations {
         if let Some(kind) = app.layout.focus_tab_index(pane_id, idx) {
             app.request_composer_focus(kind);
+            app.save_windows();
         }
     }
     if let Some(id) = toggle_max {
