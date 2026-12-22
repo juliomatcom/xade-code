@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.51.4 - 2026-12-22
+
+### Bug Fixes 🐛
+- **Update is offered only when it's ready for your computer**: the Install button no longer appears for a new release that doesn't yet have a build for your platform, such as an Apple Silicon build when you're on an Intel Mac.
+
 ## 0.51.3 - 2026-12-22
 
 ### Bug Fixes 🐛
