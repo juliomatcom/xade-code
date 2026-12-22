@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.53.0 - 2026-12-22
+
+### New ✨
+- **Live shader views in chat**: models can now answer with interactive graphics that run right in the conversation, such as water you can touch, fire, particles or a simulation that explains an idea. Just ask for one, click the picture to run it, then use your mouse and its sliders. It works with every model, in single sessions and Multi-Sessions.
+- **Capture and Fix**: **Capture** attaches a picture of a shader view to your next message. When a shader has an error, **Fix** drafts a message asking the model to repair it. Neither sends anything until you do.
+- **Safe by design**: a shader view starts only when you click it, runs in its own process without access to your files or the network, and is stopped if it takes too long. Computers without a graphics card can use a software renderer where one is available.
+
 ## 0.52.0 - 2026-12-22
 
 ### New ✨
