@@ -19,6 +19,26 @@ use crate::transcript::{self, FileStamp};
 const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const FALLBACK_DEFAULT: &str = "sonnet";
 
+/// The vendor's install script, which `update_cli` reruns.
+const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
+    url: "https://claude.ai/install.sh",
+    shell: "bash",
+    ps1: Some("https://claude.ai/install.ps1"),
+    env: &[],
+};
+
+/// Where that script puts the CLI: its versions folder, or on Windows the program itself.
+fn install_root() -> Option<std::path::PathBuf> {
+    let home = xade_core::proc::home_dir()?;
+    if cfg!(windows) {
+        return Some(home.join(".local/bin/claude.exe"));
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".local/share"), std::path::PathBuf::from);
+    Some(data.join("claude"))
+}
+
 pub struct ClaudeProvider {
     binary: OnceLock<PathBuf>,
     /// Finds a binary that was missing at startup; `None` for a fixed one.
@@ -195,7 +215,8 @@ impl AgentProvider for ClaudeProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
-        xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
+        xade_core::proc::update_cli(binary, &["update"], &INSTALLER, install_root())
+            .map_err(ProviderError::Spawn)
     }
 
     fn cli_version(&self) -> Option<String> {

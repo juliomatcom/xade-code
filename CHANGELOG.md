@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.51.2 - 2026-12-22
+
+### Improvements 🙌
+- **More reliable CLI updates**: **Update** now reruns the official installer for Claude Code, Codex, Grok, OpenCode and Copilot when that installer is how you got them, the same as installing again. CLIs installed another way, and Antigravity, still use their own update command.
+- **Errors name the session**: when a session fails to open, the error shows its name, agent, folder and ID, ready to copy or report.
+
+### Bug Fixes 🐛
+- **No more "session not found" at startup**: a new session you never sent anything to is no longer saved for reopening.
+
 ## 0.51.1 - 2026-12-21
 
 ### Bug Fixes 🐛

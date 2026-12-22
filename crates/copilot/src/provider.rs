@@ -24,6 +24,19 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// The whole catalog probe, effort reads included.
 const PROBE_BUDGET: Duration = Duration::from_secs(25);
 
+/// The vendor's install script, which `update_cli` reruns.
+const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
+    url: "https://gh.io/copilot-install",
+    shell: "bash",
+    ps1: None,
+    env: &[],
+};
+
+/// Where that script puts the CLI; a link there into a package is not under it.
+fn install_root() -> Option<std::path::PathBuf> {
+    Some(xade_core::proc::home_dir()?.join(".local/bin/copilot"))
+}
+
 pub struct CopilotProvider {
     binary: OnceLock<PathBuf>,
     /// Finds a binary that was missing at startup; `None` for a fixed one.
@@ -186,7 +199,8 @@ impl AgentProvider for CopilotProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
-        xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
+        xade_core::proc::update_cli(binary, &["update"], &INSTALLER, install_root())
+            .map_err(ProviderError::Spawn)
     }
 
     fn cli_version(&self) -> Option<String> {

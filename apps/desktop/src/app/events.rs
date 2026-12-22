@@ -402,22 +402,37 @@ impl App {
                 }
             }
             (Some(id), AppEventKind::Error(msg)) if self.restoring.remove(&Saved::Session(id)) => {
-                tracing::warn!(error = %msg, "skipping restored session that could not be opened");
+                tracing::warn!(session = %id.0, error = %msg, "skipping restored session that could not be opened");
+                let details = self.session_details(id);
+                self.opening.remove(&id);
                 self.drop_session(id);
                 self.finish_restore();
-                self.report(ErrorReport::new(
-                    crate::i18n::t().app.err_restore_window,
-                    msg,
-                ));
+                self.report(
+                    ErrorReport::new(crate::i18n::t().app.err_restore_window, msg)
+                        .with_details(details),
+                );
             }
-            (_, AppEventKind::Error(msg)) => {
+            (id, AppEventKind::Error(msg)) => {
                 if let Some(modal) = self.teams_modal.as_mut() {
                     modal.on_error();
                 }
                 if let Some(modal) = self.schedules_modal.as_mut() {
                     modal.on_error();
                 }
-                self.report(ErrorReport::new(crate::i18n::t().app.err_generic, msg));
+                let t = &crate::i18n::t().app;
+                let report = match id {
+                    Some(id) => {
+                        let title = if self.opening.remove(&id) {
+                            tracing::warn!(session = %id.0, "session could not be opened");
+                            t.err_open_session
+                        } else {
+                            t.err_generic
+                        };
+                        ErrorReport::new(title, msg).with_details(self.session_details(id))
+                    }
+                    None => ErrorReport::new(t.err_generic, msg),
+                };
+                self.report(report);
             }
             (Some(id), AppEventKind::SessionRewound { messages, .. }) => {
                 self.on_session_rewound(id, messages);
@@ -445,15 +460,23 @@ impl App {
             (Some(_), AppEventKind::SessionCreated(s)) => {
                 // A scheduled run starts headless: no window until the user opens it.
                 if s.schedule_status.is_none() {
+                    // Before its window opens, so the saved list leaves it out.
+                    self.unstored.insert(s.id);
                     self.insert_vm(s, Vec::new());
                 }
                 self.refresh_workspaces();
                 self.refresh_cards();
             }
-            (Some(_), AppEventKind::SessionStored) => self.refresh_cards(),
+            (Some(id), AppEventKind::SessionStored) => {
+                self.unstored.remove(&id);
+                self.save_windows();
+                self.refresh_cards();
+            }
             (Some(_), AppEventKind::SessionOpened { session, messages }) => {
                 self.restoring.remove(&Saved::Session(session.id));
                 let id = session.id;
+                self.opening.remove(&id);
+                self.unstored.remove(&id);
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
                 self.media.refresh_files();
@@ -682,6 +705,7 @@ impl App {
             }
             (_, AppEventKind::MultiOpenFailed { multi_id, message }) => {
                 let was_restoring = self.restoring.remove(&Saved::MultiSession(multi_id));
+                let details = self.multi_details(multi_id);
                 self.drop_multi_session(multi_id);
                 if was_restoring {
                     tracing::warn!(error = %message, "skipping restored multi-session that could not be opened");
@@ -692,7 +716,7 @@ impl App {
                 } else {
                     crate::i18n::t().app.err_open_multi
                 };
-                self.report(ErrorReport::new(title, message));
+                self.report(ErrorReport::new(title, message).with_details(details));
             }
             (_, AppEventKind::MultiTeamMessage { multi_id, message }) => {
                 if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {

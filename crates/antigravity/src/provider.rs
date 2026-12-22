@@ -148,6 +148,7 @@ impl AgentProvider for AntigravityProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
+        // Not its install script: that does nothing once `agy` is there.
         xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
     }
 

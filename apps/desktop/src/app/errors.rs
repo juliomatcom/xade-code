@@ -49,8 +49,8 @@ struct Entry {
     count: u32,
 }
 
-/// Errors waiting to be shown, one at a time. An error equal to a queued one (same title and
-/// message) only raises that one's count.
+/// Errors waiting to be shown, one at a time. An error equal to a queued one (same title,
+/// message and details) only raises that one's count.
 #[derive(Default)]
 pub struct ErrorQueue {
     items: VecDeque<Entry>,
@@ -58,11 +58,10 @@ pub struct ErrorQueue {
 
 impl ErrorQueue {
     pub fn push(&mut self, report: ErrorReport) {
-        if let Some(e) = self
-            .items
-            .iter_mut()
-            .find(|e| e.report.title == report.title && e.report.message == report.message)
-        {
+        if let Some(e) = self.items.iter_mut().find(|e| {
+            (&e.report.title, &e.report.message, &e.report.details)
+                == (&report.title, &report.message, &report.details)
+        }) {
             e.count += 1;
         } else if self.items.len() < MAX_QUEUED {
             self.items.push_back(Entry { report, count: 1 });

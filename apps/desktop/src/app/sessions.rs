@@ -654,6 +654,7 @@ impl App {
             multi_id: id,
             title,
         });
+        self.save_windows();
     }
 
     pub fn open_confirmed(&mut self, id: SessionId, background: bool) {
@@ -723,6 +724,7 @@ impl App {
         }
         self.background.remove(&id);
         if !self.is_live(id) {
+            self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
         }
         self.focus(WindowKind::Session(id));
@@ -736,6 +738,7 @@ impl App {
         if self.is_live(id) {
             self.add_window(WindowKind::Session(id));
         } else if self.background.insert(id) {
+            self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
         }
     }
@@ -883,6 +886,7 @@ impl App {
             session_id: id,
             title,
         });
+        self.save_windows();
     }
 
     pub(super) fn set_fork_preparing(&mut self, id: SessionId, on: bool) {

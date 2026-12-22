@@ -275,6 +275,13 @@ pub struct Strings {
     pub err_generic: &'static str,
     /// Title: a multi-session could not be opened.
     pub err_open_multi: &'static str,
+    /// Title: a stored session could not be opened.
+    pub err_open_session: &'static str,
+    /// Error details about a session: the labels of its title, agent CLI, folder and id.
+    pub err_detail_name: &'static str,
+    pub err_detail_agent: &'static str,
+    pub err_detail_folder: &'static str,
+    pub err_detail_id: &'static str,
     /// Title: a memory file could not be opened.
     pub err_open_memory: &'static str,
     /// Title: the team instructions could not be opened.
@@ -534,6 +541,11 @@ pub const EN: Strings = Strings {
     err_more: |n| format!("{n} more"),
     err_generic: "Something went wrong",
     err_open_multi: "Could not open the multi-session",
+    err_open_session: "Could not open the session",
+    err_detail_name: "Session",
+    err_detail_agent: "Agent",
+    err_detail_folder: "Folder",
+    err_detail_id: "ID",
     err_open_memory: "Could not open the memory file",
     err_open_instructions: "Could not open the instructions",
     err_open_browser: "Could not open it in the browser",

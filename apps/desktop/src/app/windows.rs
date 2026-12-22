@@ -1,9 +1,35 @@
 //! Workspace windows, folders, focus and quitting.
 
 use super::*;
+use crate::windows::saved::{Label, Labels};
 
 /// How long an "open in new window" waits for its window before the next one is a plain tab.
 const NEW_WINDOW_LIFE: Duration = Duration::from_secs(15);
+
+/// Longest session title kept in the window list and in error reports.
+const MAX_LABEL_TITLE: usize = 120;
+
+fn short_title(title: &str) -> String {
+    title.chars().take(MAX_LABEL_TITLE).collect()
+}
+
+/// One `Name: value` line per fact known, the id always.
+fn details(id: uuid::Uuid, label: Option<Label>) -> String {
+    let t = &crate::i18n::t().app;
+    let label = label.unwrap_or_default();
+    let id = id.to_string();
+    [
+        (t.err_detail_name, label.title),
+        (t.err_detail_agent, label.agent),
+        (t.err_detail_folder, label.folder),
+        (t.err_detail_id, id),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| format!("{name}: {value}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
 
 impl App {
     pub fn add_directory(&self) {
@@ -119,7 +145,8 @@ impl App {
     /// The saved form of a window, if it can be reopened (the guide and unsaved files cannot).
     fn saved_of(&self, kind: WindowKind) -> Option<Saved> {
         match kind {
-            WindowKind::Session(id) => Some(Saved::Session(id)),
+            // A session nothing was sent to is not in the store: there is nothing to reopen.
+            WindowKind::Session(id) => (!self.unstored.contains(&id)).then_some(Saved::Session(id)),
             WindowKind::MultiSession(id) => Some(Saved::MultiSession(id)),
             WindowKind::Editor(id) => self.editors.map.get(&id)?.path.clone().map(Saved::File),
             WindowKind::Terminal(id) => self
@@ -373,6 +400,7 @@ impl App {
             pruned = !gone.is_empty();
             saved = saved.normalized();
         }
+        self.window_labels = crate::windows::saved::load_labels(&file);
         self.windows_file = Some(file);
         if self.config.restore_windows && !saved.panes.is_empty() {
             self.restore_plan = Some(restore::RestorePlan::new(&saved));
@@ -454,11 +482,89 @@ impl App {
             return;
         };
         let now = self.saved_layout();
-        if now == self.windows_saved {
+        let labels = self.labels_of(&now);
+        if now == self.windows_saved && labels == self.window_labels {
             return;
         }
         self.windows_saved = now.clone();
-        crate::windows::saved::save_layout_later(&self.rt, file, now);
+        self.window_labels = labels.clone();
+        crate::windows::saved::save_layout_later(&self.rt, file, now, labels);
+    }
+
+    /// The names of the chats in `layout`, for the saved list.
+    fn labels_of(&self, layout: &crate::windows::saved::SavedLayout) -> Labels {
+        layout
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .filter_map(|saved| match saved {
+                Saved::Session(id) => Some((id.0, self.session_label(*id)?)),
+                Saved::MultiSession(id) => Some((id.0, self.multi_label(*id)?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What is known about a session, open or not: from its window, its card, else the saved
+    /// window list.
+    fn session_label(&self, id: SessionId) -> Option<Label> {
+        if let Some(vm) = self.sessions.get(&id) {
+            return Some(Label {
+                agent: self.provider_name(vm.session.provider_id).into(),
+                folder: vm.cwd.display().to_string(),
+                title: short_title(&vm.session.title),
+            });
+        }
+        self.card_label(|card| card.session_id() == Some(id))
+            .or_else(|| self.window_labels.get(&id.0).cloned())
+    }
+
+    fn multi_label(&self, id: MultiSessionId) -> Option<Label> {
+        if let Some(mvm) = self.multi_sessions.get(&id) {
+            return Some(Label {
+                agent: String::new(),
+                folder: self.workspace_folder(mvm.multi.workspace_id),
+                title: short_title(&mvm.multi.title),
+            });
+        }
+        self.card_label(|card| card.multi_id() == Some(id))
+            .or_else(|| self.window_labels.get(&id.0).cloned())
+    }
+
+    fn card_label(&self, is_it: impl Fn(&SessionCard) -> bool) -> Option<Label> {
+        let card = self
+            .home
+            .cards
+            .iter()
+            .chain(self.home.sidebar_sessions.values().flatten())
+            .find(|card| is_it(card))?;
+        Some(Label {
+            agent: if card.multi_id().is_some() {
+                String::new()
+            } else {
+                self.provider_name(card.provider_id).into()
+            },
+            folder: self.workspace_folder(card.workspace_id),
+            title: short_title(&card.title),
+        })
+    }
+
+    fn workspace_folder(&self, id: WorkspaceId) -> String {
+        self.home
+            .workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.root_path.display().to_string())
+            .unwrap_or_default()
+    }
+
+    /// What an error report says about the session it is about.
+    pub(super) fn session_details(&self, id: SessionId) -> String {
+        details(id.0, self.session_label(id))
+    }
+
+    pub(super) fn multi_details(&self, id: MultiSessionId) -> String {
+        details(id.0, self.multi_label(id))
     }
 
     /// The Tile button and shortcut: lays the panes out again. Windows moved by hand give the

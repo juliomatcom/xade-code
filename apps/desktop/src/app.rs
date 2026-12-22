@@ -166,6 +166,12 @@ pub struct App {
     /// Where the open windows are saved; `None` for a launch with a path, which leaves the plain window's list alone.
     windows_file: Option<PathBuf>,
     windows_saved: crate::windows::saved::SavedLayout,
+    /// The chat names last written with it.
+    window_labels: crate::windows::saved::Labels,
+    /// Sessions created here that nothing was sent to yet, so the store does not hold them.
+    unstored: HashSet<SessionId>,
+    /// Stored sessions asked to open and not yet answered.
+    opening: HashSet<SessionId>,
     /// Where saved panes go while their windows are still opening.
     restore_plan: Option<restore::RestorePlan>,
     /// An "open in new window" waiting for its window: the next one opens in a pane of its own
@@ -459,6 +465,9 @@ impl App {
             layout: WorkspaceLayout::default(),
             windows_file: None,
             windows_saved: Default::default(),
+            window_labels: Default::default(),
+            unstored: Default::default(),
+            opening: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -640,6 +649,9 @@ impl App {
             layout: WorkspaceLayout::default(),
             windows_file: None,
             windows_saved: Default::default(),
+            window_labels: Default::default(),
+            unstored: Default::default(),
+            opening: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,

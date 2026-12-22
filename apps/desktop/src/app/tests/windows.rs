@@ -1406,3 +1406,70 @@ fn turning_restore_windows_off_or_on_in_settings_rewrites_the_list_at_once() {
     assert_eq!(back.panes[0].tabs, vec![Saved::Git]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_session_that_cannot_reopen_is_named_from_the_saved_list() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let file = crate::windows::saved::path(&dir.join("settings.json"));
+    let gone = SessionId::new();
+    save_one_pane(&file, &[Saved::Session(gone)]);
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&format!(
+        "name {}\tClaude Code\t/work/app\tFix the login\n",
+        gone.0
+    ));
+    std::fs::write(&file, text).unwrap();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    app.restore_windows(file);
+    app.on_msg(UiMsg::App(Box::new(AppEvent {
+        session_id: Some(gone),
+        kind: AppEventKind::Error("session not found".into()),
+    })));
+    let (report, _) = app.errors.current().expect("reported");
+    assert_eq!(report.title, crate::i18n::EN.app.err_restore_window);
+    assert_eq!(report.message, "session not found");
+    assert_eq!(
+        report.details,
+        format!(
+            "Session: Fix the login\nAgent: Claude Code\nFolder: /work/app\nID: {}",
+            gone.0
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session is stored with its first message; saving it sooner would leave a window that can
+/// never reopen.
+#[test]
+fn a_new_session_is_saved_only_once_it_is_stored() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let file = crate::windows::saved::path(&dir.join("settings.json"));
+    app.windows_file = Some(file.clone());
+    let mut session = new_session_row();
+    session.title = "Fix the login".into();
+    let id = session.id;
+    let event = |kind| {
+        UiMsg::App(Box::new(AppEvent {
+            session_id: Some(id),
+            kind,
+        }))
+    };
+    app.open_git_window();
+    app.on_msg(event(AppEventKind::SessionCreated(session)));
+    let tabs =
+        |l: &SavedLayout| -> Vec<Saved> { l.panes.iter().flat_map(|p| p.tabs.clone()).collect() };
+    let before = wait_for_layout(&file, |l| !l.panes.is_empty());
+    assert_eq!(tabs(&before), vec![Saved::Git]);
+    app.on_msg(event(AppEventKind::SessionStored));
+    let after = wait_for_layout(&file, |l| tabs(l).contains(&Saved::Session(id)));
+    assert_eq!(tabs(&after), vec![Saved::Git, Saved::Session(id)]);
+    let labels = crate::windows::saved::load_labels(&file);
+    assert_eq!(labels[&id.0].title, "Fix the login");
+    let _ = std::fs::remove_dir_all(&dir);
+}

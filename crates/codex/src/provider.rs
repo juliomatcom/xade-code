@@ -39,6 +39,23 @@ struct Catalog {
     account_label: Option<String>,
 }
 
+/// The vendor's install script, which `update_cli` reruns.
+const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
+    url: "https://chatgpt.com/codex/install.sh",
+    shell: "sh",
+    ps1: Some("https://chatgpt.com/codex/install.ps1"),
+    env: &[("CODEX_NON_INTERACTIVE", "1")],
+};
+
+/// Where that script keeps the releases its `codex` link points into.
+fn install_root() -> Option<std::path::PathBuf> {
+    let codex = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(xade_core::proc::home_dir()?.join(".codex")))?;
+    Some(codex.join("packages/standalone"))
+}
+
 pub struct CodexProvider {
     binary: OnceLock<PathBuf>,
     /// Finds a binary that was missing at startup; `None` for a fixed one.
@@ -427,7 +444,8 @@ impl AgentProvider for CodexProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
-        xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
+        xade_core::proc::update_cli(binary, &["update"], &INSTALLER, install_root())
+            .map_err(ProviderError::Spawn)
     }
 
     fn cli_version(&self) -> Option<String> {

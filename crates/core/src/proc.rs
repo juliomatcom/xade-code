@@ -254,18 +254,115 @@ pub fn signal_shutdown() {
     SHUTDOWN.store(true, Ordering::Relaxed);
 }
 
+/// A vendor's official install script, rerun to update the copy it installed.
+pub struct Installer {
+    /// The script Unix runs.
+    pub url: &'static str,
+    /// The shell that script is written for.
+    pub shell: &'static str,
+    /// The PowerShell script, where the vendor has one that updates in place.
+    pub ps1: Option<&'static str>,
+    /// Variables that keep the script from asking questions.
+    pub env: &'static [(&'static str, &'static str)],
+}
+
+/// The most an install script may take: it downloads the whole CLI again.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// The most a CLI's own update command may take.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Updates the CLI at `binary`, waiting for it: reruns `installer` when `binary` is under
+/// `installed_at` (where that script puts it), else runs the CLI's own `binary args`, which knows
+/// how a package manager installed it. Cancelled by [`signal_shutdown`]. `Err` holds one short
+/// line saying why it failed.
+pub fn update_cli(
+    binary: &Path,
+    args: &[&str],
+    installer: &Installer,
+    installed_at: Option<PathBuf>,
+) -> Result<(), String> {
+    let script = installed_at
+        .filter(|root| is_under(binary, root))
+        .and_then(|_| installer_command(installer, binary));
+    match script {
+        Some(cmd) => run_within(cmd, INSTALL_TIMEOUT, &SHUTDOWN),
+        None => run_cli_update(binary, args),
+    }
+}
+
 /// Runs a vendor CLI's own self-update (`binary args`) and waits for it: at most two minutes,
 /// or until [`signal_shutdown`]. `Err` holds one short line saying why it failed.
 pub fn run_cli_update(binary: &Path, args: &[&str]) -> Result<(), String> {
-    run_cli_update_within(binary, args, Duration::from_secs(120), &SHUTDOWN)
+    let mut cmd = Command::new(binary);
+    cmd.args(args).lead_group();
+    run_within(cmd, UPDATE_TIMEOUT, &SHUTDOWN)
 }
 
-fn run_cli_update_within(
-    binary: &Path,
-    args: &[&str],
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
+/// Whether `path`, with links resolved, is `root` or inside it.
+fn is_under(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
+/// The command that runs `installer` on this platform, or `None` where it has no script.
+fn installer_command(installer: &Installer, binary: &Path) -> Option<Command> {
+    #[cfg(unix)]
+    let mut cmd = {
+        // Downloaded whole before it runs, so a failed download fails the update (`curl | sh`
+        // would report success).
+        const RUN: &str = "set -e; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; \
+            curl -fsSL --connect-timeout 15 --max-time 60 -o \"$tmp\" \"$1\"; \"$2\" \"$tmp\"";
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", RUN, "sh", installer.url, installer.shell]);
+        // A session of its own has no terminal, so a script that asks on `/dev/tty` gets no
+        // answer instead of stopping until the timeout. It also leads the group `kill_group` hits.
+        // SAFETY: the closure runs between fork and exec and only calls `setsid`, which is
+        // async-signal-safe.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        cmd
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let script = format!(
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             $ErrorActionPreference = 'Stop'; irm '{}' -TimeoutSec 60 | iex",
+            installer.ps1?
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .lead_group();
+        cmd
+    };
+    cmd.envs(installer.env.iter().copied());
+    // Scripts edit the shell's startup files when the CLI's folder is not on `PATH`, which it may
+    // not be for a desktop app. Appended, so nothing they run is shadowed.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path)
+        .chain(binary.parent().map(Path::to_path_buf))
+        .chain(home_dir().map(|home| home.join(".local/bin")));
+    if let Ok(path) = std::env::join_paths(dirs) {
+        cmd.env("PATH", path);
+    }
+    Some(cmd)
+}
+
+/// Runs `cmd`, which the caller made lead its own group, for at most `timeout`.
+fn run_within(mut cmd: Command, timeout: Duration, cancel: &AtomicBool) -> Result<(), String> {
     const MAX_LINE: usize = 200;
     // Reads the whole pipe so a chatty child never blocks on it, keeping only the last
     // non-empty line, which is where a failure says why.
@@ -302,12 +399,10 @@ fn run_cli_update_within(
                 .collect()
         })
     }
-    let mut child = Command::new(binary)
-        .args(args)
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .lead_group()
         .spawn()
         .map_err(|e| e.to_string())?;
     let out = drain(child.stdout.take());
@@ -564,13 +659,71 @@ mod tests {
         }
     }
 
+    fn sh_command(script: &str) -> Command {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]).lead_group();
+        cmd
+    }
+
     fn sh(script: &str, timeout: Duration) -> Result<(), String> {
-        run_cli_update_within(
-            Path::new("/bin/sh"),
-            &["-c", script],
-            timeout,
-            &AtomicBool::new(false),
+        run_within(sh_command(script), timeout, &AtomicBool::new(false))
+    }
+
+    /// `file://` scripts stand in for a vendor's.
+    #[test]
+    fn an_update_reruns_the_installer_only_for_the_copy_it_installed() {
+        let dir = std::env::temp_dir().join(format!("xade-installer-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("own")).expect("dirs");
+        std::fs::create_dir_all(dir.join("other")).expect("dirs");
+        let script = dir.join("install.sh");
+        // No terminal to ask on, the variables given, and the CLI's folder on `PATH`.
+        std::fs::write(
+            &script,
+            "if (: </dev/tty) 2>/dev/null; then echo has-tty >&2; exit 1; fi\n\
+             case \":$PATH:\" in *:\"$QUIET\":*) ;; *) echo off-path >&2; exit 1;; esac\n\
+             touch \"$QUIET/ran\"\n",
         )
+        .expect("script");
+        let url: &'static str = Box::leak(format!("file://{}", script.display()).into_boxed_str());
+        let own = dir.join("own");
+        let quiet: &'static str = Box::leak(own.display().to_string().into_boxed_str());
+        let env: &'static [(&str, &str)] = Box::leak(Box::new([("QUIET", quiet)]));
+        let installer = Installer {
+            url,
+            shell: "sh",
+            ps1: None,
+            env,
+        };
+        // Stands in for the CLI: its own update leaves a different mark.
+        let cli = |folder: &str| {
+            let path = dir.join(folder).join("cli");
+            std::fs::write(&path, "#!/bin/sh\ntouch \"$(dirname \"$0\")/self\"\n").expect("cli");
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .expect("chmod");
+            path
+        };
+
+        let installed = cli("own");
+        assert_eq!(
+            update_cli(&installed, &[], &installer, Some(own.clone())),
+            Ok(())
+        );
+        assert!(own.join("ran").is_file() && !own.join("self").exists());
+
+        let elsewhere = cli("other");
+        std::fs::remove_file(own.join("ran")).expect("mark");
+        assert_eq!(
+            update_cli(&elsewhere, &[], &installer, Some(own.clone())),
+            Ok(())
+        );
+        assert!(dir.join("other/self").is_file() && !own.join("ran").exists());
+
+        let gone = Installer {
+            url: "file:///no/such/install.sh",
+            ..installer
+        };
+        assert!(update_cli(&installed, &[], &gone, Some(own)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -627,9 +780,8 @@ mod tests {
             flag.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
-        let result = run_cli_update_within(
-            Path::new("/bin/sh"),
-            &["-c", "sleep 30 & sleep 30"],
+        let result = run_within(
+            sh_command("sleep 30 & sleep 30"),
             Duration::from_secs(60),
             &cancel,
         );
