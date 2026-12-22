@@ -7128,6 +7128,7 @@ dependencies = [
 name = "xade-sandbox"
 version = "0.51.1"
 dependencies = [
+ "naga",
  "pollster",
  "serde",
  "serde_json",

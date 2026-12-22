@@ -1,256 +1,64 @@
-//! Child-side offscreen renderer for the Phase 0 spike.
+//! Child-side offscreen shader runner.
 //!
 //! The child owns the wgpu device and speaks only the binary protocol on stdout. All diagnostics go
 //! to stderr. It uses fullscreen fragment passes only, with ping-pong `rgba32uint` state, so every
 //! code path works under `Limits::downlevel_webgl2_defaults()`.
 
-use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, Buffer, BufferAsyncError, BufferBindingType,
     BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
-    CommandEncoderDescriptor, Device, DeviceDescriptor, DeviceType, Extent3d, Features,
-    FragmentState, Instance, InstanceDescriptor, Limits, LoadOp, MapMode, MultisampleState,
-    Operations, PipelineLayout, PipelineLayoutDescriptor, PollType, PrimitiveState, Queue,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    RequestAdapterOptions, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, Texture, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexState,
+    CommandEncoderDescriptor, Device, DeviceDescriptor, DeviceType, ErrorFilter, ErrorScopeGuard,
+    Extent3d, Features, FragmentState, Instance, InstanceDescriptor, Limits, LoadOp, MapMode,
+    MultisampleState, Operations, PipelineLayout, PipelineLayoutDescriptor, PollType,
+    PrimitiveState, Queue, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, RequestAdapterOptions, ShaderModule, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, Texture,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
 };
 
-use crate::protocol::{write_frame, FrameReq, Hello, ProtocolError};
-use crate::SandboxError;
+use crate::protocol::{
+    read_frame_req, read_init_shader, write_frame, write_init_result, write_runtime_error,
+    FrameReq, Hello, InitResult, InitShader, ProtocolError,
+};
+use crate::shader::{
+    params_buffer_size, UNIFORM_BYTES, UNIFORM_DT_OFFSET, UNIFORM_FRAME_OFFSET,
+    UNIFORM_MOUSE_CELL_OFFSET, UNIFORM_MOUSE_DOWN_OFFSET, UNIFORM_MOUSE_OFFSET,
+    UNIFORM_SIZE_OFFSET, UNIFORM_STATE_SIZE_OFFSET, UNIFORM_TIME_OFFSET,
+};
+use crate::{SandboxError, SandboxTimeouts};
 
-const RIPPLE_STATE_SIZE: u32 = 256;
-const MAX_FRAME_WIDTH: u32 = 1280;
-const MAX_FRAME_HEIGHT: u32 = 720;
-const UNIFORM_BYTES: usize = 16;
+/// Fixed simulation timestep: 60 Hz.
+pub const FIXED_DT: f32 = 1.0 / 60.0;
+/// Maximum simulation substeps processed for one rendered frame.
+pub const MAX_STEPS_PER_FRAME: u32 = 4;
+/// Maximum incoming frame dt accepted for simulation: 4 / 60 s.
+pub const MAX_FRAME_DT: f32 = FIXED_DT * 4.0;
+
 const STATE_FORMAT: TextureFormat = TextureFormat::Rgba32Uint;
 const OUTPUT_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+const WATCHDOG_IDLE: u64 = u64::MAX;
 
-const RIPPLE_WGSL: &str = r#"
-struct VOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> VOut {
-    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-    var v: VOut;
-    v.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
-    v.uv = p;
-    return v;
+/// Runs the shader child with default timeouts.
+pub fn run_shader_child() -> Result<(), SandboxError> {
+    run_shader_child_with_timeouts(SandboxTimeouts::default())
 }
 
-@group(0) @binding(0) var prev_t: texture_2d<u32>;
-
-fn prev_at(c: vec2i) -> vec4f {
-    return bitcast<vec4f>(textureLoad(prev_t, clamp(c, vec2i(0), vec2i(255)), 0));
-}
-
-fn step(c: vec2i) -> vec4f {
-    let a = prev_at(c);
-    let n = (prev_at(c + vec2i(1, 0)).x
-        + prev_at(c - vec2i(1, 0)).x
-        + prev_at(c + vec2i(0, 1)).x
-        + prev_at(c - vec2i(0, 1)).x) * 0.5
-        - a.y;
-    var h = n * 0.99;
-    if (all(c == vec2i(128))) {
-        h = 1.0;
-    }
-    return vec4f(h, a.x, a.z + 0.0001, 1.0);
-}
-
-@fragment
-fn fs_step(@builtin(position) p: vec4f) -> @location(0) vec4u {
-    return bitcast<vec4u>(step(vec2i(p.xy)));
-}
-
-fn sample_state(uv: vec2f) -> vec4f {
-    let q = uv * 256.0 - 0.5;
-    let i = vec2i(floor(q));
-    let f = fract(q);
-    return mix(
-        mix(prev_at(i), prev_at(i + vec2i(1, 0)), f.x),
-        mix(prev_at(i + vec2i(0, 1)), prev_at(i + vec2i(1, 1)), f.x),
-        f.y,
-    );
-}
-
-@fragment
-fn fs_img(in: VOut) -> @location(0) vec4f {
-    let s = sample_state(in.uv);
-    return vec4f(s.x * 0.5 + 0.5, s.z, 0.5, 1.0);
-}
-"#;
-
-const RAYMARCH_WGSL: &str = r#"
-struct Uniforms {
-    time: f32,
-    frame: f32,
-    pad0: f32,
-    pad1: f32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-
-struct VOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> VOut {
-    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-    var v: VOut;
-    v.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
-    v.uv = p;
-    return v;
-}
-
-fn scene(p: vec3f) -> f32 {
-    let a = length(p - vec3f(0.0, 0.55, 0.0)) - 0.55;
-    let b = length(p - vec3f(0.95, 0.25, -0.25)) - 0.35;
-    let c = length(p + vec3f(0.9, 0.05, 0.35)) - 0.4;
-    let ground = p.y + 0.55;
-    return min(min(a, b), min(c, ground));
-}
-
-fn calc_normal(p: vec3f) -> vec3f {
-    let eps = 0.002;
-    return normalize(
-        vec3f(1.0, -1.0, -1.0) * scene(p + vec3f(1.0, -1.0, -1.0) * eps)
-        + vec3f(-1.0, -1.0, 1.0) * scene(p + vec3f(-1.0, -1.0, 1.0) * eps)
-        + vec3f(-1.0, 1.0, -1.0) * scene(p + vec3f(-1.0, 1.0, -1.0) * eps)
-        + vec3f(1.0, 1.0, 1.0) * scene(p + vec3f(1.0, 1.0, 1.0) * eps)
-    );
-}
-
-@fragment
-fn fs_img(in: VOut) -> @location(0) vec4f {
-    let uv = (in.uv * 2.0 - 1.0) * vec2f(1.7777778, 1.0);
-    let angle = u.time * 0.35;
-    let ro = vec3f(sin(angle) * 3.2, 1.0, cos(angle) * 3.2);
-    let focus = vec3f(0.0, 0.35, 0.0);
-    let forward = normalize(focus - ro);
-    let right = normalize(cross(forward, vec3f(0.0, 1.0, 0.0)));
-    let up = cross(right, forward);
-    let rd = normalize(forward * 1.6 + right * uv.x + up * uv.y);
-
-    var t = 0.0;
-    var hit = 0.0;
-    for (var i = 0; i < 64; i = i + 1) {
-        let p = ro + rd * t;
-        let d = scene(p);
-        if (d < 0.001) {
-            hit = 1.0;
-            break;
-        }
-        t = t + d;
-        if (t > 24.0) {
-            break;
-        }
-    }
-
-    let p = ro + rd * t;
-    var shade = 0.04;
-    if (hit > 0.5) {
-        let n = calc_normal(p);
-        let light = normalize(vec3f(0.6, 0.9, 0.4));
-        let diffuse = max(dot(n, light), 0.0);
-        let rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
-        shade = 0.15 + 0.8 * diffuse + 0.25 * rim;
-    }
-    return vec4f(shade * 0.95, shade * 0.8, shade * 0.65, 1.0);
-}
-"#;
-
-const ENDLESS_WGSL: &str = r#"
-struct Uniforms {
-    time: f32,
-    frame: f32,
-    pad0: f32,
-    pad1: f32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-
-struct VOut {
-    @builtin(position) pos: vec4f,
-    @location(0) uv: vec2f,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> VOut {
-    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-    var v: VOut;
-    v.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
-    v.uv = p;
-    return v;
-}
-
-@fragment
-fn fs_img(in: VOut) -> @location(0) vec4f {
-    var v = in.uv;
-    loop {
-        v = fract(v + vec2f(0.01, 0.02));
-        if (v.x < u.pad0) {
-            break;
-        }
-    }
-    return vec4f(v, 0.0, 1.0);
-}
-"#;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpikeShader {
-    Ripple,
-    Raymarch,
-    Endless,
-}
-
-impl SpikeShader {
-    pub const ALL: [Self; 3] = [Self::Ripple, Self::Raymarch, Self::Endless];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ripple => "ripple",
-            Self::Raymarch => "raymarch",
-            Self::Endless => "endless",
-        }
-    }
-}
-
-impl FromStr for SpikeShader {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "ripple" => Ok(Self::Ripple),
-            "raymarch" => Ok(Self::Raymarch),
-            "endless" => Ok(Self::Endless),
-            other => Err(format!(
-                "unknown spike shader '{other}' (expected ripple, raymarch or endless)"
-            )),
-        }
-    }
-}
-
-/// Runs the child loop: initialize GPU, send [`Hello`], then answer frame requests until stdin EOF.
-pub fn run_child(kind: SpikeShader) -> Result<(), SandboxError> {
-    let (adapter, device, queue) = pollster::block_on(create_device())?;
-    let info = adapter.get_info();
-    if kind == SpikeShader::Endless && !endless_allowed_for_device(info.device_type) {
-        return Err(SandboxError::Wgpu(format!(
-            "refusing to run the endless shader on non-CPU adapter '{}' ({:?})",
-            info.name, info.device_type
-        )));
-    }
-    let hello = hello_from_adapter(info);
+/// Runs the shader child: GPU init, `Hello`, `InitShader`/`InitResult`, then frames until EOF.
+pub fn run_shader_child_with_timeouts(timeouts: SandboxTimeouts) -> Result<(), SandboxError> {
+    let watchdog = ChildWatchdog::start(&timeouts)?;
+    let (adapter, device, queue) = {
+        let _guard = watchdog.begin(timeouts.child_init);
+        pollster::block_on(create_device())?
+    };
+    let hello = hello_from_adapter(adapter.get_info());
+    let uncaptured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    install_uncaptured_error_handler(&device, uncaptured.clone());
 
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
@@ -258,40 +66,59 @@ pub fn run_child(kind: SpikeShader) -> Result<(), SandboxError> {
     let mut output = stdout.lock();
 
     hello.write_to(&mut output)?;
-    let mut renderer = None;
-    while let Some(req) = FrameReq::read_from(&mut input)? {
-        validate_request_size(req)?;
-        if renderer.is_none() {
-            renderer = Some(Renderer::new(kind, &device)?);
+    let Some(init) = read_init_shader(&mut input)? else {
+        return Ok(());
+    };
+    let renderer = {
+        let _guard = watchdog.begin(timeouts.child_init);
+        match ShaderRenderer::new(&device, &queue, &init, uncaptured.clone()) {
+            Ok(renderer) => {
+                write_init_result(&mut output, &InitResult::Ok)?;
+                Some(renderer)
+            }
+            Err(message) => {
+                write_init_result(&mut output, &InitResult::Err(message))?;
+                None
+            }
         }
-        let rgba = renderer
-            .as_mut()
-            .ok_or_else(|| SandboxError::Wgpu("renderer was not initialized".into()))?
-            .render(&device, &queue, req)?;
-        write_frame(&mut output, req, &rgba)?;
+    };
+    let Some(mut renderer) = renderer else {
+        return Ok(());
+    };
+
+    let expected_sliders = usize::from(init.slider_count);
+    let mut first_frame = true;
+    while let Some(req) = read_frame_req(&mut input)? {
+        let limit = if first_frame {
+            timeouts.child_first_frame
+        } else {
+            timeouts.child_frame
+        };
+        let _guard = watchdog.begin(limit);
+        if req.sliders.len() != expected_sliders {
+            return Err(SandboxError::Protocol(ProtocolError::SliderCountMismatch {
+                expected: expected_sliders,
+                got: req.sliders.len(),
+            }));
+        }
+        match renderer.render(&device, &queue, &req) {
+            Ok(rgba) => {
+                write_frame(&mut output, req.width, req.height, &rgba)?;
+                first_frame = false;
+            }
+            Err(error) => {
+                write_runtime_error(&mut output, &error.to_string())?;
+                return Ok(());
+            }
+        }
     }
     Ok(())
 }
 
-/// The endless shader is allowed only on a CPU adapter (e.g. llvmpipe / WARP).
+/// Pure adapter guard used by the CPU-only endless fixture tests.
+#[cfg(test)]
 fn endless_allowed_for_device(device_type: DeviceType) -> bool {
     device_type == DeviceType::Cpu
-}
-
-/// Validates child request dimensions and checked RGBA length arithmetic.
-fn validate_request_size(req: FrameReq) -> Result<(), ProtocolError> {
-    if req.width == 0 || req.height == 0 {
-        return Err(ProtocolError::InvalidDimensions);
-    }
-    if req.width > MAX_FRAME_WIDTH || req.height > MAX_FRAME_HEIGHT {
-        return Err(ProtocolError::DimensionsTooLarge {
-            width: req.width,
-            height: req.height,
-            max_width: MAX_FRAME_WIDTH,
-            max_height: MAX_FRAME_HEIGHT,
-        });
-    }
-    req.expected_len().map(|_| ())
 }
 
 async fn create_device() -> Result<(wgpu::Adapter, Device, Queue), SandboxError> {
@@ -310,7 +137,7 @@ async fn create_device() -> Result<(wgpu::Adapter, Device, Queue), SandboxError>
             }
         };
         let descriptor = DeviceDescriptor {
-            label: Some("xade-sandbox-phase0"),
+            label: Some("xade-sandbox"),
             required_features: Features::empty(),
             required_limits: Limits::downlevel_webgl2_defaults(),
             ..Default::default()
@@ -353,30 +180,101 @@ fn hello_from_adapter(info: wgpu::AdapterInfo) -> Hello {
     }
 }
 
-struct Renderer {
-    kind: Kind,
-    output: Option<OutputTarget>,
+fn install_uncaptured_error_handler(device: &Device, slot: Arc<Mutex<Option<String>>>) {
+    let handler: Arc<dyn wgpu::UncapturedErrorHandler> = Arc::new(move |error: wgpu::Error| {
+        let text = error.to_string();
+        eprintln!("sandbox child wgpu error: {text}");
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(text);
+        }
+    });
+    device.on_uncaptured_error(handler);
 }
 
-enum Kind {
-    Ripple(Box<RippleRenderer>),
-    Raymarch(UniformRenderer),
-    Endless(UniformRenderer),
+fn take_uncaptured(slot: &Arc<Mutex<Option<String>>>) -> Option<String> {
+    slot.lock().ok().and_then(|mut guard| guard.take())
 }
 
-struct RippleRenderer {
-    step_pipeline: RenderPipeline,
-    display_pipeline: RenderPipeline,
-    _state_textures: [Texture; 2],
-    state_views: [TextureView; 2],
-    bind_groups: [BindGroup; 2],
+struct ChildWatchdog {
+    deadline: Arc<AtomicU64>,
+    origin: Instant,
+}
+
+impl ChildWatchdog {
+    fn start(timeouts: &SandboxTimeouts) -> Result<Self, SandboxError> {
+        let deadline = Arc::new(AtomicU64::new(WATCHDOG_IDLE));
+        let origin = Instant::now();
+        let thread_deadline = deadline.clone();
+        let thread_origin = origin;
+        let min = timeouts
+            .child_init
+            .min(timeouts.child_first_frame)
+            .min(timeouts.child_frame);
+        let interval = (min / 4).clamp(Duration::from_millis(10), Duration::from_millis(100));
+        std::thread::Builder::new()
+            .name("xade-sandbox-watchdog".into())
+            .spawn(move || loop {
+                std::thread::sleep(interval);
+                let deadline = thread_deadline.load(Ordering::Relaxed);
+                if deadline == WATCHDOG_IDLE {
+                    continue;
+                }
+                let now = thread_origin
+                    .elapsed()
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64;
+                if now >= deadline {
+                    eprintln!(
+                        "sandbox child watchdog: in-flight work exceeded its timeout; exiting"
+                    );
+                    std::process::exit(1);
+                }
+            })
+            .map_err(SandboxError::Io)?;
+        Ok(Self { deadline, origin })
+    }
+
+    fn begin(&self, limit: Duration) -> InFlightGuard {
+        let now = self.origin.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        let limit_ms = limit.as_millis().min(u128::from(u64::MAX)) as u64;
+        self.deadline
+            .store(now.saturating_add(limit_ms), Ordering::Relaxed);
+        InFlightGuard {
+            deadline: self.deadline.clone(),
+        }
+    }
+}
+
+struct InFlightGuard {
+    deadline: Arc<AtomicU64>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.deadline.store(WATCHDOG_IDLE, Ordering::Relaxed);
+    }
+}
+
+struct ShaderRenderer {
+    simulate_pipeline: Option<RenderPipeline>,
+    image_pipeline: RenderPipeline,
+    _bind_group_layout: BindGroupLayout,
+    uniform: Buffer,
+    params: Buffer,
+    params_size: usize,
+    slider_count: usize,
+    _state_textures: Vec<Texture>,
+    state_views: Vec<TextureView>,
+    bind_groups: Vec<BindGroup>,
+    has_simulate: bool,
     current: usize,
-}
-
-struct UniformRenderer {
-    pipeline: RenderPipeline,
-    _uniform: Buffer,
-    bind_group: BindGroup,
+    state_width: u32,
+    state_height: u32,
+    output: Option<OutputTarget>,
+    accumulator: f32,
+    sim_frame: u32,
+    render_frame: u32,
+    uncaptured: Arc<Mutex<Option<String>>>,
 }
 
 struct OutputTarget {
@@ -389,69 +287,164 @@ struct OutputTarget {
     rgba_len: usize,
 }
 
-impl Renderer {
-    fn new(kind: SpikeShader, device: &Device) -> Result<Self, SandboxError> {
-        let kind = match kind {
-            SpikeShader::Ripple => Kind::Ripple(Box::new(RippleRenderer::new(device))),
-            SpikeShader::Raymarch => {
-                Kind::Raymarch(uniform_renderer(device, "raymarch", RAYMARCH_WGSL))
-            }
-            SpikeShader::Endless => {
-                Kind::Endless(uniform_renderer(device, "endless", ENDLESS_WGSL))
-            }
-        };
-        Ok(Self { kind, output: None })
-    }
-
-    fn render(
-        &mut self,
+impl ShaderRenderer {
+    fn new(
         device: &Device,
         queue: &Queue,
-        req: FrameReq,
-    ) -> Result<Vec<u8>, SandboxError> {
-        let rgba_len = req.expected_len()?;
-        self.ensure_output(device, req, rgba_len)?;
-        let output = self
-            .output
-            .as_ref()
-            .ok_or_else(|| SandboxError::Wgpu("output target was not created".into()))?;
-        match &mut self.kind {
-            Kind::Ripple(ripple) => ripple.render(device, queue, output, req.frame),
-            Kind::Raymarch(raymarch) => raymarch.render(device, queue, output, req.frame),
-            Kind::Endless(endless) => endless.render(device, queue, output, req.frame),
+        init: &InitShader,
+        uncaptured: Arc<Mutex<Option<String>>>,
+    ) -> Result<Self, String> {
+        let slider_count = usize::from(init.slider_count);
+        let params_size = params_buffer_size(slider_count);
+
+        let oom_scope = device.push_error_scope(ErrorFilter::OutOfMemory);
+        let internal_scope = device.push_error_scope(ErrorFilter::Internal);
+        let validation_scope = device.push_error_scope(ErrorFilter::Validation);
+
+        let uniform = device.create_buffer(&BufferDescriptor {
+            label: Some("sandbox-uniform"),
+            size: UNIFORM_BYTES as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let params = device.create_buffer(&BufferDescriptor {
+            label: Some("sandbox-params"),
+            size: params_size as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (layout_bgl, pipeline_layout) = shader_pipeline_layout(device);
+
+        let module = shader_module(device, "sandbox-shader", &init.wgsl);
+        let simulate_pipeline = init.has_simulate.then(|| {
+            make_pipeline(
+                device,
+                &module,
+                &pipeline_layout,
+                "sandbox-simulate",
+                "_xade_fs_simulate",
+                STATE_FORMAT,
+            )
+        });
+        let image_pipeline = make_pipeline(
+            device,
+            &module,
+            &pipeline_layout,
+            "sandbox-image",
+            "_xade_fs_image",
+            OUTPUT_FORMAT,
+        );
+
+        let mut state_textures = Vec::new();
+        let mut state_views = Vec::new();
+        if init.has_simulate {
+            for index in 0..2 {
+                let texture = device.create_texture(&TextureDescriptor {
+                    label: Some(if index == 0 {
+                        "sandbox-state-0"
+                    } else {
+                        "sandbox-state-1"
+                    }),
+                    size: Extent3d {
+                        width: init.state_width,
+                        height: init.state_height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: STATE_FORMAT,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&TextureViewDescriptor::default());
+                state_textures.push(texture);
+                state_views.push(view);
+            }
+        } else {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("sandbox-state-dummy"),
+                size: Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: STATE_FORMAT,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            state_textures.push(texture);
+            state_views.push(view);
         }
+        let bind_groups = state_views
+            .iter()
+            .map(|view| shader_bind_group(device, &layout_bgl, &uniform, &params, view))
+            .collect::<Vec<_>>();
+
+        let errors = pop_error_scopes(validation_scope, internal_scope, oom_scope);
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+
+        if init.has_simulate {
+            clear_state_textures(device, queue, &state_views);
+        }
+
+        Ok(Self {
+            simulate_pipeline,
+            image_pipeline,
+            _bind_group_layout: layout_bgl,
+            uniform,
+            params,
+            params_size,
+            slider_count,
+            _state_textures: state_textures,
+            state_views,
+            bind_groups,
+            has_simulate: init.has_simulate,
+            current: 0,
+            state_width: init.state_width,
+            state_height: init.state_height,
+            output: None,
+            accumulator: 0.0,
+            sim_frame: 0,
+            render_frame: 0,
+            uncaptured,
+        })
     }
 
     fn ensure_output(
         &mut self,
         device: &Device,
-        req: FrameReq,
+        width: u32,
+        height: u32,
         rgba_len: usize,
     ) -> Result<(), SandboxError> {
         if let Some(output) = &self.output {
-            if output.width == req.width && output.height == req.height {
+            if output.width == width && output.height == height {
                 return Ok(());
             }
         }
-        let row_bytes = req
-            .width
+        let row_bytes = width
             .checked_mul(4)
-            .ok_or_else(|| SandboxError::Wgpu(format!("width {} overflows a row", req.width)))?;
+            .ok_or_else(|| SandboxError::Wgpu(format!("width {width} overflows a row")))?;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let bytes_per_row = row_bytes
             .checked_add(align - 1)
             .map(|value| value / align * align)
-            .ok_or_else(|| {
-                SandboxError::Wgpu(format!("width {} overflows row padding", req.width))
-            })?;
+            .ok_or_else(|| SandboxError::Wgpu(format!("width {width} overflows row padding")))?;
         let buffer_size = u64::from(bytes_per_row)
-            .checked_mul(u64::from(req.height))
+            .checked_mul(u64::from(height))
             .ok_or_else(|| SandboxError::Wgpu("readback buffer size overflow".into()))?;
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("sandbox-output"),
             size: Extent3d {
-                width: req.width,
-                height: req.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -472,89 +465,107 @@ impl Renderer {
             texture,
             view,
             readback,
-            width: req.width,
-            height: req.height,
+            width,
+            height,
             bytes_per_row,
             rgba_len,
         });
         Ok(())
-    }
-}
-
-impl RippleRenderer {
-    fn new(device: &Device) -> Self {
-        let module = shader_module(device, "ripple", RIPPLE_WGSL);
-        let (texture_bgl, layout) = texture_pipeline_layout(device);
-        let step_pipeline = make_pipeline(
-            device,
-            &module,
-            &layout,
-            "fs_step",
-            STATE_FORMAT,
-            "ripple-step",
-        );
-        let display_pipeline = make_pipeline(
-            device,
-            &module,
-            &layout,
-            "fs_img",
-            OUTPUT_FORMAT,
-            "ripple-display",
-        );
-        let state_textures = [
-            state_texture(device, "sandbox-state-0"),
-            state_texture(device, "sandbox-state-1"),
-        ];
-        let state_views = [
-            state_textures[0].create_view(&TextureViewDescriptor::default()),
-            state_textures[1].create_view(&TextureViewDescriptor::default()),
-        ];
-        let bind_groups = [
-            texture_bind_group(device, &texture_bgl, &state_views[0]),
-            texture_bind_group(device, &texture_bgl, &state_views[1]),
-        ];
-        Self {
-            step_pipeline,
-            display_pipeline,
-            _state_textures: state_textures,
-            state_views,
-            bind_groups,
-            current: 0,
-        }
     }
 
     fn render(
         &mut self,
         device: &Device,
         queue: &Queue,
-        output: &OutputTarget,
-        _frame: u32,
+        req: &FrameReq,
     ) -> Result<Vec<u8>, SandboxError> {
-        let next = 1 - self.current;
+        req.validate()?;
+        if req.sliders.len() != self.slider_count {
+            return Err(SandboxError::Wgpu(format!(
+                "expected {} slider values, got {}",
+                self.slider_count,
+                req.sliders.len()
+            )));
+        }
+        let rgba_len = req.expected_len()?;
+        self.ensure_output(device, req.width, req.height, rgba_len)?;
+        write_params(queue, &self.params, self.params_size, &req.sliders);
+
+        let steps = if self.has_simulate {
+            self.advance_simulation(req.dt)
+        } else {
+            0
+        };
+        for _ in 0..steps {
+            let next = 1 - self.current;
+            let uniform = encode_uniform(
+                req,
+                self.sim_frame,
+                FIXED_DT,
+                self.sim_frame as f32 * FIXED_DT,
+                self.state_width,
+                self.state_height,
+            );
+            queue.write_buffer(&self.uniform, 0, &uniform);
+            let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("sandbox-simulate"),
+            });
+            {
+                let Some(target) = self.state_views.get(next) else {
+                    return Err(SandboxError::Wgpu("missing state texture".into()));
+                };
+                let Some(pipeline) = &self.simulate_pipeline else {
+                    return Err(SandboxError::Wgpu("missing simulate pipeline".into()));
+                };
+                let Some(bind_group) = self.bind_groups.get(self.current) else {
+                    return Err(SandboxError::Wgpu("missing state bind group".into()));
+                };
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("sandbox-simulate"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::TRANSPARENT),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            let _submission = queue.submit(Some(encoder.finish()));
+            self.current = next;
+            self.sim_frame = self.sim_frame.wrapping_add(1);
+        }
+
+        let image_dt = req.dt.clamp(0.0, MAX_FRAME_DT);
+        let uniform = encode_uniform(
+            req,
+            self.render_frame,
+            image_dt,
+            req.time,
+            self.state_width,
+            self.state_height,
+        );
+        queue.write_buffer(&self.uniform, 0, &uniform);
+
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("ripple"),
+            label: Some("sandbox-image"),
         });
         {
+            let output = self
+                .output
+                .as_ref()
+                .ok_or_else(|| SandboxError::Wgpu("output target was not created".into()))?;
+            let Some(bind_group) = self.bind_groups.get(self.current) else {
+                return Err(SandboxError::Wgpu("missing state bind group".into()));
+            };
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("ripple-step"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &self.state_views[next],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.step_pipeline);
-            pass.set_bind_group(0, &self.bind_groups[self.current], &[]);
-            pass.draw(0..3, 0..1);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("ripple-display"),
+                label: Some("sandbox-image"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &output.view,
                     depth_slice: None,
@@ -566,69 +577,116 @@ impl RippleRenderer {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.display_pipeline);
-            pass.set_bind_group(0, &self.bind_groups[next], &[]);
+            pass.set_pipeline(&self.image_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.current = next;
-        finish_read(device, queue, output, encoder)
+        let output = self
+            .output
+            .as_ref()
+            .ok_or_else(|| SandboxError::Wgpu("output target was not created".into()))?;
+        let read_result = finish_read(device, queue, output, encoder);
+        let uncaptured = take_uncaptured(&self.uncaptured);
+        self.render_frame = self.render_frame.wrapping_add(1);
+        if let Some(error) = uncaptured {
+            return Err(SandboxError::Wgpu(error));
+        }
+        read_result
+    }
+
+    fn advance_simulation(&mut self, dt: f32) -> u32 {
+        if self.sim_frame == 0 {
+            // The first request always seeds simulation once and never catches up.
+            self.accumulator = 0.0;
+            return 1;
+        }
+        if !dt.is_finite() {
+            return 0;
+        }
+        self.accumulator += dt.clamp(0.0, MAX_FRAME_DT);
+        let mut steps = (self.accumulator / FIXED_DT).floor() as u32;
+        if steps > MAX_STEPS_PER_FRAME {
+            steps = MAX_STEPS_PER_FRAME;
+            self.accumulator = 0.0;
+        } else {
+            self.accumulator -= steps as f32 * FIXED_DT;
+            if self.accumulator < 0.0 {
+                self.accumulator = 0.0;
+            }
+        }
+        steps
     }
 }
 
-impl UniformRenderer {
-    fn render(
-        &self,
-        device: &Device,
-        queue: &Queue,
-        output: &OutputTarget,
-        frame: u32,
-    ) -> Result<Vec<u8>, SandboxError> {
-        let time = frame as f32 * (1.0 / 60.0);
-        let mut uniform = [0u8; UNIFORM_BYTES];
-        uniform[0..4].copy_from_slice(&time.to_le_bytes());
-        uniform[4..8].copy_from_slice(&(frame as f32).to_le_bytes());
-        queue.write_buffer(&self._uniform, 0, &uniform);
-        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("uniform-frame"),
-        });
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("uniform-display"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &output.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::TRANSPARENT),
-                        store: StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+fn write_params(queue: &Queue, params: &Buffer, size: usize, values: &[f32]) {
+    let mut bytes = vec![0u8; size];
+    for (index, value) in values.iter().enumerate() {
+        let offset = index * 4;
+        if offset + 4 <= bytes.len() {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        finish_read(device, queue, output, encoder)
     }
+    queue.write_buffer(params, 0, &bytes);
 }
 
-fn uniform_renderer(device: &Device, label: &str, source: &str) -> UniformRenderer {
-    let module = shader_module(device, label, source);
-    let (uniform_bgl, layout) = uniform_pipeline_layout(device);
-    let pipeline = make_pipeline(device, &module, &layout, "fs_img", OUTPUT_FORMAT, label);
-    let uniform = device.create_buffer(&BufferDescriptor {
-        label: Some("sandbox-uniform"),
-        size: UNIFORM_BYTES as u64,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+fn encode_uniform(
+    req: &FrameReq,
+    frame: u32,
+    dt: f32,
+    time: f32,
+    state_width: u32,
+    state_height: u32,
+) -> [u8; UNIFORM_BYTES] {
+    let mut bytes = [0u8; UNIFORM_BYTES];
+    bytes[UNIFORM_TIME_OFFSET..UNIFORM_TIME_OFFSET + 4].copy_from_slice(&time.to_le_bytes());
+    bytes[UNIFORM_DT_OFFSET..UNIFORM_DT_OFFSET + 4].copy_from_slice(&dt.to_le_bytes());
+    bytes[UNIFORM_FRAME_OFFSET..UNIFORM_FRAME_OFFSET + 4].copy_from_slice(&frame.to_le_bytes());
+    let mouse_down = u32::from(req.mouse_down);
+    bytes[UNIFORM_MOUSE_DOWN_OFFSET..UNIFORM_MOUSE_DOWN_OFFSET + 4]
+        .copy_from_slice(&mouse_down.to_le_bytes());
+    let width = req.width as f32;
+    let height = req.height as f32;
+    let state_w = state_width as f32;
+    let state_h = state_height as f32;
+    bytes[UNIFORM_SIZE_OFFSET..UNIFORM_SIZE_OFFSET + 4].copy_from_slice(&width.to_le_bytes());
+    bytes[UNIFORM_SIZE_OFFSET + 4..UNIFORM_SIZE_OFFSET + 8].copy_from_slice(&height.to_le_bytes());
+    bytes[UNIFORM_STATE_SIZE_OFFSET..UNIFORM_STATE_SIZE_OFFSET + 4]
+        .copy_from_slice(&state_w.to_le_bytes());
+    bytes[UNIFORM_STATE_SIZE_OFFSET + 4..UNIFORM_STATE_SIZE_OFFSET + 8]
+        .copy_from_slice(&state_h.to_le_bytes());
+    bytes[UNIFORM_MOUSE_OFFSET..UNIFORM_MOUSE_OFFSET + 4]
+        .copy_from_slice(&req.mouse_x.to_le_bytes());
+    bytes[UNIFORM_MOUSE_OFFSET + 4..UNIFORM_MOUSE_OFFSET + 8]
+        .copy_from_slice(&req.mouse_y.to_le_bytes());
+    let cell_x = req.mouse_x * state_w / width;
+    let cell_y = req.mouse_y * state_h / height;
+    bytes[UNIFORM_MOUSE_CELL_OFFSET..UNIFORM_MOUSE_CELL_OFFSET + 4]
+        .copy_from_slice(&cell_x.to_le_bytes());
+    bytes[UNIFORM_MOUSE_CELL_OFFSET + 4..UNIFORM_MOUSE_CELL_OFFSET + 8]
+        .copy_from_slice(&cell_y.to_le_bytes());
+    bytes
+}
+
+fn clear_state_textures(device: &Device, queue: &Queue, views: &[TextureView]) {
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+        label: Some("sandbox-clear-state"),
     });
-    let bind_group = uniform_bind_group(device, &uniform_bgl, &uniform);
-    UniformRenderer {
-        pipeline,
-        _uniform: uniform,
-        bind_group,
+    for view in views {
+        let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("sandbox-clear-state"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
     }
+    let _submission = queue.submit(Some(encoder.finish()));
 }
 
 fn finish_read(
@@ -698,88 +756,74 @@ fn shader_module(device: &Device, label: &str, source: &str) -> ShaderModule {
     })
 }
 
-fn state_texture(device: &Device, label: &str) -> Texture {
-    device.create_texture(&TextureDescriptor {
-        label: Some(label),
-        size: Extent3d {
-            width: RIPPLE_STATE_SIZE,
-            height: RIPPLE_STATE_SIZE,
-            depth_or_array_layers: 1,
+fn shader_pipeline_layout(device: &Device) -> (BindGroupLayout, PipelineLayout) {
+    let entries = [
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: STATE_FORMAT,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    })
-}
-
-fn texture_pipeline_layout(device: &Device) -> (BindGroupLayout, PipelineLayout) {
-    let entries = [BindGroupLayoutEntry {
-        binding: 0,
-        visibility: ShaderStages::FRAGMENT,
-        ty: BindingType::Texture {
-            sample_type: TextureSampleType::Uint,
-            view_dimension: TextureViewDimension::D2,
-            multisampled: false,
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
         },
-        count: None,
-    }];
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Uint,
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ];
     let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("sandbox-texture-bgl"),
+        label: Some("sandbox-shader-bgl"),
         entries: &entries,
     });
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-        label: Some("sandbox-texture-layout"),
+        label: Some("sandbox-shader-layout"),
         bind_group_layouts: &[Some(&bgl)],
         immediate_size: 0,
     });
     (bgl, layout)
 }
 
-fn uniform_pipeline_layout(device: &Device) -> (BindGroupLayout, PipelineLayout) {
-    let entries = [BindGroupLayoutEntry {
-        binding: 0,
-        visibility: ShaderStages::FRAGMENT,
-        ty: BindingType::Buffer {
-            ty: BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
+fn shader_bind_group(
+    device: &Device,
+    layout: &BindGroupLayout,
+    uniform: &Buffer,
+    params: &Buffer,
+    state_view: &TextureView,
+) -> BindGroup {
+    let entries = [
+        BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
         },
-        count: None,
-    }];
-    let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("sandbox-uniform-bgl"),
-        entries: &entries,
-    });
-    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-        label: Some("sandbox-uniform-layout"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    (bgl, layout)
-}
-
-fn texture_bind_group(device: &Device, layout: &BindGroupLayout, view: &TextureView) -> BindGroup {
-    let entries = [BindGroupEntry {
-        binding: 0,
-        resource: wgpu::BindingResource::TextureView(view),
-    }];
+        BindGroupEntry {
+            binding: 1,
+            resource: params.as_entire_binding(),
+        },
+        BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(state_view),
+        },
+    ];
     device.create_bind_group(&BindGroupDescriptor {
-        label: Some("sandbox-texture-bg"),
-        layout,
-        entries: &entries,
-    })
-}
-
-fn uniform_bind_group(device: &Device, layout: &BindGroupLayout, buffer: &Buffer) -> BindGroup {
-    let entries = [BindGroupEntry {
-        binding: 0,
-        resource: buffer.as_entire_binding(),
-    }];
-    device.create_bind_group(&BindGroupDescriptor {
-        label: Some("sandbox-uniform-bg"),
+        label: Some("sandbox-shader-bg"),
         layout,
         entries: &entries,
     })
@@ -789,16 +833,16 @@ fn make_pipeline(
     device: &Device,
     module: &ShaderModule,
     layout: &PipelineLayout,
+    label: &str,
     fragment_entry: &str,
     format: TextureFormat,
-    label: &str,
 ) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: VertexState {
             module,
-            entry_point: Some("vs"),
+            entry_point: Some("_xade_vs"),
             compilation_options: Default::default(),
             buffers: &[],
         },
@@ -820,6 +864,24 @@ fn make_pipeline(
     })
 }
 
+fn pop_error_scopes(
+    validation: ErrorScopeGuard,
+    internal: ErrorScopeGuard,
+    oom: ErrorScopeGuard,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        errors.push(error.to_string());
+    }
+    if let Some(error) = pollster::block_on(internal.pop()) {
+        errors.push(error.to_string());
+    }
+    if let Some(error) = pollster::block_on(oom.pop()) {
+        errors.push(error.to_string());
+    }
+    errors
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,27 +893,5 @@ mod tests {
         assert!(!endless_allowed_for_device(DeviceType::IntegratedGpu));
         assert!(!endless_allowed_for_device(DeviceType::DiscreteGpu));
         assert!(!endless_allowed_for_device(DeviceType::VirtualGpu));
-    }
-
-    #[test]
-    fn request_size_validation() -> Result<(), Box<dyn std::error::Error>> {
-        validate_request_size(FrameReq::new(1280, 720, 0))?;
-        assert!(matches!(
-            validate_request_size(FrameReq::new(0, 1, 0)),
-            Err(ProtocolError::InvalidDimensions)
-        ));
-        assert!(matches!(
-            validate_request_size(FrameReq::new(1, 0, 0)),
-            Err(ProtocolError::InvalidDimensions)
-        ));
-        assert!(matches!(
-            validate_request_size(FrameReq::new(1281, 720, 0)),
-            Err(ProtocolError::DimensionsTooLarge { .. })
-        ));
-        assert!(matches!(
-            validate_request_size(FrameReq::new(1280, 721, 0)),
-            Err(ProtocolError::DimensionsTooLarge { .. })
-        ));
-        Ok(())
     }
 }
