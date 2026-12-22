@@ -336,6 +336,19 @@ fn worker_reports_bad_shader_error() -> Result<(), DynError> {
     Ok(())
 }
 
+/// Waits for the `Ready` callback, which runs just after its event is received: a test that resets
+/// its counter before then would count it as a frame's.
+fn wait_for_callback(called: impl Fn() -> bool) -> Result<(), DynError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !called() {
+        if Instant::now() >= deadline {
+            return Err("the Ready callback never ran".into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 fn worker_unread_holds_only_one_frame() -> Result<(), DynError> {
     let callbacks = Arc::new(AtomicUsize::new(0));
     let callback_count = callbacks.clone();
@@ -349,6 +362,7 @@ fn worker_unread_holds_only_one_frame() -> Result<(), DynError> {
         })),
     )?;
     let _hello = expect_ready(&worker)?;
+    wait_for_callback(|| callbacks.load(Ordering::SeqCst) == 1)?;
     callbacks.store(0, Ordering::SeqCst);
 
     for index in 0..100 {
@@ -487,7 +501,7 @@ fn worker_callback_flag_try_recv_receives_200_frames() -> Result<(), DynError> {
         })),
     )?;
     let _hello = expect_ready(&worker)?;
-    flag.store(false, Ordering::SeqCst);
+    wait_for_callback(|| flag.load(Ordering::SeqCst))?;
     for index in 0..200u32 {
         flag.store(false, Ordering::SeqCst);
         worker.request_frame(FrameUpdate::new(16, 16, FIXED_DT, index as f32));

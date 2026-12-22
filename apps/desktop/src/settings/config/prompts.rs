@@ -3,7 +3,8 @@
 use super::*;
 
 /// Creates the default prompt files from the bundled text unless they already exist (an
-/// edited or deleted-and-recreated file is never overwritten). Blocking.
+/// edited or deleted-and-recreated file is never overwritten), and updates an unedited rich-output
+/// note from an earlier version. Blocking.
 pub fn ensure_default_prompts(data_dir: &Path) {
     for (file, text) in [
         (DEFAULT_FORK_PROMPT_FILE, BUNDLED_FORK_PROMPT),
@@ -27,6 +28,28 @@ pub fn ensure_default_prompts(data_dir: &Path) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => tracing::warn!(error = %e, file, "could not create a prompt file"),
         }
+    }
+    update_rich_output_prompt(&data_dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE));
+}
+
+/// Replaces the rich-output note with the bundled one when it still holds an earlier bundled text.
+fn update_rich_output_prompt(path: &Path) {
+    let current = match std::fs::read_to_string(path) {
+        Ok(text) => text.replace("\r\n", "\n"),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read the rich-output prompt file");
+            return;
+        }
+    };
+    let unedited = PREVIOUS_RICH_OUTPUT_PROMPTS
+        .iter()
+        .any(|previous| previous.replace("\r\n", "\n").trim() == current.trim());
+    if !unedited {
+        return;
+    }
+    match crate::workspace::editor::write_atomic(path, BUNDLED_RICH_OUTPUT_PROMPT) {
+        Ok(()) => tracing::info!("rich-output prompt file updated"),
+        Err(e) => tracing::warn!(error = %e, "could not update the rich-output prompt file"),
     }
 }
 

@@ -236,6 +236,28 @@ fn the_default_fork_prompt_is_created_once_and_never_overwritten() {
 }
 
 #[test]
+fn an_unedited_rich_output_prompt_is_updated_and_an_edited_one_is_kept() {
+    let dir = temp_dir();
+    let file = dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE);
+    let after_start = || {
+        ensure_default_prompts(&dir);
+        std::fs::read_to_string(&file).unwrap()
+    };
+    assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "created");
+    for previous in PREVIOUS_RICH_OUTPUT_PROMPTS {
+        assert_ne!(previous.trim(), BUNDLED_RICH_OUTPUT_PROMPT.trim());
+        for old in [previous.to_string(), previous.replace('\n', "\r\n")] {
+            std::fs::write(&file, old).unwrap();
+            assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "updated");
+        }
+        let edited = format!("{previous}\n- Mine.\n");
+        std::fs::write(&file, &edited).unwrap();
+        assert_eq!(after_start(), edited, "kept");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_missing_empty_or_unreadable_fork_prompt_falls_back_with_a_warning() {
     let dir = temp_dir();
     let missing = dir.join("none.md");

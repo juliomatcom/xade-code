@@ -61,6 +61,10 @@ pub const DEFAULT_DIFF_REVIEW_PROMPT_FILE: &str = "prompts/diff-review.md";
 /// handling as the fork prompt).
 pub const BUNDLED_RICH_OUTPUT_PROMPT: &str =
     include_str!("../../../../assets/prompts/rich-output.md");
+/// Earlier bundled texts: a prompt file still equal to one was never edited, so it is updated.
+const PREVIOUS_RICH_OUTPUT_PROMPTS: &[&str] = &[include_str!(
+    "../../../../assets/prompts/previous/rich-output-1.md"
+)];
 pub const DEFAULT_RICH_OUTPUT_PROMPT_FILE: &str = "prompts/rich-output.md";
 const MIN_FONT_SIZE: f32 = 9.0;
 const MAX_FONT_SIZE: f32 = 28.0;

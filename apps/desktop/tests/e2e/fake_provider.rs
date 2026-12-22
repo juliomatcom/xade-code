@@ -192,6 +192,16 @@ pub const RICH_CHUNKS: [&str; 3] = [
     "</p>\n```\n\n![chart](chart.png)\n\n```html\n<b>plain</b>\n```\n",
 ];
 
+/// A prompt with this is answered by streaming a valid shader view with a slider.
+pub const SHADER_PROMPT: &str = "DRAW_SHADER_VIEW";
+/// The valid shader `SHADER_PROMPT` replies with.
+pub const SHADER_SOURCE: &str = "// @slider gain 0.0 1.0 0.5\nfn image(pixel: vec2f) -> vec4f {\n    return vec4f(pixel / u.size, params.gain, 1.0);\n}";
+/// A prompt with this is answered by a shader that fails validation with `missing_symbol`.
+pub const BROKEN_SHADER_PROMPT: &str = "DRAW_BROKEN_SHADER";
+/// The broken shader `BROKEN_SHADER_PROMPT` replies with.
+pub const BROKEN_SHADER_SOURCE: &str =
+    "fn image(pixel: vec2f) -> vec4f {\n    return missing_symbol;\n}";
+
 pub struct FakeProvider {
     history: Vec<ImportedSession>,
     next_id: AtomicU64,
@@ -506,6 +516,14 @@ impl AgentProvider for FakeProvider {
                                 gate.notified().await;
                             }
                             RICH_CHUNKS.concat()
+                        } else if text.contains(BROKEN_SHADER_PROMPT) {
+                            format!(
+                                "Here is a broken shader.\n\n```shader Broken\n{BROKEN_SHADER_SOURCE}\n```\n"
+                            )
+                        } else if text.contains(SHADER_PROMPT) {
+                            format!(
+                                "Here is a live shader.\n\n```shader Glow\n{SHADER_SOURCE}\n```\n"
+                            )
                         } else if text.contains(PR_TRIAGE_PROMPT) {
                             pr_triage_reply(&text)
                         } else if text.contains(PR_FILE_PROMPT) {

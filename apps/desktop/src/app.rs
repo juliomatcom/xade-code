@@ -63,7 +63,7 @@ use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message;
 use crate::chat::rich::path_links::PathLinks;
 use crate::chat::session_picker::{self, PickerState};
-use crate::chat::shader::ShaderOwner;
+use crate::chat::shader::{ShaderAction, ShaderOwner};
 use crate::settings::backup;
 use crate::settings::backup_modal;
 use crate::settings::config::{self, Config};
@@ -406,6 +406,11 @@ pub struct App {
 }
 
 impl App {
+    /// Points shader views at the binary re-run as the sandbox child (tests).
+    pub fn set_sandbox_exe(&self, exe: PathBuf) {
+        self.media.shaders.set_sandbox_exe(exe);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,

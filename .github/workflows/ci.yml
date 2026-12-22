@@ -54,10 +54,11 @@ jobs:
       # Installs the version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # Mesa is the software renderer the shader tests draw with: the runner has no GPU.
       - name: Install build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libasound2-dev pkg-config python3
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libasound2-dev pkg-config python3 libegl1 libgl1-mesa-dri mesa-vulkan-drivers
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

@@ -14,7 +14,7 @@
 - Never read, copy, log or transmit CLI credentials (Claude's, `agy`'s, `codex`'s, `opencode`'s, `grok`'s, `copilot`'s) or auth output (`claude auth status`, `codex` `account/read`) beyond login state and display-only account label (`email` / `"API key"`): never log (not at debug), persist, or put it in error reports, Copy text or issue bodies.
 - Spawn the vendor binary unmodified; never patch, wrap or proxy it, never expose it over the network.
 - No token billing in this app; a cost is shown only as the CLI's own estimate, labelled as one.
-- Dependency rule: xade-core ← xade-acp ← xade-antigravity, xade-opencode, xade-grok, xade-copilot; xade-opencode ← xade-local; xade-core ← xade-claude, xade-codex, xade-store; those ← xade-runtime ← xade; xade-local ← xade; xade-core ← xade-computer ← xade; xade-core ← xade-remote ← xade. `xade-acp` names no provider. Only xade names concrete providers.
+- Dependency rule: xade-core ← xade-acp ← xade-antigravity, xade-opencode, xade-grok, xade-copilot; xade-opencode ← xade-local; xade-core ← xade-claude, xade-codex, xade-store; those ← xade-runtime ← xade; xade-local ← xade; xade-core ← xade-computer ← xade; xade-core ← xade-sandbox ← xade; xade-core ← xade-remote ← xade. `xade-acp` names no provider. Only xade names concrete providers.
 - Only the store writer thread writes SQLite; only the session actor creates message WriteOps.
 - Persist every user prompt, finalized assistant block and tool result when it completes; never persist deltas.
 - Exception: `computer` screenshots persist as `[screenshot WxH]` and typed text as `[typed N chars]` (`xade_core::computer`).

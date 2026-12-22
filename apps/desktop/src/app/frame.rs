@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// The window that owns a shader card, if any.
+fn shader_window(owner: ShaderOwner) -> Option<WindowKind> {
+    match owner {
+        ShaderOwner::None => None,
+        ShaderOwner::Session(id) => Some(WindowKind::Session(id)),
+        ShaderOwner::Multi(id) => Some(WindowKind::MultiSession(id)),
+    }
+}
+
 /// The window under `pointer`, else `fallback`.
 pub(super) fn drop_target<T: Copy>(
     pointer: Option<egui::Pos2>,
@@ -351,7 +360,45 @@ impl App {
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             self.media.shaders.release_focus();
         }
+        for action in self.media.shaders.take_actions() {
+            self.apply_shader_action(action);
+        }
         self.run_chat_jobs(&ctx);
+    }
+
+    /// Attaches a captured shader frame or drafts a shader fix into its window's composer.
+    fn apply_shader_action(&mut self, action: ShaderAction) {
+        match action {
+            ShaderAction::Capture { owner, image } => {
+                if let Some(target) = shader_window(owner) {
+                    self.attach_image_for(target, image);
+                }
+            }
+            ShaderAction::Fix {
+                owner,
+                title,
+                error,
+            } => {
+                let Some(target) = shader_window(owner) else {
+                    return;
+                };
+                match target {
+                    WindowKind::Session(id) => {
+                        if let Some(vm) = self.sessions.get_mut(&id) {
+                            crate::chat::shader::append_fix_draft(&mut vm.input, &title, &error);
+                            vm.focus_input = true;
+                        }
+                    }
+                    WindowKind::MultiSession(id) => {
+                        if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                            crate::chat::shader::append_fix_draft(&mut vm.input, &title, &error);
+                            vm.focus_input = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Runs the loads, browser opens and shader pauses the chats asked for this frame.

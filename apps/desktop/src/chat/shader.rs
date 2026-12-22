@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,8 +18,10 @@ use xade_sandbox::{
 };
 
 use crate::chat::rich::blocks::format_bytes;
+use crate::chat::rich::tool_card::fenced;
 use crate::settings::theme;
 use crate::ui::controls;
+use crate::ui::selection_menu::start_paragraph;
 
 const CARD_MARGIN_X: f32 = 12.0;
 const CARD_MARGIN_Y: f32 = 10.0;
@@ -38,6 +41,10 @@ const MEANINGFUL_GAIN: f32 = 0.85;
 /// At most one frame request per this interval (60 Hz).
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const SOURCE_FENCE: &str = "~~~~~~~~";
+/// Longest shader error a Fix draft quotes to the model.
+const MAX_FIX_ERROR_CHARS: usize = 2000;
+/// Longest source line a timeout's Fix draft quotes to tell the shader apart.
+const MAX_FIX_LINE_CHARS: usize = 120;
 
 /// Which window owns a shader card, so closing it stops the worker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -46,6 +53,22 @@ pub enum ShaderOwner {
     None,
     Session(SessionId),
     Multi(MultiSessionId),
+}
+
+/// A click on a shader card's Fix or Capture button, drained by the app after the frame.
+#[derive(Clone, Debug)]
+pub enum ShaderAction {
+    /// Draft a fix request for a fixable shader error into the composer.
+    Fix {
+        owner: ShaderOwner,
+        title: String,
+        error: String,
+    },
+    /// Save the last rendered frame and attach it as a PNG mention.
+    Capture {
+        owner: ShaderOwner,
+        image: Arc<ColorImage>,
+    },
 }
 
 /// All shader runtime/UI state, owned by `App` (inside its shared `MediaCache`).
@@ -65,6 +88,10 @@ struct HostInner {
     /// The one focused viewport.
     focus: Option<egui::Id>,
     focus_rect: Option<egui::Rect>,
+    /// Fix/Capture clicks from the latest frame, drained by the app.
+    actions: Vec<ShaderAction>,
+    /// Replaces `child_executable()` when set (tests point at the app binary).
+    sandbox_exe: Option<PathBuf>,
     #[cfg(test)]
     test_spawn: Option<Box<dyn FnMut() -> Result<WorkerHandle, SandboxError>>>,
 }
@@ -168,6 +195,8 @@ struct CardState {
     worker: Option<WorkerHandle>,
     hello: Option<Hello>,
     texture: Option<TextureHandle>,
+    /// The last frame rendered, kept for Capture while paused or stopped.
+    last_image: Option<Arc<ColorImage>>,
     resolution: Option<AdaptiveResolution>,
     frame_size: (u32, u32),
     shader_time: f32,
@@ -195,6 +224,7 @@ impl CardState {
             worker: None,
             hello: None,
             texture: None,
+            last_image: None,
             resolution: None,
             frame_size: (1, 1),
             shader_time: 0.0,
@@ -475,8 +505,12 @@ fn child_executable() -> std::io::Result<OsString> {
 fn spawn_worker(
     program: &ShaderProgram,
     ctx: &egui::Context,
+    sandbox_exe: Option<&Path>,
 ) -> Result<WorkerHandle, SandboxError> {
-    let exe = child_executable().map_err(SandboxError::Io)?;
+    let exe = match sandbox_exe {
+        Some(path) => path.as_os_str().to_os_string(),
+        None => child_executable().map_err(SandboxError::Io)?,
+    };
     let args = vec![OsString::from("--sandbox")];
     let repaint = ctx.clone();
     let worker = SandboxWorker::spawn(
@@ -511,17 +545,58 @@ fn apply_frame(
     ctx: &egui::Context,
     frame: WorkerFrame,
 ) -> Result<(), String> {
-    let image = frame_to_image(&frame)?;
+    let image = Arc::new(frame_to_image(&frame)?);
     if let Some(texture) = card.texture.as_mut() {
-        texture.set(image, TextureOptions::LINEAR);
+        texture.set(Arc::clone(&image), TextureOptions::LINEAR);
     } else {
-        card.texture = Some(ctx.load_texture("xade-shader-view", image, TextureOptions::LINEAR));
+        card.texture = Some(ctx.load_texture(
+            "xade-shader-view",
+            Arc::clone(&image),
+            TextureOptions::LINEAR,
+        ));
     }
+    card.last_image = Some(image);
     if let Some(resolution) = card.resolution.as_mut() {
         resolution.observe(frame.frame_ms);
         card.frame_size = resolution.current();
     }
     Ok(())
+}
+
+/// `text` trimmed and cut to `max` characters, the last one an ellipsis when cut.
+fn capped(text: &str, max: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_owned();
+    }
+    let mut capped: String = trimmed.chars().take(max.saturating_sub(1)).collect();
+    capped.push('…');
+    capped
+}
+
+/// What a timeout's Fix draft says: nothing in the error names the shader, so its first source
+/// line does.
+fn timeout_fix_error(source: &str) -> String {
+    let error = worker_error_message(WorkerErrorKind::Timeout);
+    match source.lines().find(|line| !line.trim().is_empty()) {
+        Some(line) => (crate::i18n::t().chat.rich_shader_fix_first_line)(
+            error,
+            &capped(line, MAX_FIX_LINE_CHARS),
+        ),
+        None => error.to_owned(),
+    }
+}
+
+/// Appends a request to fix a shader error to `input`, as its own paragraph. The error is fenced:
+/// compiler errors quote source and point at columns. A blank line ends it, so text or a mention
+/// added next does not land on the closing fence.
+pub fn append_fix_draft(input: &mut String, title: &str, error: &str) {
+    let error = fenced("", &capped(error, MAX_FIX_ERROR_CHARS));
+    start_paragraph(input);
+    input.push_str(&(crate::i18n::t().chat.rich_shader_fix_draft)(
+        title, &error,
+    ));
+    start_paragraph(input);
 }
 
 #[derive(Clone, Copy)]
@@ -533,6 +608,16 @@ struct PointerInput {
 }
 
 impl ShaderHost {
+    /// Points shader views at the binary re-run as the sandbox child (tests).
+    pub fn set_sandbox_exe(&self, exe: PathBuf) {
+        self.inner.borrow_mut().sandbox_exe = Some(exe);
+    }
+
+    /// Takes the Fix/Capture clicks made since the last call.
+    pub fn take_actions(&self) -> Vec<ShaderAction> {
+        std::mem::take(&mut self.inner.borrow_mut().actions)
+    }
+
     /// Releases focus when Esc is pressed this frame, consuming the key before modals/composer.
     /// While a modal is open it gets Esc first, and the viewport simply loses focus.
     pub fn handle_escape(&self, ctx: &egui::Context) {
@@ -666,9 +751,17 @@ impl ShaderHost {
                 CARD_MARGIN_Y as i8,
             ))
             .show(ui, |ui| {
+                // As wide as the view, so the buttons sit right above it.
+                ui.set_width(viewport_size.x);
                 ui.push_id(id, |ui| {
                     let mut run_clicked = false;
                     let mut stop_clicked = false;
+                    let mut capture_clicked = false;
+                    let capture_available = owner != ShaderOwner::None
+                        && inner
+                            .cards
+                            .get(&id)
+                            .is_some_and(|card| card.last_image.is_some());
                     egui::Sides::new().shrink_left().truncate().show(
                         ui,
                         |ui| {
@@ -701,6 +794,11 @@ impl ShaderHost {
                             if ui.add(secondary_button(label)).clicked() {
                                 open = !open;
                             }
+                            if capture_available
+                                && ui.add(secondary_button(t.rich_shader_capture)).clicked()
+                            {
+                                capture_clicked = true;
+                            }
                             if program.as_ref().is_some_and(|result| result.is_ok()) {
                                 let running = inner.cards.get(&id).is_some_and(|card| card.running);
                                 if running {
@@ -719,21 +817,15 @@ impl ShaderHost {
                     if stop_clicked {
                         inner.stop_worker(id, false);
                     }
-                    if run_clicked {
-                        if let Some(Ok(program)) = program.as_ref() {
-                            inner.start_worker(
-                                id,
-                                owner,
-                                program.clone(),
-                                (
-                                    viewport_size.x * ui.pixels_per_point(),
-                                    viewport_size.y * ui.pixels_per_point(),
-                                ),
-                                &ctx,
-                            );
+                    if capture_clicked {
+                        let image = inner
+                            .cards
+                            .get(&id)
+                            .and_then(|card| card.last_image.clone());
+                        if let Some(image) = image {
+                            inner.actions.push(ShaderAction::Capture { owner, image });
                         }
                     }
-
                     let program_error = program
                         .as_ref()
                         .and_then(|result| result.as_ref().err().cloned());
@@ -742,10 +834,21 @@ impl ShaderHost {
                         ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(error).monospace().color(theme::danger()),
+                                RichText::new(error.as_str())
+                                    .monospace()
+                                    .color(theme::danger()),
                             )
                             .wrap(),
                         );
+                        if owner != ShaderOwner::None
+                            && ui.add(secondary_button(t.rich_shader_fix)).clicked()
+                        {
+                            inner.actions.push(ShaderAction::Fix {
+                                owner,
+                                title: title.to_owned(),
+                                error,
+                            });
+                        }
                     }
 
                     match program.as_ref() {
@@ -753,7 +856,36 @@ impl ShaderHost {
                             let (rect, response) = ui
                                 .allocate_exact_size(viewport_size, egui::Sense::click_and_drag());
                             let visible = ui.is_rect_visible(rect);
+                            let idle = !inner.cards.get(&id).is_some_and(|card| card.running);
+                            if run_clicked || (idle && response.clicked()) {
+                                inner.start_worker(
+                                    id,
+                                    owner,
+                                    program.clone(),
+                                    (
+                                        viewport_size.x * ui.pixels_per_point(),
+                                        viewport_size.y * ui.pixels_per_point(),
+                                    ),
+                                    &ctx,
+                                );
+                                if inner.cards.get(&id).is_some_and(|card| card.running) {
+                                    inner.set_focus(id, rect);
+                                }
+                                ctx.request_repaint();
+                            }
                             let running = inner.cards.get(&id).is_some_and(|card| card.running);
+                            let response = if running {
+                                response
+                            } else {
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        true,
+                                        t.rich_shader_idle,
+                                    )
+                                });
+                                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            };
                             if running
                                 && (response.clicked()
                                     || response.is_pointer_button_down_on()
@@ -799,14 +931,22 @@ impl ShaderHost {
                                     ),
                                     Color32::WHITE,
                                 );
-                            } else if !running {
-                                ui.painter().text(
-                                    rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    t.rich_shader_idle,
+                            }
+                            if !running && (texture.is_none() || response.hovered()) {
+                                let hint = ui.painter().layout_no_wrap(
+                                    t.rich_shader_idle.to_owned(),
                                     egui::FontId::proportional(13.0),
-                                    theme::text_muted(),
+                                    theme::text(),
                                 );
+                                let hint_rect =
+                                    egui::Rect::from_center_size(rect.center(), hint.size());
+                                // Readable over the last picture too.
+                                ui.painter().rect_filled(
+                                    hint_rect.expand2(egui::vec2(10.0, 6.0)),
+                                    egui::CornerRadius::same(theme::CHIP_RADIUS),
+                                    theme::bg_raised(),
+                                );
+                                ui.painter().galley(hint_rect.min, hint, theme::text());
                             }
                             if focused {
                                 ui.painter().rect_stroke(
@@ -865,7 +1005,7 @@ impl ShaderHost {
 
                     // Below the view: a chat pinned to its end would push a line above it off screen.
                     if let Some(error) = card_error {
-                        show_card_error(ui, id, error);
+                        show_card_error(ui, id, error, owner, (title, source), &mut inner.actions);
                     }
                     if open {
                         show_source(ui, cache, id, source);
@@ -880,20 +1020,49 @@ impl ShaderHost {
 }
 
 /// Draws a worker failure: shader errors in full, others as one sentence with Details.
-fn show_card_error(ui: &mut egui::Ui, id: egui::Id, error: CardError) {
+fn show_card_error(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    error: CardError,
+    owner: ShaderOwner,
+    (title, source): (&str, &str),
+    actions: &mut Vec<ShaderAction>,
+) {
     let t = &crate::i18n::t().chat;
     ui.add_space(4.0);
     match error {
         CardError::Shader(message) => {
             ui.add(
-                egui::Label::new(RichText::new(message).monospace().color(theme::danger())).wrap(),
+                egui::Label::new(
+                    RichText::new(message.as_str())
+                        .monospace()
+                        .color(theme::danger()),
+                )
+                .wrap(),
             );
+            if owner != ShaderOwner::None && ui.add(secondary_button(t.rich_shader_fix)).clicked() {
+                actions.push(ShaderAction::Fix {
+                    owner,
+                    title: title.to_owned(),
+                    error: message,
+                });
+            }
         }
         CardError::Worker { kind, message } => {
             ui.add(
                 egui::Label::new(RichText::new(worker_error_message(kind)).color(theme::danger()))
                     .wrap(),
             );
+            if kind == WorkerErrorKind::Timeout
+                && owner != ShaderOwner::None
+                && ui.add(secondary_button(t.rich_shader_fix)).clicked()
+            {
+                actions.push(ShaderAction::Fix {
+                    owner,
+                    title: title.to_owned(),
+                    error: timeout_fix_error(source),
+                });
+            }
             let details_id = id.with("error_details");
             let mut details = ui
                 .data(|data| data.get_temp::<bool>(details_id))
@@ -945,6 +1114,7 @@ impl HostInner {
                 card.source_hash = hash;
                 card.hello = None;
                 card.texture = None;
+                card.last_image = None;
                 card.error = None;
                 card.slider_values.clear();
                 card.resolution = None;
@@ -1014,12 +1184,12 @@ impl HostInner {
                 if let Some(spawn) = self.test_spawn.as_mut() {
                     spawn()
                 } else {
-                    spawn_worker(&program, ctx)
+                    spawn_worker(&program, ctx, self.sandbox_exe.as_deref())
                 }
             }
             #[cfg(not(test))]
             {
-                spawn_worker(&program, ctx)
+                spawn_worker(&program, ctx, self.sandbox_exe.as_deref())
             }
         };
         let worker = match spawned {
@@ -1285,9 +1455,12 @@ impl Drop for ShaderHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
 
     const BASIC_IMAGE: &str =
         "fn image(pixel: vec2f) -> vec4f { return vec4f(pixel / u.size, 0.0, 1.0); }";
+    const BROKEN_IMAGE: &str = "fn image(pixel: vec2f) -> vec4f { return missing_symbol; }";
 
     fn card_id(n: u64) -> egui::Id {
         egui::Id::unique(("rich_block", ShaderOwner::None, n, 0usize))
@@ -1295,6 +1468,76 @@ mod tests {
 
     fn rect() -> egui::Rect {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0))
+    }
+
+    struct CardTest {
+        host: ShaderHost,
+        cache: CommonMarkCache,
+        title: &'static str,
+        source: &'static str,
+        hash: u64,
+        owner: ShaderOwner,
+        id: egui::Id,
+    }
+
+    fn card_test(
+        source: &'static str,
+        hash: u64,
+        owner: ShaderOwner,
+        seed: impl FnOnce(&mut HostInner, egui::Id),
+    ) -> CardTest {
+        let id = egui::Id::unique(("shader_test_card", hash));
+        let host = ShaderHost::default();
+        seed(&mut host.inner.borrow_mut(), id);
+        CardTest {
+            host,
+            cache: CommonMarkCache::default(),
+            title: "Waves",
+            source,
+            hash,
+            owner,
+            id,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_card(
+        inner: &mut HostInner,
+        id: egui::Id,
+        source: &str,
+        hash: u64,
+        owner: ShaderOwner,
+        running: bool,
+        error: Option<CardError>,
+        image: Option<Arc<ColorImage>>,
+    ) {
+        let program = prepare_shader(source).expect("valid test shader");
+        inner.ensure_card(id, hash, owner, Some(&program));
+        let card = inner.cards.get_mut(&id).expect("card");
+        card.running = running;
+        card.error = error;
+        card.last_image = image;
+    }
+
+    fn open_card(test: CardTest) -> Harness<'static, CardTest> {
+        let mut harness = Harness::builder()
+            .with_size([900.0, 1200.0])
+            .build_ui_state(
+                |ui, test: &mut CardTest| {
+                    test.host.show_card(
+                        ui,
+                        &mut test.cache,
+                        test.title,
+                        test.source,
+                        test.hash,
+                        test.owner,
+                        test.id,
+                    );
+                },
+                test,
+            );
+        harness.run_steps(2);
+        harness
     }
 
     #[test]
@@ -1758,5 +2001,320 @@ mod tests {
             }
             _ => panic!("expected fake worker"),
         }
+    }
+
+    fn test_image() -> Arc<ColorImage> {
+        Arc::new(ColorImage::filled([2, 2], Color32::from_rgb(10, 20, 30)))
+    }
+
+    #[test]
+    fn fix_is_shown_for_prepare_errors_and_drafts_the_action() {
+        let t = &crate::i18n::EN.chat;
+        let owner = ShaderOwner::Session(SessionId::new());
+        let mut harness = open_card(card_test(BROKEN_IMAGE, 11, owner, |_, _| {}));
+        assert!(harness.query_by_label(t.rich_shader_run).is_none());
+        assert!(harness.query_by_label(t.rich_shader_fix).is_some());
+        harness.get_by_label(t.rich_shader_fix).click();
+        harness.run_steps(2);
+        let actions = harness.state().host.take_actions();
+        match actions.as_slice() {
+            [ShaderAction::Fix {
+                owner: got_owner,
+                title,
+                error,
+            }] => {
+                assert_eq!(*got_owner, owner);
+                assert_eq!(title, "Waves");
+                assert!(error.contains("missing_symbol"), "{error}");
+            }
+            other => panic!("expected one Fix action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fix_is_shown_for_shader_and_timeout_errors_only() {
+        let t = &crate::i18n::EN.chat;
+        let owner = ShaderOwner::Session(SessionId::new());
+        let mut harness = open_card(card_test(BASIC_IMAGE, 21, owner, |inner, id| {
+            seed_card(
+                inner,
+                id,
+                BASIC_IMAGE,
+                21,
+                owner,
+                false,
+                Some(CardError::Shader("line 1: broken".into())),
+                None,
+            );
+        }));
+        assert!(harness.query_by_label(t.rich_shader_fix).is_some());
+        harness.get_by_label(t.rich_shader_fix).click();
+        harness.run_steps(2);
+        let actions = harness.state().host.take_actions();
+        match actions.as_slice() {
+            [ShaderAction::Fix { error, .. }] => assert_eq!(error, "line 1: broken"),
+            other => panic!("expected one Fix action, got {other:?}"),
+        }
+
+        let mut harness = open_card(card_test(BASIC_IMAGE, 22, owner, |inner, id| {
+            seed_card(
+                inner,
+                id,
+                BASIC_IMAGE,
+                22,
+                owner,
+                false,
+                Some(CardError::Worker {
+                    kind: WorkerErrorKind::Timeout,
+                    message: "sandbox frame timed out".into(),
+                }),
+                None,
+            );
+        }));
+        assert!(harness.query_by_label(t.rich_shader_fix).is_some());
+        harness.get_by_label(t.rich_shader_fix).click();
+        harness.run_steps(2);
+        let actions = harness.state().host.take_actions();
+        match actions.as_slice() {
+            [ShaderAction::Fix { error, .. }] => {
+                assert!(error.starts_with(worker_error_message(WorkerErrorKind::Timeout)));
+                assert!(error.contains(BASIC_IMAGE), "{error}");
+                assert!(!error.contains("sandbox"), "{error}");
+            }
+            other => panic!("expected one Fix action, got {other:?}"),
+        }
+
+        for (n, kind) in [
+            WorkerErrorKind::NoGpu,
+            WorkerErrorKind::Start,
+            WorkerErrorKind::Crashed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let hash = 30 + n as u64;
+            let harness = open_card(card_test(BASIC_IMAGE, hash, owner, |inner, id| {
+                seed_card(
+                    inner,
+                    id,
+                    BASIC_IMAGE,
+                    hash,
+                    owner,
+                    false,
+                    Some(CardError::Worker {
+                        kind,
+                        message: "raw".into(),
+                    }),
+                    None,
+                );
+            }));
+            assert!(
+                harness.query_by_label(t.rich_shader_fix).is_none(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix_and_capture_are_hidden_without_an_owner() {
+        let t = &crate::i18n::EN.chat;
+        let harness = open_card(card_test(BROKEN_IMAGE, 40, ShaderOwner::None, |_, _| {}));
+        assert!(harness.query_by_label(t.rich_shader_fix).is_none());
+
+        let image = test_image();
+        let harness = open_card(card_test(
+            BASIC_IMAGE,
+            41,
+            ShaderOwner::None,
+            move |inner, id| {
+                seed_card(
+                    inner,
+                    id,
+                    BASIC_IMAGE,
+                    41,
+                    ShaderOwner::None,
+                    false,
+                    None,
+                    Some(image),
+                );
+            },
+        ));
+        assert!(harness.query_by_label(t.rich_shader_capture).is_none());
+    }
+
+    #[test]
+    fn capture_is_available_while_running_and_after_stop() {
+        let t = &crate::i18n::EN.chat;
+        let owner = ShaderOwner::Session(SessionId::new());
+        let image = test_image();
+        let mut harness = open_card(card_test(BASIC_IMAGE, 51, owner, move |inner, id| {
+            seed_card(inner, id, BASIC_IMAGE, 51, owner, true, None, Some(image));
+        }));
+        assert!(harness.query_by_label(t.rich_shader_capture).is_some());
+        assert!(harness.query_by_label(t.rich_shader_stop).is_some());
+        harness.get_by_label(t.rich_shader_capture).click();
+        harness.run_steps(2);
+        let actions = harness.state().host.take_actions();
+        match actions.as_slice() {
+            [ShaderAction::Capture {
+                owner: got_owner,
+                image,
+            }] => {
+                assert_eq!(*got_owner, owner);
+                assert_eq!(image.size, [2, 2]);
+                assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
+            }
+            other => panic!("expected one Capture action, got {other:?}"),
+        }
+
+        // Stopping the worker keeps the last frame and Capture.
+        let id = harness.state().id;
+        harness
+            .state()
+            .host
+            .inner
+            .borrow_mut()
+            .stop_worker(id, false);
+        harness.run_steps(2);
+        assert!(harness.query_by_label(t.rich_shader_run).is_some());
+        assert!(harness.query_by_label(t.rich_shader_stop).is_none());
+        assert!(harness.query_by_label(t.rich_shader_capture).is_some());
+
+        harness.get_by_label(t.rich_shader_capture).click();
+        harness.run_steps(2);
+        let actions = harness.state().host.take_actions();
+        assert!(matches!(actions.as_slice(), [ShaderAction::Capture { .. }]));
+    }
+
+    #[test]
+    fn clicking_the_view_runs_it_and_the_buttons_sit_above_it() {
+        let t = &crate::i18n::EN.chat;
+        let owner = ShaderOwner::Session(SessionId::new());
+        let senders = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let kept = senders.clone();
+        let mut harness = open_card(card_test(BASIC_IMAGE, 71, owner, move |inner, _| {
+            inner.test_spawn = Some(Box::new(move || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                kept.borrow_mut().push(tx);
+                Ok(WorkerHandle::Fake(FakeWorker::new(rx)))
+            }));
+        }));
+        let view = harness.get_by_label(t.rich_shader_idle).rect();
+        assert_eq!(view.width(), MAX_DISPLAY_W);
+        let source = harness.get_by_label(t.rich_show_source).rect();
+        assert!(
+            (source.right() - view.right()).abs() < 1.0,
+            "{source} {view}"
+        );
+
+        for runs in 1..=2 {
+            harness.get_by_label(t.rich_shader_idle).click();
+            harness.run_steps(2);
+            assert_eq!(senders.borrow().len(), runs);
+            assert!(harness.query_by_label(t.rich_shader_idle).is_none());
+            let id = harness.state().id;
+            assert_eq!(harness.state().host.inner.borrow().focus, Some(id));
+            // Clicking the running view is input for the shader, not another run.
+            harness.event(egui::Event::PointerMoved(view.center()));
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: view.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(1);
+            }
+            assert_eq!(senders.borrow().len(), runs);
+            harness.get_by_label(t.rich_shader_stop).click();
+            harness.run_steps(2);
+        }
+        assert!(harness.query_by_label(t.rich_shader_run).is_some());
+    }
+
+    #[test]
+    fn replacing_the_source_or_removing_the_card_drops_the_last_frame() {
+        let t = &crate::i18n::EN.chat;
+        let owner = ShaderOwner::Session(SessionId::new());
+        let image = test_image();
+        let mut harness = open_card(card_test(BASIC_IMAGE, 61, owner, move |inner, id| {
+            seed_card(inner, id, BASIC_IMAGE, 61, owner, false, None, Some(image));
+        }));
+        assert!(harness.query_by_label(t.rich_shader_capture).is_some());
+
+        let id = harness.state().id;
+        harness.state().host.stop_owner(owner);
+        harness.run_steps(2);
+        assert!(harness.query_by_label(t.rich_shader_capture).is_none());
+
+        let program = prepare_shader(BASIC_IMAGE).expect("shader");
+        let mut inner = harness.state().host.inner.borrow_mut();
+        inner.ensure_card(id, 61, owner, Some(&program));
+        inner.cards.get_mut(&id).expect("card").last_image = Some(test_image());
+        inner.ensure_card(id, 62, owner, Some(&program));
+        assert!(inner.cards.get_mut(&id).expect("card").last_image.is_none());
+    }
+
+    #[test]
+    fn the_example_in_the_model_note_is_a_valid_shader() {
+        let note = crate::settings::config::BUNDLED_RICH_OUTPUT_PROMPT;
+        let (_, rest) = note.split_once("\n```shader ").expect("example");
+        let (_, rest) = rest.split_once('\n').expect("title line");
+        let (source, _) = rest.split_once("\n```\n").expect("closing fence");
+        assert!(has_image_function(source));
+        let program = prepare_shader(source).expect("valid example");
+        assert!(program.has_simulate);
+        assert_eq!(program.sliders.len(), 1);
+    }
+
+    #[test]
+    fn a_fix_draft_is_its_own_paragraph_with_the_error_fenced() {
+        let draft = |before: &str, error: &str| {
+            let mut input = before.to_owned();
+            append_fix_draft(&mut input, "Waves", error);
+            input
+        };
+        let expected = "Fix the shader \"Waves\".\n\n```\nline 2: bad\n```\n\n";
+        assert_eq!(draft("", "  \nline 2: bad\n  "), expected);
+        assert_eq!(draft("keep", "line 2: bad"), format!("keep\n\n{expected}"));
+        assert_eq!(
+            draft("keep\n", "line 2: bad"),
+            format!("keep\n\n{expected}")
+        );
+        assert!(draft("", "a ``` b").ends_with("````\na ``` b\n````\n\n"));
+    }
+
+    #[test]
+    fn a_fix_draft_is_cut_by_characters() {
+        let exact = "é".repeat(MAX_FIX_ERROR_CHARS);
+        assert_eq!(capped(&exact, MAX_FIX_ERROR_CHARS), exact);
+        let cut = capped(&format!("{exact}é"), MAX_FIX_ERROR_CHARS);
+        assert_eq!(cut.chars().count(), MAX_FIX_ERROR_CHARS);
+        assert!(cut.ends_with('…'));
+
+        let long_line = format!("\n  \n// {}\nfn image() {{}}", "é".repeat(300));
+        let error = timeout_fix_error(&long_line);
+        assert!(error.contains("// é") && error.ends_with('…'), "{error}");
+        assert!(!error.contains("fn image"), "{error}");
+        assert_eq!(
+            timeout_fix_error(" \n"),
+            worker_error_message(WorkerErrorKind::Timeout)
+        );
+    }
+
+    #[test]
+    fn a_frame_is_shared_with_capture_not_copied() {
+        let ctx = egui::Context::default();
+        let mut card = CardState::new(1, ShaderOwner::None);
+        let frame = WorkerFrame {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 4],
+            frame_ms: 1.0,
+        };
+        apply_frame(&mut card, &ctx, frame).expect("frame");
+        let image = card.last_image.as_ref().expect("last image");
+        // The pending texture upload holds the same pixels.
+        assert_eq!(Arc::strong_count(image), 2);
     }
 }

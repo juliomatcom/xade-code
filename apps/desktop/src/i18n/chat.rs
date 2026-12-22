@@ -187,7 +187,7 @@ pub struct Strings {
     pub rich_shader_software: &'static str,
     /// Tooltip of the software badge.
     pub rich_shader_software_tip: &'static str,
-    /// Hint in the viewport before the shader starts.
+    /// Hint in the viewport while the shader is not running: a click starts it.
     pub rich_shader_idle: &'static str,
     /// Shown when the shader process exits without an error message.
     pub rich_shader_exited: &'static str,
@@ -203,6 +203,14 @@ pub struct Strings {
     pub rich_shader_error_crashed: &'static str,
     /// The child process could not be started.
     pub rich_shader_error_start: &'static str,
+    /// Button under a fixable shader error: drafts a fix request.
+    pub rich_shader_fix: &'static str,
+    /// Button in a rendered shader's header: attaches a PNG snapshot.
+    pub rich_shader_capture: &'static str,
+    /// Composer draft asking to fix a shader (title, fenced error).
+    pub rich_shader_fix_draft: fn(&str, &str) -> String,
+    /// Error in a Fix draft that names the shader by its first source line (error, line).
+    pub rich_shader_fix_first_line: fn(&str, &str) -> String,
     /// Toggle showing the raw error text.
     pub rich_shader_details: &'static str,
     /// Toggle hiding the raw error text.
@@ -376,7 +384,7 @@ pub const EN: Strings = Strings {
     rich_shader_stop: "Stop",
     rich_shader_software: "Software",
     rich_shader_software_tip: "Running on a CPU renderer (software mode)",
-    rich_shader_idle: "Press Run to start",
+    rich_shader_idle: "Click to run",
     rich_shader_exited: "Shader process exited",
     rich_shader_bad_frame: "Shader returned an invalid frame",
     rich_shader_worker_disconnected: "Worker channel disconnected",
@@ -384,6 +392,10 @@ pub const EN: Strings = Strings {
     rich_shader_error_timeout: "The shader took too long and was stopped.",
     rich_shader_error_crashed: "The shader view stopped unexpectedly.",
     rich_shader_error_start: "Couldn't start the shader view.",
+    rich_shader_fix: "Fix",
+    rich_shader_capture: "Capture",
+    rich_shader_fix_draft: |title, error| format!("Fix the shader \"{title}\".\n\n{error}"),
+    rich_shader_fix_first_line: |error, line| format!("{error}\nFirst source line: {line}"),
     rich_shader_details: "Details",
     rich_shader_hide_details: "Hide details",
     rich_canvas_badge: "CANVAS",
