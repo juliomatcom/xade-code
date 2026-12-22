@@ -54,6 +54,18 @@ fn every_managed_key_has_a_row_a_color_or_a_shortcut() {
 }
 
 #[test]
+fn the_settings_window_detects_unsaved_edits() {
+    let mut state = State::from_config(&Config::default());
+    assert!(!state.has_unsaved_changes());
+    *state.draft_mut().text_mut("editor.tab_size") = "4".into();
+    assert!(state.has_unsaved_changes());
+    *state.draft_mut().text_mut("editor.tab_size") = "2".into();
+    assert!(!state.has_unsaved_changes());
+    state.draft_mut().cfg.show_fps = true;
+    assert!(state.has_unsaved_changes());
+}
+
+#[test]
 fn the_default_draft_is_valid_and_builds_the_default_config() {
     let mut draft = Draft::from_config(&Config::default());
     draft.recheck();

@@ -253,6 +253,13 @@ pub enum UiMsg {
         // Boxed: two palettes make it far larger than any other message.
         loaded: Option<Box<(Config, Option<String>)>>,
     },
+    /// The AI Settings Save finished: the saved config, or why it failed.
+    AiSettingsSaved(Box<Result<Config, String>>),
+    /// One AI Settings ask's raw answer; validation and retry happen when it arrives.
+    AiSettingsResult {
+        epoch: u64,
+        result: Result<String, String>,
+    },
     /// The sessions ended after a quit, or `SHUTDOWN_LIMIT` passed.
     ShutdownDone,
     /// A folder read for the file tree finished.

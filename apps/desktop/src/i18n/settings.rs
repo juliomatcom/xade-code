@@ -284,6 +284,54 @@ pub struct Strings {
     pub sm_terminal_shell_using: fn(&str) -> String,
     /// Settings window: what a color token paints, by its settings.json key.
     pub sm_color_desc: fn(&str) -> &'static str,
+    /// Configure with AI panel title.
+    pub ai_title: &'static str,
+    /// Configure with AI: chip while visual preview patches are active.
+    pub ai_live_preview: &'static str,
+    /// Configure with AI: input hint.
+    pub ai_input_hint: &'static str,
+    /// Configure with AI: model picker hover hint.
+    pub ai_model_hint: &'static str,
+    /// Configure with AI: send button.
+    pub ai_ask: &'static str,
+    /// Configure with AI: stop button while a request runs.
+    pub ai_stop: &'static str,
+    /// Configure with AI: undo last active patch.
+    pub ai_undo: &'static str,
+    /// Configure with AI: revert all active patches.
+    pub ai_revert: &'static str,
+    /// Configure with AI: save button.
+    pub ai_save: &'static str,
+    /// Configure with AI: saved confirmation.
+    pub ai_saved: &'static str,
+    /// Configure with AI: working indicator while a request runs.
+    pub ai_working: &'static str,
+    /// Configure with AI: undone entry badge.
+    pub ai_undone: &'static str,
+    /// Configure with AI: empty transcript hint.
+    pub ai_empty: &'static str,
+    /// Configure with AI: feature request link button.
+    pub ai_open_feature_request: &'static str,
+    /// Configure with AI: list of changes when active (total, on Save).
+    pub ai_changes_active: fn(usize, usize) -> String,
+    /// Configure with AI: tag on changes that apply on Save.
+    pub ai_on_save: &'static str,
+    /// Configure with AI: active change count.
+    pub ai_active_changes: fn(usize) -> String,
+    /// Configure with AI: temporary folder could not be created (reason).
+    pub ai_temp_dir_failed: fn(&str) -> String,
+    /// Configure with AI: the request stopped unexpectedly.
+    pub ai_request_stopped: &'static str,
+    /// Configure with AI: settings.json is not available.
+    pub ai_settings_unavailable: &'static str,
+    /// Configure with AI: the model's colors stayed unreadable after a retry.
+    pub ai_error_contrast: &'static str,
+    /// Configure with AI: the model's reply was not valid JSON or named an unknown setting.
+    pub ai_error_reply: &'static str,
+    /// Settings window: button that opens the Configure with AI panel.
+    pub sm_configure_ai: &'static str,
+    /// Settings window: why the Configure with AI button is disabled while edits are unsaved.
+    pub sm_configure_ai_unsaved_tip: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -519,6 +567,40 @@ pub const EN: Strings = Strings {
         format!("Settings were not imported: cannot keep {bak} ({e})")
     },
     backup_settings_not_imported: |e| format!("Settings were not imported ({e})"),
+    ai_title: "Configure with AI",
+    ai_live_preview: "Live preview",
+    ai_input_hint: "Describe a settings change…",
+    ai_model_hint: "A fast, lightweight model is plenty for settings — no need for a frontier model.",
+    ai_ask: "Ask",
+    ai_stop: "Stop",
+    ai_undo: "Undo",
+    ai_revert: "Revert",
+    ai_save: "Save",
+    ai_saved: "Saved",
+    ai_working: "Asking the model…",
+    ai_undone: "Undone",
+    ai_empty: "Ask for any setting in settings.json.",
+    ai_open_feature_request: "Open feature request on GitHub",
+    ai_on_save: "on Save",
+    ai_changes_active: |total, on_save| {
+        if on_save > 0 {
+            format!(
+                "{} · {on_save} {}",
+                plural(total, "change", "changes"),
+                "on Save"
+            )
+        } else {
+            plural(total, "change", "changes")
+        }
+    },
+    ai_active_changes: |n| plural(n, "change", "changes"),
+    ai_temp_dir_failed: |e| format!("Could not create a temporary folder ({e})."),
+    ai_request_stopped: "The request stopped unexpectedly.",
+    ai_settings_unavailable: "settings.json is not available",
+    ai_error_contrast: "The model's colors were too hard to read, even after a retry. Try rephrasing.",
+    ai_error_reply: "The model's answer could not be used. Try rephrasing.",
+    sm_configure_ai: "Configure with AI",
+    sm_configure_ai_unsaved_tip: "Save or discard your changes first.",
 };
 
 /// `1 session`, `2 sessions`: the English plural rule.

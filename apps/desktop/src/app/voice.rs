@@ -420,6 +420,12 @@ impl App {
         if &next == latest {
             return;
         }
+        match (key, &value) {
+            ("model", Some(v)) => self.disk_config.voice_model = v.clone(),
+            ("language", Some(v)) => self.disk_config.voice_language = v.clone(),
+            ("cli_path", v) => self.disk_config.voice_cli_path = v.clone(),
+            _ => {}
+        }
         self.change_config(next);
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
             return;

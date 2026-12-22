@@ -1,5 +1,6 @@
 //! Settings, theme, keymap, backups and updates.
 
+pub mod ai;
 pub mod backup;
 pub mod backup_modal;
 pub mod changelog;

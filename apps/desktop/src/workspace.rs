@@ -893,6 +893,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if out.index_files && matches!(kind, WindowKind::Session(_) | WindowKind::MultiSession(_)) {
             indexes.push(kind);
         }
+        if let Some(command) = out.config_command.take() {
+            app.handle_config_command(command.request.as_deref(), command.fallback);
+        }
         chat_links.extend(out.open_file.take());
         reveals.extend(out.reveal_in_sidebar.take());
         explorers.extend(out.reveal_in_explorer.take());

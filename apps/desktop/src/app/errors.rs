@@ -14,7 +14,7 @@ use crate::ui::icons;
 
 const ISSUES_URL: &str = "https://github.com/juliomatcom/xade-code/issues/new";
 /// The whole issue URL stays under this many characters.
-const MAX_URL_LEN: usize = 6000;
+pub(crate) const MAX_URL_LEN: usize = 6000;
 const TRUNCATED: &str = "\n...[truncated]";
 /// Distinct errors kept waiting; a flood beyond this is only logged.
 const MAX_QUEUED: usize = 50;
@@ -127,13 +127,15 @@ pub fn report_text(report: &ErrorReport, count: u32, log_tail: &str) -> String {
 pub fn issue_url(report: &ErrorReport, count: u32, log_tail: &str, home: Option<&Path>) -> String {
     let title = redact(&report.title, home);
     let body = redact(&report_text(report, count, log_tail), home);
-    build_url(&title, &body, MAX_URL_LEN)
+    build_url(ISSUES_URL, &title, &body, MAX_URL_LEN)
 }
 
-fn build_url(title: &str, body: &str, max_len: usize) -> String {
+/// `base` with `title` and `body` percent-encoded; `body` is cut so the encoded URL stays
+/// within `max_len` characters.
+pub(crate) fn build_url(base: &str, title: &str, body: &str, max_len: usize) -> String {
     let url = |body: &str| {
         format!(
-            "{ISSUES_URL}?title={}&body={}",
+            "{base}?title={}&body={}",
             percent_encode(title),
             percent_encode(body)
         )

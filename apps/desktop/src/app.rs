@@ -4,6 +4,7 @@ pub mod dialogs;
 pub mod errors;
 pub mod voice;
 
+mod ai_settings;
 mod changes_review;
 mod database;
 mod events;
@@ -249,6 +250,15 @@ pub struct App {
     /// The tab being dragged between windows.
     pub tab_drag: Option<crate::workspace::tab_drag::TabDrag>,
     pub config: Config,
+    /// The settings.json config on disk, the base for the AI Settings preview and Save.
+    pub(crate) disk_config: Config,
+    /// Why the last settings.json read failed, if it did; disables AI Settings Ask and Save.
+    pub(crate) disk_config_error: Option<String>,
+    /// The Configure with AI panel while it is open.
+    pub(crate) ai_settings: Option<ai_settings::AiSettingsState>,
+    /// Monotonic epoch counter for AI Settings asks, kept here so closing/reopening cannot
+    /// collide with an old reply.
+    pub(crate) ai_settings_epoch: u64,
     /// Live-reload watcher of `settings.json`; absent in headless tests.
     config_watch: Option<config::Watch>,
     pub chord: Chord,
@@ -512,6 +522,10 @@ impl App {
             raise: None,
             // Holds the family `theme::apply` installed; `apply_config` rebuilds for another.
             config: Config::default(),
+            disk_config: config.clone(),
+            disk_config_error: config_error.clone(),
+            ai_settings: None,
+            ai_settings_epoch: 0,
             config_watch: Some(config::Watch::new(config_path.clone())),
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
@@ -695,6 +709,10 @@ impl App {
             tiling: Tiling::default(),
             raise: None,
             config: Config::default(),
+            disk_config: Config::default(),
+            disk_config_error: None,
+            ai_settings: None,
+            ai_settings_epoch: 0,
             config_watch: None,
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
@@ -1161,6 +1179,8 @@ impl App {
             }
             UiMsg::EditorsChecked(changed) => self.on_editors_checked(changed),
             UiMsg::ConfigChecked { mtime, loaded } => self.on_config_checked(mtime, loaded),
+            UiMsg::AiSettingsSaved(result) => self.on_ai_settings_saved(*result),
+            UiMsg::AiSettingsResult { epoch, result } => self.on_ai_settings_result(epoch, result),
             UiMsg::DirListed { path, result } => self.tree.loaded(&path, result),
             UiMsg::UpdateChecked(status) => self.update_status = Some(status),
             UiMsg::AppUpdateDone(result) => self.on_app_update_done(result),

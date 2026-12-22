@@ -1472,6 +1472,13 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             &icons::with(icons::SETTINGS, w.menu_settings),
             Action::OpenSettings,
         );
+        if ui
+            .button(icons::with(icons::WHATS_NEW, w.menu_configure_ai))
+            .clicked()
+        {
+            app.open_ai_settings(None);
+            ui.close();
+        }
         if ui.button(icons::with(icons::MIC, w.menu_voice)).clicked() {
             app.open_voice_setup();
             ui.close();

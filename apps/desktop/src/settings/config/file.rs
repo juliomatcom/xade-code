@@ -392,6 +392,16 @@ pub fn config_json(cfg: &Config) -> serde_json::Map<String, Value> {
         .collect()
 }
 
+/// Every settings key with its default value: the authoritative key schema.
+pub(crate) fn defaults_schema() -> serde_json::Map<String, Value> {
+    config_json(&Config::default())
+}
+
+/// `cfg` as a JSON value object.
+pub(crate) fn config_json_value(cfg: &Config) -> Value {
+    Value::Object(config_json(cfg))
+}
+
 /// Writes `cfg` to the settings file, keeping the keys it does not manage and the order and
 /// layout of the rest. A file that does not exist yet is created. Blocking.
 pub fn save_config(path: &Path, cfg: &Config) -> Result<(), String> {

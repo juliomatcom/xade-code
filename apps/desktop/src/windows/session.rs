@@ -55,6 +55,8 @@ pub struct ViewOut {
     pub git: Option<crate::windows::git::GitAction>,
     /// What the Changes Review window asked for.
     pub changes_review: Option<crate::windows::changes_review_window::PrAction>,
+    /// `/config [request]` from a chat composer: request (None when bare) and fallback choice.
+    pub config_command: Option<crate::settings::ai::ConfigCommand>,
 }
 
 pub fn show(
@@ -83,6 +85,7 @@ pub fn show(
             out.attach = c.attach;
             out.index_files = c.index;
             out.pasted_image = c.pasted_image;
+            out.config_command = c.config_command;
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)

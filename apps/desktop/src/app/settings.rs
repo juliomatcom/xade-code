@@ -50,10 +50,19 @@ impl App {
             return;
         };
         tracing::info!("settings.json reloaded");
+        self.disk_config = next.clone();
+        self.disk_config_error = error.clone();
         if let Some(e) = error {
+            if let Some(state) = self.ai_settings.as_mut() {
+                state.scroll_to_end = true;
+            }
             self.warn(e);
         }
-        self.change_config(next);
+        if self.has_active_patches() {
+            self.preview_ai_settings();
+        } else {
+            self.change_config(next);
+        }
         self.load_preamble(false);
         self.send_max_broadcast_hops();
     }
@@ -303,18 +312,25 @@ impl App {
 
     /// Switches to the `mode` preset and records it in `settings.json` off the UI thread.
     pub fn set_theme_mode(&mut self, mode: theme::Mode) {
-        let latest = self
-            .pending_theme
-            .as_ref()
-            .map_or(&self.config, |p| &p.config);
-        if latest.theme_mode == mode {
+        let old_disk = self.disk_config.theme_mode;
+        let next = {
+            let latest = self
+                .pending_theme
+                .as_ref()
+                .map_or(&self.config, |p| &p.config);
+            (latest.theme_mode != mode).then(|| Config {
+                theme_mode: mode,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.theme_mode = mode;
+        let stripped = self.strip_ai_patch_key("theme_mode");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == mode && !stripped {
             return;
         }
-        let next = Config {
-            theme_mode: mode,
-            ..latest.clone()
-        };
-        self.change_config(next);
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
             return;
         };
@@ -331,18 +347,25 @@ impl App {
     /// Switches the interface to `language` (`None` follows the system) and records it in
     /// `settings.json` off the UI thread.
     pub fn set_language(&mut self, language: Option<crate::i18n::Locale>) {
-        let latest = self
-            .pending_theme
-            .as_ref()
-            .map_or(&self.config, |p| &p.config);
-        if latest.language == language {
+        let old_disk = self.disk_config.language;
+        let next = {
+            let latest = self
+                .pending_theme
+                .as_ref()
+                .map_or(&self.config, |p| &p.config);
+            (latest.language != language).then(|| Config {
+                language,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.language = language;
+        let stripped = self.strip_ai_patch_key("language");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == language && !stripped {
             return;
         }
-        let next = Config {
-            language,
-            ..latest.clone()
-        };
-        self.change_config(next);
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
             return;
         };
@@ -369,7 +392,17 @@ impl App {
     }
 
     /// Opens the Settings window on the settings in effect; one already open keeps its edits.
+    /// With active AI Settings patches or a request/save running, focuses the AI panel instead.
     pub fn open_settings(&mut self) {
+        let focus_panel = self.ai_settings.as_ref().is_some_and(|state| {
+            state.has_active_patches() || state.in_flight.is_some() || state.saving
+        });
+        if focus_panel {
+            if let Some(state) = self.ai_settings.as_mut() {
+                state.focus_panel = true;
+            }
+            return;
+        }
         if self.settings_modal.is_some() {
             return;
         }
@@ -383,6 +416,7 @@ impl App {
     /// Applies the config the Settings window saved and writes it to `settings.json` off the UI
     /// thread; the file watcher then finds nothing new to apply.
     pub fn save_settings(&mut self, next: Config) {
+        self.note_disk_config(next.clone());
         self.change_config(next.clone());
         self.load_preamble(false);
         self.send_max_broadcast_hops();

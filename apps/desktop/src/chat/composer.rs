@@ -65,6 +65,8 @@ pub struct ComposerOut {
     pub index: bool,
     /// An image pasted from the clipboard, still to be encoded and saved.
     pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
+    /// `/config [request]` was sent: the request (None when bare) and the session's fallback.
+    pub config_command: Option<crate::settings::ai::ConfigCommand>,
 }
 
 pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
@@ -266,6 +268,22 @@ pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
         crate::ui::controls::paint_message_box_skeleton(ui, input_box.response.rect, &vm.input);
     }
     mention_popup_show(ui, vm, input_id, input_box.response.rect, popup);
+    // `/config [request]` opens the AI Settings panel; never queued, even while running.
+    if send.is_some() {
+        if let Some(request) = crate::settings::ai::parse_config_slash_cmd(&vm.input) {
+            send = None;
+            out.config_command = Some(crate::settings::ai::ConfigCommand {
+                request: (!request.trim().is_empty()).then(|| request.trim().to_string()),
+                fallback: Some((
+                    vm.session.provider_id,
+                    vm.session.model_id.clone(),
+                    vm.session.effort,
+                )),
+            });
+            vm.input.clear();
+            vm.attach_note = None;
+        }
+    }
     // `/remember` and `/forget` are Xade Code's own: no turn, no message, no queue.
     if send.is_some() && memory::is_command(ui.ctx(), &vm.input) {
         send = None;
@@ -979,5 +997,65 @@ mod tests {
             "{inside} in the box, {under} under it"
         );
         assert!(gap >= f32::from(CONTROLS_GAP), "{gap} under the box");
+    }
+
+    #[test]
+    fn config_command_is_returned_and_never_sent_or_queued_while_running() {
+        use xade_core::{Effort, ProviderId};
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let env = Env {
+            presnap: None,
+            cmd_tx: &tx,
+            providers: &[],
+            fork_targets: &[],
+            send_mode: crate::settings::config::SendMode::Queue,
+            send_on_enter: true,
+            break_all: true,
+            ide_context: None,
+            focused: true,
+            media: &Default::default(),
+        };
+        let mut v = vm("/config make it blue".into());
+        v.status = SessionStatus::Streaming;
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(700.0, 900.0),
+        ));
+        let mut out = ComposerOut::default();
+        for frame in 0..4 {
+            let mut raw = egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            };
+            if frame == 3 {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(raw, |ui| {
+                ui.scope(|ui| {
+                    let id = ui.scope_id().with("composer_input");
+                    ui.memory_mut(|m| m.request_focus(id));
+                    out = show(ui, &mut v, &env);
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(
+            out.config_command,
+            Some(crate::settings::ai::ConfigCommand {
+                request: Some("make it blue".into()),
+                fallback: Some((ProviderId::Claude, "opus".into(), Effort::Default)),
+            })
+        );
+        assert!(v.input.is_empty());
+        assert!(v.queued.is_empty());
+        assert!(rx.try_recv().is_err(), "never sent or queued");
     }
 }

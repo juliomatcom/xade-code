@@ -1,6 +1,7 @@
 //! The app's own dialogs: about, update, support, help, quit, what's new, status, delete and review.
 
 pub mod about;
+pub mod ai_settings;
 pub mod changes_review_ai;
 pub mod delete;
 pub mod file_action;

@@ -7,6 +7,7 @@
 //! of test lives beside the code it tests. Each flow is one test in a file named for its area,
 //! and a new one is proven by breaking the feature and watching it fail.
 
+mod ai_settings;
 mod backup;
 mod changes_review;
 mod chat;

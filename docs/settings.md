@@ -2,6 +2,16 @@
 
 Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XADE_DATA_DIR`). Cmd+, (Ctrl+, off macOS) or the gear at the top right opens the Settings window: every setting with its default and an explanation, a search across all of them, colors and shortcuts included; **Save** applies and writes your changes, **Cancel** discards them, and **Open settings.json** opens the file itself. Edits to the file apply live. A key you leave out keeps its default, an unknown key is ignored, and a bad value shows a warning in the status bar and keeps every default. Right-click the gear to restore the defaults (the old file is kept as `settings.json.bak`).
 
+## Configure with AI
+
+Describe the settings you want changed in plain language and let a model edit `settings.json` for you. Open the panel from **Configure with AI…** in the top-left menu, the **Configure with AI** button in the Settings footer, or by typing `/config [request]` in a chat. `/config` works even with `shared_memory` off and is never queued while a session runs; in a Multi-Session prefix it with a member handle (`#member /config ...`).
+
+- **Preview and save:** visual changes (`theme`, `theme_light`, `theme_mode`, `font_family`, `code_font_family`, `font_size`, `language`, `show_whitespace`, `word_wrap`, `show_fps` and `input_break_all`) preview live in the app; everything else applies on **Save**. **Undo** reverts the last turn, **Revert** restores the file, and **Save** writes the merged changes to `settings.json` while keeping unknown keys.
+- **Transcript:** each reply explains the change and lists its old → new diffs, tagging changes that apply on Save; expand a reply to inspect them. Earlier turns stay in context. When you ask for a setting Xade Code does not support yet, the reply includes a button to open a GitHub feature request.
+- **Model:** pick any available provider and model (a lightweight model is plenty for settings edits). The last choice is remembered in `ai_settings_prefs.json` beside `settings.json`.
+- **Safety:** Xade Code tells the model not to use tools and runs it read-only in an empty temporary folder; your current settings are sent to the chosen provider. Replies are validated against the settings schema and color contrast before previewing. A bad `settings.json` disables **Ask** and **Save** and shows the file error.
+- **Keys:** **Enter** sends, **Shift+Enter** adds a new line. With the panel focused, **Esc** closes an open picker, stops a running request, or reverts and closes the panel.
+
 ## General keys
 
 | Key | Default | Meaning |
@@ -19,6 +29,10 @@ Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XA
 | `send_on_enter` | `true` | When `true`, pressing Enter sends the prompt, Shift+Enter inserts a newline, and the `send` shortcut (Cmd+Enter) sends the other way while a turn runs; set to `false` to require `send` (Cmd+Enter) and `send_other` (Cmd+Shift+Enter). |
 | `send_while_running` | `"queue"` | Default action when sending while a turn runs: `"queue"` sends it when the turn ends, `"steer"` sends it at once. Press Cmd+Enter (or `send_other` when `send_on_enter` is `false`) to do the other one. |
 | `max_broadcast_hops` | `20` | How many agent-to-agent broadcast rounds a [Multi-Session](multi-session.md#how-the-models-talk) allows without a message from you before it pauses delivery. A whole number from 1 to 1000. It is read at startup and when `settings.json` changes. |
+| `remote` | see below | [Remote Relay](remote.md) settings. |
+| `remote.udp_port` | `0` | UDP port the Remote Relay uses: `0` (pick a free port on each connection) or a whole number from 1024 to 65535. Once a phone connects, the chosen port is saved here so it stays the same. |
+| `remote.port_mapping` | `true` | Ask the router to forward that UDP port automatically (UPnP, then NAT-PMP). |
+| `remote.worker_url` | `"https://relay.xadecode.workers.dev"` | Relay worker used for pairing and reconnecting over mobile data. Set your own deployment's URL, or `""` to turn it off. |
 | `rich_output_prompt` | `"prompts/rich-output.md"` | File with the short note sent in front of the first prompt of a new provider conversation, telling the model that chat renders visuals. Resumed and imported sessions never get it, and a first prompt that is a slash command goes alone (the note follows with the next one). Same path rules and first-run file as `fork_handoff_prompt`; it is read at startup and when `settings.json` changes. A missing or unreadable file shows a status-bar warning and the bundled note is used. `null`, `""` or an empty file sends nothing. |
 | `fork_handoff_prompt` | `"prompts/fork-handoff.md"` | File with the prompt a fork asks the source provider to write its state hand-off with. A relative path is relative to the data folder; absolute paths work too. Xade Code creates the default file on first run and never overwrites it, so edit it freely. A missing, empty or unreadable file shows a status-bar warning and the bundled prompt is used. |
 | `fork_resume_prompt` | `"prompts/fork-resume.md"` | File with the short instruction placed after the hand-off file in a fork's first prompt, so the new provider continues the conversation instead of talking about the file. Same path rules, first-run file and fallback as `fork_handoff_prompt`. |
@@ -30,6 +44,7 @@ Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XA
 | `theme_mode` | `"dark"` | `"dark"` or `"light"`. The menu's Theme item writes it. |
 | `theme` | see below | Dark theme colors by key. |
 | `theme_light` | see below | Light theme colors by key. |
+| `voice` | see below | Voice input settings. |
 | `voice.cli_path` | `null` | Path of the `whisper-cli` program (whisper.cpp). `null` uses the `whisper-cli` bundled beside Xade (macOS app), the one Xade installed from the Voice dialog (Linux and Windows), then `whisper-cli` or `whisper-cpp` on PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. |
 | `voice.model` | `"small-q5_1"` | A model preset id: `"small-q5_1"`, `"large-v3-turbo-q5_0"` or `"base"`; or the path of a ggml model file. |
 | `voice.language` | `"auto"` | `"auto"` or an ISO 639 code such as `"en"`, `"es"`. |

@@ -120,6 +120,34 @@ pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 /// A prompt with this gets a short canned reply with no broadcast tags.
 pub const STICKY_PROMPT: &str = "STICKY_REPLY";
 
+/// Requests that exercise Configure with AI; the reply is a JSON settings patch.
+pub const CONFIG_MATRIX_PROMPT: &str = "use a matrix theme";
+pub const CONFIG_MIXED_PROMPT: &str = "mix preview and save changes";
+pub const CONFIG_LONG_ERROR_PROMPT: &str = "make an unreadable theme";
+pub const CONFIG_HOLD_PROMPT: &str = "preview a slow change";
+
+fn ai_settings_reply(prompt: &str) -> String {
+    let block = if prompt.contains("theme_light (light)") {
+        "theme_light"
+    } else {
+        "theme"
+    };
+    if prompt.contains(CONFIG_LONG_ERROR_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"text":"#000000","bg_app":"#000000","bg_sidebar":"#000000","bg_panel":"#000000","bg_window":"#000000","bg_file":"#000000","bg_raised":"#000000","bg_button":"#000000","accent":"#ffffff","accent_fill":"#ffffff","danger":"#ffffff","on_accent":"#ffffff"}}}},"note":"Make it black."}}"##
+        );
+    }
+    if prompt.contains(CONFIG_MIXED_PROMPT) {
+        return r#"{"changes":{"font_size":15,"show_fps":true,"restore_windows":false},"note":"Larger text and the frame rate preview live; window restore applies on Save.","feature_request":{"title":"Add custom syntax highlighting","body":"Let users choose syntax highlighting colors per theme."}}"#.to_string();
+    }
+    if prompt.contains(CONFIG_MATRIX_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"bg_app":"#000000","bg_sidebar":"#000000","bg_status":"#000000","bg_panel":"#000000","bg_window":"#000000","bg_selected":"#003b22","bg_row_selected":"#00ff4024","bg_file":"#000000","bg_raised":"#000000","bg_hover":"#0a1f12","bg_button":"#000000","bg_active":"#00ff4422","bg_code_inline":"#00ff3d15","bg_terminal":"#000000","border":"#1a4d2e","border_strong":"#33cc88","border_light":"#33cc88","text":"#00ff66","text_muted":"#33cc88","text_ignored":"#1f7a4d","accent":"#006633","accent_fill":"#004d26","accent_hover":"#008a44","on_accent":"#ffffff","ok":"#33ff88","warn":"#c3ff00","danger":"#7a1f00","diff_add_bg":"#0a3d1c","diff_del_bg":"#3d0a0a","whitespace":"#0f4d2a","current_line":"#00ff3b0d"}}}},"note":"Applied a green-on-black Matrix theme."}}"##
+        );
+    }
+    r#"{"changes":{"font_size":16},"note":"Made the text larger."}"#.to_string()
+}
+
 /// A prompt with this broadcasts mid-turn, then edits and commits `committed.txt` after the gate.
 pub const TURN_DIGEST_PROMPT: &str = "COMMIT_AND_BROADCAST";
 pub const TURN_DIGEST_BROADCAST: &str = "mid-turn broadcast";
@@ -277,6 +305,9 @@ impl AgentProvider for FakeProvider {
                             provider_session_id: psid.clone(),
                             model_id: model_id.clone(),
                         });
+                        if text.contains(CONFIG_HOLD_PROMPT) {
+                            gate.notified().await;
+                        }
                         if text.contains(EDIT_PROMPT) {
                             let path = cwd.join("a.txt");
                             let _ = std::fs::write(&path, "one\nchanged\n");
@@ -451,7 +482,11 @@ impl AgentProvider for FakeProvider {
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
-                        let reply = if text.contains(STICKY_PROMPT) {
+                        let reply = if text
+                            .contains("You are the settings assistant inside Xade Code")
+                        {
+                            ai_settings_reply(&text)
+                        } else if text.contains(STICKY_PROMPT) {
                             "Short reply.".to_string()
                         } else if let Some(said) = answered {
                             said

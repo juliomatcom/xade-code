@@ -300,6 +300,9 @@ impl App {
                 View::Workspace => workspace::show(self, ui),
             });
         let ctx = ui.ctx().clone();
+        // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
+        // Settings panel's Esc handler close it too.
+        let modal_open = ctx.memory(|m| m.top_modal_layer().is_some());
         session_picker::show(self, &ctx);
         file_picker::show(self, &ctx);
         running::confirm_modal(self, &ctx);
@@ -330,6 +333,7 @@ impl App {
         crate::workspace::git::modal::show(self, &ctx);
         crate::app::dialogs::help::show(self, &ctx);
         settings_modal::show(self, &ctx);
+        crate::app::dialogs::ai_settings::show(self, &ctx, modal_open);
         crate::workspace::find::show(self, &ctx);
         self.editor_modal(&ctx);
         if self.keymaps_open && keymaps_modal::show(&ctx, self.config.send_on_enter) {

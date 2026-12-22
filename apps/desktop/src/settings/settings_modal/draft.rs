@@ -252,6 +252,11 @@ impl Draft {
 
     // ----- defaults -----
 
+    /// Whether the draft differs from the `other` draft (any typed value or toggle changed).
+    pub fn differs_from(&self, other: &Draft) -> bool {
+        self.text != other.text || self.cfg != other.cfg
+    }
+
     /// Whether `s` is at the value `d` (the default draft) holds.
     pub fn same(&self, s: Setting, d: &Draft) -> bool {
         let (a, b) = (&self.cfg, &d.cfg);

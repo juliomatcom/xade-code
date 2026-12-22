@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.0 - 2026-12-22
+
+### New ✨
+- **Configure with AI**: describe the settings you want changed in plain language and preview visual changes live before saving. Open the panel from the top-left menu, the Settings window, or `/config [request]` in any chat (including Multi-Session with `#member /config ...`). Undo, revert or save when ready; when a setting isn't supported yet, open a prefilled GitHub feature request in one click.
+
 ## 0.51.4 - 2026-12-22
 
 ### Bug Fixes 🐛
