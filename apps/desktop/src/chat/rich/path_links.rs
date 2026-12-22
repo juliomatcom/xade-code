@@ -94,8 +94,8 @@ impl PathLinks {
 }
 
 /// Rewrites plain-text and inline-code paths that `exists` accepts (resolved against `cwd`)
-/// into links, and hooks existing markdown links (`file://` or local paths) that resolve to an
-/// existing file so they open in Xade Code's editor instead of the system browser.
+/// into links, and hooks markdown links to local files so they open in Xade Code's editor instead of
+/// the system browser: every absolute one, and relative ones that `exists` accepts.
 fn linkify(
     text: &str,
     cwd: &Path,
@@ -124,7 +124,11 @@ fn linkify(
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
                 if skip == 0 {
-                    if let Some(link) = link_dest(&dest_url, cwd).filter(|l| exists(&l.path)) {
+                    // A click is the user's own action, so an absolute file link needs no
+                    // check: the browser could not open it, and the editor reports a bad path.
+                    let link = link_dest(&dest_url, cwd)
+                        .filter(|l| is_absolute_link(&dest_url, &l.path) || exists(&l.path));
+                    if let Some(link) = link {
                         push_hook(dest_url.into_string(), link);
                     }
                 }
@@ -230,6 +234,16 @@ fn link_dest(dest_url: &str, cwd: &Path) -> Option<ChatLink> {
         return dirs::home_dir().map(|h| ChatLink::new(h.join(rest), line));
     }
     Some(ChatLink::new(cwd.join(token), line))
+}
+
+/// Whether a link destination names a file by its full path (`file://`, `~/` or absolute), not one
+/// relative to the session folder. Network shares are not: opening one signs in to its server.
+fn is_absolute_link(dest_url: &str, path: &Path) -> bool {
+    let dest = dest_url.trim();
+    let written =
+        dest.starts_with("file://") || dest.starts_with("~/") || Path::new(dest).is_absolute();
+    let shared = path.to_string_lossy();
+    written && path.is_absolute() && !shared.starts_with("//") && !shared.starts_with("\\\\")
 }
 
 /// The line a `#L12`, `#L12-L20` or `#L12C3` fragment names; `None` for any other fragment.
@@ -503,6 +517,19 @@ mod tests {
         );
     }
 
+    /// The session folder may be spelled differently from the link (macOS letter case, symlinks).
+    #[cfg(unix)]
+    #[test]
+    fn full_path_links_open_in_the_editor_even_outside_the_session_folder() {
+        for (dest, path) in [
+            ("/W/src/main.rs", "/W/src/main.rs"),
+            ("file:///elsewhere/a.rs", "/elsewhere/a.rs"),
+        ] {
+            let (_, hooks) = run(&format!("[x]({dest})"));
+            assert_eq!(hooks, vec![(dest.to_string(), link(path, None))]);
+        }
+    }
+
     #[test]
     fn parses_windows_file_urls() {
         assert_eq!(
@@ -519,7 +546,8 @@ mod tests {
             "and/or e.g. src/nope.rs",
             "```\nsrc/main.rs\n```",
             "[src/main.rs](https://x.y)",
-            "[missing](file:///w/nope.rs)",
+            "[missing](src/nope.rs)",
+            "[share](//server/share/a.rs)",
         ] {
             let (out, hooks) = run(text);
             assert_eq!(out, text);

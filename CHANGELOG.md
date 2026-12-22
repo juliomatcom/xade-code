@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.51.3 - 2026-12-22
+
+### Bug Fixes 🐛
+- **Full-path file links in chat open again**: clicking one now opens the file in the editor, including on macOS when the path's letter case or a linked folder differs from the session's folder, or the file is outside it. A link to a folder opens it in your file manager.
+
 ## 0.51.2 - 2026-12-22
 
 ### Improvements 🙌

@@ -1,6 +1,6 @@
 [package]
 name = "xade"
-version = "0.51.2"
+version = "0.51.3"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true

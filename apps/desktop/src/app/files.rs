@@ -166,10 +166,12 @@ impl App {
         }
     }
 
-    /// A file link clicked in chat: web pages go to the browser, anything else to the editor, at
-    /// the line the link names.
+    /// A file link clicked in chat: folders go to the system's file manager, web pages to the
+    /// browser, anything else to the editor, at the line the link names.
     pub fn open_chat_link(&mut self, link: ChatLink) {
-        if canvas::is_html(&link.path) {
+        if link.path.is_dir() {
+            crate::logging::open_dir(&link.path);
+        } else if canvas::is_html(&link.path) {
             self.media.canvases.open_file(link.path);
         } else {
             self.open_path_at(link.path, link.line);
