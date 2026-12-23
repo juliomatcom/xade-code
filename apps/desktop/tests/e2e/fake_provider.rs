@@ -10,7 +10,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ModelOption, ProviderError,
-    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, UsageTotals,
+    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TextWeights,
+    TokenCounting, UsageTotals,
 };
 
 /// The note in front of a new conversation's first prompt, as shipped.
@@ -124,6 +125,40 @@ pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 /// A prompt with this gets a short canned reply with no broadcast tags.
 pub const STICKY_PROMPT: &str = "STICKY_REPLY";
 
+/// Requests that exercise Configure with AI; the reply is a JSON settings patch.
+pub const CONFIG_MATRIX_PROMPT: &str = "use a matrix theme";
+pub const CONFIG_MIXED_PROMPT: &str = "mix preview and save changes";
+pub const CONFIG_LONG_ERROR_PROMPT: &str = "make an unreadable theme";
+pub const CONFIG_BACKGROUND_PROMPT: &str = "draw a background";
+pub const CONFIG_HOLD_PROMPT: &str = "preview a slow change";
+
+fn ai_settings_reply(prompt: &str) -> String {
+    let block = if prompt.contains("theme_light (light)") {
+        "theme_light"
+    } else {
+        "theme"
+    };
+    if prompt.contains(CONFIG_LONG_ERROR_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"text":"#000000","bg_app":"#000000","bg_sidebar":"#000000","bg_panel":"#000000","bg_window":"#000000","bg_file":"#000000","bg_raised":"#000000","bg_button":"#000000","accent":"#ffffff","accent_fill":"#ffffff","danger":"#ffffff","on_accent":"#ffffff"}}}},"note":"Make it black."}}"##
+        );
+    }
+    if prompt.contains(CONFIG_BACKGROUND_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"background_image":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 1000'><defs><radialGradient id='g'><stop offset='0' stop-color='#ffd9a0'/><stop offset='1' stop-color='#803060'/></radialGradient></defs><rect width='1600' height='1000' fill='#803060'/><circle cx='1000' cy='350' r='420' fill='url(#g)'/></svg>"}}}},"note":"Drew a sunset."}}"##
+        );
+    }
+    if prompt.contains(CONFIG_MIXED_PROMPT) {
+        return r#"{"changes":{"font_size":15,"show_fps":true,"restore_windows":false},"note":"Larger text and the frame rate preview live; window restore applies on Save.","feature_request":{"title":"Add custom syntax highlighting","body":"Let users choose syntax highlighting colors per theme."}}"#.to_string();
+    }
+    if prompt.contains(CONFIG_MATRIX_PROMPT) {
+        return format!(
+            r##"{{"changes":{{"{block}":{{"bg_app":"#000000","bg_sidebar":"#000000","bg_status":"#000000","bg_panel":"#000000","bg_window":"#000000","bg_selected":"#003b22","bg_row_selected":"#00ff4024","bg_file":"#000000","bg_raised":"#000000","bg_hover":"#0a1f12","bg_button":"#000000","bg_active":"#00ff4422","bg_code_inline":"#00ff3d15","bg_terminal":"#000000","border":"#1a4d2e","border_strong":"#33cc88","border_light":"#33cc88","text":"#00ff66","text_muted":"#33cc88","text_ignored":"#1f7a4d","accent":"#006633","accent_fill":"#004d26","accent_hover":"#008a44","on_accent":"#ffffff","ok":"#33ff88","warn":"#c3ff00","danger":"#7a1f00","diff_add_bg":"#0a3d1c","diff_del_bg":"#3d0a0a","whitespace":"#0f4d2a","current_line":"#00ff3b0d"}}}},"note":"Applied a green-on-black Matrix theme."}}"##
+        );
+    }
+    r#"{"changes":{"font_size":16},"note":"Made the text larger."}"#.to_string()
+}
+
 /// A prompt with this broadcasts mid-turn, then edits and commits `committed.txt` after the gate.
 pub const TURN_DIGEST_PROMPT: &str = "COMMIT_AND_BROADCAST";
 pub const TURN_DIGEST_BROADCAST: &str = "mid-turn broadcast";
@@ -152,11 +187,25 @@ pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
+/// A prompt with this streams pieces over about 1.6 s before its final reply, so the live token
+/// rate meter shows and is then cleared by the turn end.
+pub const RATE_PROMPT: &str = "STREAM_RATE";
+pub const RATE_REPLY: &str = "Streamed rate reply.";
 pub const RICH_CHUNKS: [&str; 3] = [
     "Here:\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 40\">\n",
     "<rect width=\"400\" height=\"40\"/>\n</svg>\n```\n\n```canvas Demo App\n<p>hi",
     "</p>\n```\n\n![chart](chart.png)\n\n```html\n<b>plain</b>\n```\n",
 ];
+
+/// A prompt with this is answered by streaming a valid shader view with a slider.
+pub const SHADER_PROMPT: &str = "DRAW_SHADER_VIEW";
+/// The valid shader `SHADER_PROMPT` replies with.
+pub const SHADER_SOURCE: &str = "// @slider gain 0.0 1.0 0.5\nfn image(pixel: vec2f) -> vec4f {\n    return vec4f(pixel / u.size, params.gain, 1.0);\n}";
+/// A prompt with this is answered by a shader that fails validation with `missing_symbol`.
+pub const BROKEN_SHADER_PROMPT: &str = "DRAW_BROKEN_SHADER";
+/// The broken shader `BROKEN_SHADER_PROMPT` replies with.
+pub const BROKEN_SHADER_SOURCE: &str =
+    "fn image(pixel: vec2f) -> vec4f {\n    return missing_symbol;\n}";
 
 pub struct FakeProvider {
     history: Vec<ImportedSession>,
@@ -235,6 +284,9 @@ impl AgentProvider for FakeProvider {
     fn effort_levels(&self) -> Vec<Effort> {
         vec![Effort::Default]
     }
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::ByText(TextWeights::CLAUDE))
+    }
     fn supports_computer_use(&self) -> bool {
         self.computer_use
     }
@@ -274,6 +326,9 @@ impl AgentProvider for FakeProvider {
                             provider_session_id: psid.clone(),
                             model_id: model_id.clone(),
                         });
+                        if text.contains(CONFIG_HOLD_PROMPT) {
+                            gate.notified().await;
+                        }
                         if text.contains(EDIT_PROMPT) {
                             let path = cwd.join("a.txt");
                             let _ = std::fs::write(&path, "one\nchanged\n");
@@ -335,6 +390,25 @@ impl AgentProvider for FakeProvider {
                                 usage: UsageTotals::default(),
                                 is_error: false,
                                 interrupted: true,
+                            });
+                            continue;
+                        }
+                        if text.contains(RATE_PROMPT) {
+                            for i in 0..9 {
+                                if i > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                }
+                                let _ = ev_tx.send(ProviderEvent::TextDelta(
+                                    "Streaming rate piece. ".into(),
+                                ));
+                            }
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: RATE_REPLY.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
                             });
                             continue;
                         }
@@ -429,7 +503,11 @@ impl AgentProvider for FakeProvider {
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
-                        let reply = if text.contains(STICKY_PROMPT) {
+                        let reply = if text
+                            .contains("You are the settings assistant inside Xade Code")
+                        {
+                            ai_settings_reply(&text)
+                        } else if text.contains(STICKY_PROMPT) {
                             "Short reply.".to_string()
                         } else if let Some(said) = answered {
                             said
@@ -443,6 +521,14 @@ impl AgentProvider for FakeProvider {
                                 gate.notified().await;
                             }
                             RICH_CHUNKS.concat()
+                        } else if text.contains(BROKEN_SHADER_PROMPT) {
+                            format!(
+                                "Here is a broken shader.\n\n```shader Broken\n{BROKEN_SHADER_SOURCE}\n```\n"
+                            )
+                        } else if text.contains(SHADER_PROMPT) {
+                            format!(
+                                "Here is a live shader.\n\n```shader Glow\n{SHADER_SOURCE}\n```\n"
+                            )
                         } else if text.contains(PR_TRIAGE_PROMPT) {
                             pr_triage_reply(&text)
                         } else if text.contains(PR_FILE_PROMPT) {

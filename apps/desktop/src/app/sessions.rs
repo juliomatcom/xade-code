@@ -623,6 +623,15 @@ impl App {
     }
 
     pub(super) fn drop_multi_session(&mut self, id: MultiSessionId) {
+        let member_ids = self
+            .multi_sessions
+            .get(&id)
+            .map(|vm| vm.member_ids.clone())
+            .unwrap_or_default();
+        self.media.shaders.stop_owner(ShaderOwner::Multi(id));
+        for sid in member_ids {
+            self.media.shaders.stop_owner(ShaderOwner::Session(sid));
+        }
         self.background_multi.remove(&id);
         self.restoring.remove(&Saved::MultiSession(id));
         if let Some(vm) = self.multi_sessions.remove(&id) {
@@ -654,6 +663,7 @@ impl App {
             multi_id: id,
             title,
         });
+        self.save_windows();
     }
 
     pub fn open_confirmed(&mut self, id: SessionId, background: bool) {
@@ -723,6 +733,7 @@ impl App {
         }
         self.background.remove(&id);
         if !self.is_live(id) {
+            self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
         }
         self.focus(WindowKind::Session(id));
@@ -736,6 +747,7 @@ impl App {
         if self.is_live(id) {
             self.add_window(WindowKind::Session(id));
         } else if self.background.insert(id) {
+            self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
         }
     }
@@ -780,6 +792,8 @@ impl App {
             live_text: String::new(),
             pre_steer_assistant: Default::default(),
             thinking_tokens: None,
+            token_rate: None,
+            ttft: None,
             status_text: None,
             pending_permission: None,
             input: String::new(),
@@ -843,7 +857,7 @@ impl App {
         if self.background_multi.remove(&mid) {
             self.add_window(WindowKind::MultiSession(mid));
         } else {
-            self.focus(WindowKind::MultiSession(mid));
+            self.show_arrived(WindowKind::MultiSession(mid));
         }
     }
 
@@ -854,7 +868,17 @@ impl App {
         if self.background.remove(&id) {
             self.add_window(WindowKind::Session(id));
         } else {
-            self.focus(WindowKind::Session(id));
+            self.show_arrived(WindowKind::Session(id));
+        }
+    }
+
+    /// Shows a chat whose history just loaded. One that got its tab when the open began stays
+    /// where it is: the tab selected since, or restored, is not taken over.
+    fn show_arrived(&mut self, kind: WindowKind) {
+        if !self.layout.contains_kind(kind) {
+            self.focus(kind);
+        } else if self.focused() == Some(kind) {
+            self.request_composer_focus(kind);
         }
     }
 
@@ -881,6 +905,7 @@ impl App {
             session_id: id,
             title,
         });
+        self.save_windows();
     }
 
     pub(super) fn set_fork_preparing(&mut self, id: SessionId, on: bool) {

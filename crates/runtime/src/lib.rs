@@ -319,6 +319,14 @@ pub struct AppEvent {
     pub kind: AppEventKind,
 }
 
+/// Progress of a turn's time-to-first-output measurement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TtftEvent {
+    Started,
+    Done(f32),
+    Cancelled,
+}
+
 #[derive(Debug, Clone)]
 pub enum AppEventKind {
     Status(SessionStatus),
@@ -326,6 +334,11 @@ pub enum AppEventKind {
     /// created a stored message (`AssistantText`, `ToolUse`, `ToolResult`); deltas are never
     /// persisted.
     Provider(ProviderEvent, time::OffsetDateTime),
+    /// Live estimated output token rate (tokens/sec), throttled to at most 1 Hz.
+    TokenRate(f32),
+    /// Time to first output of each turn: started at prompt dispatch, done at first output, or
+    /// cancelled by an interrupt.
+    Ttft(TtftEvent),
     /// What a team member's finished turn changed in the working tree.
     TurnFiles(crate::turn_files::TurnChanges),
     SessionCreated(Session),

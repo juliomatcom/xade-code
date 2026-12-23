@@ -2,6 +2,16 @@
 
 Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XADE_DATA_DIR`). Cmd+, (Ctrl+, off macOS) or the gear at the top right opens the Settings window: every setting with its default and an explanation, a search across all of them, colors and shortcuts included; **Save** applies and writes your changes, **Cancel** discards them, and **Open settings.json** opens the file itself. Edits to the file apply live. A key you leave out keeps its default, an unknown key is ignored, and a bad value shows a warning in the status bar and keeps every default. Right-click the gear to restore the defaults (the old file is kept as `settings.json.bak`).
 
+## Configure with AI
+
+Describe the settings you want changed in plain language and let a model edit `settings.json` for you. Open the panel from **Configure with AI…** or **Theme > Make with AI** in the top-left menu, the settings gear's right-click menu, the **Configure with AI** button in the Settings footer, or by typing `/config [request]` in a chat. `/config` works even with `shared_memory` off and is never queued while a session runs; in a Multi-Session prefix it with a member handle (`#member /config ...`).
+
+- **Preview and save:** visual changes (`theme`, `theme_light`, `theme_abyss`, `theme_sunset`, `theme_custom`, `theme_mode`, `font_family`, `code_font_family`, `font_size`, `language`, `show_whitespace`, `word_wrap`, `show_fps`, `input_break_all` and `terminal_transparency`) preview live in the app; everything else applies on **Save**. **Undo** reverts the last turn, **Discard** drops every unsaved change, and **Save** writes the merged changes to `settings.json` while keeping unknown keys.
+- **Transcript:** each reply explains the change and lists its old → new diffs, tagging changes that apply on Save; expand a reply to inspect them. Earlier turns stay in context. When you ask for a setting Xade Code does not support yet, the reply includes a button to open a GitHub feature request.
+- **Model:** pick any available provider and model (a lightweight model is plenty for settings edits). The last choice is remembered in `ai_settings_prefs.json` beside `settings.json`.
+- **Safety:** Xade Code tells the model not to use tools and runs it read-only in an empty temporary folder; your current settings are sent to the chosen provider. Replies are validated against the settings schema and color contrast before previewing. A bad `settings.json` disables **Ask** and **Save** and shows the file error.
+- **Keys:** **Enter** sends, **Shift+Enter** adds a new line. With the panel focused, **Esc** closes an open picker, stops a running request, or reverts and closes the panel.
+
 ## General keys
 
 | Key | Default | Meaning |
@@ -14,12 +24,17 @@ Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XA
 | `show_fps` | `false` | Show the frame rate at the right of the status bar. |
 | `restore_windows` | `true` | Reopen the windows left open (sessions, multi-sessions, files, terminals, Git, Usage and Database) when Xade Code starts without a path, in the same panes and splits. A terminal reopens as a new shell in its folder, skipped if the folder is gone. |
 | `terminal_shell` | `null` | The shell of [terminal windows](terminal.md): a program name or path (`~/` works). `null` is your `$SHELL` on macOS and Linux, and PowerShell or `cmd` on Windows. Applies to terminals opened afterwards. |
+| `terminal_transparency` | `40` | How much of the background picture (`background_image`) shows through terminal windows, in percent: a whole number from `0` (solid) to `80`. No effect without a picture. |
 | `shared_memory` | `true` | Shared memory: the memory note and reply tags, and `/remember` and `/forget`. `false` turns them off; the files stay on disk. |
 | `input_break_all` | `true` | The session text box breaks long words anywhere (like CSS `word-break: break-all`), saving space; `false` wraps only at word boundaries. |
 | `send_on_enter` | `true` | When `true`, pressing Enter sends the prompt, Shift+Enter inserts a newline, and the `send` shortcut (Cmd+Enter) sends the other way while a turn runs; set to `false` to require `send` (Cmd+Enter) and `send_other` (Cmd+Shift+Enter). |
 | `send_while_running` | `"queue"` | Default action when sending while a turn runs: `"queue"` sends it when the turn ends, `"steer"` sends it at once. Press Cmd+Enter (or `send_other` when `send_on_enter` is `false`) to do the other one. |
 | `max_broadcast_hops` | `20` | How many agent-to-agent broadcast rounds a [Multi-Session](multi-session.md#how-the-models-talk) allows without a message from you before it pauses delivery. A whole number from 1 to 1000. It is read at startup and when `settings.json` changes. |
-| `rich_output_prompt` | `"prompts/rich-output.md"` | File with the short note sent in front of the first prompt of a new provider conversation, telling the model that chat renders visuals. Resumed and imported sessions never get it, and a first prompt that is a slash command goes alone (the note follows with the next one). Same path rules and first-run file as `fork_handoff_prompt`; it is read at startup and when `settings.json` changes. A missing or unreadable file shows a status-bar warning and the bundled note is used. `null`, `""` or an empty file sends nothing. |
+| `remote` | see below | [Remote Relay](remote.md) settings. |
+| `remote.udp_port` | `0` | UDP port the Remote Relay uses: `0` (pick a free port on each connection) or a whole number from 1024 to 65535. Once a phone connects, the chosen port is saved here so it stays the same. |
+| `remote.port_mapping` | `true` | Ask the router to forward that UDP port automatically (UPnP, then NAT-PMP). |
+| `remote.worker_url` | `"https://relay.xadecode.workers.dev"` | Relay worker used for pairing and reconnecting over mobile data. Set your own deployment's URL, or `""` to turn it off. |
+| `rich_output_prompt` | `"prompts/rich-output.md"` | File with the short note sent in front of the first prompt of a new provider conversation, telling the model that chat renders visuals. Resumed and imported sessions never get it, and a first prompt that is a slash command goes alone (the note follows with the next one). Same path rules and first-run file as `fork_handoff_prompt`; it is read at startup and when `settings.json` changes. An unedited note from an earlier version is updated at startup; an edited one is never changed. A missing or unreadable file shows a status-bar warning and the bundled note is used. `null`, `""` or an empty file sends nothing. |
 | `fork_handoff_prompt` | `"prompts/fork-handoff.md"` | File with the prompt a fork asks the source provider to write its state hand-off with. A relative path is relative to the data folder; absolute paths work too. Xade Code creates the default file on first run and never overwrites it, so edit it freely. A missing, empty or unreadable file shows a status-bar warning and the bundled prompt is used. |
 | `fork_resume_prompt` | `"prompts/fork-resume.md"` | File with the short instruction placed after the hand-off file in a fork's first prompt, so the new provider continues the conversation instead of talking about the file. Same path rules, first-run file and fallback as `fork_handoff_prompt`. |
 | `diff_review_prompt` | `"prompts/diff-review.md"` | File with the instructions the reviewer gets in a one-click diff review: what to look for and how to answer. Xade Code adds your latest requests and the uncommitted diff after it. Keep the line asking for a `<suggested_prompt>` block if you want the review's suggested next prompt to appear below the review with a **Use prompt** button. Same path rules, first-run file and fallback as `fork_handoff_prompt`; it is read each time a review starts, so edits apply at once. |
@@ -28,9 +43,13 @@ Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XA
 | `local_ai` | see below | Local AI settings. `disabled_tools` is the tools Local AI sessions do not get, to keep the prompt small. See [Local AI prompt size](#local-ai-prompt-size). |
 | `shortcuts` | see below | Keyboard shortcuts by action name. |
 | `language` | `"auto"` | Interface language: `"en"`, `"es"`, `"pl"`, `"zh-TW"`, or `"auto"` for the system's (English when it is not one of these). Applies at once; the menu's Language item writes it. Traditional Chinese uses an installed CJK font (PingFang TC, Microsoft JhengHei, Noto Sans CJK TC…), loaded in the background. |
-| `theme_mode` | `"dark"` | `"dark"` or `"light"`. The menu's Theme item writes it. |
+| `theme_mode` | `"dark"` | `"dark"`, `"light"`, `"abyss"`, `"sunset"` or `"custom"`. The menu's Theme item writes it. |
 | `theme` | see below | Dark theme colors by key. |
 | `theme_light` | see below | Light theme colors by key. |
+| `theme_abyss` | see below | Abyss theme colors by key. |
+| `theme_sunset` | see below | Sunset Light theme colors by key. |
+| `theme_custom` | see below | Your own theme's colors by key; **Configure with AI** writes them here. |
+| `voice` | see below | Voice input settings. |
 | `voice.cli_path` | `null` | Path of the `whisper-cli` program (whisper.cpp). `null` uses the `whisper-cli` bundled beside Xade (macOS app), the one Xade installed from the Voice dialog (Linux and Windows), then `whisper-cli` or `whisper-cpp` on PATH, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. |
 | `voice.model` | `"small-q5_1"` | A model preset id: `"small-q5_1"`, `"large-v3-turbo-q5_0"` or `"base"`; or the path of a ggml model file. |
 | `voice.language` | `"auto"` | `"auto"` or an ISO 639 code such as `"en"`, `"es"`. |
@@ -65,7 +84,7 @@ Shared memory keeps notes that every session created in Xade Code can read: Clau
 
 ## Updates
 
-An update that changes the default look resets `font_family`, `code_font_family`, `theme` and `theme_light` once, for everyone, after copying the file to `settings.json.pre-<version>.bak` (numbered if that name is taken). All other keys stay as written. The release notes show the backup's path, then and later under **What's new** in the top-left menu. To get your look back, copy the backup over `settings.json`; it is not reset again. Which notes you have seen is kept in `ui_state.json` beside it.
+An update that changes the default look resets `font_family`, `code_font_family`, `theme`, `theme_light`, `theme_abyss` and `theme_sunset` once, for everyone, after copying the file to `settings.json.pre-<version>.bak` (numbered if that name is taken). All other keys stay as written. The release notes show the backup's path, then and later under **What's new** in the top-left menu. To get your look back, copy the backup over `settings.json`; it is not reset again. Which notes you have seen is kept in `ui_state.json` beside it.
 
 ## Shortcuts
 
@@ -132,7 +151,16 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 
 ## Theme
 
-`theme_mode` picks the dark or the light preset; choose it from the menu's Theme item or here. The `theme` object overrides dark colors and `theme_light` light ones, as `#rrggbb` (or `#rrggbbaa`) hex by key. Every key is optional.
+`theme_mode` picks the `dark`, `light`, `abyss`, `sunset` or `custom` theme; choose it from the menu's Theme item or here. The `theme` object overrides dark colors, `theme_light` light ones, `theme_abyss` those of Abyss (deep-sea colors with a picture behind the windows; what it does not change is the dark preset's) and `theme_sunset` those of Sunset Light (the light colors with darker text and a soft sunset glow fading into blue sky behind the windows), as `#rrggbb` (or `#rrggbbaa`) hex by key. Every key is optional.
+
+`theme_custom` is your own theme, shown as **Custom** (what it leaves out is the dark preset's). Colors and backgrounds you ask **Configure with AI** for go there, starting from the theme on screen, and switch to it; Dark, Light, Abyss and Sunset Light stay as they are. There is one custom theme, so asking for a new one while another theme is on replaces it. You can also edit it in **Settings > Colors**.
+
+`background_image` in the same objects is one picture behind the whole app window: the bars, the sidebar, the session list, chats and the Guide, Usage, Git and Database windows each show their part of it. It is cropped to fit as the window is resized. Terminals show as much of it as `terminal_transparency` says. Files and diffs stay plain. It is `null` (the plain `bg_window`) in dark and light, `"builtin:abyss"` in Abyss and `"builtin:sunset"` in Sunset Light. For a plain theme, set it to `null` or empty the field in **Settings > Colors**.
+
+- **Value:** an image file (PNG, JPEG, WebP, GIF, BMP or SVG, up to 30 MB; a relative path starts at the data folder) or an `http(s)` address, downloaded once.
+- **Readability:** the picture is darkened (lightened in the light theme) until text stands out on every part of it. In chats it stays clear in the free space, with a see-through backing behind messages. If it cannot be loaded, the plain color stays and the status bar says why.
+- **Find or draw one:** ask **Configure with AI**, for example "put a misty forest behind my windows". It searches openly licensed images on [Openverse](https://openverse.org) (only the search words are sent; a few searches a day are allowed) and names the author and license, or draws one in the theme's colors. Ask for another to get the next result.
+- **Files:** downloaded and drawn pictures are kept in `backgrounds/` beside `settings.json`; backups do not include them.
 
 | Key | Dark default | Light default | Used for |
 |---|---|---|---|

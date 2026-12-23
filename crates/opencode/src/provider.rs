@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderId, SessionHandle, SpawnConfig,
+    TokenCounting,
 };
 
 use crate::models::{
@@ -17,6 +18,19 @@ use crate::process::{spawn_session, QUIET_PERIOD};
 
 const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The vendor's install script, which `update_cli` reruns.
+const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
+    url: "https://opencode.ai/v2/install",
+    shell: "bash",
+    ps1: None,
+    env: &[],
+};
+
+/// Where that script puts the CLI.
+fn install_root() -> Option<std::path::PathBuf> {
+    Some(xade_core::proc::home_dir()?.join(".opencode/bin"))
+}
 
 pub struct OpenCodeProvider {
     binary: OnceLock<PathBuf>,
@@ -95,6 +109,10 @@ impl AgentProvider for OpenCodeProvider {
         "OpenCode"
     }
 
+    fn token_counting(&self, model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::for_model(model_id))
+    }
+
     fn models(&self) -> Vec<ModelOption> {
         self.catalog().clone()
     }
@@ -113,7 +131,8 @@ impl AgentProvider for OpenCodeProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
-        xade_core::proc::run_cli_update(binary, &["upgrade"]).map_err(ProviderError::Spawn)
+        xade_core::proc::update_cli(binary, &["upgrade"], &INSTALLER, install_root())
+            .map_err(ProviderError::Spawn)
     }
 
     fn cli_version(&self) -> Option<String> {

@@ -1115,3 +1115,205 @@ fn archiving_a_session_hides_it_from_sidebar_and_home_but_keeps_it_searchable() 
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn token_rate_reading_is_live_for_two_seconds_then_held() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.token_rate = Some((123.0, Some(now)));
+
+    let live = vm
+        .token_rate_state(now + Duration::from_millis(500))
+        .unwrap();
+    assert_eq!(
+        live,
+        TokenRateReading {
+            rate: 123.0,
+            live: true,
+            remaining: Duration::from_millis(1500),
+        }
+    );
+    assert_eq!(
+        vm.live_rate(now + Duration::from_millis(500)),
+        Some((123.0, Duration::from_millis(1500)))
+    );
+
+    let at_edge = vm.token_rate_state(now + Duration::from_secs(2)).unwrap();
+    assert!(!at_edge.live);
+    assert_eq!(at_edge.remaining, Duration::ZERO);
+    assert_eq!(vm.live_rate(now + Duration::from_secs(2)), None);
+
+    // A held rate is immediately dimmed and never live.
+    vm.token_rate = Some((123.0, None));
+    assert_eq!(
+        vm.token_rate_state(now).unwrap(),
+        TokenRateReading {
+            rate: 123.0,
+            live: false,
+            remaining: Duration::ZERO,
+        }
+    );
+    assert_eq!(vm.live_rate(now), None);
+}
+
+#[test]
+fn turn_end_holds_done_ttft_and_dimmed_token_rate() {
+    use std::time::{Duration, Instant};
+    use xade_runtime::TtftEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    let vm = app.build_session_vm(session, Vec::new(), SessionStatus::Streaming);
+    app.sessions.insert(sid, vm);
+
+    let status_event = |status: SessionStatus| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(status),
+    };
+    let ttft_event = |ev: TtftEvent| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Ttft(ev),
+    };
+    let rate_event = |rate: f32| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::TokenRate(rate),
+    };
+
+    app.on_app_event(rate_event(120.0));
+    app.on_app_event(ttft_event(TtftEvent::Done(1.2)));
+    assert!(app.sessions[&sid].live_rate(Instant::now()).is_some());
+
+    // TurnComplete holds the Done TTFT and dims the rate.
+    app.on_provider_event(
+        sid,
+        ProviderEvent::TurnComplete {
+            usage: xade_core::UsageTotals::default(),
+            is_error: false,
+            interrupted: false,
+        },
+    );
+    assert_eq!(app.sessions[&sid].ttft, Some(TtftState::Done(1.2)));
+    assert!(matches!(app.sessions[&sid].token_rate, Some((120.0, None))));
+    let now = Instant::now();
+    assert_eq!(app.sessions[&sid].live_rate(now), None);
+    let held = app.sessions[&sid].token_rate_state(now).unwrap();
+    assert!(!held.live);
+    assert_eq!(held.remaining, Duration::ZERO);
+
+    // Status Idle does the same.
+    app.on_app_event(rate_event(90.0));
+    app.on_app_event(ttft_event(TtftEvent::Done(0.8)));
+    assert!(app.sessions[&sid].live_rate(Instant::now()).is_some());
+    app.on_app_event(status_event(SessionStatus::Idle));
+    assert_eq!(app.sessions[&sid].ttft, Some(TtftState::Done(0.8)));
+    assert!(matches!(app.sessions[&sid].token_rate, Some((90.0, None))));
+    assert_eq!(app.sessions[&sid].live_rate(Instant::now()), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn waiting_ttft_is_cleared_on_turn_end_and_errors() {
+    use xade_runtime::TtftEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    let vm = app.build_session_vm(session, Vec::new(), SessionStatus::Streaming);
+    app.sessions.insert(sid, vm);
+
+    let status_event = |status: SessionStatus| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(status),
+    };
+    let started = AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Ttft(TtftEvent::Started),
+    };
+
+    for which in 0..5u8 {
+        app.on_app_event(started.clone());
+        assert!(
+            matches!(app.sessions[&sid].ttft, Some(TtftState::Waiting(_))),
+            "case {which}"
+        );
+        match which {
+            0 => {
+                app.on_provider_event(
+                    sid,
+                    ProviderEvent::TurnComplete {
+                        usage: xade_core::UsageTotals::default(),
+                        is_error: false,
+                        interrupted: false,
+                    },
+                );
+            }
+            1 => app.on_app_event(status_event(SessionStatus::Idle)),
+            2 => app.on_app_event(status_event(SessionStatus::Error("boom".into()))),
+            3 => app.on_provider_event(sid, ProviderEvent::Error("bad".into())),
+            _ => app.on_provider_event(sid, ProviderEvent::Exited { code: Some(1) }),
+        }
+        assert!(app.sessions[&sid].ttft.is_none(), "case {which}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn started_clears_old_rate_and_cli_started_turn_clears_metrics() {
+    use xade_runtime::TtftEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    let vm = app.build_session_vm(session, Vec::new(), SessionStatus::Idle);
+    app.sessions.insert(sid, vm);
+
+    let status_event = |status: SessionStatus| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(status),
+    };
+    let ttft_event = |ev: TtftEvent| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Ttft(ev),
+    };
+
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::TokenRate(80.0),
+    });
+    app.on_app_event(ttft_event(TtftEvent::Done(1.0)));
+    assert!(app.sessions[&sid].token_rate.is_some());
+
+    // Started clears the previous rate and begins a fresh wait.
+    app.on_app_event(ttft_event(TtftEvent::Started));
+    assert!(app.sessions[&sid].token_rate.is_none());
+    assert!(matches!(
+        app.sessions[&sid].ttft,
+        Some(TtftState::Waiting(_))
+    ));
+    app.on_app_event(status_event(SessionStatus::Streaming));
+    assert!(matches!(
+        app.sessions[&sid].ttft,
+        Some(TtftState::Waiting(_))
+    ));
+
+    // Finish the turn: Done TTFT and dimmed rate stay held.
+    app.on_app_event(ttft_event(TtftEvent::Done(0.5)));
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::TokenRate(70.0),
+    });
+    app.on_app_event(status_event(SessionStatus::Idle));
+    assert_eq!(app.sessions[&sid].ttft, Some(TtftState::Done(0.5)));
+    assert!(matches!(app.sessions[&sid].token_rate, Some((70.0, None))));
+
+    // A CLI-started turn (Idle -> Streaming with no Waiting) clears both.
+    app.on_app_event(status_event(SessionStatus::Streaming));
+    assert!(app.sessions[&sid].ttft.is_none());
+    assert!(app.sessions[&sid].token_rate.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -24,6 +24,12 @@ pub enum RichBlock<'a> {
         source: &'a str,
         hash: u64,
     },
+    /// A finished `shader [Title]` fence.
+    Shader {
+        title: &'a str,
+        source: &'a str,
+        hash: u64,
+    },
     /// A paragraph that is one image.
     Image { alt: &'a str, dest: &'a str },
     /// A display math paragraph (`$$...$$` or `\[...\]`).
@@ -40,6 +46,7 @@ pub enum RichBlock<'a> {
 pub enum StreamKind {
     Svg,
     Canvas,
+    Shader,
 }
 
 /// A `RichBlock` as ranges of its message.
@@ -51,6 +58,11 @@ pub enum CachedBlock {
         hash: u64,
     },
     Canvas {
+        title: Option<Range<usize>>,
+        source: Range<usize>,
+        hash: u64,
+    },
+    Shader {
         title: Option<Range<usize>>,
         source: Range<usize>,
         hash: u64,
@@ -83,6 +95,17 @@ impl CachedBlock {
                 title: title
                     .clone()
                     .map_or(crate::i18n::t().chat.rich_canvas_title, |r| &text[r]),
+                source: &text[source.clone()],
+                hash: *hash,
+            },
+            CachedBlock::Shader {
+                title,
+                source,
+                hash,
+            } => RichBlock::Shader {
+                title: title
+                    .clone()
+                    .map_or(crate::i18n::t().chat.rich_shader_title, |r| &text[r]),
                 source: &text[source.clone()],
                 hash: *hash,
             },
@@ -182,9 +205,13 @@ pub fn streaming_card(ui: &mut egui::Ui, kind: StreamKind, title: Option<&str>, 
         (StreamKind::Svg, _) => t.rich_drawing_visual.into(),
         (StreamKind::Canvas, None) => t.rich_building_canvas.into(),
         (StreamKind::Canvas, Some(title)) => (t.rich_building_canvas_titled)(title).into(),
+        (StreamKind::Shader, None) => t.rich_building_shader.into(),
+        (StreamKind::Shader, Some(title)) => (t.rich_building_shader_titled)(title).into(),
     };
     egui::Frame::new()
-        .fill(crate::settings::theme::bg_raised())
+        .fill(crate::settings::theme::glass(
+            crate::settings::theme::bg_raised(),
+        ))
         .corner_radius(crate::settings::theme::CARD_RADIUS)
         .inner_margin(8)
         .show(ui, |ui| {
@@ -244,6 +271,8 @@ fn rich_info(info: &str) -> Option<(StreamKind, Option<&str>)> {
         StreamKind::Svg
     } else if lang.eq_ignore_ascii_case("canvas") {
         StreamKind::Canvas
+    } else if lang.eq_ignore_ascii_case("shader") {
+        StreamKind::Shader
     } else {
         return None;
     };
@@ -251,14 +280,14 @@ fn rich_info(info: &str) -> Option<(StreamKind, Option<&str>)> {
     Some((kind, (!title.is_empty()).then_some(title)))
 }
 
-/// Whether any fence run in `text` is followed by `svg` or `canvas`.
+/// Whether any fence run in `text` is followed by `svg`, `canvas` or `shader`.
 fn has_rich_fence(text: &str) -> bool {
     ["```", "~~~"].into_iter().any(|run| {
         text.match_indices(run).any(|(at, _)| {
             let info = text[at..]
                 .trim_start_matches(['`', '~', ' ', '\t'])
                 .as_bytes();
-            [&b"svg"[..], b"canvas"].into_iter().any(|lang| {
+            [&b"svg"[..], b"canvas", b"shader"].into_iter().any(|lang| {
                 info.get(..lang.len())
                     .is_some_and(|head| head.eq_ignore_ascii_case(lang))
             })
@@ -274,6 +303,11 @@ fn finished<'a>(kind: StreamKind, title: Option<&'a str>, source: &'a str) -> Ri
         StreamKind::Svg => RichBlock::Svg { source, hash },
         StreamKind::Canvas => RichBlock::Canvas {
             title: title.unwrap_or(crate::i18n::t().chat.rich_canvas_title),
+            source,
+            hash,
+        },
+        StreamKind::Shader => RichBlock::Shader {
+            title: title.unwrap_or(crate::i18n::t().chat.rich_shader_title),
             source,
             hash,
         },
@@ -389,6 +423,11 @@ fn split_finalized(text: &str) -> Vec<CachedBlock> {
                                     source,
                                     hash,
                                 },
+                                StreamKind::Shader => CachedBlock::Shader {
+                                    title,
+                                    source,
+                                    hash,
+                                },
                             }
                         })
                     }
@@ -481,7 +520,7 @@ fn display_math(para: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
-    use RichBlock::{Canvas, Image, Markdown, Streaming, Svg};
+    use RichBlock::{Canvas, Image, Markdown, Shader, Streaming, Svg};
 
     const SVG: &str = "<svg viewBox=\"0 0 1 1\"/>";
 
@@ -502,6 +541,14 @@ mod tests {
 
     fn image<'a>(alt: &'a str, dest: &'a str) -> RichBlock<'a> {
         Image { alt, dest }
+    }
+
+    fn shader<'a>(title: &'a str, source: &'a str) -> RichBlock<'a> {
+        Shader {
+            title,
+            source,
+            hash: fnv1a(source.as_bytes()),
+        }
     }
 
     #[track_caller]
@@ -546,6 +593,35 @@ mod tests {
             "````canvas\n```\ninner\n```\n````",
             &[canvas(FALLBACK_TITLE, "```\ninner\n```")],
         );
+    }
+
+    #[test]
+    fn shader_fences_parse_split_and_stream_with_titles() {
+        let source =
+            "// @slider gain 0.0 1.0 0.5\nfn image(pixel: vec2f) -> vec4f { return vec4f(0.0); }";
+        assert_split(
+            &format!("```shader\n{source}\n```"),
+            &[shader(crate::i18n::t().chat.rich_shader_title, source)],
+        );
+        assert_split(
+            &format!("~~~SHADER  My Shader \n{source}\n~~~\n"),
+            &[shader("My Shader", source)],
+        );
+        // A closed fence inside a streaming message is already split out, mirroring canvas;
+        // the view shows a placeholder for it until the message finalizes.
+        let closed = format!("```shader Live\n{source}\n```");
+        assert_eq!(parse_streaming(&closed), [shader("Live", source)]);
+        assert_eq!(
+            parse_streaming("```shader Live\n// @state"),
+            [Streaming {
+                kind: StreamKind::Shader,
+                title: Some("Live"),
+                bytes: 9,
+            }]
+        );
+        let quoted = "````md\n```shader\nfn image() {}\n```\n````";
+        assert_eq!(parse_streaming(quoted), [Markdown(quoted)]);
+        assert_split(quoted, &[Markdown(quoted)]);
     }
 
     #[test]
@@ -723,6 +799,8 @@ mod tests {
             streaming_card(ui, StreamKind::Svg, None, 1434);
             streaming_card(ui, StreamKind::Canvas, Some("Demo"), 3);
             streaming_card(ui, StreamKind::Canvas, None, 3);
+            streaming_card(ui, StreamKind::Shader, Some("Waves"), 3);
+            streaming_card(ui, StreamKind::Shader, None, 3);
         });
         // The spinners repaint forever, so `run` would never settle.
         harness.step();
@@ -731,6 +809,8 @@ mod tests {
             "1.4 KB",
             "Building canvas: Demo…",
             "Building canvas…",
+            "Building shader: Waves…",
+            "Building shader…",
         ] {
             assert!(harness.query_by_label(label).is_some(), "{label}");
         }

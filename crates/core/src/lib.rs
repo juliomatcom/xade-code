@@ -13,6 +13,7 @@ pub mod question;
 pub mod schedule;
 mod slug;
 pub mod team;
+pub mod token_rate;
 
 pub use computer::ComputerMcpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
@@ -43,3 +44,4 @@ pub use team::{
     format_team_instructions, join_team_instructions, split_team_instructions, validate_team,
     SavedTeam, SavedTeamMember, TeamInstructions, TeamValidationError,
 };
+pub use token_rate::{TextWeights, TokenCounting, TokenMeter};

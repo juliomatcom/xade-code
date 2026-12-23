@@ -414,8 +414,12 @@ pub struct Strings {
     pub menu_local_models_tip: &'static str,
     /// App menu: Theme submenu.
     pub menu_theme: &'static str,
+    /// Last item of the Theme submenu: open Configure with AI to make a theme.
+    pub menu_theme_ai: &'static str,
     /// App menu: open settings.
     pub menu_settings: &'static str,
+    /// App menu: open Configure with AI.
+    pub menu_configure_ai: &'static str,
     /// App menu: restore the default settings.
     pub menu_restore_settings: &'static str,
     /// App menu: export a backup.
@@ -1181,7 +1185,9 @@ pub const EN: Strings = Strings {
     menu_local_models: "Local models",
     menu_local_models_tip: "Run models and coding agents locally on this machine",
     menu_theme: "Theme",
+    menu_theme_ai: "Make with AI",
     menu_settings: "Settings",
+    menu_configure_ai: "Configure with AI…",
     menu_restore_settings: "Restore Default Settings",
     menu_export_backup: "Export Backup",
     menu_export_backup_tip: "Save your sessions, settings, teams and memory to one file",

@@ -25,6 +25,9 @@ pub enum ProviderEvent {
         model_id: String,
     },
     TextDelta(String),
+    /// Streamed tool-argument JSON fragment for the live rate meter; consumed by the session
+    /// actor, never stored or forwarded.
+    ToolInputDelta(String),
     /// No thinking text is exposed, only a token estimate.
     ThinkingProgress {
         estimated_tokens: u64,

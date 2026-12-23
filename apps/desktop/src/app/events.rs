@@ -349,6 +349,23 @@ impl App {
                 self.quota
                     .sort_by_key(|(p, q)| (*p as u8, q.kind == QuotaKind::SevenDay));
             }
+            (Some(id), AppEventKind::TokenRate(rate)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.token_rate = Some((rate, Some(std::time::Instant::now())));
+                }
+            }
+            (Some(id), AppEventKind::Ttft(ev)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    match ev {
+                        TtftEvent::Started => {
+                            vm.ttft = Some(TtftState::Waiting(std::time::Instant::now()));
+                            vm.token_rate = None;
+                        }
+                        TtftEvent::Done(secs) => vm.ttft = Some(TtftState::Done(secs)),
+                        TtftEvent::Cancelled => vm.ttft = None,
+                    }
+                }
+            }
             (
                 _,
                 AppEventKind::ImportDone {
@@ -385,22 +402,37 @@ impl App {
                 }
             }
             (Some(id), AppEventKind::Error(msg)) if self.restoring.remove(&Saved::Session(id)) => {
-                tracing::warn!(error = %msg, "skipping restored session that could not be opened");
+                tracing::warn!(session = %id.0, error = %msg, "skipping restored session that could not be opened");
+                let details = self.session_details(id);
+                self.opening.remove(&id);
                 self.drop_session(id);
                 self.finish_restore();
-                self.report(ErrorReport::new(
-                    crate::i18n::t().app.err_restore_window,
-                    msg,
-                ));
+                self.report(
+                    ErrorReport::new(crate::i18n::t().app.err_restore_window, msg)
+                        .with_details(details),
+                );
             }
-            (_, AppEventKind::Error(msg)) => {
+            (id, AppEventKind::Error(msg)) => {
                 if let Some(modal) = self.teams_modal.as_mut() {
                     modal.on_error();
                 }
                 if let Some(modal) = self.schedules_modal.as_mut() {
                     modal.on_error();
                 }
-                self.report(ErrorReport::new(crate::i18n::t().app.err_generic, msg));
+                let t = &crate::i18n::t().app;
+                let report = match id {
+                    Some(id) => {
+                        let title = if self.opening.remove(&id) {
+                            tracing::warn!(session = %id.0, "session could not be opened");
+                            t.err_open_session
+                        } else {
+                            t.err_generic
+                        };
+                        ErrorReport::new(title, msg).with_details(self.session_details(id))
+                    }
+                    None => ErrorReport::new(t.err_generic, msg),
+                };
+                self.report(report);
             }
             (Some(id), AppEventKind::SessionRewound { messages, .. }) => {
                 self.on_session_rewound(id, messages);
@@ -428,15 +460,23 @@ impl App {
             (Some(_), AppEventKind::SessionCreated(s)) => {
                 // A scheduled run starts headless: no window until the user opens it.
                 if s.schedule_status.is_none() {
+                    // Before its window opens, so the saved list leaves it out.
+                    self.unstored.insert(s.id);
                     self.insert_vm(s, Vec::new());
                 }
                 self.refresh_workspaces();
                 self.refresh_cards();
             }
-            (Some(_), AppEventKind::SessionStored) => self.refresh_cards(),
+            (Some(id), AppEventKind::SessionStored) => {
+                self.unstored.remove(&id);
+                self.save_windows();
+                self.refresh_cards();
+            }
             (Some(_), AppEventKind::SessionOpened { session, messages }) => {
                 self.restoring.remove(&Saved::Session(session.id));
                 let id = session.id;
+                self.opening.remove(&id);
+                self.unstored.remove(&id);
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
                 self.media.refresh_files();
@@ -499,7 +539,17 @@ impl App {
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
                     );
+                    if vm.status == SessionStatus::Idle
+                        && status == SessionStatus::Streaming
+                        && !matches!(vm.ttft, Some(TtftState::Waiting(_)))
+                    {
+                        vm.ttft = None;
+                        vm.token_rate = None;
+                    }
                     vm.status = status;
+                    if matches!(vm.status, SessionStatus::Idle | SessionStatus::Error(_)) {
+                        vm.hold_metrics_at_turn_end();
+                    }
                     if matches!(vm.status, SessionStatus::Closed | SessionStatus::Error(_)) {
                         vm.background = 0;
                     }
@@ -655,6 +705,7 @@ impl App {
             }
             (_, AppEventKind::MultiOpenFailed { multi_id, message }) => {
                 let was_restoring = self.restoring.remove(&Saved::MultiSession(multi_id));
+                let details = self.multi_details(multi_id);
                 self.drop_multi_session(multi_id);
                 if was_restoring {
                     tracing::warn!(error = %message, "skipping restored multi-session that could not be opened");
@@ -665,7 +716,7 @@ impl App {
                 } else {
                     crate::i18n::t().app.err_open_multi
                 };
-                self.report(ErrorReport::new(title, message));
+                self.report(ErrorReport::new(title, message).with_details(details));
             }
             (_, AppEventKind::MultiTeamMessage { multi_id, message }) => {
                 if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
@@ -957,6 +1008,7 @@ impl App {
                 vm.live_text.clear();
                 vm.pre_steer_assistant.clear();
                 vm.thinking_tokens = None;
+                vm.hold_metrics_at_turn_end();
                 vm.status_text = None;
                 vm.session.usage.accumulate(&usage);
                 refresh_git = true;
@@ -964,15 +1016,20 @@ impl App {
             }
             ProviderEvent::Error(e) => {
                 vm.status_text = None;
+                vm.hold_metrics_at_turn_end();
                 vm.error = Some(e);
             }
-            ProviderEvent::Exited { .. } => vm.status_text = None,
+            ProviderEvent::Exited { .. } => {
+                vm.status_text = None;
+                vm.hold_metrics_at_turn_end();
+            }
             ProviderEvent::BackgroundAgents { running } => vm.background = running,
             ProviderEvent::Started {
                 provider_session_id,
                 ..
             } => vm.session.provider_session_id = Some(provider_session_id),
             ProviderEvent::Quota(_) => {}
+            ProviderEvent::ToolInputDelta(_) => {}
         }
         if let Some(mid) = invalidate_multi {
             if let Some(multi) = self.multi_sessions.get_mut(&mid) {

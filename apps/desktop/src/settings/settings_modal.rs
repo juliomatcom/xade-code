@@ -42,6 +42,7 @@ pub enum Act {
     OpenJson,
     Restore,
     OpenRemote,
+    OpenAiSettings,
     /// A prompt file as typed (relative to the data folder unless absolute).
     OpenFile(String),
 }
@@ -49,6 +50,8 @@ pub enum Act {
 /// An open Settings window.
 pub struct State {
     draft: Draft,
+    /// The config the window opened on, to tell unsaved edits.
+    baseline: Draft,
     /// The defaults the reset buttons and the "changed" marks compare with.
     defaults: Draft,
     search: String,
@@ -91,6 +94,7 @@ impl State {
             .collect();
         State {
             draft: Draft::from_config(cfg),
+            baseline: Draft::from_config(cfg),
             defaults: Draft::from_config(&Config::default()),
             search: String::new(),
             tab: Tab::General,
@@ -112,8 +116,13 @@ impl State {
         self.voice_prepared
     }
 
+    /// Whether the draft has edits not yet saved.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.draft.differs_from(&self.baseline)
+    }
+
     /// Lets go of the microphone when the window closes.
-    fn leave_voice(&mut self, app: &mut App) {
+    pub(crate) fn leave_voice(&mut self, app: &mut App) {
         if std::mem::take(&mut self.voice_prepared) {
             app.stop_mic_test();
         }
@@ -214,6 +223,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         Act::OpenRemote => {
             state.leave_voice(app);
             app.remote.open = true;
+        }
+        Act::OpenAiSettings => {
+            if state.has_unsaved_changes() {
+                app.settings_modal = Some(state);
+            } else {
+                state.leave_voice(app);
+                if !app.open_ai_settings(None) {
+                    app.settings_modal = Some(state);
+                }
+            }
         }
         Act::OpenFile(file) => {
             state.leave_voice(app);
@@ -341,6 +360,15 @@ fn footer_bar(ui: &mut egui::Ui, state: &mut State, act: &mut Act) {
         }
         if ui.button(t.sm_open_json).clicked() {
             *act = Act::OpenJson;
+        }
+        let configure = ui
+            .add_enabled(
+                !state.has_unsaved_changes(),
+                egui::Button::new(icons::with(icons::WHATS_NEW, t.sm_configure_ai)),
+            )
+            .on_disabled_hover_text(t.sm_configure_ai_unsaved_tip);
+        if configure.clicked() {
+            *act = Act::OpenAiSettings;
         }
         if ui.button(t.sm_restore).clicked() {
             state.confirm_restore = true;

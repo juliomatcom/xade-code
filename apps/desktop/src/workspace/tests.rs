@@ -93,6 +93,8 @@ fn vm() -> SessionVm {
         live_text: "streaming ```".into(),
         pre_steer_assistant: Default::default(),
         thinking_tokens: Some(42),
+        token_rate: None,
+        ttft: None,
         status_text: None,
         pending_permission: Some(PendingPermission {
             request_id: "r".into(),
@@ -643,6 +645,45 @@ fn a_tab_click_activates_it_and_its_close_button_closes_only_that_tab() {
     run_workspace(&ctx, &mut app, screen, 2);
     assert_eq!(app.layout.panes[0].active, 0, "clicking a tab activates it");
     assert_eq!(app.focused(), Some(WindowKind::Editor(ids[0])));
+    // Clicking a tab also saves the active tab index when windows_file is set.
+    let saved_file = crate::windows::saved::path(&dir.join("settings.json"));
+    app.restore_windows(saved_file.clone());
+    app.open_git_window();
+    app.open_usage();
+    run_workspace(&ctx, &mut app, screen, 4);
+    let git_tab = tabs(&ctx)[3];
+    for events in click_events(git_tab.center(), egui::PointerButton::Primary) {
+        workspace_frame(&ctx, &mut app, screen, events);
+    }
+    run_workspace(&ctx, &mut app, screen, 2);
+    assert_eq!(app.focused(), Some(WindowKind::Git));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let saved_active = loop {
+        let layout = crate::windows::saved::load_layout(&saved_file);
+        if layout.panes.len() == 1
+            && layout.panes[0].tabs
+                == vec![
+                    crate::windows::saved::Saved::Git,
+                    crate::windows::saved::Saved::Usage,
+                ]
+            && layout.panes[0].active == 0
+        {
+            break layout.panes[0].active;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "clicking a tab did not save active index: {layout:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(saved_active, 0);
+    // Clean up the extra tabs so the rest of the test checks the original three editors.
+    app.close_tabs(vec![WindowKind::Git, WindowKind::Usage]);
+    let first = tabs(&ctx)[0];
+    for events in click_events(first.center(), egui::PointerButton::Primary) {
+        workspace_frame(&ctx, &mut app, screen, events);
+    }
+    run_workspace(&ctx, &mut app, screen, 2);
     // The active tab's close button closes that tab; the other two stay.
     let close = zones(&ctx)
         .into_iter()

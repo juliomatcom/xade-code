@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.54.0 - 2026-12-23
+
+### Improvements 🙌
+- **Sharper model icons on light themes**: each CLI's icon now has the same thin black outline on every theme, and keeps its own colors.
+
+## 0.53.1 - 2026-12-23
+
+### Bug Fixes 🐛
+- **Installing and updating work while a release is still publishing**: if the latest release has no build for your computer yet, the installer now downloads the newest one that does.
+- **Reopens where you left off**: Xade now comes back on the tab and split pane you last selected. Before, a chat that finished loading later could take over the selection.
+
+## 0.53.0 - 2026-12-22
+
+### New ✨
+- **Live shader views in chat**: models can now answer with interactive graphics that run right in the conversation, such as water you can touch, fire, particles or a simulation that explains an idea. Just ask for one, click the picture to run it, then use your mouse and its sliders. It works with every model, in single sessions and Multi-Sessions.
+- **Capture and Fix**: **Capture** attaches a picture of a shader view to your next message. When a shader has an error, **Fix** drafts a message asking the model to repair it. Neither sends anything until you do.
+- **Safe by design**: a shader view starts only when you click it, runs in its own process without access to your files or the network, and is stopped if it takes too long. Computers without a graphics card can use a software renderer where one is available.
+
+## 0.52.0 - 2026-12-22
+
+### New ✨
+- **Configure with AI**: describe the settings you want changed in plain language and preview visual changes live before saving. Open the panel from the top-left menu, the Settings window, or `/config [request]` in any chat (including Multi-Session with `#member /config ...`). Undo, revert or save when ready; when a setting isn't supported yet, open a prefilled GitHub feature request in one click.
+- **Background images**: put one picture behind the whole app, from the sidebar to your chats. Ask **Configure with AI** to find one on the internet or draw one to match your theme, or set your own file or web address in **Settings > Colors**. Pictures are dimmed so text stays readable, and **Settings > Appearance > Terminal transparency** sets how much shows through terminals.
+- **Abyss theme**: a new deep-sea theme with glowing jellyfish behind your windows. Pick it from **Theme** in the top-left menu.
+- **Sunset Light theme**: the light colors with a soft sunset glow fading into blue sky behind the whole app. Pick it from **Theme** in the top-left menu.
+- **Clearer model icons**: each CLI's icon now has a thin outline, black on dark themes and white on light ones, so it stands out on every theme and background.
+- **Custom theme**: a look you make with **Configure with AI** is saved as **Custom** in the Theme menu, so the built-in themes stay as they were. Start one from **Theme > Make with AI** in the top-left menu.
+
+### Bug Fixes 🐛
+- **Remember the active tab per window**: switching tabs by clicking, using shortcuts, or picking an open window now saves the active tab in each pane so Xade reopens on the last tab you were viewing.
+
+## 0.51.4 - 2026-12-22
+
+### Bug Fixes 🐛
+- **Update is offered only when it's ready for your computer**: the Install button no longer appears for a new release that doesn't yet have a build for your platform, such as an Apple Silicon build when you're on an Intel Mac.
+
+## 0.51.3 - 2026-12-22
+
+### Bug Fixes 🐛
+- **Full-path file links in chat open again**: clicking one now opens the file in the editor, including on macOS when the path's letter case or a linked folder differs from the session's folder, or the file is outside it. A link to a folder opens it in your file manager.
+
+## 0.51.2 - 2026-12-22
+
+### Improvements 🙌
+- **More reliable CLI updates**: **Update** now reruns the official installer for Claude Code, Codex, Grok, OpenCode and Copilot when that installer is how you got them, the same as installing again. CLIs installed another way, and Antigravity, still use their own update command.
+- **Errors name the session**: when a session fails to open, the error shows its name, agent, folder and ID, ready to copy or report.
+
+### Bug Fixes 🐛
+- **No more "session not found" at startup**: a new session you never sent anything to is no longer saved for reopening.
+
+## 0.51.1 - 2026-12-21
+
+### Bug Fixes 🐛
+- **OpenCode on macOS closes reliably**: starting several sessions at once could occasionally leave one OpenCode session waiting a few seconds before it closed.
+
+## 0.51.0 - 2026-12-21
+
+### New ✨
+- **Live token speed & TTFT meter**: the session footer now shows estimated output speed (`~N tok/s`) and time to first output (`TTFT`) alongside token totals and the context ring while responses stream.
+
+## 0.50.0 - 2026-12-21
+
+### Improvements 🙌
+- **Remote Relay stays paired across restarts**: closing and reopening Xade Code keeps your phone paired and resumes listening automatically; only **Disconnect** on either device unpairs it.
+
+## 0.49.1 - 2026-12-21
+
+### Bug Fixes 🐛
+- **Session search width**: the search field above the Sessions grid no longer stretches across the whole window.
+
 ## 0.49.0 - 2026-12-21
 
 ### New ✨

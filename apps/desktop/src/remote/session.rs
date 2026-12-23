@@ -1,12 +1,14 @@
 //! One sharing run: pair a phone, wait for the user's Allow, then relay until it ends.
 
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use xade_remote::{
-    ClientMsg, HostEvent, HostMsg, NetOptions, PendingHost, RemoteError, RemoteHost, PAIR_TTL,
+    ClientMsg, HostEvent, HostMsg, NetOptions, PendingHost, RemoteError, RemoteHost, SavedPairing,
+    PAIR_TTL,
 };
 use xade_runtime::AppEvent;
 
@@ -20,6 +22,8 @@ pub(super) struct Args {
     pub ctl_rx: UnboundedReceiver<Ctl>,
     pub tee_rx: UnboundedReceiver<AppEvent>,
     pub tee: Tee,
+    /// This run's sender in `tee`, so finishing only clears its own entry.
+    pub tee_self: UnboundedSender<AppEvent>,
     pub deps: Deps,
     pub seed: Seed,
     pub launch: tokio::sync::watch::Receiver<super::Launch>,
@@ -27,8 +31,12 @@ pub(super) struct Args {
     pub net: NetOptions,
     /// Where a first picked UDP port is saved, so it stays the same from then on.
     pub settings: Option<std::path::PathBuf>,
+    /// Where the saved pairing lives, so closing Xade keeps the phone paired.
+    pub pairing_path: Option<PathBuf>,
     /// The desktop's voice input, which transcribes the phone's recordings.
     pub voice: super::voice::VoiceLink,
+    /// Resume listening for a saved-paired phone instead of pairing a new one.
+    pub resume: bool,
 }
 
 struct Run {
@@ -41,6 +49,7 @@ struct Run {
     launch: tokio::sync::watch::Receiver<super::Launch>,
     net: NetOptions,
     settings: Option<std::path::PathBuf>,
+    pairing_path: Option<PathBuf>,
     /// The phone's transcriptions as they finish.
     voice_rx: UnboundedReceiver<HostMsg>,
     /// Wakes the link when voice input became ready or stopped being.
@@ -67,12 +76,48 @@ pub(super) async fn run(a: Args) {
         launch: a.launch,
         net: a.net,
         settings: a.settings,
+        pairing_path: a.pairing_path,
         voice_rx,
         voice_state,
     };
-    let end = go(&mut r, a.bind).await;
-    *a.tee.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let end = go(&mut r, a.bind, a.resume).await;
+    {
+        let mut tee = a.tee.lock().unwrap_or_else(|e| e.into_inner());
+        if tee
+            .as_ref()
+            .is_some_and(|cur| cur.same_channel(&a.tee_self))
+        {
+            *tee = None;
+        }
+    }
     r.set(end);
+}
+
+async fn save_pairing(path: &Option<PathBuf>, pairing: Option<SavedPairing>) {
+    let (Some(path), Some(pairing)) = (path.clone(), pairing) else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Err(e) = super::pairing::save(&path, &pairing) {
+            tracing::warn!(error = %e, "remote: could not save pairing");
+        }
+    })
+    .await;
+}
+
+async fn delete_pairing(path: &Option<PathBuf>) {
+    let Some(path) = path.clone() else {
+        return;
+    };
+    let _ = tokio::task::spawn_blocking(move || super::pairing::delete(&path)).await;
+}
+
+async fn load_pairing(path: &Option<PathBuf>) -> Option<SavedPairing> {
+    let path = path.clone()?;
+    tokio::task::spawn_blocking(move || super::pairing::load(&path))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// How long the secure link may take to come up once a phone has answered. Generous: the usual
@@ -89,7 +134,10 @@ fn failure(e: RemoteError) -> Phase {
     })
 }
 
-async fn go(r: &mut Run, bind: Option<Ipv4Addr>) -> Phase {
+async fn go(r: &mut Run, bind: Option<Ipv4Addr>, resume: bool) -> Phase {
+    if resume {
+        return go_resume(r, bind).await;
+    }
     let ip = match bind {
         Some(ip) => ip,
         None => match xade_remote::primary_lan_ipv4() {
@@ -98,14 +146,19 @@ async fn go(r: &mut Run, bind: Option<Ipv4Addr>) -> Phase {
         },
     };
     let mut host = match pair(r, ip).await {
-        Ok(Some(h)) => h,
-        Ok(None) => return Phase::Idle,
+        Ok(Paired::Host(h)) => *h,
+        Ok(Paired::Stopped) => return Phase::Idle,
+        Ok(Paired::Exit) => return Phase::Idle,
         Err(RemoteError::Expired) => return Phase::Expired,
         Err(e) => return failure(e),
     };
     match approval(r, &mut host).await {
         Approval::Allowed => {}
         Approval::Stopped => {
+            host.shutdown();
+            return Phase::Idle;
+        }
+        Approval::Exit => {
             host.shutdown();
             return Phase::Idle;
         }
@@ -120,25 +173,137 @@ async fn go(r: &mut Run, bind: Option<Ipv4Addr>) -> Phase {
     }
     host.approve();
     let reconnect_token = host.enable_reconnect();
-    // Held until this function returns: the computer stays awake while sharing is active.
-    let _awake = SleepGuard::acquire();
-    let lost = connected(r, &mut host, &reconnect_token).await;
-    if lost {
-        host.shutdown();
-    } else {
-        farewell(&mut host).await;
+    let end = connected(r, &mut host, Some(&reconnect_token)).await;
+    finish_end(r, &mut host, end).await
+}
+
+/// Resumes listening for a saved-paired phone across a desktop restart.
+async fn go_resume(r: &mut Run, bind: Option<Ipv4Addr>) -> Phase {
+    let Some(saved) = load_pairing(&r.pairing_path).await else {
+        return Phase::Idle;
+    };
+    r.set(Phase::Reconnecting);
+    let mut resume_attempts = 1u8;
+    loop {
+        let ip = match bind {
+            Some(ip) => ip,
+            None => match xade_remote::primary_lan_ipv4() {
+                Ok(ip) => ip,
+                Err(RemoteError::NoLan) => {
+                    if let Some(phase) = retry_wait(r).await {
+                        return phase;
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "remote: could not resume sharing");
+                    return Phase::Idle;
+                }
+            },
+        };
+        let resume = RemoteHost::resume(ip, vec![ip], r.net.clone(), saved.clone());
+        tokio::pin!(resume);
+        let result = loop {
+            tokio::select! {
+                res = &mut resume => break res,
+                Some(ev) = r.tee_rx.recv() => { r.relay.on_event(ev); }
+                c = r.ctl_rx.recv() => match c {
+                    Some(Ctl::Stop) | Some(Ctl::Reject) => {
+                        delete_pairing(&r.pairing_path).await;
+                        return Phase::Idle;
+                    }
+                    Some(Ctl::Exit) | None => return Phase::Idle,
+                    Some(_) => {}
+                },
+            }
+        };
+        match result {
+            Ok(mut host) => {
+                let end = connected(r, &mut host, None).await;
+                return finish_end(r, &mut host, end).await;
+            }
+            Err(RemoteError::NoLan) => {
+                if let Some(phase) = retry_wait(r).await {
+                    return phase;
+                }
+            }
+            Err(RemoteError::PortInUse(port)) if resume_attempts < 3 => {
+                resume_attempts += 1;
+                tracing::warn!(
+                    port,
+                    attempt = resume_attempts,
+                    "remote: UDP port busy while resuming; retrying"
+                );
+                if let Some(phase) = retry_wait(r).await {
+                    return phase;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "remote: could not resume sharing");
+                return Phase::Idle;
+            }
+        }
     }
-    if lost {
-        Phase::Disconnected
-    } else {
-        Phase::Idle
+}
+
+/// Waits a little for the network to come up while still servicing app events and controls.
+/// `Some(phase)` ends the run.
+async fn retry_wait(r: &mut Run) -> Option<Phase> {
+    let wait = tokio::time::sleep(Duration::from_secs(5));
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            _ = &mut wait => return None,
+            Some(ev) = r.tee_rx.recv() => { r.relay.on_event(ev); }
+            c = r.ctl_rx.recv() => match c {
+                Some(Ctl::Stop) | Some(Ctl::Reject) => {
+                    delete_pairing(&r.pairing_path).await;
+                    return Some(Phase::Idle);
+                }
+                Some(Ctl::Exit) | None => return Some(Phase::Idle),
+                Some(_) => {}
+            },
+        }
     }
+}
+
+async fn finish_end(r: &mut Run, host: &mut RemoteHost, end: End) -> Phase {
+    match end {
+        End::UserStopped => {
+            delete_pairing(&r.pairing_path).await;
+            farewell(host).await;
+            Phase::Idle
+        }
+        End::PhoneLeft => {
+            delete_pairing(&r.pairing_path).await;
+            host.shutdown();
+            Phase::Disconnected
+        }
+        End::Lost => {
+            host.shutdown();
+            Phase::Disconnected
+        }
+        End::Exit => {
+            host.shutdown();
+            Phase::Idle
+        }
+    }
+}
+
+enum Paired {
+    Host(Box<RemoteHost>),
+    /// The user stopped or rejected pairing.
+    Stopped,
+    /// The app is exiting.
+    Exit,
 }
 
 enum Approval {
     Allowed,
     /// The user rejected or stopped.
     Stopped,
+    /// The app is exiting.
+    Exit,
     /// The phone went away first.
     Lost,
     /// The secure link did not come up in time.
@@ -162,8 +327,8 @@ fn remember_port(r: &mut Run, port: u16) {
     }
 }
 
-/// Publishes offers until a phone answers. `Ok(None)` when the user stops.
-async fn pair(r: &mut Run, ip: Ipv4Addr) -> Result<Option<RemoteHost>, RemoteError> {
+/// Publishes offers until a phone answers.
+async fn pair(r: &mut Run, ip: Ipv4Addr) -> Result<Paired, RemoteError> {
     'offer: loop {
         let pending = PendingHost::start_with(ip, vec![ip], PAIR_TTL, r.net.clone()).await?;
         r.set(Phase::Waiting {
@@ -177,10 +342,11 @@ async fn pair(r: &mut Run, ip: Ipv4Addr) -> Result<Option<RemoteHost>, RemoteErr
         tokio::pin!(wait);
         loop {
             tokio::select! {
-                res = &mut wait => return res.map(Some),
+                res = &mut wait => return res.map(|h| Paired::Host(Box::new(h))),
                 Some(ev) = r.tee_rx.recv() => { r.relay.on_event(ev); }
                 c = r.ctl_rx.recv() => match c {
-                    None | Some(Ctl::Stop) => return Ok(None),
+                    None | Some(Ctl::Exit) => return Ok(Paired::Exit),
+                    Some(Ctl::Stop) | Some(Ctl::Reject) => return Ok(Paired::Stopped),
                     Some(Ctl::Regenerate) => continue 'offer,
                     Some(Ctl::Manual(a)) => {
                         if sender.submit(a).is_err() {
@@ -227,7 +393,8 @@ async fn approval(r: &mut Run, host: &mut RemoteHost) -> Approval {
             _ = &mut connect, if !ready => return Approval::TimedOut,
             Some(ev) = r.tee_rx.recv() => { r.relay.on_event(ev); }
             c = r.ctl_rx.recv() => match c {
-                None | Some(Ctl::Stop) | Some(Ctl::Reject) => return Approval::Stopped,
+                None | Some(Ctl::Exit) => return Approval::Exit,
+                Some(Ctl::Stop) | Some(Ctl::Reject) => return Approval::Stopped,
                 Some(Ctl::Approve) if ready => return Approval::Allowed,
                 Some(_) => {}
             },
@@ -260,29 +427,52 @@ async fn farewell(host: &mut RemoteHost) {
     .await;
 }
 
-/// True when the phone explicitly disconnected or the link ended; false when the desktop user
-/// stopped sharing.
-async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> bool {
-    let since = Instant::now();
+enum End {
+    /// The user stopped sharing explicitly.
+    UserStopped,
+    /// The phone clicked Disconnect.
+    PhoneLeft,
+    /// The connection dropped unexpectedly; the pairing stays saved.
+    Lost,
+    /// The app is exiting; keep the pairing.
+    Exit,
+}
+
+/// Relays until the phone leaves, the user stops, or the app exits.
+async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: Option<&str>) -> End {
     let code = host.sas_code();
     let net = host.net_info();
-    let first = vec![
-        r.relay.hello(Some(initial_token.to_string())),
-        r.relay.sessions().await,
-        r.relay.launchers(),
-    ];
-    if !push(host, first) {
-        return true;
-    }
+    let mut since: Option<Instant> = None;
+    let mut link_up = false;
+    // Held until this function returns: the computer stays awake while sharing is active.
+    let mut awake: Option<SleepGuard> = None;
     let mut last_metrics = host.metrics();
-    r.set(Phase::Connected {
-        since,
-        sessions: r.relay.open_count(),
-        code,
-        net,
-        metrics: last_metrics,
-    });
-    let mut link_up = true;
+    if let Some(token) = initial_token {
+        // Fresh pairing: persist before telling the phone, so a restart right away keeps it.
+        save_pairing(&r.pairing_path, host.pairing()).await;
+        awake = SleepGuard::acquire();
+        let at = Instant::now();
+        since = Some(at);
+        let first = vec![
+            r.relay.hello(Some(token.to_string())),
+            r.relay.sessions().await,
+            r.relay.launchers(),
+        ];
+        if !push(host, first) {
+            return End::Lost;
+        }
+        link_up = true;
+        r.set(Phase::Connected {
+            since: at,
+            sessions: r.relay.open_count(),
+            code,
+            net,
+            metrics: last_metrics,
+        });
+    } else {
+        // Resumed pairing: nothing is sent and the computer may still sleep until the phone is back.
+        r.set(Phase::Reconnecting);
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut metrics_tick =
@@ -292,11 +482,11 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
         tokio::select! {
             ev = host.next_event() => match ev {
                 Some(HostEvent::ClientMessage(ClientMsg::Disconnect)) => {
-                    return true;
+                    return End::PhoneLeft;
                 }
                 Some(HostEvent::ClientMessage(m)) => {
                     let out = r.relay.on_client(m).await;
-                    if link_up && !push(host, out) { return true; }
+                    if link_up && !push(host, out) { return End::Lost; }
                 }
                 Some(HostEvent::Reconnecting) => {
                     link_up = false;
@@ -304,17 +494,22 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
                     r.set(Phase::Reconnecting);
                 }
                 Some(HostEvent::Reconnected { reconnect_token }) => {
-                    link_up = true;
+                    save_pairing(&r.pairing_path, host.pairing()).await;
+                    if awake.is_none() {
+                        awake = SleepGuard::acquire();
+                    }
+                    let at = *since.get_or_insert_with(Instant::now);
                     r.relay.clear_subscription();
                     let first = vec![
                         r.relay.hello(Some(reconnect_token)),
                         r.relay.sessions().await,
                         r.relay.launchers(),
                     ];
-                    if !push(host, first) { return true; }
+                    if !push(host, first) { return End::Lost; }
+                    link_up = true;
                     last_metrics = host.metrics();
                     r.set(Phase::Connected {
-                        since,
+                        since: at,
                         sessions: r.relay.open_count(),
                         code,
                         net,
@@ -322,17 +517,17 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
                     });
                 }
                 Some(HostEvent::AwaitingApproval { .. }) => {}
-                Some(HostEvent::Disconnected(_)) | None => return true,
+                Some(HostEvent::Disconnected(_)) | None => return End::Lost,
             },
             Some(ev) = r.tee_rx.recv() => {
                 let out = r.relay.on_event(ev);
-                if link_up && !push(host, out) { return true; }
+                if link_up && !push(host, out) { return End::Lost; }
             }
             Ok(()) = r.launch.changed() => {
-                if link_up && !push(host, vec![r.relay.launchers()]) { return true; }
+                if link_up && !push(host, vec![r.relay.launchers()]) { return End::Lost; }
             }
             Some(done) = r.voice_rx.recv() => {
-                if link_up && !push(host, vec![done]) { return true; }
+                if link_up && !push(host, vec![done]) { return End::Lost; }
             }
             Ok(()) = r.voice_state.changed() => {
                 r.voice_state.borrow_and_update();
@@ -343,19 +538,20 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
                         r.relay.sessions().await,
                         r.relay.launchers(),
                     ];
-                    if !push(host, bundle) { return true; }
+                    if !push(host, bundle) { return End::Lost; }
                 }
             }
             _ = ping.tick() => {
-                if link_up && !push(host, vec![HostMsg::Ping]) { return true; }
+                if link_up && !push(host, vec![HostMsg::Ping]) { return End::Lost; }
             }
             _ = metrics_tick.tick() => {
                 if link_up {
                     let m = host.metrics();
                     if m != last_metrics {
                         last_metrics = m;
+                        let at = since.unwrap_or_else(Instant::now);
                         r.set(Phase::Connected {
-                            since,
+                            since: at,
                             sessions: r.relay.open_count(),
                             code,
                             net,
@@ -366,13 +562,14 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
             }
             _ = tick.tick() => {
                 let failed = r.relay.expire_creates();
-                if link_up && !push(host, failed) { return true; }
+                if link_up && !push(host, failed) { return End::Lost; }
                 if link_up && r.relay.take_dirty() {
                     let sessions = r.relay.sessions().await;
-                    if !push(host, vec![sessions]) { return true; }
+                    if !push(host, vec![sessions]) { return End::Lost; }
                     last_metrics = host.metrics();
+                    let at = since.unwrap_or_else(Instant::now);
                     r.set(Phase::Connected {
-                        since,
+                        since: at,
                         sessions: r.relay.open_count(),
                         code,
                         net,
@@ -381,7 +578,8 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: &str) -> b
                 }
             }
             c = r.ctl_rx.recv() => match c {
-                None | Some(Ctl::Stop) | Some(Ctl::Reject) => return false,
+                Some(Ctl::Stop) | Some(Ctl::Reject) => return End::UserStopped,
+                Some(Ctl::Exit) | None => return End::Exit,
                 Some(_) => {}
             },
         }

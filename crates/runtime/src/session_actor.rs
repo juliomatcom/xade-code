@@ -14,7 +14,7 @@ use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stor
 use xade_core::{
     extract_broadcasts, extract_memory_tags, format_team_instructions, AgentProvider,
     ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand,
-    SessionHandle, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
+    SessionHandle, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TokenMeter,
 };
 use xade_store::{WriteOp, WriterHandle};
 
@@ -28,7 +28,7 @@ use crate::review::{
 };
 use crate::team::{TeamStore, TeamStoreError};
 use crate::turn_files::{self, Snapshot, TurnChanges};
-use crate::{AppEvent, AppEventKind};
+use crate::{AppEvent, AppEventKind, TtftEvent};
 
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
 pub(crate) enum ScheduledSignal {
@@ -97,6 +97,12 @@ pub(crate) struct Actor {
     session: Session,
     cwd: PathBuf,
     provider: Arc<dyn AgentProvider>,
+    meter: Option<TokenMeter>,
+    meter_epoch: tokio::time::Instant,
+    /// Last `TokenRate` emit, kept across meter resets to cap updates at 1 Hz.
+    last_rate_emit: Option<tokio::time::Instant>,
+    /// When the current turn's prompt went out, until first output or cancellation.
+    ttft_start: Option<tokio::time::Instant>,
     writer: WriterHandle,
     out: UnboundedSender<AppEvent>,
     handle: SessionHandle,
@@ -189,10 +195,18 @@ impl Actor {
         next_seq: i64,
     ) -> Self {
         let fresh = session.provider_session_id.is_none() && session.origin == SessionOrigin::Xade;
+        let meter = provider
+            .token_counting(&session.model_id)
+            .map(TokenMeter::new);
+        let meter_epoch = tokio::time::Instant::now();
         Self {
             session,
             cwd,
             provider,
+            meter,
+            meter_epoch,
+            last_rate_emit: None,
+            ttft_start: None,
             writer,
             out,
             handle,
@@ -466,6 +480,31 @@ impl Actor {
         });
     }
 
+    fn record_token_piece(&mut self, text: &str) {
+        let now = tokio::time::Instant::now();
+        let elapsed = now.duration_since(self.meter_epoch);
+        let rate = match self.meter.as_mut() {
+            Some(meter) => meter.record(elapsed, text),
+            None => None,
+        };
+        let Some(rate) = rate else {
+            return;
+        };
+        if self
+            .last_rate_emit
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            self.last_rate_emit = Some(now);
+            self.emit(AppEventKind::TokenRate(rate));
+        }
+    }
+
+    fn reset_meter(&mut self) {
+        if let Some(meter) = &mut self.meter {
+            meter.reset();
+        }
+    }
+
     fn set_status(&mut self, status: SessionStatus) {
         if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
             self.clear_team_turn();
@@ -649,6 +688,8 @@ impl Actor {
                     }
                     return true;
                 }
+                self.ttft_start = Some(tokio::time::Instant::now());
+                self.emit(AppEventKind::Ttft(TtftEvent::Started));
                 self.start_team_turn(snapshot).await;
                 let (sender_handle, display_text, prompt_text) =
                     format_broadcast_prompt(&batch, &status_summary);
@@ -663,6 +704,10 @@ impl Actor {
                 self.command(SessionCommand::SendPrompt(prompt));
             }
             ActorCmd::Interrupt => {
+                if self.ttft_start.take().is_some() {
+                    self.emit(AppEventKind::Ttft(TtftEvent::Cancelled));
+                }
+                self.reset_meter();
                 self.clear_team_turn();
                 self.command(SessionCommand::Interrupt);
             }
@@ -751,6 +796,11 @@ impl Actor {
         context: Option<String>,
         message_id: Option<Uuid>,
     ) {
+        // A send while Streaming steers the running turn: it never starts or restarts TTFT.
+        if self.status != SessionStatus::Streaming {
+            self.ttft_start = Some(tokio::time::Instant::now());
+            self.emit(AppEventKind::Ttft(TtftEvent::Started));
+        }
         if self.session.title.is_empty() && self.session.multi_session_id.is_none() {
             let title = Session::derive_title(&text);
             if !title.is_empty() {
@@ -1011,6 +1061,7 @@ impl Actor {
             && matches!(
                 ev,
                 ProviderEvent::TextDelta(_)
+                    | ProviderEvent::ToolInputDelta(_)
                     | ProviderEvent::ThinkingProgress { .. }
                     | ProviderEvent::AssistantText { .. }
                     | ProviderEvent::ToolUse { .. }
@@ -1023,12 +1074,32 @@ impl Actor {
         if matches!(
             ev,
             ProviderEvent::TextDelta(_)
+                | ProviderEvent::ToolInputDelta(_)
                 | ProviderEvent::ThinkingProgress { .. }
                 | ProviderEvent::AssistantText { .. }
                 | ProviderEvent::ToolUse { .. }
         ) {
             self.handoff_sent = None;
             self.guest_reviews_sent.clear();
+        }
+        // TTFT ends at the first output of the turn.
+        let first_output = match &ev {
+            ProviderEvent::TextDelta(t) => !t.is_empty(),
+            ProviderEvent::ToolInputDelta(t) => !t.is_empty(),
+            ProviderEvent::AssistantText { text } => !text.is_empty(),
+            ProviderEvent::ThinkingProgress { .. }
+            | ProviderEvent::ToolUse { .. }
+            | ProviderEvent::PermissionRequest { .. } => true,
+            _ => false,
+        };
+        if first_output {
+            if let Some(start) = self.ttft_start.take() {
+                self.emit(AppEventKind::Ttft(TtftEvent::Done(
+                    tokio::time::Instant::now()
+                        .duration_since(start)
+                        .as_secs_f32(),
+                )));
+            }
         }
         let mut event_at = OffsetDateTime::now_utc();
         match &ev {
@@ -1042,8 +1113,20 @@ impl Actor {
             }
             ProviderEvent::Started {
                 provider_session_id,
-                ..
+                model_id,
             } => {
+                if !model_id.is_empty() {
+                    let counting = self.provider.token_counting(model_id);
+                    if let Some(counting) = counting {
+                        if let Some(meter) = self.meter.as_mut() {
+                            meter.set_counting(counting);
+                        } else {
+                            self.meter = Some(TokenMeter::new(counting));
+                        }
+                    } else {
+                        self.meter = None;
+                    }
+                }
                 if self.session.provider_session_id.as_deref() != Some(provider_session_id) {
                     self.session.provider_session_id = Some(provider_session_id.clone());
                     let mut op = self.update();
@@ -1095,6 +1178,7 @@ impl Actor {
                 name,
                 input_json,
             } => {
+                self.reset_meter();
                 if self.team.is_some() {
                     if name.eq_ignore_ascii_case("bash") {
                         self.turn_used_bash = true;
@@ -1123,6 +1207,7 @@ impl Actor {
                 is_error,
                 structured_json,
             } => {
+                self.reset_meter();
                 if self.team.is_some() {
                     if let Some((tool, payload)) = self.turn_edit_calls.remove(tool_use_id) {
                         if !is_error {
@@ -1151,11 +1236,14 @@ impl Actor {
                 self.store_message(m);
             }
             ProviderEvent::PermissionRequest { .. } => {
+                self.reset_meter();
                 self.emit(AppEventKind::Provider(ev, event_at));
                 self.set_status(SessionStatus::NeedsApproval);
                 return true;
             }
             ProviderEvent::TurnComplete { usage, .. } => {
+                self.ttft_start = None;
+                self.reset_meter();
                 self.has_live_text = false;
                 self.pre_steer_slots.clear();
                 if !self.guest_reviews_sent.is_empty() {
@@ -1186,10 +1274,13 @@ impl Actor {
                 return true;
             }
             ProviderEvent::Error(msg) => {
+                self.reset_meter();
                 tracing::warn!(session = %self.session.id.0, %msg, "provider error");
                 self.last_error = Some(msg.clone());
             }
             ProviderEvent::Exited { code } => {
+                self.ttft_start = None;
+                self.reset_meter();
                 let msg = self
                     .last_error
                     .take()
@@ -1199,9 +1290,14 @@ impl Actor {
                 return false;
             }
             ProviderEvent::TextDelta(t) => {
+                self.record_token_piece(t);
                 if !t.is_empty() {
                     self.has_live_text = true;
                 }
+            }
+            ProviderEvent::ToolInputDelta(t) => {
+                self.record_token_piece(t);
+                return true;
             }
             ProviderEvent::BackgroundAgents { running } => {
                 if *running == self.background {
@@ -1219,9 +1315,8 @@ impl Actor {
                     });
                 }
             }
-            ProviderEvent::ThinkingProgress { .. }
-            | ProviderEvent::Status(_)
-            | ProviderEvent::Subagent { .. } => {}
+            ProviderEvent::ThinkingProgress { .. } => self.reset_meter(),
+            ProviderEvent::Status(_) | ProviderEvent::Subagent { .. } => {}
         }
         self.emit(AppEventKind::Provider(ev, event_at));
         true
@@ -1308,7 +1403,10 @@ fn is_slash_command(text: &str) -> bool {
 mod tests {
     use super::*;
     use tokio::sync::mpsc;
-    use xade_core::{ModelOption, ProviderError, ProviderId, UsageTotals, Workspace, WorkspaceId};
+    use xade_core::{
+        ModelOption, ProviderError, ProviderId, TextWeights, TokenCounting, UsageTotals, Workspace,
+        WorkspaceId,
+    };
     use xade_store::{StoreReader, StoreWriter};
 
     struct DummyProvider;
@@ -1502,17 +1600,45 @@ mod tests {
         fn preflight(&self) -> Result<(), ProviderError> {
             Ok(())
         }
+        fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+            Some(TokenCounting::ByText(TextWeights {
+                cjk: 0.0,
+                letter: 1.0,
+                digit: 0.0,
+                whitespace: 0.0,
+                other: 0.0,
+            }))
+        }
         fn spawn(&self, _: SpawnConfig) -> Result<SessionHandle, ProviderError> {
             *self.spawns.lock().unwrap() += 1;
             Ok(running_handle())
         }
     }
 
-    async fn actor_with_fake() -> (Actor, Arc<FakeProvider>, mpsc::UnboundedReceiver<AppEvent>) {
+    async fn actor_with_fake() -> (
+        Actor,
+        Arc<FakeProvider>,
+        mpsc::UnboundedReceiver<AppEvent>,
+        StoreReader,
+        PathBuf,
+    ) {
+        actor_with_fake_seq(1).await
+    }
+
+    async fn actor_with_fake_seq(
+        next_seq: i64,
+    ) -> (
+        Actor,
+        Arc<FakeProvider>,
+        mpsc::UnboundedReceiver<AppEvent>,
+        StoreReader,
+        PathBuf,
+    ) {
         let dir = std::env::temp_dir().join(format!("xade-actor-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("workspace.db");
         let writer = StoreWriter::spawn(&db).unwrap();
+        let reader = StoreReader::open(&db).unwrap();
         let ws = WorkspaceId::new();
         writer
             .send(WriteOp::UpsertWorkspace(Workspace {
@@ -1549,15 +1675,15 @@ mod tests {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let actor = Actor::new(
             session,
-            dir,
+            dir.clone(),
             provider.clone(),
             writer,
             out_tx,
             running_handle(),
-            1,
+            next_seq,
         )
         .unstored();
-        (actor, provider, out_rx)
+        (actor, provider, out_rx, reader, dir)
     }
 
     fn turn_complete() -> ProviderEvent {
@@ -1570,7 +1696,7 @@ mod tests {
 
     #[tokio::test]
     async fn background_agents_keep_the_session_idle_and_emit_changes_once() {
-        let (mut actor, _provider, mut out_rx) = actor_with_fake().await;
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
         actor
             .on_event(ProviderEvent::BackgroundAgents { running: 1 })
             .await;
@@ -1587,11 +1713,13 @@ mod tests {
             }
         }
         assert_eq!(agents, vec![1]);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn pending_effort_does_not_respawn_while_background_agents_run() {
-        let (mut actor, provider, _out_rx) = actor_with_fake().await;
+        let (mut actor, provider, _out_rx, _reader, dir) = actor_with_fake().await;
         actor
             .on_event(ProviderEvent::BackgroundAgents { running: 1 })
             .await;
@@ -1605,5 +1733,545 @@ mod tests {
         assert_eq!(provider.spawns(), 0);
         actor.on_event(turn_complete()).await;
         assert_eq!(provider.spawns(), 1);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn warm_meter_until_rate(
+        actor: &mut Actor,
+        out_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        let mut saw = false;
+        for step in 0..=12u64 {
+            if step > 0 {
+                tokio::time::advance(Duration::from_millis(100)).await;
+            }
+            actor
+                .on_event(ProviderEvent::TextDelta("aaaa".into()))
+                .await;
+            while let Ok(e) = out_rx.try_recv() {
+                if matches!(e.kind, AppEventKind::TokenRate(_)) {
+                    saw = true;
+                }
+            }
+        }
+        assert!(saw, "warmed meter should emit a token rate");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn token_rate_emits_at_most_once_per_second_across_reset() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        let mut emit_times = Vec::new();
+        for step in 0..=35u64 {
+            if step > 0 {
+                tokio::time::advance(Duration::from_millis(100)).await;
+            }
+            if step == 15 {
+                actor.reset_meter();
+                assert!(actor.last_rate_emit.is_some());
+            }
+            actor
+                .on_event(ProviderEvent::TextDelta("aaaa".into()))
+                .await;
+            while let Ok(e) = out_rx.try_recv() {
+                if matches!(e.kind, AppEventKind::TokenRate(_)) {
+                    emit_times.push(tokio::time::Instant::now());
+                }
+            }
+        }
+        assert!(emit_times.len() >= 2, "expected repeated rates");
+        for pair in emit_times.windows(2) {
+            assert!(
+                pair[1].duration_since(pair[0]) >= Duration::from_secs(1),
+                "rates emitted less than 1s apart"
+            );
+        }
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tool_input_delta_feeds_meter_without_reaching_out_or_store() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        assert_eq!(actor.status, SessionStatus::Idle);
+        assert!(
+            actor
+                .on_event(ProviderEvent::ToolInputDelta("{\"a\":".into()))
+                .await
+        );
+        assert_eq!(actor.status, SessionStatus::Streaming);
+
+        for _ in 0..12 {
+            tokio::time::advance(Duration::from_millis(100)).await;
+            assert!(
+                actor
+                    .on_event(ProviderEvent::ToolInputDelta("aaaa".into()))
+                    .await
+            );
+        }
+
+        let mut rates = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            match e.kind {
+                AppEventKind::TokenRate(rate) => rates.push(rate),
+                AppEventKind::Provider(ProviderEvent::ToolInputDelta(_), _) => {
+                    panic!("ToolInputDelta reached out")
+                }
+                AppEventKind::Provider(..) => {
+                    panic!("tool input deltas must not emit Provider events")
+                }
+                _ => {}
+            }
+        }
+        assert!(rates.iter().any(|r| r.is_finite() && *r > 0.0));
+        assert!(
+            reader.load_session(sid).await.is_err(),
+            "ToolInputDelta must not store anything"
+        );
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reset_events_reset_the_meter() {
+        for which in 0..8u8 {
+            let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+            warm_meter_until_rate(&mut actor, &mut out_rx).await;
+            // Clear the 1 Hz throttle so a fresh sample would emit if the meter were not reset.
+            tokio::time::advance(Duration::from_millis(1500)).await;
+            while out_rx.try_recv().is_ok() {}
+            match which {
+                0 => {
+                    actor
+                        .on_event(ProviderEvent::ToolUse {
+                            tool_use_id: "t".into(),
+                            name: "Bash".into(),
+                            input_json: "{}".into(),
+                        })
+                        .await;
+                }
+                1 => {
+                    actor
+                        .on_event(ProviderEvent::ToolResult {
+                            tool_use_id: "t".into(),
+                            output: "ok".into(),
+                            is_error: false,
+                            structured_json: None,
+                        })
+                        .await;
+                }
+                2 => {
+                    actor
+                        .on_event(ProviderEvent::PermissionRequest {
+                            request_id: "r".into(),
+                            tool_use_id: "t".into(),
+                            tool_name: "Bash".into(),
+                            input_json: "{}".into(),
+                        })
+                        .await;
+                }
+                3 => {
+                    actor
+                        .on_event(ProviderEvent::ThinkingProgress {
+                            estimated_tokens: 10,
+                        })
+                        .await;
+                }
+                4 => {
+                    actor.on_event(turn_complete()).await;
+                }
+                5 => {
+                    actor.on_event(ProviderEvent::Error("boom".into())).await;
+                }
+                6 => {
+                    actor
+                        .on_event(ProviderEvent::Exited { code: Some(1) })
+                        .await;
+                }
+                _ => {
+                    actor.on_cmd(ActorCmd::Interrupt).await;
+                }
+            }
+            assert!(actor.last_rate_emit.is_some());
+            while out_rx.try_recv().is_ok() {}
+            tokio::time::advance(Duration::from_millis(100)).await;
+            actor
+                .on_event(ProviderEvent::TextDelta("aaaa".into()))
+                .await;
+            let mut emitted = false;
+            while let Ok(e) = out_rx.try_recv() {
+                if matches!(e.kind, AppEventKind::TokenRate(_)) {
+                    emitted = true;
+                }
+            }
+            assert!(!emitted, "case {which} did not reset the meter");
+            drop(actor);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn ttft_events(out_rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Vec<TtftEvent> {
+        let mut events = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            if let AppEventKind::Ttft(ev) = e.kind {
+                events.push(ev);
+            }
+        }
+        events
+    }
+
+    fn assert_ttft_turn(events: &[TtftEvent], secs: f32) {
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], TtftEvent::Started);
+        match events[1] {
+            TtftEvent::Done(got) => assert!((got - secs).abs() < 0.02, "{events:?}"),
+            other => panic!("expected Done({secs}), got {other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ttft_started_then_done_in_order_before_streaming_status() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("hi".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(125)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("hello".into()))
+            .await;
+
+        let mut order = Vec::new();
+        let mut events = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            match e.kind {
+                AppEventKind::Ttft(ev) => {
+                    order.push(match ev {
+                        TtftEvent::Started => "started",
+                        TtftEvent::Done(_) => "done",
+                        TtftEvent::Cancelled => "cancelled",
+                    });
+                    events.push(ev);
+                }
+                AppEventKind::Status(SessionStatus::Streaming) => order.push("streaming"),
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["started", "streaming", "done"], "{order:?}");
+        assert_ttft_turn(&events, 0.125);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ttft_emits_once_per_turn_with_the_first_output_duration() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("hi".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(1250)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("hello".into()))
+            .await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 1.25);
+
+        // Later output in the same turn never reports TTFT again.
+        tokio::time::advance(Duration::from_millis(500)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("more".into()))
+            .await;
+        assert!(ttft_events(&mut out_rx).is_empty());
+        actor.on_event(turn_complete()).await;
+
+        // Turn 2 emits a fresh Started/Done pair.
+        actor
+            .on_cmd(ActorCmd::Send("second".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(800)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("reply".into()))
+            .await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.8);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ttft_is_measured_for_sessions_opened_with_history() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake_seq(2).await;
+        assert!(actor.ttft_start.is_none());
+        actor
+            .on_cmd(ActorCmd::Send("hi".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("hello".into()))
+            .await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.5);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steering_before_first_output_does_not_restart_ttft() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(400)).await;
+        actor
+            .on_cmd(ActorCmd::Send(
+                "steer".into(),
+                Some(Delivery::Steered),
+                None,
+                None,
+            ))
+            .await;
+        tokio::time::advance(Duration::from_millis(600)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 1.0);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steering_after_first_output_does_not_emit_another_ttft() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(300)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.3);
+
+        // Steering after the first output must not start a fresh clock or emit 0.0s.
+        tokio::time::advance(Duration::from_millis(100)).await;
+        actor
+            .on_cmd(ActorCmd::Send(
+                "steer".into(),
+                Some(Delivery::Steered),
+                None,
+                None,
+            ))
+            .await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("more".into()))
+            .await;
+        assert!(ttft_events(&mut out_rx).is_empty());
+
+        // The next turn still measures TTFT cleanly.
+        actor.on_event(turn_complete()).await;
+        actor
+            .on_cmd(ActorCmd::Send("second".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(400)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("next".into()))
+            .await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.4);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steering_during_a_cli_started_turn_does_not_start_ttft() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        // The CLI starts a turn on its own while idle (a finished task or subagent).
+        actor.on_event(ProviderEvent::TextDelta("cli".into())).await;
+        assert_eq!(actor.status, SessionStatus::Streaming);
+        assert!(actor.ttft_start.is_none());
+
+        // Steering that turn must not start a clock for later output.
+        tokio::time::advance(Duration::from_millis(200)).await;
+        actor
+            .on_cmd(ActorCmd::Send(
+                "steer".into(),
+                Some(Delivery::Steered),
+                None,
+                None,
+            ))
+            .await;
+        assert!(actor.ttft_start.is_none());
+        tokio::time::advance(Duration::from_millis(200)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("more".into()))
+            .await;
+        assert!(ttft_events(&mut out_rx).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_between_interrupt_and_turn_complete_does_not_time_late_output() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_some());
+        tokio::time::advance(Duration::from_millis(100)).await;
+        actor.on_cmd(ActorCmd::Interrupt).await;
+        assert!(actor.ttft_start.is_none());
+        assert_eq!(
+            ttft_events(&mut out_rx),
+            [TtftEvent::Started, TtftEvent::Cancelled]
+        );
+
+        // Still Streaming until TurnComplete: this send steers and must not start a clock.
+        actor
+            .on_cmd(ActorCmd::Send("after interrupt".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_none());
+        tokio::time::advance(Duration::from_millis(200)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("late".into()))
+            .await;
+        assert!(ttft_events(&mut out_rx).is_empty());
+
+        // After the turn ends, the next real turn measures normally.
+        actor.on_event(turn_complete()).await;
+        assert!(actor.ttft_start.is_none());
+        actor
+            .on_cmd(ActorCmd::Send("next".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_some());
+        tokio::time::advance(Duration::from_millis(400)).await;
+        actor
+            .on_event(ProviderEvent::TextDelta("real".into()))
+            .await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.4);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_rejected_send_does_not_start_ttft() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor.status = SessionStatus::NeedsApproval;
+        actor
+            .on_cmd(ActorCmd::Send("busy".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_none());
+        assert!(ttft_events(&mut out_rx).is_empty());
+
+        // A later accepted send starts the clock normally.
+        actor.status = SessionStatus::Idle;
+        actor
+            .on_cmd(ActorCmd::Send("ok".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_some());
+        tokio::time::advance(Duration::from_millis(300)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.3);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ttft_is_measured_for_a_first_turn_started_by_a_broadcast() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        let batch = vec![PendingBroadcast {
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "hello".into(),
+            digest: None,
+        }];
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: String::new(),
+                dispatch_seq: 1,
+                epoch: 0,
+                snapshot,
+            })
+            .await;
+        assert!(actor.ttft_start.is_some());
+        tokio::time::advance(Duration::from_millis(750)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.75);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupt_cancels_ttft_once_before_output_and_never_after_output() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+            .await;
+        actor.on_cmd(ActorCmd::Interrupt).await;
+        actor.on_cmd(ActorCmd::Interrupt).await;
+        assert_eq!(
+            ttft_events(&mut out_rx),
+            [TtftEvent::Started, TtftEvent::Cancelled]
+        );
+
+        actor.on_event(turn_complete()).await;
+        actor
+            .on_cmd(ActorCmd::Send("second".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(200)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        actor.on_cmd(ActorCmd::Interrupt).await;
+        let events = ttft_events(&mut out_rx);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], TtftEvent::Started);
+        match events[1] {
+            TtftEvent::Done(secs) => assert!((secs - 0.2).abs() < 0.02, "{events:?}"),
+            other => panic!("expected Done, got {other:?}"),
+        }
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupting_before_output_skips_ttft_and_measures_the_next() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+            .await;
+        assert!(actor.ttft_start.is_some());
+        tokio::time::advance(Duration::from_millis(400)).await;
+        actor.on_cmd(ActorCmd::Interrupt).await;
+        assert!(actor.ttft_start.is_none());
+        assert_eq!(
+            ttft_events(&mut out_rx),
+            [TtftEvent::Started, TtftEvent::Cancelled]
+        );
+
+        actor.on_event(turn_complete()).await;
+        actor
+            .on_cmd(ActorCmd::Send("second".into(), None, None, None))
+            .await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+        actor.on_event(ProviderEvent::TextDelta("out".into())).await;
+        assert_ttft_turn(&ttft_events(&mut out_rx), 0.5);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turn_end_or_exit_before_output_emits_no_ttft() {
+        for exit in [false, true] {
+            let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+            actor
+                .on_cmd(ActorCmd::Send("first".into(), None, None, None))
+                .await;
+            assert_eq!(ttft_events(&mut out_rx), [TtftEvent::Started]);
+            tokio::time::advance(Duration::from_millis(200)).await;
+            if exit {
+                actor
+                    .on_event(ProviderEvent::Exited { code: Some(0) })
+                    .await;
+            } else {
+                actor.on_event(turn_complete()).await;
+            }
+            assert!(actor.ttft_start.is_none());
+            assert!(ttft_events(&mut out_rx).is_empty());
+            drop(actor);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

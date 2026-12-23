@@ -31,6 +31,10 @@ pub(super) fn defaults_json() -> String {
         ("show_fps", value(false)),
         ("restore_windows", value(true)),
         ("terminal_shell", value(Value::Null)),
+        (
+            "terminal_transparency",
+            value(super::DEFAULT_TERMINAL_TRANSPARENCY),
+        ),
         ("shared_memory", value(true)),
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
@@ -74,16 +78,22 @@ pub(super) fn defaults_json() -> String {
         ),
         (Mode::Dark.block(), colors_json(Mode::Dark)),
         (Mode::Light.block(), colors_json(Mode::Light)),
+        (Mode::Abyss.block(), colors_json(Mode::Abyss)),
+        (Mode::Sunset.block(), colors_json(Mode::Sunset)),
+        (Mode::Custom.block(), colors_json(Mode::Custom)),
     ])
 }
 
 /// `mode`'s default colors as the block settings.json holds them.
 pub(super) fn colors_json(mode: Mode) -> String {
     let entries = Palette::default_entries(mode);
+    let background = Value::from(Palette::preset(mode).background_image);
     json_object(
-        entries
-            .into_iter()
-            .map(|(key, hex)| (key, Value::from(hex).to_string())),
+        std::iter::once((BACKGROUND_KEY, background.to_string())).chain(
+            entries
+                .into_iter()
+                .map(|(key, hex)| (key, Value::from(hex).to_string())),
+        ),
     )
 }
 
@@ -100,6 +110,8 @@ pub fn reset_appearance(text: &str) -> Result<String, String> {
         ("code_font_family", Value::from(MONO_FONT).to_string()),
         (Mode::Dark.block(), block(Mode::Dark)),
         (Mode::Light.block(), block(Mode::Light)),
+        (Mode::Abyss.block(), block(Mode::Abyss)),
+        (Mode::Sunset.block(), block(Mode::Sunset)),
     ];
     let mut out = defaults
         .iter()
@@ -267,11 +279,17 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
     let prompt = |p: &Path| Value::from(p.to_string_lossy().into_owned());
     let colors = |palette: &Palette| {
         Managed::Block(
-            palette
-                .entries()
-                .into_iter()
-                .map(|(k, hex)| (k.to_string(), Value::from(hex)))
-                .collect(),
+            std::iter::once((
+                BACKGROUND_KEY.to_string(),
+                optional(palette.background_image.as_deref()),
+            ))
+            .chain(
+                palette
+                    .entries()
+                    .into_iter()
+                    .map(|(k, hex)| (k.to_string(), Value::from(hex))),
+            )
+            .collect(),
         )
     };
     let shortcuts = cfg
@@ -303,6 +321,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (
             "terminal_shell",
             Managed::Value(cfg.terminal_shell.as_deref().map_or(Value::Null, prompt)),
+        ),
+        (
+            "terminal_transparency",
+            Managed::Value(cfg.terminal_transparency.into()),
         ),
         ("shared_memory", Managed::Value(cfg.shared_memory.into())),
         (
@@ -383,6 +405,9 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ("shortcuts", Managed::Block(shortcuts)),
         (Mode::Dark.block(), colors(&cfg.theme)),
         (Mode::Light.block(), colors(&cfg.theme_light)),
+        (Mode::Abyss.block(), colors(&cfg.theme_abyss)),
+        (Mode::Sunset.block(), colors(&cfg.theme_sunset)),
+        (Mode::Custom.block(), colors(&cfg.theme_custom)),
     ]
 }
 
@@ -398,6 +423,16 @@ pub fn config_json(cfg: &Config) -> serde_json::Map<String, Value> {
             (key.to_string(), value)
         })
         .collect()
+}
+
+/// Every settings key with its default value: the authoritative key schema.
+pub(crate) fn defaults_schema() -> serde_json::Map<String, Value> {
+    config_json(&Config::default())
+}
+
+/// `cfg` as a JSON value object.
+pub(crate) fn config_json_value(cfg: &Config) -> Value {
+    Value::Object(config_json(cfg))
 }
 
 /// Writes `cfg` to the settings file, keeping the keys it does not manage and the order and

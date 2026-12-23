@@ -120,6 +120,9 @@ fn a_phone_pairs_lists_sessions_and_drives_them() {
     x.wait_for("connected", |ui| {
         matches!(ui.state().remote.phase(), Phase::Connected { .. })
     });
+    x.wait_until("the pairing saved", |x| {
+        x.data_path("remote_pairing.json").exists()
+    });
 
     // Every session, open ones first.
     x.wait_until("hello and sessions", |_| {
@@ -336,4 +339,164 @@ fn a_phone_pairs_lists_sessions_and_drives_them() {
         ui.state().remote.phase() == Phase::Disconnected
     });
     assert!(!x.ui.state().remote.phase().is_sharing());
+    x.wait_until("the pairing deleted", |x| {
+        !x.data_path("remote_pairing.json").exists()
+    });
+}
+
+/// Pairs a fresh phone over loopback and waits until its pairing is persisted.
+fn pair_phone(x: &mut Xade) -> (Phone, String) {
+    let rt = x.rt().handle().clone();
+    x.ui.state_mut().remote.bind_override = Some(Ipv4Addr::LOCALHOST);
+    x.ui.state_mut().remote.open = true;
+    x.settle();
+    x.ui.get_by_label(i18n::EN.windows.remote_start).click();
+    x.wait_for("the pairing code", |ui| {
+        matches!(ui.state().remote.phase(), Phase::Waiting { .. })
+            && ui
+                .query_by_label(i18n::EN.windows.remote_manual_pair)
+                .is_some()
+    });
+    let Phase::Waiting { qr_url, .. } = x.ui.state().remote.phase() else {
+        unreachable!()
+    };
+    let mut phone = Phone::scan(&rt, &qr_url);
+    x.ui.state_mut().remote.manual = phone.answer.pack().unwrap();
+    x.ui.get_by_label(i18n::EN.windows.remote_manual_pair)
+        .click();
+    phone.connect(&rt);
+    let spaced: Vec<String> = format_sas_code(phone.sas)
+        .chars()
+        .map(String::from)
+        .collect();
+    x.wait_for("the confirmation code", |ui| {
+        ui.query_by_label(&spaced.join(" ")).is_some()
+    });
+    x.ui.get_by_label(i18n::EN.windows.remote_allow).click();
+    x.wait_for("connected", |ui| {
+        matches!(ui.state().remote.phase(), Phase::Connected { .. })
+    });
+    x.wait_until("the pairing saved", |x| {
+        x.data_path("remote_pairing.json").exists()
+    });
+    (phone, qr_url)
+}
+
+#[test]
+fn closing_keeps_the_pairing_while_stopping_deletes_it() {
+    let worker = FakeWorker::start();
+    let settings = format!(r#"{{"remote": {{"worker_url": "{}"}}}}"#, worker.url);
+    let mut x = Xade::start_with_settings([1280.0, 800.0], &settings);
+    let rt = x.rt().handle().clone();
+    let path = x.data_path("remote_pairing.json");
+
+    // Closing Xade keeps the pairing file and sends no Disconnect to the phone.
+    let (phone, _) = pair_phone(&mut x);
+    assert!(path.exists());
+    x.ui.state_mut().remote.exit(&rt);
+    assert_eq!(x.ui.state().remote.phase(), Phase::Idle);
+    assert!(path.exists(), "exit keeps the saved pairing");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !phone
+            .inbox()
+            .iter()
+            .any(|m| matches!(m, HostMsg::Disconnect { .. })),
+        "exit must not send Disconnect"
+    );
+    phone.close();
+
+    // Explicit stop deletes the pairing.
+    let (phone, _) = pair_phone(&mut x);
+    assert!(path.exists());
+    x.ui.state_mut().remote.stop();
+    x.wait_until("stop deletes the pairing", |x| {
+        x.ui.state().remote.phase() == Phase::Idle && !x.data_path("remote_pairing.json").exists()
+    });
+    phone.close();
+
+    // Stop immediately followed by exit still deletes the pairing.
+    let (phone, _) = pair_phone(&mut x);
+    assert!(path.exists());
+    x.ui.state_mut().remote.stop();
+    x.ui.state_mut().remote.exit(&rt);
+    x.wait_until("the pairing deleted after stop then exit", |x| {
+        !x.data_path("remote_pairing.json").exists()
+    });
+    assert_eq!(x.ui.state().remote.phase(), Phase::Idle);
+    phone.close();
+}
+
+#[test]
+fn resumed_pairing_reconnects_without_approval_and_stop_deletes_it() {
+    let worker = FakeWorker::start();
+    let settings = format!(r#"{{"remote": {{"worker_url": "{}"}}}}"#, worker.url);
+    let mut x = Xade::start_with_settings([1280.0, 800.0], &settings);
+    let rt = x.rt().handle().clone();
+    let ctx = x.ui.ctx.clone();
+    let path = x.data_path("remote_pairing.json");
+
+    let (phone, qr_url) = pair_phone(&mut x);
+    x.wait_until("hello after pairing", |_| {
+        matches!(
+            phone.inbox().first(),
+            Some(HostMsg::Hello {
+                reconnect_token: Some(_),
+                ..
+            })
+        )
+    });
+    let token_hex = match &phone.inbox()[0] {
+        HostMsg::Hello {
+            reconnect_token: Some(t),
+            ..
+        } => t.clone(),
+        other => panic!("expected Hello with reconnect_token, got {other:?}"),
+    };
+
+    let token = token_bytes(&token_hex);
+    // Drain the pairing run's worker connection so resume's own connection is awaited later.
+    worker.listening(&[token]);
+
+    // Closing Xade keeps the pairing; resuming waits for the phone on the worker.
+    x.ui.state_mut().remote.exit(&rt);
+    assert_eq!(x.ui.state().remote.phase(), Phase::Idle);
+    assert!(path.exists());
+    phone.close();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    xade::remote::resume_if_saved(x.ui.state_mut(), &ctx);
+    x.wait_for("the resumed host to listen", |ui| {
+        ui.state().remote.phase() == Phase::Reconnecting
+    });
+
+    worker.listening(&[token]);
+    let mut phone2 = phone.reconnect_from(&rt, &qr_url);
+    worker.post(&token, &phone2.answer);
+    phone2.connect(&rt);
+    x.wait_for("reconnected without approval", |ui| {
+        match ui.state().remote.phase() {
+            Phase::Awaiting { .. } => panic!("resume must not ask for approval"),
+            Phase::Connected { .. } => true,
+            _ => false,
+        }
+    });
+    x.wait_until("hello and sessions after resume", |_| {
+        let inbox = phone2.inbox();
+        inbox.iter().any(|m| matches!(m, HostMsg::Hello { .. }))
+            && inbox.iter().any(|m| matches!(m, HostMsg::Sessions { .. }))
+    });
+
+    // Stopping while resumed and waiting for the phone deletes the pairing file.
+    x.ui.state_mut().remote.exit(&rt);
+    assert!(path.exists());
+    phone2.close();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    xade::remote::resume_if_saved(x.ui.state_mut(), &ctx);
+    x.wait_for("the resumed host to wait again", |ui| {
+        ui.state().remote.phase() == Phase::Reconnecting
+    });
+    x.ui.state_mut().remote.stop();
+    x.wait_until("stop deletes the resumed pairing", |x| {
+        x.ui.state().remote.phase() == Phase::Idle && !x.data_path("remote_pairing.json").exists()
+    });
 }

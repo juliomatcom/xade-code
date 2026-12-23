@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000">
+  <defs>
+    <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(960 380) scale(1060 760)">
+      <stop offset="0" stop-color="#ffe6bd"/>
+      <stop offset="0.22" stop-color="#f6cbae"/>
+      <stop offset="0.45" stop-color="#d4a7ae"/>
+      <stop offset="0.7" stop-color="#a79db9"/>
+      <stop offset="1" stop-color="#799fc5"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#g)"/>
+</svg>

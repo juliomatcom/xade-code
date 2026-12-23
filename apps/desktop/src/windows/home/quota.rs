@@ -112,7 +112,7 @@ pub(super) fn quota_group(
         egui::Sense::hover(),
     );
     let painter = ui.painter();
-    painter.rect_filled(rect, theme::CHIP_RADIUS, theme::bg_button());
+    painter.rect_filled(rect, theme::CHIP_RADIUS, theme::button_fill());
     let mid = rect.center().y;
     if let Some(tex) = crate::chat::conversation::company_symbol(ui.ctx(), provider) {
         let r = egui::Rect::from_center_size(

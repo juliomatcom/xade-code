@@ -12,11 +12,13 @@ use uuid::Uuid;
 
 use super::blocks::{
     format_bytes, parse_streaming, streaming_card, CachedBlock, RichBlock, RichBlocksCache,
+    StreamKind,
 };
 use super::markdown::markdown;
 use super::path_links::{ChatLink, PathLinks};
 use crate::chat::canvas::{Canvases, Status, OPENED_FOR};
 use crate::chat::media::{self, MediaCache, MediaKey, MediaState, Zoom};
+use crate::chat::shader::{self, ShaderOwner};
 use crate::settings::theme;
 use crate::ui::controls;
 use crate::workspace::find;
@@ -49,6 +51,8 @@ pub struct RichView<'a> {
     /// The search to mark in this message, when it holds the current match. Only markdown is
     /// counted and marked: pictures and cards are not text.
     pub find: Option<&'a mut find::ChatFind>,
+    /// The session or multi-session window this view belongs to.
+    pub shader_owner: ShaderOwner,
 }
 
 /// `text` as drawn: a scheduled run's `<schedule_status>` verdict is for the app, not the reader.
@@ -108,8 +112,17 @@ impl RichView<'_> {
                     clicked = clicked.or(link);
                 }
                 rich => {
-                    let id = egui::Id::unique(("rich_block", id, i));
-                    draw(ui, self.md_cache, self.media, self.cwd, id, rich);
+                    let id = egui::Id::unique(("rich_block", self.shader_owner, id, i));
+                    draw(
+                        ui,
+                        self.md_cache,
+                        self.media,
+                        self.cwd,
+                        id,
+                        rich,
+                        self.shader_owner,
+                        false,
+                    );
                 }
             }
             i += 1;
@@ -121,8 +134,17 @@ impl RichView<'_> {
     pub fn live(&mut self, ui: &mut egui::Ui, salt: impl Hash + Debug + Copy, text: &str) {
         let text = &*displayed(text);
         for (i, block) in parse_streaming(text).into_iter().enumerate() {
-            let id = egui::Id::unique(("rich_live", salt, i));
-            draw(ui, self.md_cache, self.media, self.cwd, id, block);
+            let id = egui::Id::unique(("rich_live", self.shader_owner, salt, i));
+            draw(
+                ui,
+                self.md_cache,
+                self.media,
+                self.cwd,
+                id,
+                block,
+                self.shader_owner,
+                true,
+            );
         }
     }
 }
@@ -259,6 +281,7 @@ fn show_picture_strip<'a>(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     ui: &mut egui::Ui,
     cache: &mut CommonMarkCache,
@@ -266,6 +289,8 @@ fn draw(
     cwd: &Path,
     id: egui::Id,
     block: RichBlock<'_>,
+    owner: ShaderOwner,
+    streaming: bool,
 ) {
     match block {
         RichBlock::Markdown(text) => markdown(ui, cache, id, text),
@@ -303,6 +328,23 @@ fn draw(
                 hash,
             };
             card.show(ui, cache, &media.canvases, id);
+        }
+        RichBlock::Shader {
+            title,
+            source,
+            hash,
+        } => {
+            if !shader::has_image_function(source) {
+                shader::show_source(ui, cache, id, source);
+            } else if streaming {
+                let t = &crate::i18n::t().chat;
+                let title = (title != t.rich_shader_title).then_some(title);
+                streaming_card(ui, StreamKind::Shader, title, source.len());
+            } else {
+                media
+                    .shaders
+                    .show_card(ui, cache, title, source, hash, owner, id);
+            }
         }
         RichBlock::Streaming { kind, title, bytes } => streaming_card(ui, kind, title, bytes),
     }
@@ -390,7 +432,7 @@ impl Canvas<'_> {
         let was_open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut open = was_open;
         egui::Frame::new()
-            .fill(theme::bg_raised())
+            .fill(theme::glass(theme::bg_raised()))
             .corner_radius(theme::CARD_RADIUS)
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
@@ -537,7 +579,7 @@ impl Picture<'_> {
                         .file_name()
                         .map_or(self.title.into(), |n| n.to_string_lossy());
                     egui::Frame::new()
-                        .fill(theme::bg_panel())
+                        .fill(theme::glass(theme::bg_panel()))
                         .corner_radius(theme::CARD_RADIUS)
                         .inner_margin(8)
                         .show(ui, |ui| {
@@ -552,7 +594,7 @@ impl Picture<'_> {
                 }
                 Some(MediaState::Failed(reason)) => {
                     egui::Frame::new()
-                        .fill(theme::bg_raised())
+                        .fill(theme::glass(theme::bg_raised()))
                         .corner_radius(theme::CARD_RADIUS)
                         .inner_margin(8)
                         .show(ui, |ui| {
@@ -627,7 +669,7 @@ fn skeleton(
             )
     });
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .corner_radius(theme::CARD_RADIUS)
         .show(ui, |ui| {
             let layout = egui::Layout::top_down(egui::Align::Center);
@@ -821,6 +863,7 @@ mod tests {
                     media: &chat.media,
                     cwd: Path::new("/no/such/dir"),
                     find: None,
+                    shader_owner: ShaderOwner::None,
                 };
                 view.message(ui, chat.id, chat.text);
                 lightbox(ui.ctx(), &chat.media);
@@ -1181,6 +1224,55 @@ mod tests {
         h.state().media.canvases.finished(*hash, true);
         h.run_steps(2);
         assert!(h.query_by_label("Opened in browser").is_some());
+    }
+
+    #[test]
+    fn a_failed_shader_shows_its_source_by_default_and_can_hide_it() {
+        let text = "```shader Broken\n// unique-source-marker\nfn image(pixel: vec2f) -> vec4f { return nope; }\n```";
+        let mut h = chat(text);
+        assert!(h.query_by_label("Hide source").is_some());
+        assert!(h
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_some());
+        click(&mut h, "Hide source");
+        assert!(h
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_none());
+        assert!(h.query_by_label("Show source").is_some());
+        click(&mut h, "Show source");
+        assert!(h
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_some());
+    }
+
+    #[test]
+    fn a_shader_error_ends_without_blank_lines() {
+        use egui_kittest::kittest::NodeT as _;
+        let h = chat("```shader\nfn image(pixel: vec2f) -> vec4f { return nope; }\n```");
+        let error = h.get_by_label_contains("nope").accesskit_node().value();
+        let error = error.expect("error text");
+        assert_eq!(error, error.trim_end());
+    }
+
+    #[test]
+    fn shader_code_without_an_image_function_is_a_plain_code_block() {
+        let h = chat("```shader\nvoid mainImage(out vec4 c, in vec2 p) {}\n```");
+        assert!(h.query_by_label("Run").is_none());
+        assert!(h.query_by_label("SHADER").is_none());
+        assert!(h
+            .query_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_some());
+    }
+
+    #[test]
+    fn a_shader_card_fits_a_laptop_window() {
+        let mut h = chat("```shader\n// @slider gain 0.0 1.0 0.5\nfn image(pixel: vec2f) -> vec4f { return vec4f(params.gain); }\n```\n\nafter");
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.run_steps(3);
+        assert!(h.get_by_label("Run").rect().top() >= 0.0);
+        // The app's header and composer take the rest of an 800-point-tall window.
+        let bottom = h.get_by_label("after").rect().bottom();
+        assert!(bottom < 500.0, "card and next line end at {bottom}");
     }
 
     #[test]

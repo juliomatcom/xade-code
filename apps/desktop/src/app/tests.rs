@@ -4,6 +4,7 @@
 
 use super::*;
 
+mod ai_settings;
 mod files;
 mod providers;
 mod repos;

@@ -64,7 +64,7 @@ pub(super) fn user_bubble(
     bubble(
         ui,
         Side::Right,
-        theme::bg_hover(),
+        theme::glass(theme::bg_hover()),
         egui::Stroke::NONE,
         |ui| {
             if let Some(sender) = &m.sender_handle {
@@ -166,7 +166,7 @@ pub(super) fn render_multi_assistant(
                     xade_core::TargetResolution::Nobody => vec![sender.to_string()],
                 };
                 egui::Frame::new()
-                    .fill(theme::broadcast_bg())
+                    .fill(theme::glass(theme::broadcast_bg()))
                     .stroke(egui::Stroke::new(1.0, theme::broadcast_border()))
                     .corner_radius(theme::MESSAGE_BOX_RADIUS)
                     .inner_margin(egui::Margin::same(8))
@@ -240,7 +240,7 @@ pub(super) fn suggested_prompt_card(ui: &mut egui::Ui, m: &Message) -> Option<St
     let mut used = false;
     ui.add_space(6.0);
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::border()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::same(8))
@@ -276,11 +276,9 @@ pub(super) fn assistant(
     ui.horizontal_top(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(AVATAR), egui::Sense::hover());
         if let Some(tex) = cli_symbol(ui.ctx(), provider) {
-            egui::Image::new(&tex)
-                .tint(symbol_tint(provider))
-                .paint_at(ui, rect);
+            egui::Image::new(&tex).paint_at(ui, rect);
         }
-        ui.vertical(body).inner
+        crate::settings::background::backed(ui, body)
     })
     .inner
 }

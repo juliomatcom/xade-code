@@ -117,6 +117,21 @@ pub fn run_tool_server() -> Option<i32> {
     (first == xade_computer::BRIDGE_FLAG).then(xade_computer::run_bridge)
 }
 
+/// Runs the sandbox shader child when invoked with `--sandbox`; its exit code.
+pub fn run_sandbox_child() -> Option<i32> {
+    let first = std::env::args_os().nth(1)?;
+    if first != "--sandbox" {
+        return None;
+    }
+    Some(match xade_sandbox::run_shader_child() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("xade --sandbox: {error}");
+            1
+        }
+    })
+}
+
 /// Starts Xade Code: the command line, the data folder, logging, the backend and the window.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]

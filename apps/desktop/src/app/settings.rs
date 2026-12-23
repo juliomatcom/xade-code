@@ -50,10 +50,19 @@ impl App {
             return;
         };
         tracing::info!("settings.json reloaded");
+        self.disk_config = next.clone();
+        self.disk_config_error = error.clone();
         if let Some(e) = error {
+            if let Some(state) = self.ai_settings.as_mut() {
+                state.scroll_to_end = true;
+            }
             self.warn(e);
         }
-        self.change_config(next);
+        if self.has_active_patches() {
+            self.preview_ai_settings();
+        } else {
+            self.change_config(next);
+        }
         self.load_preamble(false);
         self.send_max_broadcast_hops();
     }
@@ -294,6 +303,7 @@ impl App {
                 self.pending_theme = Some(PendingTheme {
                     config: next,
                     shown: None,
+                    picture: None,
                 });
             }
             None => self.apply_config(&ctx, next),
@@ -301,20 +311,140 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Switches to the `mode` preset and records it in `settings.json` off the UI thread.
-    pub fn set_theme_mode(&mut self, mode: theme::Mode) {
-        let latest = self
-            .pending_theme
-            .as_ref()
-            .map_or(&self.config, |p| &p.config);
-        if latest.theme_mode == mode {
+    /// The background picture `config`'s theme asks for.
+    fn background_request(&self, config: &Config) -> Option<background::Request> {
+        let palette = config.palette();
+        Some(background::Request {
+            source: palette.background_image.clone()?,
+            data_dir: self.review_prefs_path.parent()?.to_path_buf(),
+            window: palette.bg_window,
+            text: palette.text,
+            muted: palette.text_muted,
+        })
+    }
+
+    /// Loads the theme's background picture off the UI thread when it, or the colors it must suit,
+    /// changed. The plain color shows meanwhile, then the picture fades in.
+    pub(super) fn sync_background(&mut self, ctx: &egui::Context) {
+        let request = self.background_request(&self.config);
+        if request == self.window_background {
             return;
         }
-        let next = Config {
-            theme_mode: mode,
-            ..latest.clone()
+        self.window_background = request.clone();
+        background::set(ctx, None);
+        if let Some(request) = request {
+            self.load_background(request);
+        }
+    }
+
+    fn load_background(&self, request: background::Request) {
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            let result = background::load(&request);
+            bridge.send(UiMsg::BackgroundLoaded {
+                request: Box::new(request),
+                result,
+            });
+        });
+    }
+
+    pub(super) fn on_background_loaded(
+        &mut self,
+        request: &background::Request,
+        result: Result<egui::ColorImage, String>,
+    ) {
+        let waiting = self.pending_theme.as_mut().and_then(|p| p.picture.as_mut());
+        if let Some(picture) = waiting.filter(|p| p.request == *request) {
+            picture.loaded = Some(result);
+            return;
+        }
+        if self.window_background.as_ref() != Some(request) {
+            return;
+        }
+        match result {
+            Ok(image) => background::set(&self.bridge.ctx, Some(image)),
+            Err(e) => self.warn((crate::i18n::t().settings.background_failed)(&e)),
+        }
+    }
+
+    /// Whether the pending theme can show at once: its picture, asked for here, is loaded, not
+    /// needed, or slower than anyone should wait for (a download).
+    pub(super) fn pending_theme_ready(&mut self) -> bool {
+        const LONGEST_WAIT: Duration = Duration::from_secs(6);
+        let Some(pending) = &self.pending_theme else {
+            return false;
         };
-        self.change_config(next);
+        let request = self.background_request(&pending.config);
+        let Some(request) = request.filter(|r| self.window_background.as_ref() != Some(r)) else {
+            return true;
+        };
+        match &pending.picture {
+            Some(p) if p.request == request => {
+                p.loaded.is_some() || p.asked.elapsed() > LONGEST_WAIT
+            }
+            _ => {
+                self.load_background(request.clone());
+                if let Some(pending) = &mut self.pending_theme {
+                    pending.picture = Some(PendingPicture {
+                        request,
+                        asked: Instant::now(),
+                        loaded: None,
+                    });
+                }
+                false
+            }
+        }
+    }
+
+    /// Applies the pending theme together with its picture. One still loading fades in later.
+    pub(super) fn apply_pending_theme(&mut self, ctx: &egui::Context) {
+        let Some(PendingTheme {
+            config, picture, ..
+        }) = self.pending_theme.take()
+        else {
+            return;
+        };
+        let wanted = self.background_request(&config);
+        let picture = picture
+            .filter(|p| wanted.as_ref() == Some(&p.request) && self.window_background != wanted);
+        let Some(picture) = picture else {
+            self.apply_config(ctx, config);
+            return;
+        };
+        // Already loaded or on its way: applying the config must not ask for it again.
+        self.window_background = Some(picture.request);
+        self.apply_config(ctx, config);
+        match picture.loaded {
+            Some(Ok(image)) => background::set_at_once(ctx, image),
+            Some(Err(e)) => {
+                background::set(ctx, None);
+                self.warn((crate::i18n::t().settings.background_failed)(&e));
+            }
+            None => background::set(ctx, None),
+        }
+    }
+
+    /// Switches to the `mode` preset and records it in `settings.json` off the UI thread.
+    pub fn set_theme_mode(&mut self, mode: theme::Mode) {
+        let old_disk = self.disk_config.theme_mode;
+        let next = {
+            let latest = self
+                .pending_theme
+                .as_ref()
+                .map_or(&self.config, |p| &p.config);
+            (latest.theme_mode != mode).then(|| Config {
+                theme_mode: mode,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.theme_mode = mode;
+        let stripped = self.strip_ai_patch_key("theme_mode");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == mode && !stripped {
+            return;
+        }
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
             return;
         };
@@ -331,18 +461,25 @@ impl App {
     /// Switches the interface to `language` (`None` follows the system) and records it in
     /// `settings.json` off the UI thread.
     pub fn set_language(&mut self, language: Option<crate::i18n::Locale>) {
-        let latest = self
-            .pending_theme
-            .as_ref()
-            .map_or(&self.config, |p| &p.config);
-        if latest.language == language {
+        let old_disk = self.disk_config.language;
+        let next = {
+            let latest = self
+                .pending_theme
+                .as_ref()
+                .map_or(&self.config, |p| &p.config);
+            (latest.language != language).then(|| Config {
+                language,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.language = language;
+        let stripped = self.strip_ai_patch_key("language");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == language && !stripped {
             return;
         }
-        let next = Config {
-            language,
-            ..latest.clone()
-        };
-        self.change_config(next);
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
             return;
         };
@@ -369,7 +506,17 @@ impl App {
     }
 
     /// Opens the Settings window on the settings in effect; one already open keeps its edits.
+    /// With active AI Settings patches or a request/save running, focuses the AI panel instead.
     pub fn open_settings(&mut self) {
+        let focus_panel = self.ai_settings.as_ref().is_some_and(|state| {
+            state.has_active_patches() || state.in_flight.is_some() || state.saving
+        });
+        if focus_panel {
+            if let Some(state) = self.ai_settings.as_mut() {
+                state.focus_panel = true;
+            }
+            return;
+        }
         if self.settings_modal.is_some() {
             return;
         }
@@ -383,6 +530,7 @@ impl App {
     /// Applies the config the Settings window saved and writes it to `settings.json` off the UI
     /// thread; the file watcher then finds nothing new to apply.
     pub fn save_settings(&mut self, next: Config) {
+        self.note_disk_config(next.clone());
         self.change_config(next.clone());
         self.load_preamble(false);
         self.send_max_broadcast_hops();

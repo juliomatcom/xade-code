@@ -20,7 +20,7 @@ pub fn message_box(focused: bool) -> egui::Frame {
         theme::border()
     };
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(theme::MESSAGE_BOX_RADIUS)
         .inner_margin(egui::Margin::symmetric(
@@ -212,7 +212,7 @@ pub fn window_button(ui: &mut egui::Ui, glyph: &str, tip: &str, shortcut: &str) 
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
         let fill = if down {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -355,7 +355,7 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
     painter.rect_filled(
         rect,
         egui::CornerRadius::same(theme::BUTTON_RADIUS),
-        theme::bg_button(),
+        theme::button_fill(),
     );
     let segment_radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
     let base_id = ui.next_auto_id();
@@ -374,7 +374,7 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         });
         let is_selected = i == selected;
         let fill = if is_selected {
-            theme::bg_active()
+            theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
         } else {

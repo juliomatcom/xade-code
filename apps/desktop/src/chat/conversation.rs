@@ -16,6 +16,7 @@ use crate::chat::media::MediaCache;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::{ChatLink, PathLinks};
 use crate::chat::rich::tool_card::{self, CardStatus};
+use crate::chat::shader::ShaderOwner;
 use crate::settings::theme;
 use crate::ui::scroll_list::{self, RowSpec};
 use crate::ui::scroll_nav;
@@ -54,6 +55,9 @@ pub fn show(
     let provider = vm.session.provider_id;
     let vm_multi = vm.session.multi_session_id.is_some();
     let multi_id = vm.session.multi_session_id;
+    let shader_owner = multi_id
+        .map(ShaderOwner::Multi)
+        .unwrap_or(ShaderOwner::Session(session_id));
     let my_handle = vm.session.agent_handle.clone().unwrap_or_default();
     let place = Place {
         workspace_id: vm.session.workspace_id,
@@ -230,6 +234,7 @@ pub fn show(
                                                 media,
                                                 cwd,
                                                 find: chat_find.as_mut(),
+                                                shader_owner,
                                             };
                                             let chat = Chat {
                                                 place: &place,
@@ -379,6 +384,7 @@ pub fn show(
                         place: &place,
                         provider,
                         session_id,
+                        shader_owner,
                     },
                 );
                 if !live_text.is_empty() {
@@ -391,6 +397,7 @@ pub fn show(
                                 media,
                                 cwd,
                                 find: None,
+                                shader_owner,
                             };
                             view.live(ui, session_id.0, live_text);
                             None

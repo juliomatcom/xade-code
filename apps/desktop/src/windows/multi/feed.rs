@@ -195,6 +195,7 @@ pub(super) fn team_feed(
     media: &MediaCache,
 ) -> Option<ChatLink> {
     let tw = &crate::i18n::t().windows;
+    let now = std::time::Instant::now();
     let entries = combined_feed(vm, members);
     let place = Place {
         workspace_id: vm.multi.workspace_id,
@@ -203,7 +204,10 @@ pub(super) fn team_feed(
     };
     let any_live = vm.member_ids.iter().any(|sid| {
         members.get(sid).is_some_and(|m| {
-            !m.live_text.is_empty() || m.thinking_tokens.is_some() || m.status_text.is_some()
+            !m.live_text.is_empty()
+                || m.thinking_tokens.is_some()
+                || m.status_text.is_some()
+                || m.live_rate(now).is_some()
         })
     });
     let working_clis = working::clis(
@@ -270,6 +274,7 @@ pub(super) fn team_feed(
                             media,
                             cwd: &vm.cwd,
                             find: chat_find.as_mut(),
+                            shader_owner: ShaderOwner::Multi(vm.multi.id),
                         };
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
@@ -298,6 +303,7 @@ pub(super) fn team_feed(
                     if member.live_text.is_empty()
                         && member.thinking_tokens.is_none()
                         && member.status_text.is_none()
+                        && member.live_rate(now).is_none()
                     {
                         continue;
                     }
@@ -307,9 +313,7 @@ pub(super) fn team_feed(
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
-                            egui::Image::new(&tex)
-                                .tint(conversation::symbol_tint(provider))
-                                .paint_at(ui, rect);
+                            egui::Image::new(&tex).paint_at(ui, rect);
                         }
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
@@ -324,6 +328,19 @@ pub(super) fn team_feed(
                                         .small()
                                         .color(theme::text_muted()),
                                 );
+                                if let Some((rate, remaining)) = member.live_rate(now) {
+                                    ui.ctx().request_repaint_after(remaining);
+                                    ui.label(
+                                        RichText::new("\u{b7}").small().color(theme::text_muted()),
+                                    );
+                                    ui.add(egui::Label::new(
+                                        RichText::new(composer::format_rate(rate))
+                                            .small()
+                                            .strong()
+                                            .color(theme::text()),
+                                    ))
+                                    .on_hover_text(crate::i18n::t().chat.meters_rate_tip_live);
+                                }
                             });
                             if !member.live_text.is_empty() {
                                 let mut view = RichView {
@@ -333,8 +350,11 @@ pub(super) fn team_feed(
                                     media,
                                     cwd: &vm.cwd,
                                     find: None,
+                                    shader_owner: ShaderOwner::Multi(vm.multi.id),
                                 };
-                                view.live(ui, ("team_live", sid.0), &member.live_text);
+                                background::backed(ui, |ui| {
+                                    view.live(ui, ("team_live", sid.0), &member.live_text);
+                                });
                             } else if let Some(text) = member
                                 .status_text
                                 .clone()
@@ -374,7 +394,7 @@ pub(super) fn combined_entry_row(
         CombinedKind::User { target, delivery } => conversation::bubble(
             ui,
             conversation::Side::Right,
-            theme::bg_hover(),
+            theme::glass(theme::bg_hover()),
             egui::Stroke::NONE,
             |ui| {
                 let to = target
@@ -411,11 +431,9 @@ pub(super) fn combined_entry_row(
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
                 if let Some(tex) = conversation::cli_symbol(ui.ctx(), *provider) {
-                    egui::Image::new(&tex)
-                        .tint(conversation::symbol_tint(*provider))
-                        .paint_at(ui, rect);
+                    egui::Image::new(&tex).paint_at(ui, rect);
                 }
-                ui.vertical(|ui| {
+                background::backed(ui, |ui| {
                     ui.label(RichText::new(handle).small().strong().color(theme::text()));
                     let chat = Chat {
                         place,
@@ -424,7 +442,6 @@ pub(super) fn combined_entry_row(
                     };
                     card::message(ui, view, &chat, entry.id, &entry.text)
                 })
-                .inner
             })
             .inner
         }
@@ -438,15 +455,13 @@ pub(super) fn combined_entry_row(
             conversation::bubble(
                 ui,
                 conversation::Side::Left,
-                theme::broadcast_bg(),
+                theme::glass(theme::broadcast_bg()),
                 egui::Stroke::new(1.0, theme::broadcast_border()),
                 |ui| {
                     ui.horizontal(|ui| {
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), *sender_provider) {
                             ui.add(
-                                egui::Image::new(&tex)
-                                    .tint(conversation::symbol_tint(*sender_provider))
-                                    .fit_to_exact_size(egui::vec2(14.0, 14.0)),
+                                egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)),
                             );
                         }
                         ui.label(

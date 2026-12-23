@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderId, QuotaGroup, SessionHandle,
-    SpawnConfig,
+    SpawnConfig, TextWeights, TokenCounting,
 };
 
 use crate::models::{mentions_auth, parse_models, run_agy, run_models, Fetch};
@@ -123,6 +123,10 @@ impl AgentProvider for AntigravityProvider {
         "Antigravity"
     }
 
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::ByText(TextWeights::GENERAL))
+    }
+
     fn models(&self) -> Vec<ModelOption> {
         self.catalog().clone()
     }
@@ -144,6 +148,7 @@ impl AgentProvider for AntigravityProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
+        // Not its install script: that does nothing once `agy` is there.
         xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
     }
 

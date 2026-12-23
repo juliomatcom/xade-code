@@ -8,7 +8,7 @@ use xade_runtime::GitState;
 
 use crate::app::dialogs::update::UpdatePhase;
 use crate::app::App;
-use crate::settings::{keymap, theme, update};
+use crate::settings::{background, keymap, theme, update};
 use crate::ui::controls;
 
 /// Side of the GitHub mark at the right edge.
@@ -152,7 +152,7 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
     let t = &crate::i18n::t().windows;
     let mut clicked = Click::None;
     let frame = egui::Frame::new()
-        .fill(theme::bg_status())
+        .fill(background::fill_or_clear(ui.ctx(), theme::bg_status()))
         .inner_margin(egui::Margin {
             left: 12,
             right: 12,
@@ -352,7 +352,7 @@ fn update_badge(ui: &mut egui::Ui, version: &str, restart: bool) -> bool {
     // The bar is thinner than a standard button.
     ui.spacing_mut().button_padding.y = 1.0;
     let btn = egui::Button::new(RichText::new(&label).small().color(theme::text()))
-        .fill(theme::bg_button())
+        .fill(theme::button_fill())
         .stroke(egui::Stroke::new(1.0, theme::border_strong()))
         .corner_radius(controls::BADGE_RADIUS);
     ui.add(btn)
@@ -673,7 +673,7 @@ fn repo_chip(ui: &mut egui::Ui, view: &RepoView, change_cap: Option<f32>) -> boo
         .on_hover_text(t.bar_review_changes)
     });
     if resp.as_ref().is_some_and(|r| r.hovered()) {
-        prepared.frame.fill = theme::bg_active();
+        prepared.frame.fill = theme::active_fill();
     }
     prepared.paint(ui);
     if missing_clicked {

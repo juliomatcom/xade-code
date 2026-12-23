@@ -65,9 +65,7 @@ pub fn show(ui: &mut egui::Ui, clis: &[ProviderId]) {
             left + i as f32 * (ICON + GAP),
             rect.bottom() - ICON - lift(t, i),
         );
-        egui::Image::new(&tex)
-            .tint(conversation::symbol_tint(provider))
-            .paint_at(ui, Rect::from_min_size(min, vec2(ICON, ICON)));
+        egui::Image::new(&tex).paint_at(ui, Rect::from_min_size(min, vec2(ICON, ICON)));
     }
     ui.ctx().request_repaint_after(FRAME);
 }

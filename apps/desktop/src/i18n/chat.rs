@@ -135,6 +135,16 @@ pub struct Strings {
     pub meters_updating: fn(&str) -> String,
     /// Token totals (input, output, cache read).
     pub meters_usage: fn(&str, &str, &str) -> String,
+    /// Estimated output speed (tokens per second).
+    pub meters_rate: fn(u32) -> String,
+    /// Tooltip of a live token-rate reading.
+    pub meters_rate_tip_live: &'static str,
+    /// Tooltip of the last token-rate reading once it is no longer live.
+    pub meters_rate_tip_last: &'static str,
+    /// Time to first output label.
+    pub meters_ttft_label: &'static str,
+    /// Tooltip of a time-to-first-output reading.
+    pub meters_ttft_tip: &'static str,
     /// Warning that sending resends the context at full price (tokens).
     pub note_cache_expired: fn(&str) -> String,
     /// The thinking effort changed (from, to).
@@ -161,6 +171,50 @@ pub struct Strings {
     pub rich_building_canvas: &'static str,
     /// Streaming card of a canvas (title).
     pub rich_building_canvas_titled: fn(&str) -> String,
+    /// Streaming card of a shader without title.
+    pub rich_building_shader: &'static str,
+    /// Streaming card of a shader (title).
+    pub rich_building_shader_titled: fn(&str) -> String,
+    /// Badge of a shader card.
+    pub rich_shader_badge: &'static str,
+    /// Title of a shader that has none.
+    pub rich_shader_title: &'static str,
+    /// Starts the shader.
+    pub rich_shader_run: &'static str,
+    /// Stops the running shader.
+    pub rich_shader_stop: &'static str,
+    /// Badge when the shader runs on a CPU renderer.
+    pub rich_shader_software: &'static str,
+    /// Tooltip of the software badge.
+    pub rich_shader_software_tip: &'static str,
+    /// Hint in the viewport while the shader is not running: a click starts it.
+    pub rich_shader_idle: &'static str,
+    /// Shown when the shader process exits without an error message.
+    pub rich_shader_exited: &'static str,
+    /// Shown when the shader returns a frame with an invalid size.
+    pub rich_shader_bad_frame: &'static str,
+    /// Shown when the worker channel closes without an event.
+    pub rich_shader_worker_disconnected: &'static str,
+    /// No usable GPU and software fallback failed.
+    pub rich_shader_error_no_gpu: &'static str,
+    /// A shader startup, init, or frame timeout.
+    pub rich_shader_error_timeout: &'static str,
+    /// The child crashed, a protocol error happened, or the worker disconnected.
+    pub rich_shader_error_crashed: &'static str,
+    /// The child process could not be started.
+    pub rich_shader_error_start: &'static str,
+    /// Button under a fixable shader error: drafts a fix request.
+    pub rich_shader_fix: &'static str,
+    /// Button in a rendered shader's header: attaches a PNG snapshot.
+    pub rich_shader_capture: &'static str,
+    /// Composer draft asking to fix a shader (title, fenced error).
+    pub rich_shader_fix_draft: fn(&str, &str) -> String,
+    /// Error in a Fix draft that names the shader by its first source line (error, line).
+    pub rich_shader_fix_first_line: fn(&str, &str) -> String,
+    /// Toggle showing the raw error text.
+    pub rich_shader_details: &'static str,
+    /// Toggle hiding the raw error text.
+    pub rich_shader_hide_details: &'static str,
     /// Badge of a canvas card.
     pub rich_canvas_badge: &'static str,
     /// Title of a canvas that has none.
@@ -300,6 +354,11 @@ pub const EN: Strings = Strings {
     meters_ctx_usage: |used, max, pct| format!("ctx {used} / {max} ({pct:.0}%)"),
     meters_updating: |text| format!("{text} \u{b7} updating when turn completes"),
     meters_usage: |input, output, cache| format!("in {input} · out {output} · cache {cache}"),
+    meters_rate: |n| format!("~{n} tok/s"),
+    meters_rate_tip_live: "Estimated output speed (live)",
+    meters_rate_tip_last: "Estimated output speed (last reading)",
+    meters_ttft_label: "TTFT",
+    meters_ttft_tip: "Time to first output, thinking included",
     note_cache_expired: |tokens| {
         format!("Cache expired: sending will resend ~{tokens} tokens of context at full price")
     },
@@ -317,6 +376,28 @@ pub const EN: Strings = Strings {
     picker_title: "Open session",
     rich_building_canvas: "Building canvas\u{2026}",
     rich_building_canvas_titled: |title| format!("Building canvas: {title}\u{2026}"),
+    rich_building_shader: "Building shader\u{2026}",
+    rich_building_shader_titled: |title| format!("Building shader: {title}\u{2026}"),
+    rich_shader_badge: "SHADER",
+    rich_shader_title: "Shader",
+    rich_shader_run: "Run",
+    rich_shader_stop: "Stop",
+    rich_shader_software: "Software",
+    rich_shader_software_tip: "Running on a CPU renderer (software mode)",
+    rich_shader_idle: "Click to run",
+    rich_shader_exited: "Shader process exited",
+    rich_shader_bad_frame: "Shader returned an invalid frame",
+    rich_shader_worker_disconnected: "Worker channel disconnected",
+    rich_shader_error_no_gpu: "This device can't run shader views.",
+    rich_shader_error_timeout: "The shader took too long and was stopped.",
+    rich_shader_error_crashed: "The shader view stopped unexpectedly.",
+    rich_shader_error_start: "Couldn't start the shader view.",
+    rich_shader_fix: "Fix",
+    rich_shader_capture: "Capture",
+    rich_shader_fix_draft: |title, error| format!("Fix the shader \"{title}\".\n\n{error}"),
+    rich_shader_fix_first_line: |error, line| format!("{error}\nFirst source line: {line}"),
+    rich_shader_details: "Details",
+    rich_shader_hide_details: "Hide details",
     rich_canvas_badge: "CANVAS",
     rich_canvas_title: "Interactive Canvas",
     rich_close: "Close",

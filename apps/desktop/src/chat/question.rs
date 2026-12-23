@@ -113,7 +113,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut QuestionState) -> Option<Outcome> {
     let t = &crate::i18n::t().windows;
     let mut outcome = None;
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::accent()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(12)

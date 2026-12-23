@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// The window that owns a shader card, if any.
+fn shader_window(owner: ShaderOwner) -> Option<WindowKind> {
+    match owner {
+        ShaderOwner::None => None,
+        ShaderOwner::Session(id) => Some(WindowKind::Session(id)),
+        ShaderOwner::Multi(id) => Some(WindowKind::MultiSession(id)),
+    }
+}
+
 /// The window under `pointer`, else `fallback`.
 pub(super) fn drop_target<T: Copy>(
     pointer: Option<egui::Pos2>,
@@ -33,7 +42,7 @@ impl eframe::App for App {
     /// waited behind the loading overlay; only a quit that skips it waits here, blocking.
     fn on_exit(&mut self) {
         xade_core::proc::signal_shutdown();
-        self.remote.stop();
+        self.remote.exit(&self.rt);
         self.shutdown_voice();
         self.computer.controller.shutdown();
         self.terminals.close_all();
@@ -54,6 +63,7 @@ impl eframe::App for App {
             }
         }
         self.stop_local_servers();
+        self.media.shaders.stop_all();
         // Last: whatever asking did not end, including the children a CLI started itself.
         xade_core::proc::kill_descendants();
     }
@@ -110,6 +120,9 @@ impl App {
         for multi_id in team_saves {
             self.start_saving_team(multi_id);
         }
+        self.media.shaders.poll_workers(ctx);
+        self.media.shaders.handle_escape(ctx);
+        self.media.shaders.release_on_click_outside(ctx);
         self.guard_close(ctx);
         crate::workspace::tab_drag::cancel_on_escape(self, ctx);
         self.handle_shortcuts(ctx);
@@ -258,6 +271,7 @@ impl App {
         // The canvas: panels inset by an outer margin leave it showing around them.
         ui.painter()
             .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, theme::bg_app());
+        background::paint_canvas(ui, ui.max_rect());
         home::top_bar(self, ui);
         match status_bar::show(self, ui) {
             status_bar::Click::None => {}
@@ -288,7 +302,7 @@ impl App {
             },
         };
         let frame = egui::Frame::new()
-            .fill(theme::bg_app())
+            .fill(background::fill_or_clear(ui.ctx(), theme::bg_app()))
             .inner_margin(margin);
         egui::CentralPanel::default()
             .frame(frame)
@@ -300,6 +314,12 @@ impl App {
                 View::Workspace => workspace::show(self, ui),
             });
         let ctx = ui.ctx().clone();
+        // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
+        // Settings panel's Esc handler close it too.
+        let modal_open = ctx.memory(|m| m.top_modal_layer().is_some());
+        if modal_open {
+            self.media.shaders.release_focus();
+        }
         session_picker::show(self, &ctx);
         file_picker::show(self, &ctx);
         running::confirm_modal(self, &ctx);
@@ -330,17 +350,60 @@ impl App {
         crate::workspace::git::modal::show(self, &ctx);
         crate::app::dialogs::help::show(self, &ctx);
         settings_modal::show(self, &ctx);
+        crate::app::dialogs::ai_settings::show(self, &ctx, modal_open);
         crate::workspace::find::show(self, &ctx);
         self.editor_modal(&ctx);
         if self.keymaps_open && keymaps_modal::show(&ctx, self.config.send_on_enter) {
             self.keymaps_open = false;
         }
         message::lightbox(&ctx, &self.media);
-        self.run_chat_jobs();
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            self.media.shaders.release_focus();
+        }
+        for action in self.media.shaders.take_actions() {
+            self.apply_shader_action(action);
+        }
+        self.run_chat_jobs(&ctx);
     }
 
-    /// Runs the loads and browser opens the chats asked for this frame, off the UI thread.
-    pub(super) fn run_chat_jobs(&self) {
+    /// Attaches a captured shader frame or drafts a shader fix into its window's composer.
+    fn apply_shader_action(&mut self, action: ShaderAction) {
+        match action {
+            ShaderAction::Capture { owner, image } => {
+                if let Some(target) = shader_window(owner) {
+                    self.attach_image_for(target, image);
+                }
+            }
+            ShaderAction::Fix {
+                owner,
+                title,
+                error,
+            } => {
+                let Some(target) = shader_window(owner) else {
+                    return;
+                };
+                match target {
+                    WindowKind::Session(id) => {
+                        if let Some(vm) = self.sessions.get_mut(&id) {
+                            crate::chat::shader::append_fix_draft(&mut vm.input, &title, &error);
+                            vm.focus_input = true;
+                        }
+                    }
+                    WindowKind::MultiSession(id) => {
+                        if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                            crate::chat::shader::append_fix_draft(&mut vm.input, &title, &error);
+                            vm.focus_input = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Runs the loads, browser opens and shader pauses the chats asked for this frame.
+    pub(super) fn run_chat_jobs(&self, ctx: &egui::Context) {
+        self.media.shaders.end_frame(ctx);
         for job in self.media.canvases.take_jobs() {
             let bridge = self.bridge.clone();
             self.rt.spawn_blocking(move || {

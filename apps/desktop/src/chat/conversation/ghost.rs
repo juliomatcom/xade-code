@@ -13,6 +13,7 @@ use crate::chat::media::MediaCache;
 use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::PathLinks;
+use crate::chat::shader::ShaderOwner;
 use crate::ui::fade_out::FadeOut;
 
 /// What drawing a message needs from the session.
@@ -25,6 +26,7 @@ pub(super) struct Surroundings<'a> {
     pub place: &'a Place,
     pub provider: ProviderId,
     pub session_id: SessionId,
+    pub shader_owner: ShaderOwner,
 }
 
 /// Draws the fading messages at the end of the transcript.
@@ -38,6 +40,7 @@ pub(super) fn show(ui: &mut egui::Ui, fading: &FadeOut<Message>, now: f64, s: Su
         place,
         provider,
         session_id,
+        shader_owner,
     } = s;
     for (i, m) in fading.items().iter().enumerate() {
         let alpha = fading.alpha(i, now);
@@ -60,6 +63,7 @@ pub(super) fn show(ui: &mut egui::Ui, fading: &FadeOut<Message>, now: f64, s: Su
                                     media,
                                     cwd,
                                     find: None,
+                                    shader_owner,
                                 };
                                 let chat = Chat {
                                     place,

@@ -14,7 +14,7 @@ use xade_core::proc::LeadGroup;
 use serde_json::{json, Value};
 use xade_core::{
     AgentProvider, Effort, ImportedSession, ModelOption, ProviderError, ProviderId, QuotaGroup,
-    SessionHandle, SpawnConfig,
+    SessionHandle, SpawnConfig, TokenCounting,
 };
 
 use crate::import::{parse_thread, should_import_thread};
@@ -37,6 +37,23 @@ struct Catalog {
     default_model: Option<String>,
     /// Display-only account label from `account/read`; never logged or persisted.
     account_label: Option<String>,
+}
+
+/// The vendor's install script, which `update_cli` reruns.
+const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
+    url: "https://chatgpt.com/codex/install.sh",
+    shell: "sh",
+    ps1: Some("https://chatgpt.com/codex/install.ps1"),
+    env: &[("CODEX_NON_INTERACTIVE", "1")],
+};
+
+/// Where that script keeps the releases its `codex` link points into.
+fn install_root() -> Option<std::path::PathBuf> {
+    let codex = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(xade_core::proc::home_dir()?.join(".codex")))?;
+    Some(codex.join("packages/standalone"))
 }
 
 pub struct CodexProvider {
@@ -397,6 +414,10 @@ impl AgentProvider for CodexProvider {
         CodexProvider::display_name(self)
     }
 
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::per_piece())
+    }
+
     fn models(&self) -> Vec<ModelOption> {
         CodexProvider::models(self)
     }
@@ -423,7 +444,8 @@ impl AgentProvider for CodexProvider {
 
     fn update_cli(&self) -> Result<(), ProviderError> {
         let binary = self.find_binary().ok_or(ProviderError::NotInstalled)?;
-        xade_core::proc::run_cli_update(binary, &["update"]).map_err(ProviderError::Spawn)
+        xade_core::proc::update_cli(binary, &["update"], &INSTALLER, install_root())
+            .map_err(ProviderError::Spawn)
     }
 
     fn cli_version(&self) -> Option<String> {

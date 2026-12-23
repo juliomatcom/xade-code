@@ -14,7 +14,7 @@ pub mod worker;
 pub use chunk::{Chunker, Reassembler, MAX_CHUNK_PAYLOAD, MAX_FRAME_SIZE};
 pub use host::{
     AnswerSender, HostEvent, LinkMetrics, LinkStage, NetInfo, NetOptions, PendingHost, RemoteHost,
-    PAIR_TTL,
+    SavedPairing, PAIR_TTL, SAVED_PAIRING_VERSION,
 };
 pub use net::{local_lan_ipv4s, primary_lan_ipv4};
 pub use payload::{AnswerPayload, OfferPayload, QR_BASE_URL};

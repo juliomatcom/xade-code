@@ -285,12 +285,17 @@ pub(super) fn unified_composer(
     // composer controls). A member tab adds that session's stats; the Team tab has none.
     let tab_usage = match vm.active_tab {
         MultiTab::Team => None,
-        MultiTab::Member(sid) => members.get(&sid).map(|m| {
-            (
-                &m.session.usage,
-                matches!(m.status, SessionStatus::Starting | SessionStatus::Streaming),
-            )
-        }),
+        MultiTab::Member(sid) => {
+            let now = std::time::Instant::now();
+            members.get(&sid).map(|m| {
+                (
+                    &m.session.usage,
+                    matches!(m.status, SessionStatus::Starting | SessionStatus::Streaming),
+                    m.token_rate_state(now),
+                    m.ttft_reading(now),
+                )
+            })
+        }
     };
     let box_width = input_box.response.rect.width();
     composer::controls_row(ui, box_width, |ui| {
@@ -340,8 +345,8 @@ pub(super) fn unified_composer(
                     steer = alt_steer;
                 }
             }
-            if let Some((usage, working)) = tab_usage {
-                composer::session_stats(ui, usage, working);
+            if let Some((usage, working, rate, ttft)) = tab_usage {
+                composer::session_stats(ui, usage, working, rate, ttft);
             }
         });
     });
@@ -354,6 +359,40 @@ pub(super) fn unified_composer(
                     .clone()
                     .filter(|h| handles.iter().any(|live| live == h))
             });
+            if let Some(request) = crate::settings::ai::parse_config_slash_cmd(body) {
+                let fallback = target
+                    .as_deref()
+                    .and_then(|handle| {
+                        vm.member_ids.iter().find_map(|sid| {
+                            let member = members.get(sid)?;
+                            (member.session.agent_handle.as_deref() == Some(handle)).then(|| {
+                                (
+                                    member.session.provider_id,
+                                    member.session.model_id.clone(),
+                                    member.session.effort,
+                                )
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        vm.member_ids.iter().find_map(|sid| {
+                            let member = members.get(sid)?;
+                            Some((
+                                member.session.provider_id,
+                                member.session.model_id.clone(),
+                                member.session.effort,
+                            ))
+                        })
+                    });
+                out.config_command = Some(crate::settings::ai::ConfigCommand {
+                    request: (!request.trim().is_empty()).then(|| request.trim().to_string()),
+                    fallback,
+                });
+                vm.input.clear();
+                vm.attach_note = None;
+                vm.handle_popup_dismissed = false;
+                return;
+            }
             // `/remember` and `/forget` are Xade Code's own: nothing is sent to the team.
             let command = memory::is_command(ui.ctx(), body);
             if let (false, Some(memory)) = (command, SharedMemory::active(ui.ctx())) {

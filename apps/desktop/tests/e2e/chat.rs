@@ -25,6 +25,42 @@ fn a_prompt_is_sent_and_the_reply_comes_back() {
     );
 }
 
+#[test]
+fn the_live_token_rate_and_ttft_stay_after_the_turn_and_clear_on_the_next() {
+    use crate::fake_provider::{RATE_PROMPT, RATE_REPLY};
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(RATE_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    // TTFT starts ticking before any output arrives.
+    x.wait_for("TTFT before the rate", |ui| {
+        ui.query_by_label_contains("TTFT").is_some()
+            && ui.query_by_label_contains("tok/s").is_none()
+    });
+    // Once the rate is ready, TTFT stays visible alongside it.
+    x.wait_for("both TTFT and the live token rate", |ui| {
+        ui.query_by_label_contains("TTFT").is_some()
+            && ui.query_by_label_contains("tok/s").is_some()
+    });
+    // At turn end both readings stay visible, with the rate held as the last reading.
+    x.wait_for("the turn end to hold TTFT and the last rate", |ui| {
+        ui.query_by_label(RATE_REPLY).is_some()
+            && ui.query_by_label_contains("TTFT").is_some()
+            && ui.query_by_label_contains("tok/s").is_some()
+    });
+
+    // The next prompt clears the held rate until the second turn warms up.
+    x.write(RATE_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the held rate to clear for the next turn", |ui| {
+        ui.query_by_label_contains("tok/s").is_none()
+    });
+    x.wait_for("the second turn's TTFT and live rate", |ui| {
+        ui.query_by_label_contains("TTFT").is_some()
+            && ui.query_by_label_contains("tok/s").is_some()
+    });
+}
+
 /// The model asks a question with options: they show above the chat box instead of Approve and
 /// Deny; picking one sends that answer to the model, and the chat keeps the question with what
 /// was answered.

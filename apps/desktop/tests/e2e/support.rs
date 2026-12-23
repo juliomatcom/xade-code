@@ -159,6 +159,7 @@ impl Xade {
             None,
             None,
             false,
+            egui::Theme::Dark,
         )
     }
 
@@ -178,6 +179,30 @@ impl Xade {
             None,
             None,
             true,
+            egui::Theme::Dark,
+        )
+    }
+
+    /// Like `start_prepared_rendered`, over a data folder that already holds `settings` as its
+    /// `settings.json`.
+    pub fn start_prepared_rendered_with_settings(
+        files: &[(&str, &str)],
+        size: impl Into<Vec2>,
+        theme: egui::Theme,
+        settings: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
+        Self::build_prepared(
+            Some(Box::new(prepare)),
+            files,
+            size,
+            &[],
+            None,
+            Some(settings),
+            None,
+            None,
+            true,
+            theme,
         )
     }
 
@@ -191,7 +216,16 @@ impl Xade {
         voice: Option<xade::voice::VoiceFakes>,
     ) -> Self {
         Self::build_prepared(
-            None, files, size, history, local, settings, computer, voice, false,
+            None,
+            files,
+            size,
+            history,
+            local,
+            settings,
+            computer,
+            voice,
+            false,
+            egui::Theme::Dark,
         )
     }
 
@@ -206,6 +240,7 @@ impl Xade {
         computer: Option<xade_computer::ComputerController>,
         voice: Option<xade::voice::VoiceFakes>,
         render: bool,
+        theme: egui::Theme,
     ) -> Self {
         isolate();
         // Under the target dir, not the system temp dir: imports skip temp dirs.
@@ -252,6 +287,7 @@ impl Xade {
         launch.voice = voice;
         let builder = Harness::builder()
             .with_size(size)
+            .with_theme(theme)
             // Background tasks (git, tree, running polls) wake the UI via `Bridge::send`, so a
             // transition can take more than kittest's default 4 frames to settle.
             .with_max_steps(16)

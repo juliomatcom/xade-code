@@ -6,5 +6,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(code) = xade::run_tool_server() {
         std::process::exit(code);
     }
+    // A shader view started us as its sandboxed GPU child: no window, no store, no logs.
+    if let Some(code) = xade::run_sandbox_child() {
+        std::process::exit(code);
+    }
     xade::run()
 }

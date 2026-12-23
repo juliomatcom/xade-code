@@ -129,7 +129,7 @@ pub fn show(ui: &mut egui::Ui, vm: &mut UsageVm, agents: &[Arc<dyn AgentProvider
 fn toolbar(ui: &mut egui::Ui, vm: &mut UsageVm, name: &dyn Fn(ProviderId) -> &'static str) {
     let t = &crate::i18n::t().usage;
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
         .inner_margin(Margin::symmetric(8, 4))

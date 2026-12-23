@@ -4,6 +4,7 @@ pub mod dialogs;
 pub mod errors;
 pub mod voice;
 
+mod ai_settings;
 mod changes_review;
 mod database;
 mod events;
@@ -43,7 +44,7 @@ use xade_core::{
     Workspace, WorkspaceId,
 };
 use xade_runtime::git::{git_status, GitState};
-use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, MemoryStore, TeamStore};
+use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, MemoryStore, TeamStore, TtftEvent};
 use xade_store::{CardTarget, Page, SessionCard, StoreReader, WriteOp, WriterHandle};
 
 use crate::agents::computer::{Computer, ComputerMsg};
@@ -62,13 +63,14 @@ use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message;
 use crate::chat::rich::path_links::PathLinks;
 use crate::chat::session_picker::{self, PickerState};
+use crate::chat::shader::{ShaderAction, ShaderOwner};
 use crate::settings::backup;
 use crate::settings::backup_modal;
 use crate::settings::config::{self, Config};
 use crate::settings::keymap::{self, Action, Chord};
 use crate::settings::keymaps_modal;
 use crate::settings::settings_modal;
-use crate::settings::theme;
+use crate::settings::{background, theme};
 use crate::ui::file_picker::{self, FilePicker};
 use crate::ui::loading;
 use crate::windows::database::DatabaseVm;
@@ -98,7 +100,10 @@ pub use msg::{Bridge, UiMsg};
 pub use rewind::{finish_turn, send_after_snapshot, PendingRewind, PreSnap, RewindState};
 pub(crate) use session_vm::new_message;
 use session_vm::{flush_live_before_steer, live_status, mark_sent};
-pub use session_vm::{push_user_message, DiffState, PendingPermission, SessionVm};
+pub use session_vm::{
+    push_user_message, DiffState, PendingPermission, SessionVm, TokenRateReading, TtftReading,
+    TtftState,
+};
 use sessions::{add_workspace, read_failed};
 #[cfg(test)]
 pub(crate) use stub::StubProvider;
@@ -143,6 +148,14 @@ struct PendingTheme {
     config: Config,
     /// The frame the overlay was first drawn in.
     shown: Option<u64>,
+    /// The theme's picture, once asked for: the overlay stays until it is here.
+    picture: Option<PendingPicture>,
+}
+
+struct PendingPicture {
+    request: background::Request,
+    asked: Instant,
+    loaded: Option<Result<egui::ColorImage, String>>,
 }
 
 pub struct App {
@@ -163,6 +176,12 @@ pub struct App {
     /// Where the open windows are saved; `None` for a launch with a path, which leaves the plain window's list alone.
     windows_file: Option<PathBuf>,
     windows_saved: crate::windows::saved::SavedLayout,
+    /// The chat names last written with it.
+    window_labels: crate::windows::saved::Labels,
+    /// Sessions created here that nothing was sent to yet, so the store does not hold them.
+    unstored: HashSet<SessionId>,
+    /// Stored sessions asked to open and not yet answered.
+    opening: HashSet<SessionId>,
     /// Where saved panes go while their windows are still opening.
     restore_plan: Option<restore::RestorePlan>,
     /// An "open in new window" waiting for its window: the next one opens in a pane of its own
@@ -240,6 +259,15 @@ pub struct App {
     /// The tab being dragged between windows.
     pub tab_drag: Option<crate::workspace::tab_drag::TabDrag>,
     pub config: Config,
+    /// The settings.json config on disk, the base for the AI Settings preview and Save.
+    pub(crate) disk_config: Config,
+    /// Why the last settings.json read failed, if it did; disables AI Settings Ask and Save.
+    pub(crate) disk_config_error: Option<String>,
+    /// The Configure with AI panel while it is open.
+    pub(crate) ai_settings: Option<ai_settings::AiSettingsState>,
+    /// Monotonic epoch counter for AI Settings asks, kept here so closing/reopening cannot
+    /// collide with an old reply.
+    pub(crate) ai_settings_epoch: u64,
     /// Live-reload watcher of `settings.json`; absent in headless tests.
     config_watch: Option<config::Watch>,
     pub chord: Chord,
@@ -353,6 +381,8 @@ pub struct App {
     pub update_status: Option<crate::settings::update::UpdateStatus>,
     /// The pictures chat shows, shared by every window.
     pub(crate) media: MediaCache,
+    /// The picture asked for behind windows; one loaded for anything else is dropped.
+    pub(crate) window_background: Option<background::Request>,
     /// Every scheduled task, as last reported.
     pub(crate) schedules: Vec<xade_core::ScheduledTask>,
     /// The Schedules dialog, while open.
@@ -376,6 +406,11 @@ pub struct App {
 }
 
 impl App {
+    /// Points shader views at the binary re-run as the sandbox child (tests).
+    pub fn set_sandbox_exe(&self, exe: PathBuf) {
+        self.media.shaders.set_sandbox_exe(exe);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -428,6 +463,7 @@ impl App {
                 if matches!(
                     &ev.kind,
                     AppEventKind::Provider(ProviderEvent::TextDelta(_), _)
+                        | AppEventKind::TokenRate(_)
                 ) {
                     fwd.send_silent(UiMsg::App(Box::new(ev)));
                     fwd.ctx.request_repaint_after(Duration::from_millis(33));
@@ -455,6 +491,9 @@ impl App {
             layout: WorkspaceLayout::default(),
             windows_file: None,
             windows_saved: Default::default(),
+            window_labels: Default::default(),
+            unstored: Default::default(),
+            opening: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -499,6 +538,10 @@ impl App {
             raise: None,
             // Holds the family `theme::apply` installed; `apply_config` rebuilds for another.
             config: Config::default(),
+            disk_config: config.clone(),
+            disk_config_error: config_error.clone(),
+            ai_settings: None,
+            ai_settings_epoch: 0,
             config_watch: Some(config::Watch::new(config_path.clone())),
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
@@ -571,6 +614,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
             saved_teams: Vec::new(),
@@ -614,6 +658,7 @@ impl App {
         if app.any_available() {
             app.start_import();
         }
+        crate::remote::resume_if_saved(&mut app, &cc.egui_ctx);
         app
     }
 
@@ -635,6 +680,9 @@ impl App {
             layout: WorkspaceLayout::default(),
             windows_file: None,
             windows_saved: Default::default(),
+            window_labels: Default::default(),
+            unstored: Default::default(),
+            opening: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -678,6 +726,10 @@ impl App {
             tiling: Tiling::default(),
             raise: None,
             config: Config::default(),
+            disk_config: Config::default(),
+            disk_config_error: None,
+            ai_settings: None,
+            ai_settings_epoch: 0,
             config_watch: None,
             chord: Chord::default(),
             fps: crate::windows::status_bar::FpsMeter::new(),
@@ -755,6 +807,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
             saved_teams: Vec::new(),
@@ -885,6 +938,7 @@ impl App {
             != (&self.config.voice_cli_path, &self.config.voice_model);
         let restore_changed = next.restore_windows != self.config.restore_windows;
         self.config = next;
+        self.sync_background(ctx);
         if restore_changed {
             // The list on disk follows: emptied when off, written from the open windows when on.
             self.save_windows();
@@ -1144,6 +1198,11 @@ impl App {
             }
             UiMsg::EditorsChecked(changed) => self.on_editors_checked(changed),
             UiMsg::ConfigChecked { mtime, loaded } => self.on_config_checked(mtime, loaded),
+            UiMsg::AiSettingsSaved(result) => self.on_ai_settings_saved(*result),
+            UiMsg::BackgroundLoaded { request, result } => {
+                self.on_background_loaded(&request, result);
+            }
+            UiMsg::AiSettingsResult { epoch, result } => self.on_ai_settings_result(epoch, result),
             UiMsg::DirListed { path, result } => self.tree.loaded(&path, result),
             UiMsg::UpdateChecked(status) => self.update_status = Some(status),
             UiMsg::AppUpdateDone(result) => self.on_app_update_done(result),

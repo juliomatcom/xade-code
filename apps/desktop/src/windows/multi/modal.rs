@@ -351,7 +351,7 @@ pub(crate) fn auto_toggle_button(ui: &mut egui::Ui, on: &mut bool) {
     } else {
         (
             icons::with(icons::AUTO, tw.auto_off),
-            theme::bg_button(),
+            theme::button_fill(),
             theme::text_muted(),
         )
     };
@@ -408,7 +408,7 @@ pub(crate) fn usable(
 }
 
 /// `label` prefixed with `pid`'s CLI icon, for ComboBox selected values and dropdown rows.
-fn with_provider_icon<'a>(
+pub(crate) fn with_provider_icon<'a>(
     ctx: &egui::Context,
     pid: ProviderId,
     label: impl Into<egui::WidgetText>,
@@ -459,12 +459,8 @@ pub(crate) fn member_fields(
         let ct = &crate::i18n::t().chat;
         let icon = (!columns.provider)
             .then(|| {
-                crate::chat::conversation::cli_symbol(ui.ctx(), *row.provider_id).map(|tex| {
-                    (
-                        tex,
-                        crate::chat::conversation::symbol_tint(*row.provider_id),
-                    )
-                })
+                crate::chat::conversation::cli_symbol(ui.ctx(), *row.provider_id)
+                    .map(|tex| (tex, egui::Color32::WHITE))
             })
             .flatten();
         let options: Vec<crate::ui::search_select::SearchOption<'_>> = models

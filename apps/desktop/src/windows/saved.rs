@@ -7,7 +7,13 @@
 //! `tree H 0.500 (L 0) (V 0.700 (L 1) (L 2))` (`L n` is pane `n`, `H` left | right, `V` top /
 //! bottom, the number is the first child's share). A file without the header is the old flat
 //! list of windows, read as one pane.
+//!
+//! `focus <n>` names the focused pane when it is not the first.
+//!
+//! Then one `name <uuid>\t<agent>\t<folder>\t<title>` line per chat window ([`Label`]); a
+//! reader that does not know them skips them.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -26,6 +32,52 @@ pub enum Saved {
     Usage,
     Git,
     ChangesReview,
+}
+
+/// What a saved chat window is called, kept so that one which cannot be reopened (its session is
+/// no longer in the store) can still be named. Any field may be empty.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Label {
+    pub agent: String,
+    pub folder: String,
+    pub title: String,
+}
+
+/// By session or multi-session id.
+pub type Labels = BTreeMap<uuid::Uuid, Label>;
+
+/// The labels in the saved file; none for a missing file or one written before they were kept.
+pub fn load_labels(path: &Path) -> Labels {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Labels::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.strip_prefix("name ")?.split('\t');
+            let id = fields.next()?.parse().ok()?;
+            let label = Label {
+                agent: fields.next()?.to_string(),
+                folder: fields.next()?.to_string(),
+                title: fields.next()?.to_string(),
+            };
+            Some((id, label))
+        })
+        .collect()
+}
+
+fn labels_text(labels: &Labels) -> String {
+    let field = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+    labels
+        .iter()
+        .map(|(id, l)| {
+            format!(
+                "name {id}\t{}\t{}\t{}\n",
+                field(&l.agent),
+                field(&l.folder),
+                field(&l.title)
+            )
+        })
+        .collect()
 }
 
 /// Where the list lives, next to the settings file.
@@ -93,6 +145,8 @@ pub enum SavedTree {
 pub struct SavedLayout {
     pub panes: Vec<SavedPane>,
     pub tree: Option<SavedTree>,
+    /// Which of `panes` has the focus.
+    pub focused: usize,
 }
 
 impl SavedPane {
@@ -259,7 +313,12 @@ impl SavedLayout {
         let tree = tree
             .and_then(|t| t.remap(&map))
             .or_else(|| SavedTree::chain(0, panes.len()));
-        SavedLayout { panes, tree }
+        let focused = map.get(self.focused).copied().flatten().unwrap_or(0);
+        SavedLayout {
+            panes,
+            tree,
+            focused,
+        }
     }
 }
 
@@ -275,24 +334,33 @@ pub fn load_layout(path: &Path) -> SavedLayout {
         return SavedLayout {
             panes: vec![SavedPane { tabs, active }],
             tree: Some(SavedTree::Leaf(0)),
+            focused: 0,
         }
         .normalized();
     }
     let mut panes: Vec<SavedPane> = Vec::new();
     let mut tree = None;
+    let mut focused = 0;
     for line in text.lines().skip(1) {
         if let Some(active) = line.strip_prefix("pane ") {
             panes.push(SavedPane {
                 tabs: Vec::new(),
                 active: active.trim().parse().unwrap_or(0),
             });
+        } else if let Some(n) = line.strip_prefix("focus ") {
+            focused = n.trim().parse().unwrap_or(0);
         } else if let Some(t) = line.strip_prefix("tree ") {
             tree = SavedTree::parse(t);
         } else if let (Some(tab), Some(pane)) = (parse_tab(line), panes.last_mut()) {
             pane.tabs.push(tab);
         }
     }
-    SavedLayout { panes, tree }.normalized()
+    SavedLayout {
+        panes,
+        tree,
+        focused,
+    }
+    .normalized()
 }
 
 fn layout_text(layout: &SavedLayout) -> String {
@@ -308,6 +376,9 @@ fn layout_text(layout: &SavedLayout) -> String {
         text.push_str(&format!("pane {}\n", pane.active));
         text.extend(pane.tabs.iter().filter_map(tab_line));
     }
+    if layout.focused > 0 {
+        text.push_str(&format!("focus {}\n", layout.focused));
+    }
     if let Some(tree) = &layout.tree {
         text.push_str("tree ");
         tree.write(true, &mut text);
@@ -316,28 +387,39 @@ fn layout_text(layout: &SavedLayout) -> String {
     text
 }
 
+#[cfg(test)]
 pub fn save_layout(path: &Path, layout: &SavedLayout) -> std::io::Result<()> {
-    crate::workspace::editor::write_atomic(path, &layout_text(layout))
+    write_layout(path, layout, &Labels::new())
+}
+
+fn write_layout(path: &Path, layout: &SavedLayout, labels: &Labels) -> std::io::Result<()> {
+    let text = layout_text(layout) + &labels_text(labels);
+    crate::workspace::editor::write_atomic(path, &text)
 }
 
 /// The newest layout not yet written, by file; see `PENDING`.
-static PENDING_LAYOUTS: Mutex<Vec<(PathBuf, SavedLayout)>> = Mutex::new(Vec::new());
+static PENDING_LAYOUTS: Mutex<Vec<(PathBuf, SavedLayout, Labels)>> = Mutex::new(Vec::new());
 
 /// Writes `layout` on the blocking pool, newest last.
-pub fn save_layout_later(rt: &tokio::runtime::Handle, path: PathBuf, layout: SavedLayout) {
+pub fn save_layout_later(
+    rt: &tokio::runtime::Handle,
+    path: PathBuf,
+    layout: SavedLayout,
+    labels: Labels,
+) {
     {
         let mut pending = PENDING_LAYOUTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        pending.retain(|(p, _)| *p != path);
-        pending.push((path, layout));
+        pending.retain(|(p, ..)| *p != path);
+        pending.push((path, layout, labels));
     }
     rt.spawn_blocking(|| {
         let mut pending = PENDING_LAYOUTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for (path, layout) in pending.drain(..) {
-            if let Err(e) = save_layout(&path, &layout) {
+        for (path, layout, labels) in pending.drain(..) {
+            if let Err(e) = write_layout(&path, &layout, &labels) {
                 tracing::warn!(error = %e, "could not save the window layout");
             }
         }
@@ -376,6 +458,7 @@ mod tests {
     fn layout_v2_round_trips_nested_splits_and_active_tabs() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 2,
             panes: vec![
                 pane(
                     vec![uid_session(), Saved::File(PathBuf::from("/tmp/a b.rs"))],
@@ -408,6 +491,7 @@ mod tests {
         );
         assert_eq!(load_layout(&file), layout);
         let single = SavedLayout {
+            focused: 0,
             panes: vec![pane(vec![uid_session()], 0)],
             tree: Some(SavedTree::Leaf(0)),
         };
@@ -420,6 +504,7 @@ mod tests {
     fn changes_review_round_trips_and_the_old_tokens_still_restore_it() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![pane(vec![Saved::Git, Saved::ChangesReview], 1)],
             tree: Some(SavedTree::Leaf(0)),
         };
@@ -442,6 +527,7 @@ mod tests {
     fn terminals_database_usage_and_git_round_trip_even_twice_in_one_folder() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(
                     vec![
@@ -470,6 +556,7 @@ mod tests {
         assert_eq!(load_layout(&file), layout);
         // A folder with a line break is left out, like a file.
         let broken = SavedLayout {
+            focused: 0,
             panes: vec![pane(
                 vec![Saved::Terminal(PathBuf::from("/a\nb")), Saved::Git],
                 0,
@@ -487,6 +574,7 @@ mod tests {
         let s = uid_session();
         let shell = Saved::Terminal(PathBuf::from("/tmp"));
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(vec![Saved::Database, shell.clone(), s.clone()], 2),
                 pane(vec![Saved::Database, s.clone(), shell.clone()], 1),
@@ -529,6 +617,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![pane(
                     vec![
                         Saved::Session(SessionId(id)),
@@ -552,6 +641,7 @@ mod tests {
         let c = uuid::Uuid::new_v4();
         let body = format!("v2\npane 0\nsession {a}\npane 0\nsession {b}\npane 0\nsession {c}\n");
         let chain = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(vec![Saved::Session(SessionId(a))], 0),
                 pane(vec![Saved::Session(SessionId(b))], 0),
@@ -598,6 +688,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![
                     pane(vec![Saved::Session(SessionId(a))], 0),
                     pane(vec![Saved::Session(SessionId(b))], 0),
@@ -621,6 +712,7 @@ mod tests {
         let (file, dir) = temp_file();
         let a = uuid::Uuid::new_v4();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(
                     vec![
@@ -642,6 +734,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![pane(vec![Saved::Session(SessionId(a))], 0)],
                 tree: Some(SavedTree::Leaf(0)),
             }

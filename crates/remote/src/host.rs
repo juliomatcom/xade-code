@@ -9,8 +9,9 @@ use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use str0m::channel::{ChannelConfig, ChannelId};
 use str0m::config::Fingerprint;
@@ -132,6 +133,61 @@ pub enum HostEvent {
     Disconnected(String),
 }
 
+/// Format version of [`SavedPairing`] on disk.
+pub const SAVED_PAIRING_VERSION: u8 = 1;
+
+/// A paired phone persisted across desktop restarts: the desktop's own DTLS identity and ICE
+/// credentials, the phone's approved answer, and the current reconnect tokens.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPairing {
+    pub version: u8,
+    /// Unix seconds UTC when this snapshot was written.
+    pub saved_at: i64,
+    pub cert_der: Vec<u8>,
+    pub key_der: Vec<u8>,
+    pub local_ufrag: String,
+    pub local_pwd: String,
+    pub udp_port: u16,
+    /// Packed [`AnswerPayload`] with candidates cleared, validated on restore.
+    pub peer_answer: String,
+    /// 32-char lowercase hex.
+    pub current_token: String,
+    /// 32-char lowercase hex.
+    pub previous_token: Option<String>,
+}
+
+impl std::fmt::Debug for SavedPairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedPairing")
+            .field("version", &self.version)
+            .field("saved_at", &self.saved_at)
+            .field("cert_der", &format_args!("<{} bytes>", self.cert_der.len()))
+            .field("key_der", &"<redacted>")
+            .field("local_ufrag", &self.local_ufrag)
+            .field("local_pwd", &"<redacted>")
+            .field("udp_port", &self.udp_port)
+            .field("peer_answer", &"<redacted>")
+            .field("current_token", &"<redacted>")
+            .field(
+                "previous_token",
+                &self.previous_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl SavedPairing {
+    pub fn is_expired(&self, now_unix: i64, max_age_secs: i64) -> bool {
+        now_unix.saturating_sub(self.saved_at) > max_age_secs
+    }
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 fn token_to_hex(token: [u8; 16]) -> String {
     let mut hex = String::with_capacity(32);
     for b in token {
@@ -139,6 +195,18 @@ fn token_to_hex(token: [u8; 16]) -> String {
         let _ = write!(hex, "{b:02x}");
     }
     hex
+}
+
+fn token_from_hex(hex: &str) -> Result<[u8; 16], RemoteError> {
+    if hex.len() != 32 || !hex.is_ascii() {
+        return Err(RemoteError::Payload("reconnect token"));
+    }
+    let mut out = [0u8; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+            .map_err(|_| RemoteError::Payload("reconnect token"))?;
+    }
+    Ok(out)
 }
 
 /// RFC 5389 STUN Binding Indication (type 0x0011, 0 attributes) used to keep NAT pinholes open.
@@ -277,6 +345,12 @@ impl LocalRtc {
     fn public_addrs(&self, stun: Option<SocketAddrV4>) -> Vec<SocketAddrV4> {
         let mut out: Vec<SocketAddrV4> = self.srflx.into_iter().collect();
         out.extend(stun.filter(|a| Some(*a) != self.srflx));
+        for ip in &self.lan_ips {
+            let addr = SocketAddrV4::new(*ip, self.udp_port);
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
         out
     }
 
@@ -331,6 +405,94 @@ impl LocalRtc {
     }
 }
 
+/// The result of binding the relay's UDP socket and looking up its public reach.
+struct BoundNet {
+    socket: UdpSocket,
+    udp_port: u16,
+    /// The advertised public address, if any.
+    srflx: Option<SocketAddrV4>,
+    /// The address STUN reported, for noticing changes while paired.
+    stun_seen: Option<SocketAddrV4>,
+    /// Where STUN refreshes are sent, resolved once so refreshing never awaits a lookup.
+    stun_target: Option<SocketAddr>,
+    /// The router's forward of the UDP port, held for as long as any connection may use it.
+    lease: Option<Arc<crate::portmap::Lease>>,
+}
+
+/// Binds the UDP socket on `bind_ip` and learns its public reach (STUN and optional router
+/// port mapping), shared by fresh pairing and resuming a saved pairing.
+async fn bind_net(
+    bind_ip: Ipv4Addr,
+    bind_port: u16,
+    net: &NetOptions,
+    fixed_port: bool,
+) -> Result<BoundNet, RemoteError> {
+    let socket = match UdpSocket::bind((bind_ip, bind_port)).await {
+        Err(e) if bind_port != 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(RemoteError::PortInUse(bind_port));
+        }
+        r => r?,
+    };
+    let udp_port = socket.local_addr()?.port();
+    // The public address of this socket, for reaching it across NATs, and the router's
+    // forward of it, asked together. Never on loopback, so tests and offline machines make
+    // no network call.
+    let (stun_srflx, lease) = if bind_ip.is_loopback() {
+        (None, None)
+    } else {
+        let mapping = async {
+            if net.map_port {
+                crate::portmap::map_udp(bind_ip, udp_port).await
+            } else {
+                None
+            }
+        };
+        tokio::join!(
+            discover_srflx(&socket, DEFAULT_STUN_SERVER, STUN_WAIT),
+            mapping
+        )
+    };
+    // What the phone dials from outside: the router's forward when there is one; with a
+    // fixed port, the public IP at that port (the user's own forward rule); else STUN's.
+    let srflx = match &lease {
+        Some(l) => {
+            tracing::info!(
+                "remote: router forwards udp {} to port {udp_port} ({})",
+                l.external(),
+                l.protocol()
+            );
+            Some(l.external())
+        }
+        None => {
+            if net.map_port && !bind_ip.is_loopback() {
+                tracing::info!(
+                    "remote: router offered no port forward (UPnP and NAT-PMP unavailable)"
+                );
+            }
+            match stun_srflx {
+                Some(a) if fixed_port => Some(SocketAddrV4::new(*a.ip(), bind_port)),
+                other => other,
+            }
+        }
+    };
+    // Resolved now, so refreshing the public address while waiting never awaits a lookup.
+    let stun_target = match stun_srflx {
+        Some(_) => tokio::net::lookup_host(DEFAULT_STUN_SERVER)
+            .await
+            .ok()
+            .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4)),
+        None => None,
+    };
+    Ok(BoundNet {
+        socket,
+        udp_port,
+        srflx,
+        stun_seen: stun_srflx,
+        stun_target,
+        lease: lease.map(Arc::new),
+    })
+}
+
 /// Offer published, waiting for the phone's answer.
 pub struct PendingHost {
     offer: OfferPayload,
@@ -373,63 +535,15 @@ impl PendingHost {
         if !(1..=3).contains(&lan_ips.len()) {
             return Err(RemoteError::Payload("lan ip count"));
         }
-        let socket = match UdpSocket::bind((bind_ip, net.udp_port)).await {
-            Err(e) if net.udp_port != 0 && e.kind() == std::io::ErrorKind::AddrInUse => {
-                return Err(RemoteError::PortInUse(net.udp_port));
-            }
-            r => r?,
-        };
-        let udp_port = socket.local_addr()?.port();
-        // The public address of this socket, for reaching it across NATs, and the router's
-        // forward of it, asked together. Never on loopback, so tests and offline machines make
-        // no network call.
-        let (stun_srflx, lease) = if bind_ip.is_loopback() {
-            (None, None)
-        } else {
-            let mapping = async {
-                if net.map_port {
-                    crate::portmap::map_udp(bind_ip, udp_port).await
-                } else {
-                    None
-                }
-            };
-            tokio::join!(
-                discover_srflx(&socket, DEFAULT_STUN_SERVER, STUN_WAIT),
-                mapping
-            )
-        };
-        // What the phone dials from outside: the router's forward when there is one; with a
-        // fixed port, the public IP at that port (the user's own forward rule); else STUN's.
-        let srflx = match &lease {
-            Some(l) => {
-                tracing::info!(
-                    "remote: router forwards udp {} to port {udp_port} ({})",
-                    l.external(),
-                    l.protocol()
-                );
-                Some(l.external())
-            }
-            None => {
-                if net.map_port && !bind_ip.is_loopback() {
-                    tracing::info!(
-                        "remote: router offered no port forward (UPnP and NAT-PMP unavailable)"
-                    );
-                }
-                match stun_srflx {
-                    Some(a) if net.udp_port != 0 => Some(SocketAddrV4::new(*a.ip(), net.udp_port)),
-                    other => other,
-                }
-            }
-        };
-
-        // Resolved now, so refreshing the public address while waiting never awaits a lookup.
-        let stun_target = match stun_srflx {
-            Some(_) => tokio::net::lookup_host(DEFAULT_STUN_SERVER)
-                .await
-                .ok()
-                .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4)),
-            None => None,
-        };
+        let bound = bind_net(bind_ip, net.udp_port, &net, net.udp_port != 0).await?;
+        let BoundNet {
+            socket,
+            udp_port,
+            srflx,
+            stun_seen,
+            stun_target,
+            lease,
+        } = bound;
         let token = *Uuid::new_v4().as_bytes();
 
         let ufrag = random_alnum::<4>();
@@ -456,7 +570,7 @@ impl PendingHost {
             srflx,
             fast_ice: false,
             stats_interval: STATS_INTERVAL,
-            _port_lease: lease.map(Arc::new),
+            _port_lease: lease,
             fixed_port: net.udp_port != 0,
         };
 
@@ -483,7 +597,7 @@ impl PendingHost {
             manual_deadline: tokio::time::Instant::now() + MANUAL_TTL.max(pair_ttl),
             qr_deadline: tokio::time::Instant::now() + pair_ttl,
             stun_target,
-            stun_seen: stun_srflx,
+            stun_seen,
             worker: net.worker,
         })
     }
@@ -666,12 +780,56 @@ enum Control {
     Send(Vec<u8>),
 }
 
+/// The fixed parts of a [`SavedPairing`], stored on the host so `enable_reconnect` can fill in
+/// the new token synchronously before the driver hears about it.
+struct PairingTemplate {
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+    local_ufrag: String,
+    local_pwd: String,
+    udp_port: u16,
+    peer_answer: String,
+}
+
+impl PairingTemplate {
+    fn new(local: &LocalRtc, answer: &AnswerPayload) -> Option<Self> {
+        let mut answer = answer.clone();
+        answer.candidates.clear();
+        let peer_answer = answer.pack().ok()?;
+        Some(Self {
+            cert_der: local.cert.certificate.clone(),
+            key_der: local.cert.private_key.clone(),
+            local_ufrag: local.creds.ufrag.clone(),
+            local_pwd: local.creds.pass.clone(),
+            udp_port: local.udp_port,
+            peer_answer,
+        })
+    }
+
+    fn snapshot(&self, tokens: ReconnectTokens) -> SavedPairing {
+        SavedPairing {
+            version: SAVED_PAIRING_VERSION,
+            saved_at: now_unix(),
+            cert_der: self.cert_der.clone(),
+            key_der: self.key_der.clone(),
+            local_ufrag: self.local_ufrag.clone(),
+            local_pwd: self.local_pwd.clone(),
+            udp_port: self.udp_port,
+            peer_answer: self.peer_answer.clone(),
+            current_token: token_to_hex(tokens.current),
+            previous_token: tokens.previous.map(token_to_hex),
+        }
+    }
+}
+
 /// A paired phone. Frames flow only after [`approve`](Self::approve).
 pub struct RemoteHost {
     sas: u16,
     net: NetInfo,
     stage: Arc<AtomicU8>,
     metrics: Arc<Mutex<Option<LinkMetrics>>>,
+    pairing: Arc<Mutex<Option<SavedPairing>>>,
+    pairing_template: Option<PairingTemplate>,
     approved: Arc<AtomicBool>,
     dial_back_attempts: Arc<AtomicUsize>,
     ice_disconnected: Arc<AtomicBool>,
@@ -704,6 +862,14 @@ impl RemoteHost {
         *self.metrics.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The current pairing snapshot to persist, once reconnect is enabled.
+    pub fn pairing(&self) -> Option<SavedPairing> {
+        self.pairing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     #[doc(hidden)]
     pub fn dial_back_attempts(&self) -> usize {
         self.dial_back_attempts.load(Ordering::SeqCst)
@@ -729,6 +895,13 @@ impl RemoteHost {
     pub fn enable_reconnect(&self) -> String {
         let token = *Uuid::new_v4().as_bytes();
         let hex = token_to_hex(token);
+        if let Some(t) = &self.pairing_template {
+            let saved = t.snapshot(ReconnectTokens {
+                current: token,
+                previous: None,
+            });
+            *self.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
+        }
         let _ = self.ctl.send(Control::EnableReconnect(token));
         hex
     }
@@ -740,6 +913,144 @@ impl RemoteHost {
 
     pub fn shutdown(&self) {
         let _ = self.ctl.send(Control::Shutdown);
+    }
+
+    /// Restores a paired phone from a saved snapshot, listening for it to reconnect without
+    /// scanning a QR code or approving again.
+    pub async fn resume(
+        bind_ip: Ipv4Addr,
+        lan_ips: Vec<Ipv4Addr>,
+        net: NetOptions,
+        saved: SavedPairing,
+    ) -> Result<RemoteHost, RemoteError> {
+        if saved.version != SAVED_PAIRING_VERSION {
+            return Err(RemoteError::Payload("saved pairing version"));
+        }
+        if !(1..=3).contains(&lan_ips.len()) {
+            return Err(RemoteError::Payload("lan ip count"));
+        }
+        let answer = AnswerPayload::unpack(&saved.peer_answer)?;
+        let current = token_from_hex(&saved.current_token)?;
+        let previous = match &saved.previous_token {
+            Some(h) => Some(token_from_hex(h)?),
+            None => None,
+        };
+        let fixed_port = net.udp_port != 0;
+        let bind_port = if fixed_port {
+            net.udp_port
+        } else {
+            saved.udp_port
+        };
+        let BoundNet {
+            socket,
+            udp_port,
+            srflx,
+            stun_seen,
+            stun_target,
+            lease,
+        } = bind_net(bind_ip, bind_port, &net, fixed_port).await?;
+
+        let provider = Arc::new(str0m::crypto::from_feature_flags());
+        let cert = str0m::config::DtlsCert {
+            certificate: saved.cert_der.clone(),
+            private_key: saved.key_der.clone(),
+        };
+        let host_fp: [u8; 32] = Sha256::digest(&cert.certificate).into();
+        let creds = IceCreds {
+            ufrag: saved.local_ufrag.clone(),
+            pass: saved.local_pwd.clone(),
+        };
+        let local_rtc = LocalRtc {
+            provider,
+            cert,
+            creds,
+            lan_ips,
+            udp_port,
+            srflx,
+            fast_ice: false,
+            stats_interval: STATS_INTERVAL,
+            _port_lease: lease,
+            fixed_port,
+        };
+        let net_info = local_rtc.net_info();
+        let local = socket.local_addr()?;
+        let sas = sas_code(&host_fp, &answer.fingerprint);
+        let peer_fingerprint = answer.fingerprint;
+        let stage = Arc::new(AtomicU8::new(LinkStage::Searching as u8));
+        let metrics = Arc::new(Mutex::new(None));
+        let pairing = Arc::new(Mutex::new(Some(saved)));
+        let pairing_template = PairingTemplate::new(&local_rtc, &answer);
+        let approved = Arc::new(AtomicBool::new(true));
+        let dial_back_attempts = Arc::new(AtomicUsize::new(0));
+        let ice_disconnected = Arc::new(AtomicBool::new(false));
+        let (ctl, ctl_rx) = mpsc::unbounded_channel();
+        let (ev_tx, events) = mpsc::unbounded_channel();
+        let stun = AddressWatch::new(stun_target, stun_seen);
+        let (addrs, addrs_rx) = watch::channel(local_rtc.public_addrs(stun.seen));
+        let reconnect = ReconnectHandle::spawn_with_tokens(
+            ReconnectTokens { current, previous },
+            peer_fingerprint,
+            net.worker.clone(),
+            addrs_rx,
+        );
+        let driver = Driver {
+            stun,
+            addrs,
+            rtc: None,
+            pending_rtc: None,
+            last_transmit: None,
+            active_source: None,
+            active_tiebreaker: None,
+            peer_fingerprint,
+            approved_answer: answer,
+            local_rtc,
+            reconnect: Some(reconnect),
+            worker: net.worker,
+            socket,
+            local,
+            sas,
+            approved: true,
+            shutting_down: false,
+            chunker: Chunker::new(),
+            reasm: Reassembler::new(),
+            out: VecDeque::new(),
+            out_bytes: 0,
+            events: ev_tx,
+            reason: None,
+            announced: true,
+            write_failing: false,
+            last_input_warn: None,
+            ice_disconnected_at: None,
+            suspended_at: None,
+            ice_disconnected_flag: ice_disconnected.clone(),
+            last_dial_back: None,
+            dial_back_attempts: dial_back_attempts.clone(),
+            stage: stage.clone(),
+            metrics: metrics.clone(),
+            pairing: pairing.clone(),
+            peer_bytes_tx: 0,
+            peer_bytes_rx: 0,
+            bytes_tx_base: 0,
+            bytes_rx_base: 0,
+            last_stats_at: None,
+            reconnects: 0,
+            early: VecDeque::new(),
+        };
+        let task = tokio::spawn(driver.run(ctl_rx));
+        Ok(RemoteHost {
+            sas,
+            net: net_info,
+            stage,
+            metrics,
+            pairing,
+            pairing_template,
+            approved,
+            dial_back_attempts,
+            ice_disconnected,
+            ctl,
+            events,
+            _task: task,
+        })
     }
 
     pub fn send(&self, msg: &HostMsg) -> Result<(), RemoteError> {
@@ -801,6 +1112,8 @@ fn connect(
     let local = socket.local_addr()?;
     let stage = Arc::new(AtomicU8::new(LinkStage::Searching as u8));
     let metrics = Arc::new(Mutex::new(None));
+    let pairing = Arc::new(Mutex::new(None));
+    let pairing_template = PairingTemplate::new(&local_rtc, &answer);
     let (rtc, channel) = build_peer(&local_rtc, &answer)?;
 
     let sas = sas_code(&offer.fingerprint, &answer.fingerprint);
@@ -845,6 +1158,7 @@ fn connect(
         dial_back_attempts: dial_back_attempts.clone(),
         stage: stage.clone(),
         metrics: metrics.clone(),
+        pairing: pairing.clone(),
         peer_bytes_tx: 0,
         peer_bytes_rx: 0,
         bytes_tx_base: 0,
@@ -859,6 +1173,8 @@ fn connect(
         net,
         stage,
         metrics,
+        pairing,
+        pairing_template,
         approved,
         dial_back_attempts,
         ice_disconnected,
@@ -883,10 +1199,24 @@ impl ReconnectHandle {
         worker: Option<String>,
         addrs: watch::Receiver<Vec<SocketAddrV4>>,
     ) -> Self {
-        let (token_tx, _) = watch::channel(ReconnectTokens {
-            current: initial_token,
-            previous: None,
-        });
+        Self::spawn_with_tokens(
+            ReconnectTokens {
+                current: initial_token,
+                previous: None,
+            },
+            fingerprint,
+            worker,
+            addrs,
+        )
+    }
+
+    fn spawn_with_tokens(
+        tokens: ReconnectTokens,
+        fingerprint: [u8; 32],
+        worker: Option<String>,
+        addrs: watch::Receiver<Vec<SocketAddrV4>>,
+    ) -> Self {
+        let (token_tx, _) = watch::channel(tokens);
         let (tx, rx) = mpsc::channel(4);
         // Answers posted from anywhere: the worker follows token rotations itself.
         let worker = worker.map(|url| {
@@ -983,6 +1313,8 @@ struct Driver {
     stage: Arc<AtomicU8>,
     /// Live transport metrics snapshot, updated from active peer `Event::PeerStats`.
     metrics: Arc<Mutex<Option<LinkMetrics>>>,
+    /// Pairing snapshot updated on every reconnect token rotation for the desktop to persist.
+    pairing: Arc<Mutex<Option<SavedPairing>>>,
     peer_bytes_tx: u64,
     peer_bytes_rx: u64,
     bytes_tx_base: u64,
@@ -1333,9 +1665,24 @@ impl Driver {
                 });
             }
         }
+        self.update_pairing();
         let _ = self.events.send(HostEvent::Reconnected {
             reconnect_token: token_to_hex(new_token),
         });
+    }
+
+    /// Publishes a fresh pairing snapshot before `HostEvent::Reconnected` reaches the desktop.
+    fn update_pairing(&self) {
+        let Some(rh) = &self.reconnect else {
+            return;
+        };
+        let tokens = *rh.token_tx.borrow();
+        let Some(template) = PairingTemplate::new(&self.local_rtc, &self.approved_answer) else {
+            tracing::warn!("remote: pairing snapshot could not be packed");
+            return;
+        };
+        let saved = template.snapshot(tokens);
+        *self.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
     }
 
     /// Starts a graceful close; the first reason wins.
@@ -1823,5 +2170,18 @@ impl Driver {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_from_hex_rejects_non_ascii_and_malformed() {
+        assert!(token_from_hex(&"é".repeat(16)).is_err());
+        assert!(token_from_hex(&"zz".repeat(16)).is_err());
+        assert!(token_from_hex("abc").is_err());
+        assert_eq!(token_from_hex(&"ab".repeat(16)).unwrap(), [0xab; 16]);
     }
 }

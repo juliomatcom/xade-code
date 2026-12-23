@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use super::items::Setting;
 use crate::settings::config::{self, Config};
 use crate::settings::keymap::Keymap;
-use crate::settings::theme::{self, Mode, Palette};
+use crate::settings::theme::{self, Mode, Palette, BACKGROUND_KEY};
 
 /// The settings typed as text (their id is `Setting::key`).
 fn is_text(s: Setting) -> bool {
@@ -20,6 +20,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::ShowFps
             | Setting::ThemeMode
             | Setting::FontSize
+            | Setting::TerminalTransparency
             | Setting::SendOnEnter
             | Setting::SendWhileRunning
             | Setting::InputBreakAll
@@ -98,7 +99,12 @@ impl Draft {
             "remote.worker_url",
             cfg.remote_worker_url.clone().unwrap_or_default(),
         );
-        for (mode, palette) in [(Mode::Dark, &cfg.theme), (Mode::Light, &cfg.theme_light)] {
+        for mode in Mode::ALL {
+            let palette = cfg.palette_of(mode);
+            put(
+                &color_id(mode, BACKGROUND_KEY),
+                palette.background_image.clone().unwrap_or_default(),
+            );
             for (key, hex) in palette.entries() {
                 put(&color_id(mode, key), hex);
             }
@@ -256,6 +262,11 @@ impl Draft {
 
     // ----- defaults -----
 
+    /// Whether the draft differs from the `other` draft (any typed value or toggle changed).
+    pub fn differs_from(&self, other: &Draft) -> bool {
+        self.text != other.text || self.cfg != other.cfg
+    }
+
     /// Whether `s` is at the value `d` (the default draft) holds.
     pub fn same(&self, s: Setting, d: &Draft) -> bool {
         let (a, b) = (&self.cfg, &d.cfg);
@@ -266,6 +277,7 @@ impl Draft {
             Setting::ShowFps => a.show_fps == b.show_fps,
             Setting::ThemeMode => a.theme_mode == b.theme_mode,
             Setting::FontSize => a.font_size == b.font_size,
+            Setting::TerminalTransparency => a.terminal_transparency == b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter == b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running == b.send_while_running,
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
@@ -289,6 +301,7 @@ impl Draft {
             Setting::ShowFps => a.show_fps = b.show_fps,
             Setting::ThemeMode => a.theme_mode = b.theme_mode,
             Setting::FontSize => a.font_size = b.font_size,
+            Setting::TerminalTransparency => a.terminal_transparency = b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter = b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running = b.send_while_running,
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
@@ -324,11 +337,12 @@ impl Draft {
         self.reset_text(&color_id(mode, key), d);
     }
 
-    /// Every color of `mode` back to the preset's.
+    /// Every color of `mode`, and its background picture, back to the preset's.
     pub fn reset_colors(&mut self, mode: Mode, d: &Draft) {
         for (key, _) in Palette::default_entries(mode) {
             self.reset_color(mode, key, d);
         }
+        self.reset_color(mode, BACKGROUND_KEY, d);
     }
 
     pub fn shortcut_same(&self, name: &str, d: &Draft) -> bool {

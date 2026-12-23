@@ -5,6 +5,7 @@
 mod dialog;
 mod how;
 mod launch;
+mod pairing;
 mod relay;
 mod session;
 mod sleep;
@@ -13,14 +14,14 @@ pub(crate) mod voice;
 
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::watch;
 use xade_remote::AnswerPayload;
 use xade_runtime::AppEvent;
 
-pub use dialog::show;
+pub use dialog::{resume_if_saved, show};
 use launch::Launch;
 use relay::{Deps, Seed};
 
@@ -95,6 +96,8 @@ pub(crate) enum Ctl {
     Approve,
     Reject,
     Manual(AnswerPayload),
+    /// The app is exiting: stop cleanly but keep the saved pairing.
+    Exit,
 }
 
 #[derive(Default)]
@@ -117,6 +120,8 @@ pub struct Remote {
     regenerating: Option<(String, std::time::Instant)>,
     /// What the phone can start new sessions with, while sharing.
     launch: Option<watch::Sender<Launch>>,
+    /// The running session task, so exit can wait for it to clean up.
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Remote {
@@ -147,31 +152,94 @@ impl Remote {
         seed: Seed,
         net: xade_remote::NetOptions,
         settings: Option<std::path::PathBuf>,
+        pairing_path: Option<std::path::PathBuf>,
         voice: voice::VoiceLink,
+    ) {
+        self.begin(
+            rt,
+            ctx,
+            deps,
+            seed,
+            net,
+            settings,
+            pairing_path,
+            voice,
+            false,
+        );
+    }
+
+    /// Resumes listening for a saved-paired phone without pairing again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume(
+        &mut self,
+        rt: &tokio::runtime::Handle,
+        ctx: &egui::Context,
+        deps: Deps,
+        seed: Seed,
+        net: xade_remote::NetOptions,
+        settings: Option<std::path::PathBuf>,
+        pairing_path: Option<std::path::PathBuf>,
+        voice: voice::VoiceLink,
+    ) {
+        self.begin(
+            rt,
+            ctx,
+            deps,
+            seed,
+            net,
+            settings,
+            pairing_path,
+            voice,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        &mut self,
+        rt: &tokio::runtime::Handle,
+        ctx: &egui::Context,
+        deps: Deps,
+        seed: Seed,
+        net: xade_remote::NetOptions,
+        settings: Option<std::path::PathBuf>,
+        pairing_path: Option<std::path::PathBuf>,
+        voice: voice::VoiceLink,
+        resume: bool,
     ) {
         self.stop();
         let (launch_tx, launch_rx) = watch::channel(Launch::default());
         self.launch = Some(launch_tx);
         let (tee_tx, tee_rx) = unbounded_channel();
+        let tee_self = tee_tx.clone();
         *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = Some(tee_tx);
         let (ctl_tx, ctl_rx) = unbounded_channel();
         self.ctl = Some(ctl_tx);
-        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Some(Phase::Starting);
+        // A fresh phase slot per run, so a stopping run cannot overwrite the next run's phase.
+        let phase = Arc::new(Mutex::new(Some(if resume {
+            Phase::Idle
+        } else {
+            Phase::Starting
+        })));
+        self.phase = phase.clone();
         self.manual.clear();
-        rt.spawn(session::run(session::Args {
-            phase: self.phase.clone(),
+        self.task = Some(rt.spawn(session::run(session::Args {
+            phase,
             ctx: ctx.clone(),
             ctl_rx,
             tee_rx,
             tee: self.tee.clone(),
+            tee_self,
             deps,
             seed,
             launch: launch_rx,
             bind: self.bind_override,
             net,
             settings,
+            pairing_path,
             voice,
-        }));
+            resume,
+        })));
     }
 
     pub(crate) fn send(&self, c: Ctl) {
@@ -186,6 +254,9 @@ impl Remote {
         let Some(tx) = &self.launch else {
             return;
         };
+        if tx.is_closed() {
+            return;
+        }
         let now = Launch::from_app(app);
         tx.send_if_modified(|cur| {
             let changed = !cur.same(&now);
@@ -202,5 +273,22 @@ impl Remote {
         self.ctl = None;
         self.launch = None;
         *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Ends sharing for app exit: tells the run to stop cleanly (keeping the saved pairing),
+    /// waits briefly for it to finish so a preceding `stop` can still delete the file, and is
+    /// safe to call more than once.
+    pub fn exit(&mut self, rt: &tokio::runtime::Handle) {
+        if self.ctl.is_some() {
+            self.send(Ctl::Exit);
+            self.ctl = None;
+            self.launch = None;
+            *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if let Some(handle) = self.task.take() {
+            // The timer must be built inside the runtime; callers on the UI thread have none.
+            let _ =
+                rt.block_on(async { tokio::time::timeout(Duration::from_secs(1), handle).await });
+        }
     }
 }

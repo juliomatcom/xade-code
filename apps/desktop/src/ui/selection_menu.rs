@@ -292,11 +292,16 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// Appends a quote to a prompt box's text, on its own paragraph.
-pub fn append_quote(input: &mut String, text: &str) {
+/// Ends a prompt box's text with a blank line, so what is appended next is its own paragraph.
+pub fn start_paragraph(input: &mut String) {
     if !input.is_empty() && !input.ends_with("\n\n") {
         input.push_str(if input.ends_with('\n') { "\n" } else { "\n\n" });
     }
+}
+
+/// Appends a quote to a prompt box's text, on its own paragraph.
+pub fn append_quote(input: &mut String, text: &str) {
+    start_paragraph(input);
     input.push_str(&quoted(text));
 }
 

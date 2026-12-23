@@ -28,6 +28,14 @@ fn painted_with(
     member: SessionVm,
     team: Vec<(TeamMessageKind, &str)>,
 ) -> Vec<(String, egui::Rect)> {
+    painted_members(tab, vec![member], team)
+}
+
+fn painted_members(
+    tab: MultiTab,
+    member_vms: Vec<SessionVm>,
+    team: Vec<(TeamMessageKind, &str)>,
+) -> Vec<(String, egui::Rect)> {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -43,11 +51,11 @@ fn painted_with(
         focused: false,
         media: &Default::default(),
     };
-    let sid = member.session.id;
-    let now = member.session.created_at;
+    let first = member_vms.first().expect("at least one member");
+    let now = first.session.created_at;
     let multi = MultiSession {
         id: xade_core::MultiSessionId::new(),
-        workspace_id: member.session.workspace_id,
+        workspace_id: first.session.workspace_id,
         title: "t".into(),
         preview_snippet: String::new(),
         created_at: now,
@@ -67,11 +75,12 @@ fn painted_with(
             created_at: now + time::Duration::seconds(i as i64),
         })
         .collect();
-    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], team_messages);
+    let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids.clone(), team_messages);
     if tab != MultiTab::Team {
-        vm.active_tab = MultiTab::Member(sid);
+        vm.active_tab = MultiTab::Member(member_ids[0]);
     }
-    let mut members = HashMap::from([(sid, member)]);
+    let mut members = HashMap::from_iter(member_vms.into_iter().map(|m| (m.session.id, m)));
     let mut cache = CommonMarkCache::default();
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -567,6 +576,53 @@ fn bench_team_feed_3_members_150_messages() {
     crate::bench::frames("team feed 3x150", egui::vec2(700.0, 900.0), |ui| {
         show(ui, &mut vm, &mut members, &mut cache, &env);
     });
+}
+
+fn rate_member(handle: &str, rate: Option<(f32, std::time::Instant)>) -> SessionVm {
+    let mut m = crate::chat::composer::test_support::vm(String::new());
+    m.session.agent_handle = Some(handle.into());
+    m.token_rate = rate.map(|(rate, at)| (rate, Some(at)));
+    m
+}
+
+#[test]
+fn the_team_feed_shows_a_row_for_a_member_with_only_a_live_rate() {
+    let now = std::time::Instant::now();
+    let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, now))));
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("#opus-1"), "{texts:?}");
+    assert!(has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
+    assert!(has("~130 tok/s"), "{texts:?}");
+}
+
+#[test]
+fn two_members_writing_at_once_show_separate_live_rates() {
+    let now = std::time::Instant::now();
+    let mut a = rate_member("opus-1", Some((42.0, now)));
+    a.live_text = "writing a".into();
+    let mut b = rate_member("sonnet-1", Some((195.0, now)));
+    b.live_text = "writing b".into();
+    let texts = painted_members(MultiTab::Team, vec![a, b], Vec::new());
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("#opus-1"), "{texts:?}");
+    assert!(has("#sonnet-1"), "{texts:?}");
+    assert!(has("~42 tok/s"), "{texts:?}");
+    assert!(has("~195 tok/s"), "{texts:?}");
+}
+
+#[test]
+fn a_team_feed_member_row_disappears_once_its_rate_is_over_two_seconds_old() {
+    let old = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(3))
+        .expect("monotonic clock has 3s of history");
+    let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, old))));
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(!has("~130 tok/s"), "{texts:?}");
+    assert!(!has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
+    assert!(
+        has(crate::i18n::EN.windows.multi_team_ready),
+        "idle team welcome should replace the expired row: {texts:?}"
+    );
 }
 
 #[test]

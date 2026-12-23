@@ -4,6 +4,7 @@ use crate::error::ProviderError;
 use crate::events::{ProviderEvent, SessionCommand};
 use crate::ids::ProviderId;
 use crate::model::{Effort, ImportedSession, ModelOption, QuotaGroup, RunningSession, SpawnConfig};
+use crate::token_rate::TokenCounting;
 
 /// Not `Clone`: it owns the single receiver of the session's events.
 #[derive(Debug)]
@@ -35,12 +36,13 @@ pub trait AgentProvider: Send + Sync {
     fn respawn_on_auto_change(&self) -> bool {
         false
     }
-    /// Whether the vendor CLI has a self-update command `update_cli` runs.
+    /// Whether `update_cli` can update the vendor CLI.
     fn supports_cli_update(&self) -> bool {
         false
     }
-    /// Runs the vendor CLI's own update command and waits for it. Blocking (up to two minutes);
-    /// callers use `spawn_blocking`.
+    /// Updates the vendor CLI (its install script or its own update command, see
+    /// `proc::update_cli`) and waits for it. Blocking (up to five minutes); callers use
+    /// `spawn_blocking`.
     fn update_cli(&self) -> Result<(), ProviderError> {
         Err(ProviderError::Spawn("not supported".into()))
     }
@@ -51,6 +53,10 @@ pub trait AgentProvider: Send + Sync {
     /// Whether a process that has the `computer` tool is built for one Auto mode.
     fn computer_use_follows_auto(&self) -> bool {
         false
+    }
+    /// How streamed output pieces map to tokens for the live rate meter; `None` disables it.
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        None
     }
     /// Must be called inside a tokio runtime: starts a task and returns its channels.
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError>;

@@ -167,7 +167,7 @@ impl<'a> SearchSelect<'a> {
         let fill = if hovered || state.open {
             theme::bg_hover()
         } else {
-            theme::bg_button()
+            theme::button_fill()
         };
         let painter = ui.painter();
         painter.rect_filled(trigger_rect, theme::BUTTON_RADIUS, fill);

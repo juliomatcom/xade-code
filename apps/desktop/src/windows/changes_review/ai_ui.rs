@@ -135,11 +135,7 @@ pub fn reviewer(ui: &mut Ui, provider: ProviderId, model: &str, opts: &Opts) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
-            ui.add(
-                egui::Image::new(&tex)
-                    .tint(conversation::symbol_tint(provider))
-                    .fit_to_exact_size(egui::vec2(12.0, 12.0)),
-            );
+            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(12.0, 12.0)));
         }
         ui.add(
             egui::Label::new(RichText::new(model).small().color(theme::text_muted())).truncate(),

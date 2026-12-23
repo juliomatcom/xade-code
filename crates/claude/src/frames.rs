@@ -72,6 +72,8 @@ pub struct Delta {
     pub kind: String,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub partial_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

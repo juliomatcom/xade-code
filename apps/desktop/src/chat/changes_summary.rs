@@ -135,7 +135,7 @@ pub fn show_with_review(
     let mut clicked = None;
     let mut review = None;
     egui::Frame::new()
-        .fill(theme::bg_terminal())
+        .fill(theme::glass(theme::bg_terminal()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {

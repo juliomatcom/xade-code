@@ -145,11 +145,14 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 fn count(state: &State, tab: Tab, query: &str) -> usize {
     let keep = |hit: bool| query.is_empty() || hit;
     match tab {
-        Tab::Colors => COLOR_GROUPS
-            .iter()
-            .flat_map(|(_, keys)| keys.iter())
-            .filter(|k| keep(items::color_matches(k, query)))
-            .count(),
+        Tab::Colors => {
+            COLOR_GROUPS
+                .iter()
+                .flat_map(|(_, keys)| keys.iter())
+                .filter(|k| keep(items::color_matches(k, query)))
+                .count()
+                + usize::from(keep(items::background_matches(query)))
+        }
         Tab::Shortcuts => state
             .shortcuts
             .iter()
@@ -317,6 +320,11 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                         .fixed_decimals(1),
                 );
             }
+            Setting::TerminalTransparency => {
+                ui.spacing_mut().slider_width = 150.0;
+                let range = 0..=config::MAX_TERMINAL_TRANSPARENCY;
+                ui.add(egui::Slider::new(&mut draft.cfg.terminal_transparency, range).suffix("%"));
+            }
             Setting::TerminalShell => {
                 ui.vertical(|ui| {
                     let w = field_width(ui);
@@ -456,6 +464,9 @@ fn colors(ui: &mut egui::Ui, state: &mut State, query: &str) {
         });
         ui.add_space(4.0);
     }
+    if query.is_empty() || items::background_matches(query) {
+        background_row(ui, state, mode);
+    }
     for (group, keys) in COLOR_GROUPS {
         let shown: Vec<&&str> = keys
             .iter()
@@ -468,6 +479,38 @@ fn colors(ui: &mut egui::Ui, state: &mut State, query: &str) {
         for key in shown {
             color_row(ui, state, mode, key);
         }
+    }
+}
+
+/// The picture behind windows, typed as a file or a web address.
+fn background_row(ui: &mut egui::Ui, state: &mut State, mode: Mode) {
+    let t = &crate::i18n::t().settings;
+    let State {
+        draft, defaults, ..
+    } = state;
+    let id = color_id(mode, theme::BACKGROUND_KEY);
+    let error = draft.error(&id).map(str::to_owned);
+    let default = defaults.text(&id);
+    let changed = draft.text(&id) != default;
+    let reset = row(
+        ui,
+        Row {
+            title: t.sm_background,
+            key: theme::BACKGROUND_KEY,
+            desc: t.sm_background_desc,
+            error: error.as_deref(),
+            changed,
+        },
+        |ui| {
+            ui.add(
+                egui::TextEdit::singleline(draft.text_mut(&id))
+                    .hint_text(t.sm_background_hint)
+                    .desired_width(220.0),
+            );
+        },
+    );
+    if reset {
+        *draft.text_mut(&id) = default.to_string();
     }
 }
 

@@ -24,7 +24,7 @@ pub enum UpdateStatus {
     Available(ReleaseInfo),
 }
 
-/// A newer release: its version, notes and page.
+/// A newer release with a build for this platform: its version, notes and page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub version: String,
@@ -81,9 +81,23 @@ pub fn compare_version(tag: &str, current: &str) -> Option<UpdateStatus> {
     })
 }
 
-/// Parses a GitHub `/releases/latest` JSON payload into a verified [`UpdateStatus`].
+/// The release file the installer downloads on `os` and `arch` (`scripts/install.sh`,
+/// `install.ps1`); `None` where no build is published.
+fn release_asset(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("Xade-macos-arm64.zip"),
+        ("macos", "x86_64") => Some("Xade-macos-x86_64.zip"),
+        ("linux", "x86_64") => Some("Xade-linux-x86_64.tar.gz"),
+        ("linux", "aarch64") => Some("Xade-linux-aarch64.tar.gz"),
+        ("windows", "x86_64") => Some("Xade-windows-x86_64.zip"),
+        _ => None,
+    }
+}
+
+/// Parses a GitHub `/releases/latest` JSON payload into a verified [`UpdateStatus`]. A newer
+/// release counts only once it has `asset`, as platforms can be built and attached separately.
 /// Returns `None` for invalid payloads, drafts, prereleases, or unparseable tags.
-pub fn extract_status(body: &str, current: &str) -> Option<UpdateStatus> {
+pub fn extract_status(body: &str, current: &str, asset: Option<&str>) -> Option<UpdateStatus> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let obj = value.as_object()?;
     if obj.get("draft").and_then(serde_json::Value::as_bool) == Some(true)
@@ -93,6 +107,15 @@ pub fn extract_status(body: &str, current: &str) -> Option<UpdateStatus> {
     }
     let tag = obj.get("tag_name").and_then(serde_json::Value::as_str)?;
     let mut status = compare_version(tag, current)?;
+    let published = obj
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|a| a.get("name").and_then(serde_json::Value::as_str) == asset && asset.is_some());
+    if !published {
+        return Some(UpdateStatus::UpToDate);
+    }
     if let UpdateStatus::Available(release) = &mut status {
         let text = |key: &str| {
             obj.get(key)
@@ -114,9 +137,13 @@ pub fn check_latest() -> Option<UpdateStatus> {
     check_url(RELEASES_API, CURRENT_VERSION)
 }
 
+fn this_asset() -> Option<&'static str> {
+    release_asset(std::env::consts::OS, std::env::consts::ARCH)
+}
+
 fn check_url(url: &str, current: &str) -> Option<UpdateStatus> {
     match fetch_body(url) {
-        Ok(body) => extract_status(&body, current),
+        Ok(body) => extract_status(&body, current, this_asset()),
         Err(e) => {
             tracing::debug!(error = %e, "update check skipped");
             None
@@ -340,6 +367,50 @@ mod tests {
         })
     }
 
+    /// A release payload for `tag` carrying this platform's file, plus `extra` fields.
+    fn payload(tag: &str, extra: &str) -> String {
+        let asset = this_asset().unwrap();
+        format!(r#"{{"tag_name":"{tag}","assets":[{{"name":"{asset}"}}]{extra}}}"#)
+    }
+
+    fn status(body: &str) -> Option<UpdateStatus> {
+        extract_status(body, "0.10.0", this_asset())
+    }
+
+    #[test]
+    fn a_newer_release_counts_only_with_this_platforms_file() {
+        let intel = release_asset("macos", "x86_64");
+        let arm_only = r#"{"tag_name":"v0.11.0","assets":[{"name":"Xade-macos-arm64.zip"}]}"#;
+        let none = r#"{"tag_name":"v0.11.0","assets":[]}"#;
+        for body in [arm_only, none, r#"{"tag_name":"v0.11.0"}"#] {
+            assert_eq!(
+                extract_status(body, "0.10.0", intel),
+                Some(UpdateStatus::UpToDate),
+                "{body}"
+            );
+        }
+        assert_eq!(
+            extract_status(arm_only, "0.10.0", release_asset("macos", "aarch64")),
+            Some(available("0.11.0"))
+        );
+        // No build is published for this platform at all.
+        assert_eq!(
+            extract_status(arm_only, "0.10.0", release_asset("freebsd", "x86_64")),
+            Some(UpdateStatus::UpToDate)
+        );
+    }
+
+    #[test]
+    fn the_installers_download_the_files_the_check_looks_for() {
+        let sh = include_str!("../../../../scripts/install.sh");
+        for (os, arch) in [("macos", "aarch64"), ("macos", "x86_64")] {
+            assert!(sh.contains(release_asset(os, arch).unwrap()), "{os} {arch}");
+        }
+        assert!(sh.contains("Xade-linux-$arch.tar.gz"));
+        let ps1 = include_str!("../../../../scripts/install.ps1");
+        assert!(ps1.contains(release_asset("windows", "x86_64").unwrap()));
+    }
+
     #[test]
     fn parses_plain_and_ci_build_tags() {
         assert_eq!(parse_version("0.10.0"), Some((0, 10, 0)));
@@ -380,20 +451,23 @@ mod tests {
         let draft = r#"{"tag_name":"v9.0.0","draft":true,"prerelease":false}"#;
         let pre = r#"{"tag_name":"v9.0.0","draft":false,"prerelease":true}"#;
         let bad = r#"{"tag_name":"nightly"}"#;
-        let same = r#"{"tag_name":"v0.10.0-build.97","draft":false,"prerelease":false}"#;
-        let real = r#"{"tag_name":"v0.11.0-build.105","draft":false,"prerelease":false}"#;
-        assert_eq!(extract_status(draft, "0.10.0"), None);
-        assert_eq!(extract_status(pre, "0.10.0"), None);
-        assert_eq!(extract_status(bad, "0.10.0"), None);
-        assert_eq!(extract_status(same, "0.10.0"), Some(UpdateStatus::UpToDate));
-        assert_eq!(extract_status(real, "0.10.0"), Some(available("0.11.0")));
+        let same = payload("v0.10.0-build.97", r#","draft":false,"prerelease":false"#);
+        let real = payload("v0.11.0-build.105", r#","draft":false,"prerelease":false"#);
+        assert_eq!(status(draft), None);
+        assert_eq!(status(pre), None);
+        assert_eq!(status(bad), None);
+        assert_eq!(status(&same), Some(UpdateStatus::UpToDate));
+        assert_eq!(status(&real), Some(available("0.11.0")));
     }
 
     #[test]
     fn a_release_carries_its_notes_and_page() {
-        let full = r#"{"tag_name":"v0.11.0-build.105","body":"  ### New ✨\n- a thing\n\n---\n\nAutomated build of abc.\n ",
-            "html_url":"https://github.com/juliomatcom/xade-code/releases/tag/v0.11.0-build.105"}"#;
-        let Some(UpdateStatus::Available(release)) = extract_status(full, "0.10.0") else {
+        let full = payload(
+            "v0.11.0-build.105",
+            r####","body":"  ### New ✨\n- a thing\n\n---\n\nAutomated build of abc.\n ",
+            "html_url":"https://github.com/juliomatcom/xade-code/releases/tag/v0.11.0-build.105""####,
+        );
+        let Some(UpdateStatus::Available(release)) = status(&full) else {
             panic!("an update");
         };
         assert_eq!(release.version, "0.11.0");
@@ -411,9 +485,8 @@ mod tests {
             r##","body":null,"html_url":"""##,
             r#","html_url":"javascript:alert(1)""#,
         ] {
-            let body = format!(r#"{{"tag_name":"v0.11.0"{extra}}}"#);
-            let status = extract_status(&body, "0.10.0");
-            assert_eq!(status, Some(available("0.11.0")), "{extra}");
+            let got = status(&payload("v0.11.0", extra));
+            assert_eq!(got, Some(available("0.11.0")), "{extra}");
         }
     }
 
@@ -492,7 +565,7 @@ mod tests {
 
     #[test]
     fn check_url_distinguishes_available_up_to_date_and_unknown() {
-        let serve = |status: &str, body: &'static str| {
+        let serve = |status: &str, body: String| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/releases/latest", listener.local_addr().unwrap());
             let head = format!(
@@ -511,13 +584,13 @@ mod tests {
             url
         };
 
-        let newer = serve("200 OK", r#"{"tag_name":"v0.11.0-build.101"}"#);
+        let newer = serve("200 OK", payload("v0.11.0-build.101", ""));
         assert_eq!(check_url(&newer, "0.10.0"), Some(available("0.11.0")));
 
-        let same = serve("200 OK", r#"{"tag_name":"v0.10.0-build.97"}"#);
+        let same = serve("200 OK", payload("v0.10.0-build.97", ""));
         assert_eq!(check_url(&same, "0.10.0"), Some(UpdateStatus::UpToDate));
 
-        let failing = serve("500 Internal Server Error", "oops");
+        let failing = serve("500 Internal Server Error", "oops".into());
         assert_eq!(check_url(&failing, "0.10.0"), None);
     }
 }

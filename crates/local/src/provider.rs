@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderEvent, ProviderId, SessionCommand,
-    SessionHandle, SpawnConfig,
+    SessionHandle, SpawnConfig, TextWeights, TokenCounting,
 };
 use xade_opencode::process::{spawn_session_with_config, QUIET_PERIOD};
 use xade_opencode::OpenCodeProvider;
@@ -263,6 +263,10 @@ impl AgentProvider for LocalProvider {
 
     fn effort_levels(&self) -> Vec<Effort> {
         Vec::new()
+    }
+
+    fn token_counting(&self, _model_id: &str) -> Option<TokenCounting> {
+        Some(TokenCounting::ByText(TextWeights::GENERAL))
     }
 
     fn cli_version(&self) -> Option<String> {
@@ -1015,6 +1019,20 @@ mod tests {
             Err(ProviderError::NotInstalled)
         ));
         assert_eq!(provider.delete_session("ses_1"), Ok(()));
+    }
+
+    #[test]
+    fn token_counting_uses_general_weights_for_every_local_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(LocalModelStore::new(tmp.path().join("local")));
+        let provider = LocalProvider::new(store);
+        for model_id in ["Qwen/Qwen3-8B:Q4_K_M", "claude-local/Qwen3-8B:Q4_K_M"] {
+            assert_eq!(
+                provider.token_counting(model_id),
+                Some(TokenCounting::ByText(TextWeights::GENERAL)),
+                "{model_id}"
+            );
+        }
     }
 
     #[test]

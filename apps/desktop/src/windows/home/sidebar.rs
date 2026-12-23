@@ -4,11 +4,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::*;
+use crate::settings::background;
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
 const NEW_BUTTON_RESERVE: f32 = 32.0;
 const COLLAPSE_BUTTON_RESERVE: f32 = 36.0;
+/// A CLI symbol in a session row.
+const CLI_MARK: f32 = 14.0;
 
 pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     let frame = panel_frame(12);
@@ -20,6 +23,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
         .resizable(false)
         .exact_size(width)
         .show(ui, |ui| {
+            background::paint_sidebar(ui, ui.max_rect() + frame.inner_margin);
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     sidebar_header(app, ui);
@@ -135,7 +139,7 @@ fn sidebar_tab_pill(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let painter = ui.painter().clone();
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
-    painter.rect_filled(rect, radius, theme::bg_app());
+    painter.rect_filled(rect, radius, theme::glass(theme::bg_app()));
     painter.rect_stroke(
         rect,
         radius,
@@ -157,7 +161,7 @@ fn sidebar_tab_pill(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
             egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, label.as_str())
         });
         if i == selected {
-            painter.rect_filled(segment, radius, theme::bg_active());
+            painter.rect_filled(segment, radius, theme::active_fill());
             painter.rect_stroke(
                 segment,
                 radius,
@@ -802,7 +806,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
     let painter = ui.painter().clone().with_clip_rect(rect);
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
     if focused {
-        painter.rect_filled(rect, radius, theme::bg_active());
+        painter.rect_filled(rect, radius, theme::active_fill());
         painter.rect_stroke(
             rect,
             radius,
@@ -813,7 +817,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         let fill = if resp.hovered() {
             theme::bg_hover()
         } else {
-            theme::bg_active().gamma_multiply(0.55)
+            theme::active_fill().gamma_multiply(0.55)
         };
         painter.rect_filled(rect, radius, fill);
     } else if resp.hovered() {
@@ -959,17 +963,17 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         vec![card.provider_id]
     };
     for pid in providers {
-        if x + 10.5 > content_right {
+        if x + CLI_MARK > content_right {
             break;
         }
-        let icon_rect =
-            egui::Rect::from_min_size(egui::pos2(x, line2_y - 5.25), egui::vec2(10.5, 10.5));
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(x, line2_y - CLI_MARK / 2.0),
+            egui::Vec2::splat(CLI_MARK),
+        );
         if let Some(tex) = crate::chat::conversation::cli_symbol(ui.ctx(), pid) {
-            egui::Image::new(&tex)
-                .tint(crate::chat::conversation::symbol_tint(pid))
-                .paint_at(ui, icon_rect);
+            egui::Image::new(&tex).paint_at(ui, icon_rect);
         }
-        x += 10.5 + 3.5;
+        x += CLI_MARK + 3.5;
     }
     let available = (content_right - x).max(0.0);
     let team_name = card
@@ -1273,6 +1277,7 @@ pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
         .resizable(false)
         .exact_size(50.0)
         .show(ui, |ui| {
+            background::paint_sidebar(ui, ui.max_rect() + frame.inner_margin);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 sidebar_toggle(app, ui, icons::NEXT, t.sidebar_show);
@@ -1445,6 +1450,13 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.menu_button(icons::with(icons::THEME, w.menu_theme), |ui| {
             for mode in theme::Mode::ALL {
+                // Listed once there is one: until then it would look like Dark.
+                if mode == theme::Mode::Custom
+                    && app.config.theme_mode != mode
+                    && app.config.theme_custom == theme::Palette::preset(mode)
+                {
+                    continue;
+                }
                 if ui
                     .radio(app.config.theme_mode == mode, mode.label())
                     .clicked()
@@ -1452,6 +1464,14 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
                     app.set_theme_mode(mode);
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui
+                .button(icons::with(icons::WHATS_NEW, w.menu_theme_ai))
+                .clicked()
+            {
+                app.open_ai_settings(None);
+                ui.close();
             }
         });
         let t = &crate::i18n::t().settings;
@@ -1472,6 +1492,13 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             &icons::with(icons::SETTINGS, w.menu_settings),
             Action::OpenSettings,
         );
+        if ui
+            .button(icons::with(icons::WHATS_NEW, w.menu_configure_ai))
+            .clicked()
+        {
+            app.open_ai_settings(None);
+            ui.close();
+        }
         if ui.button(icons::with(icons::MIC, w.menu_voice)).clicked() {
             app.open_voice_setup();
             ui.close();
@@ -1685,11 +1712,13 @@ fn home_search_box(app: &mut App, ui: &mut egui::Ui) {
         })
     .max(40.0);
     let resp = egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            // `with_layout` would claim the whole row and stretch the frame past `field_w`.
+            let inner = egui::vec2(field_w - 2.0 * pad, ui.available_height());
+            ui.allocate_ui_with_layout(inner, Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 let resp = ui
                     .add(

@@ -606,6 +606,16 @@ mod tests {
         false
     }
 
+    async fn pid_file_gone(store: &LocalModelStore) -> bool {
+        for _ in 0..300 {
+            if pids(store).is_empty() {
+                return true;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
     async fn serving(port: u16) -> bool {
         health(port).await == Some(200)
     }
@@ -656,7 +666,8 @@ mod tests {
         // Idle, but within the grace.
         assert!(pid_alive(pid));
         assert!(dead(pid).await, "stopped once the grace ran out");
-        assert!(pids(&rig.store).is_empty(), "pid file removed");
+        // The file goes right after the reap, so the process can be gone a moment before it.
+        assert!(pid_file_gone(&rig.store).await, "pid file removed");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

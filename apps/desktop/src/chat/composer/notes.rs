@@ -115,7 +115,7 @@ pub(super) fn subagent_badge(ui: &mut egui::Ui, count: usize, active: bool) -> b
 
 pub(crate) fn note_frame(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new()
-        .fill(theme::bg_raised())
+        .fill(theme::glass(theme::bg_raised()))
         .stroke(egui::Stroke::new(1.0, theme::warn()))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {

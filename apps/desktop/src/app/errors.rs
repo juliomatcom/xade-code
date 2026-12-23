@@ -14,7 +14,7 @@ use crate::ui::icons;
 
 const ISSUES_URL: &str = "https://github.com/juliomatcom/xade-code/issues/new";
 /// The whole issue URL stays under this many characters.
-const MAX_URL_LEN: usize = 6000;
+pub(crate) const MAX_URL_LEN: usize = 6000;
 const TRUNCATED: &str = "\n...[truncated]";
 /// Distinct errors kept waiting; a flood beyond this is only logged.
 const MAX_QUEUED: usize = 50;
@@ -49,8 +49,8 @@ struct Entry {
     count: u32,
 }
 
-/// Errors waiting to be shown, one at a time. An error equal to a queued one (same title and
-/// message) only raises that one's count.
+/// Errors waiting to be shown, one at a time. An error equal to a queued one (same title,
+/// message and details) only raises that one's count.
 #[derive(Default)]
 pub struct ErrorQueue {
     items: VecDeque<Entry>,
@@ -58,11 +58,10 @@ pub struct ErrorQueue {
 
 impl ErrorQueue {
     pub fn push(&mut self, report: ErrorReport) {
-        if let Some(e) = self
-            .items
-            .iter_mut()
-            .find(|e| e.report.title == report.title && e.report.message == report.message)
-        {
+        if let Some(e) = self.items.iter_mut().find(|e| {
+            (&e.report.title, &e.report.message, &e.report.details)
+                == (&report.title, &report.message, &report.details)
+        }) {
             e.count += 1;
         } else if self.items.len() < MAX_QUEUED {
             self.items.push_back(Entry { report, count: 1 });
@@ -128,13 +127,15 @@ pub fn report_text(report: &ErrorReport, count: u32, log_tail: &str) -> String {
 pub fn issue_url(report: &ErrorReport, count: u32, log_tail: &str, home: Option<&Path>) -> String {
     let title = redact(&report.title, home);
     let body = redact(&report_text(report, count, log_tail), home);
-    build_url(&title, &body, MAX_URL_LEN)
+    build_url(ISSUES_URL, &title, &body, MAX_URL_LEN)
 }
 
-fn build_url(title: &str, body: &str, max_len: usize) -> String {
+/// `base` with `title` and `body` percent-encoded; `body` is cut so the encoded URL stays
+/// within `max_len` characters.
+pub(crate) fn build_url(base: &str, title: &str, body: &str, max_len: usize) -> String {
     let url = |body: &str| {
         format!(
-            "{ISSUES_URL}?title={}&body={}",
+            "{base}?title={}&body={}",
             percent_encode(title),
             percent_encode(body)
         )

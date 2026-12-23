@@ -69,7 +69,16 @@ impl Translator {
             InFrame::StreamEvent {
                 event,
                 parent_tool_use_id,
-            } => wrap(parent_tool_use_id, text_delta(event).into_iter().collect()),
+            } => {
+                let events: Vec<ProviderEvent> = delta(event).into_iter().collect();
+                if parent_tool_use_id.is_some()
+                    && matches!(events.as_slice(), [ProviderEvent::ToolInputDelta(_)])
+                {
+                    vec![]
+                } else {
+                    wrap(parent_tool_use_id, events)
+                }
+            }
             InFrame::Assistant {
                 message,
                 parent_tool_use_id,
@@ -163,13 +172,14 @@ impl Translator {
     }
 }
 
-fn text_delta(e: StreamEvent) -> Option<ProviderEvent> {
+fn delta(e: StreamEvent) -> Option<ProviderEvent> {
     if e.kind != "content_block_delta" {
         return None;
     }
     let d = e.delta?;
-    match (d.kind.as_str(), d.text) {
-        ("text_delta", Some(t)) => Some(ProviderEvent::TextDelta(t)),
+    match (d.kind.as_str(), d.text, d.partial_json) {
+        ("text_delta", Some(t), _) => Some(ProviderEvent::TextDelta(t)),
+        ("input_json_delta", _, Some(j)) => Some(ProviderEvent::ToolInputDelta(j)),
         _ => None,
     }
 }
@@ -262,6 +272,18 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(t.context_tokens_used, 10);
+    }
+
+    #[test]
+    fn tool_input_deltas_are_metered_only_for_the_main_agent() {
+        let mut t = Translator::default();
+        let main = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}}"#;
+        assert_eq!(
+            feed(&mut t, main),
+            vec![ProviderEvent::ToolInputDelta(r#"{"a":"#.into())]
+        );
+        let sub = r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}}"#;
+        assert!(feed(&mut t, sub).is_empty());
     }
 
     #[test]
