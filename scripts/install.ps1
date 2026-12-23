@@ -1,4 +1,5 @@
-# Install or update Xade from the latest GitHub release: unpacks xade.exe into
+# Install or update Xade from the newest GitHub release that has the Windows build (platforms are
+# attached to a release at different times): unpacks xade.exe into
 # %LOCALAPPDATA%\Programs\Xade, adds a Start Menu shortcut and puts the folder on the user PATH.
 #   irm https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.ps1 | iex
 # Test overrides: XADE_ASSET_URL (e.g. a file:// zip), XADE_APP_DIR (install dir).
@@ -27,7 +28,19 @@ try {
     } else {
       Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
     }
-  } catch { Fail "download failed: $url" }
+  } catch {
+    $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+    if ($status -ne 404 -or $env:XADE_ASSET_URL) { Fail "download failed: $url" }
+    try {
+      # Newest first; assigned before looping so Windows PowerShell 5.1 unrolls the array.
+      $releases = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/juliomatcom/xade-code/releases?per_page=30'
+      $url = $releases | Where-Object { -not $_.prerelease } | ForEach-Object { $_.assets } |
+        Where-Object { $_.name -eq $asset } | Select-Object -First 1 -ExpandProperty browser_download_url
+      if (-not $url) { Fail "no release with $asset found" }
+      Write-Host "The latest release has no $asset yet; downloading $url"
+      Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+    } catch { Fail "download failed: $_" }
+  }
   Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
   $exe = Join-Path $tmp 'x\xade.exe'
   if (-not (Test-Path $exe)) { Fail "xade.exe not found in $asset" }

@@ -1,10 +1,12 @@
 #!/bin/sh
-# Install or update Xade from the latest GitHub release and link the `xade` CLI.
+# Install or update Xade from the newest GitHub release that has this platform's build (platforms
+# are attached to a release at different times) and link the `xade` CLI.
 #   curl -fsSL https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.sh | sh
 # Test overrides: XADE_ASSET_URL (e.g. a file:// zip or tarball), XADE_APP_DIR (install dir).
 set -eu
 
 RELEASE_URL="https://github.com/juliomatcom/xade-code/releases/latest/download"
+RELEASES_API="https://api.github.com/repos/juliomatcom/xade-code/releases?per_page=30"
 BIN_DIR="$HOME/.local/bin"
 
 die() {
@@ -34,12 +36,27 @@ case "$os-$arch" in
 esac
 url="${XADE_ASSET_URL:-$RELEASE_URL/$asset}"
 
+# The download URL of $asset in the newest release that has it (the API lists newest first).
+previous_asset_url() {
+  curl -fsSL "$RELEASES_API" | tr ',' '\n' | awk -v want="/$asset\"" '
+    /"prerelease":/ { pre = /true/ }
+    !found && !pre && /"browser_download_url":/ && index($0, want) {
+      sub(/.*"browser_download_url": *"/, ""); sub(/".*/, ""); print; found = 1
+    }'
+}
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 
 echo "Downloading $url"
-curl -fsSL -o "$tmp/$asset" "$url" || die "download failed: $url"
+if ! status="$(curl -fsSL -o "$tmp/$asset" -w '%{http_code}' "$url")"; then
+  { [ "$status" = 404 ] && [ -z "${XADE_ASSET_URL:-}" ]; } || die "download failed: $url"
+  url="$(previous_asset_url)"
+  [ -n "$url" ] || die "no release with $asset found"
+  echo "The latest release has no $asset yet; downloading $url"
+  curl -fsSL -o "$tmp/$asset" "$url" || die "download failed: $url"
+fi
 mkdir "$tmp/x"
 
 if [ "$os" = "Darwin" ]; then
