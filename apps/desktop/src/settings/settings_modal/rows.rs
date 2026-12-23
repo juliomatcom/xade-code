@@ -373,7 +373,10 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                     ui.add_enabled_ui(on, |ui| prompt_file(ui, draft, key, act));
                 });
             }
-            Setting::ForkHandoffPrompt | Setting::ForkResumePrompt | Setting::DiffReviewPrompt => {
+            Setting::ForkHandoffPrompt
+            | Setting::ForkResumePrompt
+            | Setting::DiffReviewPrompt
+            | Setting::TeamInstructionsPrompt => {
                 ui.vertical(|ui| prompt_file(ui, draft, key, act));
             }
             // Drawn by the Voice setup, not as rows.

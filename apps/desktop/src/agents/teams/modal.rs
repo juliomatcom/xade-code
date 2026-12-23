@@ -22,10 +22,12 @@ use crate::ui::icons;
 use crate::ui::loading;
 use crate::windows::multi::modal::{self, Columns, MemberFields};
 
+mod improve;
 mod state;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub(crate) use improve::ImproveState;
 pub use state::*;
 pub use view::*;

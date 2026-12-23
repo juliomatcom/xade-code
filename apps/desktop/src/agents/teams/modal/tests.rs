@@ -314,3 +314,105 @@ fn starting_a_session_asks_about_changes_then_starts_the_saved_team() {
     });
     assert_eq!(started, Some(("Kept".to_string(), 3, Some(saved.id))));
 }
+
+/// The Instructions tab of a saved team whose file holds "lead plans", to query and click;
+/// `prepare` sets the dialog up once.
+fn instructions_harness(
+    prepare: fn(&tokio::runtime::Handle, &mut TeamsModal),
+) -> (
+    tokio::runtime::Runtime,
+    egui_kittest::Harness<'static, Option<App>>,
+) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-teams-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let handle = rt.handle().clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size([1400.0, 1000.0])
+        .build_ui_state(
+            move |ui, app: &mut Option<App>| {
+                let ctx = ui.ctx().clone();
+                let app = app.get_or_insert_with(|| {
+                    crate::settings::theme::apply(&ctx);
+                    let mut app = App::for_test(&ctx, handle.clone(), &dir.join("workspace.db"));
+                    let saved = team("QA");
+                    let id = saved.id;
+                    app.saved_teams = vec![saved];
+                    app.open_teams(Some(id), Tab::Instructions);
+                    let modal = app.teams_modal.as_mut().unwrap();
+                    let handles = modal.handles();
+                    modal.instructions =
+                        Some(InstructionsDoc::from_loaded("lead plans", 1, &handles));
+                    prepare(&handle, modal);
+                    app
+                });
+                show(app, &ctx);
+            },
+            None,
+        );
+    // A turn under way spins, so the frames never settle.
+    for _ in 0..4 {
+        harness.step();
+    }
+    (rt, harness)
+}
+
+#[test]
+fn improve_with_ai_sits_in_the_bottom_right_corner_of_the_editor() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let t = &crate::i18n::EN.agents;
+    let (_rt, harness) = instructions_harness(|_, _| {});
+    let editor = harness.get_by_label(t.teams_instructions_field).rect();
+    let save = harness.get_by_label(t.teams_save).rect();
+    // There is something to improve and a provider to ask.
+    let button = harness.get_by_label(t.teams_improve_label);
+    assert!(!button.accesskit_node().is_disabled());
+    let button = button.rect();
+    assert!(
+        editor.contains_rect(button),
+        "{button:?} outside the editor {editor:?}"
+    );
+    assert!(button.center().x > editor.center().x && button.bottom() < save.top());
+    assert!(
+        editor.right() - button.right() < 24.0,
+        "{button:?} is not at the right of {editor:?}"
+    );
+}
+
+#[test]
+fn the_dialog_keeps_its_size_while_the_model_works_and_after_it_fails() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let t = &crate::i18n::EN.agents;
+    let (_rt, idle) = instructions_harness(|_, _| {});
+    let save = idle.get_by_label(t.teams_save).rect();
+    let note = idle.get_by_label(t.teams_instructions_note).rect();
+
+    let (_rt, busy) = instructions_harness(|rt, modal| {
+        modal.improve = Some(ImproveState::busy(rt));
+    });
+    assert!(busy.query_by_label(t.teams_improving_label).is_some());
+    assert!(
+        busy.get_by_label(t.teams_instructions_field)
+            .accesskit_node()
+            .is_disabled(),
+        "typing while the model rewrites would be lost"
+    );
+    assert_eq!(busy.get_by_label(t.teams_save).rect(), save);
+    assert_eq!(busy.get_by_label(t.teams_instructions_note).rect(), note);
+
+    let (_rt, failed) = instructions_harness(|_, modal| {
+        let mut state = ImproveState::default();
+        state.error = Some("The folder is not available.".to_string());
+        modal.improve = Some(state);
+    });
+    // The reason takes the note's place, and nothing moves.
+    let reason = failed.get_by_label("The folder is not available.").rect();
+    assert!(failed.query_by_label(t.teams_instructions_note).is_none());
+    assert_eq!(failed.get_by_label(t.teams_save).rect(), save);
+    assert!(
+        (reason.top() - note.top()).abs() < 1.0,
+        "{reason:?} {note:?}"
+    );
+}

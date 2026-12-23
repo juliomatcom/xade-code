@@ -313,6 +313,38 @@ fn the_fork_resume_prompt_has_its_own_key_file_and_fallback() {
 }
 
 #[test]
+fn the_team_instructions_prompt_has_its_own_key_file_and_fallback() {
+    assert_eq!(
+        Config::default().team_instructions_prompt,
+        PathBuf::from("prompts/team-instructions.md")
+    );
+    let cfg = Config::parse(r#"{"team_instructions_prompt":"/tmp/t.md"}"#).unwrap();
+    assert_eq!(cfg.team_instructions_prompt, PathBuf::from("/tmp/t.md"));
+    for bad in [
+        r#"{"team_instructions_prompt":""}"#,
+        r#"{"team_instructions_prompt":3}"#,
+    ] {
+        assert!(Config::parse(bad).is_err(), "{bad}");
+    }
+    let dir = temp_dir();
+    ensure_default_prompts(&dir);
+    let file = dir.join(DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        BUNDLED_TEAM_INSTRUCTIONS_PROMPT
+    );
+    std::fs::write(&file, "mine").unwrap();
+    assert_eq!(
+        read_team_instructions_prompt(Some(&file)),
+        ("mine".to_string(), None)
+    );
+    let (text, warning) = read_team_instructions_prompt(Some(&dir.join("none.md")));
+    assert_eq!(text, BUNDLED_TEAM_INSTRUCTIONS_PROMPT);
+    assert!(warning.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_diff_review_prompt_has_its_own_key_file_and_fallback() {
     assert_eq!(
         Config::default().diff_review_prompt,
@@ -969,6 +1001,7 @@ fn changed_config() -> Config {
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),
         diff_review_prompt: PathBuf::from("c.md"),
+        team_instructions_prompt: PathBuf::from("/abs/t.md"),
         rich_output_prompt: None,
         max_broadcast_hops: 7,
         remote_udp_port: 47832,

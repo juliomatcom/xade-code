@@ -55,6 +55,15 @@ pub const PL: Strings = Strings {
         teams_instructions_everyone: "Wszyscy",
         teams_instructions_member_hint: |handle| format!("Tylko #{handle} czyta to, po części dla wszystkich."),
         teams_instructions_orphan: "Żaden członek nie ma tego uchwytu, więc nikt nie czyta tej części. Przypisz uchwyt członkowi albo wyczyść tę część.",
+        teams_improve_label: "Popraw z AI",
+        teams_improving_label: "Poprawianie…",
+        teams_improve: |model| {
+            format!("Popraw za pomocą {model}: model przepisuje to, co napisałeś, żeby wyrazić to jaśniej. Nic nie zostaje zapisane, dopóki nie klikniesz Zapisz.")
+        },
+        teams_improve_empty: "Najpierw napisz, co ma robić zespół; model poprawia to, co napisałeś",
+        teams_improving: "Poprawianie instrukcji… Kliknij, aby zatrzymać",
+        teams_improve_undo: "Przywróć to, co napisałeś",
+        teams_improve_stopped: "Poprawianie zostało zatrzymane.",
         teams_open_editor: "Otwórz w edytorze",
         teams_save_first: "Najpierw zapisz",
         teams_start: "Rozpocznij sesję",

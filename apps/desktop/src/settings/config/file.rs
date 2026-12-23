@@ -43,6 +43,10 @@ pub(super) fn defaults_json() -> String {
         ("fork_handoff_prompt", value(DEFAULT_FORK_PROMPT_FILE)),
         ("fork_resume_prompt", value(DEFAULT_FORK_RESUME_PROMPT_FILE)),
         ("diff_review_prompt", value(DEFAULT_DIFF_REVIEW_PROMPT_FILE)),
+        (
+            "team_instructions_prompt",
+            value(DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE),
+        ),
         ("language", value(language_key(None))),
         ("theme_mode", value(Mode::default().key())),
         (
@@ -358,6 +362,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (
             "diff_review_prompt",
             Managed::Value(prompt(&cfg.diff_review_prompt)),
+        ),
+        (
+            "team_instructions_prompt",
+            Managed::Value(prompt(&cfg.team_instructions_prompt)),
         ),
         ("language", Managed::Value(text(language_key(cfg.language)))),
         ("theme_mode", Managed::Value(text(cfg.theme_mode.key()))),

@@ -64,6 +64,12 @@ pub enum UiMsg {
     Report(ErrorReport),
     /// A non-fatal problem from a background task, for the status bar.
     Warn(String),
+    /// The improved instructions of request `generation` for team `team`, or why there are none.
+    TeamImproved {
+        team: xade_core::TeamId,
+        generation: u64,
+        answer: Result<String, String>,
+    },
     /// The system CJK font a locale asked for; `None` when none is installed.
     CjkFont(Option<Arc<egui::FontData>>),
     /// A picture a chat asked for, read and decoded.

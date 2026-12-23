@@ -6,6 +6,7 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use xade::icons;
 
+use crate::fake_provider::IMPROVED_REPLY;
 use crate::support::Xade;
 
 /// A team made in the Teams dialog, with instructions and a memory, starts from the Multi
@@ -237,6 +238,84 @@ fn editor_text<'a>(
 ) -> Option<egui_kittest::Node<'a>> {
     ui.query_all_by_role(Role::MultilineTextInput)
         .find(|n| n.value().is_some_and(|v| v.contains(text)))
+}
+
+/// "Improve with AI" in the editor's corner sends what was written to the model of the chat in
+/// use; the
+/// improved instructions take the editor, with a block for the member they name. Undo puts back
+/// what was written, and nothing reaches the file until Save.
+#[test]
+fn instructions_are_improved_with_ai_undone_and_saved() {
+    let en = &xade::i18n::EN.agents;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(
+        icons::MULTI,
+        xade::i18n::EN.windows.menu_teams,
+    ))
+    .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.teams_new))
+        .click();
+    x.settle();
+    x.fill(en.teams_name_field, "Crew");
+    x.ui.get_by_label(en.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.teams_new_unsaved).is_none()
+    });
+    x.ui.get_by_label(en.teams_tab_instructions).click();
+    x.wait_for("the instructions editor", |ui| {
+        ui.query_by_label(en.teams_instructions_field).is_some()
+    });
+    let editor = |x: &Xade| {
+        x.ui.get_by_label(en.teams_instructions_field)
+            .value()
+            .unwrap_or_default()
+    };
+    // Nothing to improve yet: the button waits for the user's own words.
+    assert!(x
+        .ui
+        .get_by_label(en.teams_improve_label)
+        .accesskit_node()
+        .is_disabled());
+    x.fill(en.teams_instructions_field, "one leads, the rest build");
+    assert!(!x
+        .ui
+        .get_by_label(en.teams_improve_label)
+        .accesskit_node()
+        .is_disabled());
+
+    let improve = |x: &mut Xade| {
+        x.ui.get_by_label(en.teams_improve_label).click();
+        x.wait_until("the improved instructions", |x| {
+            x.ui.query_by_label(en.teams_instructions_field)
+                .is_some_and(|n| n.value().as_deref() == Some("All: be brief."))
+        });
+    };
+    improve(&mut x);
+    // The member's block has its chip.
+    x.ui.get_by_label("#fake-model-1").click();
+    x.settle();
+    assert_eq!(editor(&x), "Lead the work.");
+    assert!(x.team_files("instructions.md").is_empty(), "saved unasked");
+
+    // Undo puts back what was written.
+    x.ui.get_by_label(en.teams_improve_undo).click();
+    x.settle();
+    x.ui.get_by_label(en.teams_instructions_everyone).click();
+    x.settle();
+    assert_eq!(editor(&x), "one leads, the rest build");
+    assert!(
+        x.ui.query_by_label(en.teams_improve_undo).is_none(),
+        "nothing left to undo"
+    );
+
+    improve(&mut x);
+    x.ui.get_by_label(en.teams_save).click();
+    x.wait_until("the improved instructions on disk", |x| {
+        x.team_files("instructions.md") == [IMPROVED_REPLY]
+    });
 }
 
 /// A one-off saved from its header takes `/remember -t` at once; deleting the team leaves the

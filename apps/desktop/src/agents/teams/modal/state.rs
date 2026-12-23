@@ -205,6 +205,11 @@ pub(super) enum Action {
         overwrite: bool,
     },
     Reload,
+    /// Shows or hides the "Draft with AI" panel.
+    /// "Improve with AI" in the Instructions editor: ask, stop the turn, put back what was there.
+    Improve,
+    StopImprove,
+    UndoImprove,
 }
 
 #[derive(Default)]
@@ -223,6 +228,8 @@ pub struct TeamsModal {
     pub(super) leaving: Option<Leave>,
     /// Copy was clicked: the copy gets selected when it arrives.
     pub(super) awaiting_copy: bool,
+    /// "Draft with AI" in the Instructions tab; dropping it stops a turn in flight.
+    pub(super) improve: Option<ImproveState>,
 }
 
 impl TeamsModal {
@@ -283,6 +290,7 @@ impl TeamsModal {
         self.instructions = None;
         self.memory = None;
         self.detail_error = None;
+        self.improve = None;
     }
 
     /// Shows a saved team and asks for its files.
@@ -563,6 +571,13 @@ impl App {
                     }
                 }
             }
+            Action::Improve => self.improve_team_instructions(modal),
+            Action::StopImprove => {
+                if let Some(state) = modal.improve.as_mut() {
+                    state.stop();
+                }
+            }
+            Action::UndoImprove => modal.undo_improve(),
             Action::Reload => {
                 if let Some(team) = team {
                     modal.select(team, &send);

@@ -84,6 +84,10 @@ impl Draft {
         put("fork_handoff_prompt", path(&cfg.fork_handoff_prompt));
         put("fork_resume_prompt", path(&cfg.fork_resume_prompt));
         put("diff_review_prompt", path(&cfg.diff_review_prompt));
+        put(
+            "team_instructions_prompt",
+            path(&cfg.team_instructions_prompt),
+        );
         put("voice.model", cfg.voice_model.clone());
         put("voice.language", cfg.voice_language.clone());
         put(

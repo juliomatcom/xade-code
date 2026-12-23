@@ -57,6 +57,10 @@ pub const DEFAULT_FORK_RESUME_PROMPT_FILE: &str = "prompts/fork-resume.md";
 /// What a diff review's reviewer is told to do (same handling as the fork prompt).
 pub const BUNDLED_DIFF_REVIEW_PROMPT: &str = xade_runtime::BUNDLED_DIFF_REVIEW_PROMPT;
 pub const DEFAULT_DIFF_REVIEW_PROMPT_FILE: &str = "prompts/diff-review.md";
+/// What a model drafting a team's instructions is told (same handling as the fork prompt).
+pub const BUNDLED_TEAM_INSTRUCTIONS_PROMPT: &str =
+    include_str!("../../../../assets/prompts/team-instructions.md");
+pub const DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE: &str = "prompts/team-instructions.md";
 /// The note a new provider conversation starts with, so models know chat renders visuals (same
 /// handling as the fork prompt).
 pub const BUNDLED_RICH_OUTPUT_PROMPT: &str =
@@ -134,6 +138,8 @@ pub struct Config {
     pub fork_resume_prompt: PathBuf,
     /// File with the instructions a diff review's reviewer gets; same path rules.
     pub diff_review_prompt: PathBuf,
+    /// File with what a model drafting team instructions is told; same path rules.
+    pub team_instructions_prompt: PathBuf,
     /// File with the rich output note; same path rules, `None` sends none.
     pub rich_output_prompt: Option<PathBuf>,
     /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses.
@@ -223,6 +229,7 @@ impl Default for Config {
             fork_handoff_prompt: PathBuf::from(DEFAULT_FORK_PROMPT_FILE),
             fork_resume_prompt: PathBuf::from(DEFAULT_FORK_RESUME_PROMPT_FILE),
             diff_review_prompt: PathBuf::from(DEFAULT_DIFF_REVIEW_PROMPT_FILE),
+            team_instructions_prompt: PathBuf::from(DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE),
             rich_output_prompt: Some(PathBuf::from(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
             max_broadcast_hops: DEFAULT_MAX_BROADCAST_HOPS,
             remote_udp_port: 0,
@@ -393,6 +400,13 @@ impl Config {
                 cfg.diff_review_prompt = PathBuf::from(s.trim());
             }
             Some(_) => return Err("diff_review_prompt must be a file path".into()),
+        }
+        match obj.get("team_instructions_prompt") {
+            None => {}
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                cfg.team_instructions_prompt = PathBuf::from(s.trim());
+            }
+            Some(_) => return Err("team_instructions_prompt must be a file path".into()),
         }
         match obj.get("rich_output_prompt") {
             None => {}

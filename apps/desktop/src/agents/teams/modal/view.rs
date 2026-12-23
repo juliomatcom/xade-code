@@ -543,22 +543,24 @@ pub(super) fn instructions(
     };
     // The chips may wrap; their lines come out of the editor's room, not the dialog's.
     let above = ui.cursor().top() - top;
-    egui::ScrollArea::vertical()
-        .id_salt("team_instructions")
-        .max_height(BODY_HEIGHT - 150.0 - above)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            named(
-                ui.add(
-                    egui::TextEdit::multiline(i.shown())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(16)
-                        .hint_text(hint),
-                ),
-                t.teams_instructions_field,
-            );
-        });
+    // The note under the buttons wraps rather than being cut; its lines come out of the room
+    // above, too.
+    let note = egui::WidgetText::from(muted(t.teams_instructions_note))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            ui.available_width(),
+            egui::TextStyle::Body,
+        )
+        .size()
+        .y
+        + ui.spacing().item_spacing.y;
+    let height = BODY_HEIGHT - 150.0 - above - note;
+    let improve = modal.improve.as_ref();
+    // The model is rewriting what the editor holds: typing meanwhile would be lost.
+    let busy = improve.is_some_and(ImproveState::running);
+    let view = editor(ui, i, height, hint, !busy);
+    improve::corner(app, ui, view, improve, &i.text(&handles), actions);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_save, controls::primary_button(t.teams_save))
@@ -574,8 +576,51 @@ pub(super) fn instructions(
         {
             actions.push(Action::Go(Leave::Editor(Doc::Instructions)));
         }
-        ui.label(muted(t.teams_instructions_note));
     });
+    // A turn that failed says why where the note is, in the note's room.
+    match improve.and_then(|state| state.error.as_deref()) {
+        Some(error) => {
+            let room = egui::vec2(ui.available_width(), note - ui.spacing().item_spacing.y);
+            ui.allocate_ui(room, |ui| {
+                let text = RichText::new(error).color(theme::danger());
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(error);
+            });
+        }
+        None => {
+            ui.add(egui::Label::new(muted(t.teams_instructions_note)).wrap());
+        }
+    }
+}
+
+/// The text of the part the chips picked, to type in unless `!enabled`. Returns the part of the
+/// dialog it shows through.
+fn editor(
+    ui: &mut egui::Ui,
+    i: &mut InstructionsDoc,
+    height: f32,
+    hint: String,
+    enabled: bool,
+) -> egui::Rect {
+    let t = &crate::i18n::t().agents;
+    egui::ScrollArea::vertical()
+        .id_salt("team_instructions")
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            named(
+                ui.add_enabled(
+                    enabled,
+                    egui::TextEdit::multiline(i.shown())
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(16)
+                        .hint_text(hint),
+                ),
+                t.teams_instructions_field,
+            );
+        })
+        .inner_rect
 }
 
 pub(super) fn memory(ui: &mut egui::Ui, modal: &mut TeamsModal, actions: &mut Vec<Action>) {

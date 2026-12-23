@@ -74,6 +74,20 @@ pub struct Strings {
     pub teams_instructions_member_hint: fn(&str) -> String,
     /// A block whose handle no member has: its chip's tip and its empty editor's hint.
     pub teams_instructions_orphan: &'static str,
+    /// The button in the Instructions editor that has a model improve what was written, and what
+    /// it reads while the model works.
+    pub teams_improve_label: &'static str,
+    pub teams_improving_label: &'static str,
+    /// Its tip (the model it asks).
+    pub teams_improve: fn(&str) -> String,
+    /// Its tip while the editor is empty.
+    pub teams_improve_empty: &'static str,
+    /// Its tip while the model works; a click stops it.
+    pub teams_improving: &'static str,
+    /// Puts back what the editor held before the improvement.
+    pub teams_improve_undo: &'static str,
+    /// A turn that ended without an answer.
+    pub teams_improve_stopped: &'static str,
     /// Button that opens the file in the editor.
     pub teams_open_editor: &'static str,
     /// Tooltip of the disabled open button.
@@ -350,6 +364,15 @@ pub const EN: Strings = Strings {
         format!("Only #{handle} reads this, after the part for everyone.")
     },
     teams_instructions_orphan: "No member has this handle, so nobody reads this part. Name a member after it, or clear it.",
+    teams_improve_label: "Improve with AI",
+    teams_improving_label: "Improving…",
+    teams_improve: |model| {
+        format!("Improve with {model}: it rewrites what you wrote to say it more clearly. Nothing is saved until you click Save.")
+    },
+    teams_improve_empty: "Write what the team should do first; the model improves what you wrote",
+    teams_improving: "Improving the instructions… Click to stop",
+    teams_improve_undo: "Put back what you wrote",
+    teams_improve_stopped: "The improvement was stopped.",
     teams_open_editor: "Open in editor",
     teams_save_first: "Save first",
     teams_start: "Start a session",
