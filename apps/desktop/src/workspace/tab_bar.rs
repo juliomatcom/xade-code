@@ -33,6 +33,7 @@ pub enum TabIcon {
     },
     Editor {
         dirty: bool,
+        glyph: &'static str,
     },
     Terminal,
     Guide,
@@ -438,12 +439,12 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
             }
         }
         TabIcon::Multi { status } => dot(ui, status),
-        TabIcon::Editor { dirty } => {
+        TabIcon::Editor { dirty, glyph } => {
             if *dirty {
                 ui.painter()
                     .circle_filled(rect.center(), 3.5, theme::accent());
             } else {
-                controls::paint_centered_glyph(ui, rect, icons::FILE, ICON, muted);
+                controls::paint_centered_glyph(ui, rect, glyph, ICON, muted);
             }
         }
         TabIcon::Terminal => controls::paint_centered_glyph(ui, rect, icons::TERMINAL, ICON, muted),
