@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.54.0 - 2026-12-23
+
+### Improvements 🙌
+- **Sharper model icons on light themes**: each CLI's icon now has the same thin black outline on every theme, and keeps its own colors.
+
 ## 0.53.1 - 2026-12-23
 
 ### Bug Fixes 🐛

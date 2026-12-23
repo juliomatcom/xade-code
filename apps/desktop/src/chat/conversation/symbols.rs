@@ -86,17 +86,9 @@ pub(crate) fn github_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     symbol(ctx, "github_symbol", GITHUB_SYMBOL)
 }
 
-/// The logo of a provider's CLI, the avatar of its messages, with a thin outline, black on dark
-/// themes and white on light ones: it reads on every background picture and is drawn without a tint.
+/// The logo of a provider's CLI, the avatar of its messages, with a thin black outline on every
+/// theme: it reads on every background picture and is drawn without a tint.
 pub(crate) fn cli_symbol(ctx: &egui::Context, provider: ProviderId) -> Option<egui::TextureHandle> {
-    cli_outlined(ctx, provider, theme::mode() == theme::Mode::Light)
-}
-
-fn cli_outlined(
-    ctx: &egui::Context,
-    provider: ProviderId,
-    light: bool,
-) -> Option<egui::TextureHandle> {
     let (name, png) = match provider {
         ProviderId::Claude => ("claude_code_symbol", CLAUDE_CODE_SYMBOL),
         ProviderId::Antigravity => ("antigravity_symbol", ANTIGRAVITY_SYMBOL),
@@ -107,32 +99,14 @@ fn cli_outlined(
         // Local has no company behind it: its own mark serves both.
         ProviderId::Local => ("local_symbol", LOCAL_SYMBOL),
     };
-    let id = egui::Id::unique(("symbol_outlined", name, light));
+    let id = egui::Id::unique(("symbol_outlined", name));
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);
     }
-    let image = outlined_image(provider, decode(name, png)?, light);
+    let image = outlined(&decode(name, png)?, egui::Color32::BLACK);
     let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     Some(tex)
-}
-
-/// `symbol` with its black or white (`light`) outline.
-fn outlined_image(
-    provider: ProviderId,
-    mut symbol: egui::ColorImage,
-    light: bool,
-) -> egui::ColorImage {
-    if !light {
-        return outlined(&symbol, egui::Color32::BLACK);
-    }
-    // The other marks are white, which a white outline would hide.
-    if !matches!(provider, ProviderId::Claude | ProviderId::Antigravity) {
-        for p in &mut symbol.pixels {
-            *p = egui::Color32::from_black_alpha(p.a());
-        }
-    }
-    outlined(&symbol, egui::Color32::WHITE)
 }
 
 /// How far the outline reaches past the symbol, and the room the image gets for it on each side,
@@ -317,17 +291,6 @@ mod symbol_tests {
     }
 
     #[test]
-    fn white_marks_turn_dark_in_a_light_outline() {
-        use egui::Color32;
-        let white = egui::ColorImage::filled([80, 80], Color32::WHITE);
-        let ink = |provider, light| super::outlined_image(provider, white.clone(), light)[(45, 45)];
-        assert_eq!(ink(ProviderId::Codex, true), Color32::BLACK);
-        assert_eq!(ink(ProviderId::Codex, false), Color32::WHITE);
-        // Colored marks keep their colors.
-        assert_eq!(ink(ProviderId::Claude, true), Color32::WHITE);
-    }
-
-    #[test]
     fn every_company_and_cli_symbol_decodes_into_its_own_cached_texture() {
         let ctx = egui::Context::default();
         let mut ids = std::collections::HashSet::new();
@@ -342,7 +305,7 @@ mod symbol_tests {
         ] {
             for (load, side) in [
                 (super::company_symbol as fn(&_, _) -> _, 80),
-                (|ctx, p| super::cli_outlined(ctx, p, false), 90),
+                (super::cli_symbol, 90),
             ] {
                 let tex: egui::TextureHandle = load(&ctx, p).expect("symbol");
                 assert_eq!(tex.size(), [side, side]);
