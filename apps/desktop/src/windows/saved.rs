@@ -8,6 +8,8 @@
 //! bottom, the number is the first child's share). A file without the header is the old flat
 //! list of windows, read as one pane.
 //!
+//! `focus <n>` names the focused pane when it is not the first.
+//!
 //! Then one `name <uuid>\t<agent>\t<folder>\t<title>` line per chat window ([`Label`]); a
 //! reader that does not know them skips them.
 
@@ -143,6 +145,8 @@ pub enum SavedTree {
 pub struct SavedLayout {
     pub panes: Vec<SavedPane>,
     pub tree: Option<SavedTree>,
+    /// Which of `panes` has the focus.
+    pub focused: usize,
 }
 
 impl SavedPane {
@@ -309,7 +313,12 @@ impl SavedLayout {
         let tree = tree
             .and_then(|t| t.remap(&map))
             .or_else(|| SavedTree::chain(0, panes.len()));
-        SavedLayout { panes, tree }
+        let focused = map.get(self.focused).copied().flatten().unwrap_or(0);
+        SavedLayout {
+            panes,
+            tree,
+            focused,
+        }
     }
 }
 
@@ -325,24 +334,33 @@ pub fn load_layout(path: &Path) -> SavedLayout {
         return SavedLayout {
             panes: vec![SavedPane { tabs, active }],
             tree: Some(SavedTree::Leaf(0)),
+            focused: 0,
         }
         .normalized();
     }
     let mut panes: Vec<SavedPane> = Vec::new();
     let mut tree = None;
+    let mut focused = 0;
     for line in text.lines().skip(1) {
         if let Some(active) = line.strip_prefix("pane ") {
             panes.push(SavedPane {
                 tabs: Vec::new(),
                 active: active.trim().parse().unwrap_or(0),
             });
+        } else if let Some(n) = line.strip_prefix("focus ") {
+            focused = n.trim().parse().unwrap_or(0);
         } else if let Some(t) = line.strip_prefix("tree ") {
             tree = SavedTree::parse(t);
         } else if let (Some(tab), Some(pane)) = (parse_tab(line), panes.last_mut()) {
             pane.tabs.push(tab);
         }
     }
-    SavedLayout { panes, tree }.normalized()
+    SavedLayout {
+        panes,
+        tree,
+        focused,
+    }
+    .normalized()
 }
 
 fn layout_text(layout: &SavedLayout) -> String {
@@ -357,6 +375,9 @@ fn layout_text(layout: &SavedLayout) -> String {
     for pane in &layout.panes {
         text.push_str(&format!("pane {}\n", pane.active));
         text.extend(pane.tabs.iter().filter_map(tab_line));
+    }
+    if layout.focused > 0 {
+        text.push_str(&format!("focus {}\n", layout.focused));
     }
     if let Some(tree) = &layout.tree {
         text.push_str("tree ");
@@ -437,6 +458,7 @@ mod tests {
     fn layout_v2_round_trips_nested_splits_and_active_tabs() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 2,
             panes: vec![
                 pane(
                     vec![uid_session(), Saved::File(PathBuf::from("/tmp/a b.rs"))],
@@ -469,6 +491,7 @@ mod tests {
         );
         assert_eq!(load_layout(&file), layout);
         let single = SavedLayout {
+            focused: 0,
             panes: vec![pane(vec![uid_session()], 0)],
             tree: Some(SavedTree::Leaf(0)),
         };
@@ -481,6 +504,7 @@ mod tests {
     fn changes_review_round_trips_and_the_old_tokens_still_restore_it() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![pane(vec![Saved::Git, Saved::ChangesReview], 1)],
             tree: Some(SavedTree::Leaf(0)),
         };
@@ -503,6 +527,7 @@ mod tests {
     fn terminals_database_usage_and_git_round_trip_even_twice_in_one_folder() {
         let (file, dir) = temp_file();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(
                     vec![
@@ -531,6 +556,7 @@ mod tests {
         assert_eq!(load_layout(&file), layout);
         // A folder with a line break is left out, like a file.
         let broken = SavedLayout {
+            focused: 0,
             panes: vec![pane(
                 vec![Saved::Terminal(PathBuf::from("/a\nb")), Saved::Git],
                 0,
@@ -548,6 +574,7 @@ mod tests {
         let s = uid_session();
         let shell = Saved::Terminal(PathBuf::from("/tmp"));
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(vec![Saved::Database, shell.clone(), s.clone()], 2),
                 pane(vec![Saved::Database, s.clone(), shell.clone()], 1),
@@ -590,6 +617,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![pane(
                     vec![
                         Saved::Session(SessionId(id)),
@@ -613,6 +641,7 @@ mod tests {
         let c = uuid::Uuid::new_v4();
         let body = format!("v2\npane 0\nsession {a}\npane 0\nsession {b}\npane 0\nsession {c}\n");
         let chain = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(vec![Saved::Session(SessionId(a))], 0),
                 pane(vec![Saved::Session(SessionId(b))], 0),
@@ -659,6 +688,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![
                     pane(vec![Saved::Session(SessionId(a))], 0),
                     pane(vec![Saved::Session(SessionId(b))], 0),
@@ -682,6 +712,7 @@ mod tests {
         let (file, dir) = temp_file();
         let a = uuid::Uuid::new_v4();
         let layout = SavedLayout {
+            focused: 0,
             panes: vec![
                 pane(
                     vec![
@@ -703,6 +734,7 @@ mod tests {
         assert_eq!(
             load_layout(&file),
             SavedLayout {
+                focused: 0,
                 panes: vec![pane(vec![Saved::Session(SessionId(a))], 0)],
                 tree: Some(SavedTree::Leaf(0)),
             }

@@ -1,8 +1,8 @@
 //! Putting saved panes back while their windows open one by one.
 //!
 //! Sessions open asynchronously and files at once, so windows arrive in any order. The plan
-//! sends each to the pane it was saved in, keeps the saved tab order and active tab, and keeps
-//! the tree true to the saved splits for the panes that exist so far.
+//! sends each to the pane it was saved in, keeps the saved tab order, active tabs and focused
+//! pane, and keeps the tree true to the saved splits for the panes that exist so far.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -16,6 +16,8 @@ pub struct RestorePlan {
     slots: Vec<Option<PaneId>>,
     /// Each saved pane's active tab, by position (two tabs can be the same window kind).
     active: Vec<usize>,
+    /// The saved pane that had the focus.
+    focused: usize,
     /// Windows still to arrive: the saved pane and the position in it, first to come first (a
     /// shell saved twice in one folder waits twice).
     waiting: HashMap<Saved, VecDeque<(usize, usize)>>,
@@ -35,6 +37,7 @@ impl RestorePlan {
             tree: saved.tree.clone(),
             slots: vec![None; saved.panes.len()],
             active: saved.panes.iter().map(|p| p.active).collect(),
+            focused: saved.focused,
             waiting,
             placed: HashMap::new(),
         }
@@ -72,6 +75,9 @@ impl RestorePlan {
             None => {
                 let pane = layout.push_pane(kind);
                 self.slots[slot] = Some(pane);
+                if slot == self.focused {
+                    layout.focus_pane(pane);
+                }
             }
         }
         self.placed.insert(kind, idx);

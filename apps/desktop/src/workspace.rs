@@ -1028,6 +1028,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if let Some(kind) = app.layout.pane(id).and_then(|p| p.active_tab()) {
                 app.request_composer_focus(kind);
             }
+            app.save_windows();
             ctx.request_repaint();
         }
     }

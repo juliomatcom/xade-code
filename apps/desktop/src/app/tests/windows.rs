@@ -9,6 +9,7 @@ fn save_one_pane(file: &Path, tabs: &[Saved]) {
         active: tabs.len().saturating_sub(1),
     };
     let layout = SavedLayout {
+        focused: 0,
         panes: vec![pane],
         tree: Some(SavedTree::Leaf(0)),
     };
@@ -83,6 +84,7 @@ fn open_windows_are_saved_and_restored_in_order() {
         active: 0,
     };
     let want = SavedLayout {
+        focused: 1,
         panes: vec![pane(b), pane(a)],
         tree: Some(SavedTree::Split {
             axis: SplitAxis::Horizontal,
@@ -104,6 +106,7 @@ fn open_windows_are_saved_and_restored_in_order() {
         vec![WindowKind::Session(b), WindowKind::Session(a)]
     );
     assert_eq!(again.layout.panes.len(), 2);
+    assert_eq!(again.focused(), Some(WindowKind::Session(a)));
     assert!(matches!(
         again.layout.tree,
         Some(LayoutNode::Split {
@@ -814,6 +817,7 @@ fn promoting_a_single_session_opens_the_multi_window_and_closes_the_single_windo
 fn three_pane_layout(ids: [SessionId; 4]) -> SavedLayout {
     let one = |id| vec![Saved::Session(id)];
     SavedLayout {
+        focused: 0,
         panes: vec![
             SavedPane {
                 tabs: vec![Saved::Session(ids[0]), Saved::Session(ids[1])],
@@ -1185,6 +1189,7 @@ fn a_second_shell_in_the_same_folder_keeps_its_active_tab() {
     let ctx = egui::Context::default();
     let file = crate::windows::saved::path(&dir.join("settings.json"));
     let layout = SavedLayout {
+        focused: 0,
         panes: vec![SavedPane {
             tabs: vec![
                 Saved::Terminal(dir.clone()),
@@ -1257,6 +1262,7 @@ fn a_saved_shell_whose_folder_is_gone_is_skipped_reported_and_dropped_from_the_l
     let file = crate::windows::saved::path(&dir.join("settings.json"));
     let gone = dir.join("gone");
     let layout = SavedLayout {
+        focused: 0,
         panes: vec![SavedPane {
             tabs: vec![Saved::Git, Saved::Terminal(gone.clone()), Saved::Usage],
             active: 1,
@@ -1508,4 +1514,35 @@ fn switching_tabs_saves_the_active_tab_per_pane() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn restored_chats_loading_later_keep_the_selected_tab_and_pane() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let file = crate::windows::saved::path(&dir.join("settings.json"));
+    let rows = [new_session_row(), new_session_row(), new_session_row()];
+    let kind = |i: usize| WindowKind::Session(rows[i].id);
+    // Two panes: the second one focused, the first showing its first tab.
+    let (a, b, c) = (rows[0].id.0, rows[1].id.0, rows[2].id.0);
+    std::fs::write(
+        &file,
+        format!("v2\npane 0\nsession {a}\nsession {b}\npane 0\nsession {c}\nfocus 1\ntree H 0.500 (L 0) (L 1)\n"),
+    )
+    .unwrap();
+
+    app.restore_windows(file.clone());
+    // The histories arrive afterwards, in any order.
+    for i in [2, 0, 1] {
+        app.insert_vm(rows[i].clone(), Vec::new());
+    }
+
+    let active = |i: usize| {
+        let pane = app.layout.pane_of(kind(i)).unwrap();
+        app.layout.pane(pane).unwrap().active_tab()
+    };
+    assert_eq!(active(0), Some(kind(0)));
+    assert_eq!(app.focused(), Some(kind(2)));
+    assert!(app.sessions[&rows[2].id].focus_input);
+    let _ = std::fs::remove_dir_all(&dir);
 }

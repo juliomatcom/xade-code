@@ -473,7 +473,13 @@ impl App {
             .tree
             .as_ref()
             .and_then(|t| restore::to_saved_tree(t, &index));
-        SavedLayout { panes, tree }.normalized()
+        let focused = self.layout.focused_pane.and_then(|id| index.get(&id));
+        SavedLayout {
+            panes,
+            tree,
+            focused: focused.copied().unwrap_or(0),
+        }
+        .normalized()
     }
 
     /// Writes the open windows when they changed (unsaved new files are not kept).

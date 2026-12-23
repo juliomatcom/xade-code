@@ -857,7 +857,7 @@ impl App {
         if self.background_multi.remove(&mid) {
             self.add_window(WindowKind::MultiSession(mid));
         } else {
-            self.focus(WindowKind::MultiSession(mid));
+            self.show_arrived(WindowKind::MultiSession(mid));
         }
     }
 
@@ -868,7 +868,17 @@ impl App {
         if self.background.remove(&id) {
             self.add_window(WindowKind::Session(id));
         } else {
-            self.focus(WindowKind::Session(id));
+            self.show_arrived(WindowKind::Session(id));
+        }
+    }
+
+    /// Shows a chat whose history just loaded. One that got its tab when the open began stays
+    /// where it is: the tab selected since, or restored, is not taken over.
+    fn show_arrived(&mut self, kind: WindowKind) {
+        if !self.layout.contains_kind(kind) {
+            self.focus(kind);
+        } else if self.focused() == Some(kind) {
+            self.request_composer_focus(kind);
         }
     }
 

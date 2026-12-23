@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.53.1 - 2026-12-23
+
+### Bug Fixes 🐛
+- **Reopens where you left off**: Xade now comes back on the tab and split pane you last selected. Before, a chat that finished loading later could take over the selection.
+
 ## 0.53.0 - 2026-12-22
 
 ### New ✨
