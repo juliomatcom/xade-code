@@ -588,6 +588,9 @@ impl App {
             }
             (Some(id), AppEventKind::TurnFiles(changes)) => {
                 if let Some(vm) = self.sessions.get_mut(&id) {
+                    let root =
+                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
                     if let Some(anchor) = vm.messages.last().map(|m| m.id) {
                         let mut changes = changes;
                         crate::app::rewind::keep_own_files(vm, anchor, &mut changes);
@@ -858,6 +861,7 @@ impl App {
         let provider = vm.session.provider_id;
         let mut quota_stale = false;
         let mut invalidate_multi = None;
+        let mut note_edit: Option<time::OffsetDateTime> = None;
         match ev {
             ProviderEvent::TextDelta(t) => {
                 vm.thinking_tokens = None;
@@ -916,6 +920,17 @@ impl App {
                 is_error,
                 structured_json,
             } => {
+                let code_change = !is_error
+                    && vm
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|c| {
+                            c.role == Role::ToolCall
+                                && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                        })
+                        .and_then(|c| c.tool_name.as_deref())
+                        .is_some_and(is_code_change);
                 if !is_error {
                     touched = vm.touched_path(&tool_use_id);
                 }
@@ -929,6 +944,9 @@ impl App {
                 m.tool_payload_json = structured_json;
                 m.is_error = is_error;
                 vm.messages.push(m);
+                if code_change {
+                    note_edit = Some(at);
+                }
                 refresh_git = true;
                 // An agent edit may have changed an open file.
                 self.request_editor_check();
@@ -954,10 +972,24 @@ impl App {
                     is_error,
                     structured_json,
                 } => {
+                    let code_change = !is_error
+                        && vm
+                            .subagent_msgs
+                            .iter()
+                            .rev()
+                            .find(|c| {
+                                c.role == Role::ToolCall
+                                    && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                            })
+                            .and_then(|c| c.tool_name.as_deref())
+                            .is_some_and(is_code_change);
                     let mut m = new_message(vm, Role::ToolResult, output, Some(tool_use_id));
                     m.tool_payload_json = structured_json;
                     m.is_error = is_error;
                     vm.subagent_msgs.push(m);
+                    if code_change {
+                        note_edit = Some(at);
+                    }
                 }
                 _ => {}
             },
@@ -1035,6 +1067,10 @@ impl App {
             if let Some(multi) = self.multi_sessions.get_mut(&mid) {
                 multi.feed.invalidate();
             }
+        }
+        if let Some(at) = note_edit {
+            let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
+            self.note_workspace_edit(root, at);
         }
         if let Some(path) = touched {
             // The path may be in a nested repo or submodule: look it up, never above `dir`.

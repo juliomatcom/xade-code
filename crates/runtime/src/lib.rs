@@ -93,6 +93,17 @@ pub enum ManagerCmd {
         session_id: SessionId,
         on: bool,
     },
+    /// Turns checks (tests, builds, linters) on or off for one session, persisted. A change
+    /// notifies the model once, with the next message it gets (yours or a teammate's).
+    SetChecksEnabled {
+        session_id: SessionId,
+        on: bool,
+    },
+    /// Runs one hidden check-only turn for the current changes without storing a user message,
+    /// so the result updates the current code card's checks.
+    RunChecks {
+        session_id: SessionId,
+    },
     /// Computer Use for a session; never stored. A process that does not have this spec yet is
     /// respawned with resume once idle; `None` applies to the next process only.
     SetComputerUse {
@@ -183,9 +194,16 @@ pub enum ManagerCmd {
     /// prompt, after any hand-off: sessions created or woken from now on, never stored. `None`
     /// (the start value) adds nothing.
     SetPreamble(Option<String>),
+    /// The always-on checks report note a provider conversation that does not exist yet gets
+    /// after any rich-output note and before memory: sessions created or woken from now on, never
+    /// stored. `None` (the start value) adds nothing.
+    SetChecksPrompt(Option<String>),
+    /// Whether sessions and teams created from now on start with checks on. On at start.
+    SetChecksByDefault(bool),
     /// How many consecutive agent-to-agent broadcast hops a Multi-Session chains before it
-    /// pauses (at least 1; 20 until set). A team already past a lowered cap pauses at its next hop.
-    SetMaxBroadcastHops(u32),
+    /// pauses. `None` (the default) is no limit; `Some(n)` pauses after `n.max(1)` consecutive
+    /// hops. A team already past a lowered cap pauses at its next hop.
+    SetMaxBroadcastHops(Option<u32>),
     /// Shared memory on or off, from now on: the note new provider conversations get, the memory
     /// tags in replies and `/remember`/`/forget`. On at start; nothing without a memory folder.
     SetMemoryEnabled(bool),

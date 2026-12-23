@@ -259,20 +259,28 @@ pub fn secondary_button<'a>(text: impl Into<RichText>) -> egui::Button<'a> {
     egui::Button::new(text.into().color(theme::ok())).with_class(theme::SECONDARY_CLASS)
 }
 
-/// A ghost button for `glyph` alone, as wide as a text button holding it (the padding of the
-/// theme around the glyph's advance) and one control tall. Its text is empty: draw the glyph on
-/// the response with `paint_button_glyph`, centered by its ink (the glyphs sit off center in
-/// their font boxes, so a text button leans to one side).
-pub fn icon_button<'a>(ui: &egui::Ui, glyph: &str) -> egui::Button<'a> {
+/// The size of a ghost icon button holding `glyph`: its advance plus the theme's button padding,
+/// and one control tall.
+pub fn icon_button_size(ui: &egui::Ui, glyph: &str) -> egui::Vec2 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let advance = ui
         .painter()
         .layout_no_wrap(glyph.to_owned(), font, theme::ok())
         .size()
         .x;
-    let width = advance + 2.0 * ui.spacing().button_padding.x;
+    egui::vec2(
+        advance + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    )
+}
+
+/// A ghost button for `glyph` alone, as wide as a text button holding it (the padding of the
+/// theme around the glyph's advance) and one control tall. Its text is empty: draw the glyph on
+/// the response with `paint_button_glyph`, centered by its ink (the glyphs sit off center in
+/// their font boxes, so a text button leans to one side).
+pub fn icon_button<'a>(ui: &egui::Ui, glyph: &str) -> egui::Button<'a> {
     egui::Button::new("")
-        .min_size(egui::vec2(width, ui.spacing().interact_size.y))
+        .min_size(icon_button_size(ui, glyph))
         .with_class(theme::GHOST_CLASS)
 }
 
@@ -281,6 +289,31 @@ pub fn paint_button_glyph(ui: &egui::Ui, resp: &egui::Response, glyph: &str) {
     let size = egui::TextStyle::Button.resolve(ui.style()).size;
     let color = ui.style().interact(resp).text_color();
     paint_centered_glyph(ui, resp.rect, glyph, size, color);
+}
+
+/// A ghost icon button with `label` as its hover text and accessible name.
+pub fn labeled_icon_button(ui: &mut egui::Ui, glyph: &str, label: &str) -> egui::Response {
+    labeled_icon_button_active(ui, glyph, label, false)
+}
+
+/// A ghost icon button that also shows the active fill when `active`.
+pub fn labeled_icon_button_active(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let resp = ui.add(icon_button(ui, glyph));
+    if active {
+        ui.painter().rect_filled(
+            resp.rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::active_fill(),
+        );
+    }
+    paint_button_glyph(ui, &resp, glyph);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_text(label)
 }
 
 /// A vertical `⋮` centered on `center`: the glyph of every "more" menu.
@@ -374,7 +407,7 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         });
         let is_selected = i == selected;
         let fill = if is_selected {
-            theme::active_fill()
+            theme::glass(theme::bg_hover())
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -382,6 +415,14 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         };
         if fill != egui::Color32::TRANSPARENT {
             painter.rect_filled(segment, segment_radius, fill);
+        }
+        if is_selected {
+            painter.rect_stroke(
+                segment,
+                segment_radius,
+                egui::Stroke::new(1.0, theme::border_strong()),
+                egui::StrokeKind::Inside,
+            );
         }
         if resp.has_focus() {
             painter.rect_stroke(
@@ -661,6 +702,29 @@ mod tests {
             off.x.abs() <= 0.5 && off.y.abs() <= 0.5,
             "glyph off-center by {off:?}"
         );
+    }
+
+    #[test]
+    fn a_labeled_icon_button_is_named_by_its_hover_text() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let record = std::rc::Rc::clone(&clicked);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui(|ui| {
+                if labeled_icon_button(ui, crate::ui::icons::CLOSE, "Close the panel").clicked() {
+                    record.set(true);
+                }
+            });
+        harness.step();
+        let button = harness.get_by_label("Close the panel");
+        assert_eq!(
+            button.accesskit_node().role(),
+            egui::accesskit::Role::Button
+        );
+        button.click();
+        harness.step();
+        assert!(clicked.get());
     }
 
     #[test]

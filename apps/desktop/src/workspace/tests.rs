@@ -44,6 +44,8 @@ fn vm() -> SessionVm {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -115,9 +117,12 @@ fn vm() -> SessionVm {
             }
         }),
         changes: Default::default(),
+        result_cards: Default::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),
+        checks_changed: None,
+        run_checks: false,
         computer_on: false,
         computer_waits: false,
         turn_files: Default::default(),
@@ -138,6 +143,7 @@ fn vm() -> SessionVm {
         provider_names: Vec::new(),
         renaming: None,
         scroll_to_end: false,
+        scroll_to_message: None,
         transcript: Default::default(),
         row_heights: Default::default(),
     }
@@ -161,6 +167,8 @@ fn tiled_windows_land_on_their_tiles_and_stay_there() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -230,6 +238,8 @@ fn session_view_renders_banner_modal_and_a_collapsed_window() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -743,6 +753,8 @@ fn header_badges_share_one_muted_color_and_sit_right_of_the_title() {
         v.session.origin = origin;
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],
@@ -813,6 +825,8 @@ fn rename_run(
     v.session.origin = origin;
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],

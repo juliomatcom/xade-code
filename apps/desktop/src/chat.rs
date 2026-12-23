@@ -3,11 +3,14 @@
 pub mod attach;
 pub mod canvas;
 pub mod changes_summary;
+pub mod checks;
 pub mod composer;
 pub mod conversation;
 pub mod media;
 pub mod mention;
+pub mod point;
 pub mod question;
+pub mod result_card;
 pub mod rewind_store;
 pub mod rich;
 pub mod session_picker;

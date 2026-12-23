@@ -63,6 +63,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                instructions: None,
             })
             .expect("spawn")
     }
@@ -729,6 +730,7 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
                     auto_mode: false,
                     resume: resume.map(String::from),
                     computer_use,
+                    instructions: None,
                 })
                 .expect("spawn");
             prompt(&h, "hi");

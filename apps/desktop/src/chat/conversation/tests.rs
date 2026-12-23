@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::chat::media::MediaState;
 use egui::collapsing_header::CollapsingState;
 use std::path::PathBuf;
 use time::OffsetDateTime;
@@ -23,6 +24,8 @@ fn session() -> Session {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -114,9 +117,12 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         rich_blocks: Default::default(),
         diff: None,
         changes: Default::default(),
+        result_cards: Default::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),
+        checks_changed: None,
+        run_checks: false,
         computer_on: false,
         computer_waits: false,
         turn_files: Default::default(),
@@ -137,6 +143,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         provider_names: Vec::new(),
         renaming: None,
         scroll_to_end: false,
+        scroll_to_message: None,
         transcript: Default::default(),
         row_heights: Default::default(),
     }
@@ -175,6 +182,10 @@ const HEIGHT: f32 = 30000.0;
 
 /// Renders the transcript for a few frames and returns the rows of the last one.
 fn render(vm: &mut SessionVm, cards: Cards) -> Vec<probe::Row> {
+    render_at(vm, cards, WIDTH)
+}
+
+fn render_at(vm: &mut SessionVm, cards: Cards, width: f32) -> Vec<probe::Row> {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let mut cache = CommonMarkCache::default();
@@ -194,17 +205,75 @@ fn render(vm: &mut SessionVm, cards: Cards) -> Vec<probe::Row> {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(WIDTH, HEIGHT),
+                egui::vec2(width, HEIGHT),
             )),
             ..Default::default()
         };
         let out = ctx.run_pass(input, |ctx| {
             egui::Window::new("w")
                 .title_bar(false)
-                .fixed_size([WIDTH - 20.0, HEIGHT - 1000.0])
-                .show(ctx, |ui| show(ui, vm, &mut cache, &Default::default(), &[]));
+                .fixed_size([width - 20.0, HEIGHT - 1000.0])
+                .show(ctx, |ui| {
+                    show(
+                        ui,
+                        vm,
+                        &mut cache,
+                        &Default::default(),
+                        &[],
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                    )
+                });
         });
         out.drop_without_applying_deltas();
+        rows = probe::take(&ctx);
+    }
+    rows
+}
+
+fn render_loaded_at(
+    vm: &mut SessionVm,
+    width: f32,
+    media: &MediaCache,
+    preload: &[MediaKey],
+) -> Vec<probe::Row> {
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    for key in preload {
+        media.show(&ctx, key, false, None);
+    }
+    let mut cache = CommonMarkCache::default();
+    let mut rows = Vec::new();
+    for _ in 0..5 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_pass(input, |ctx| {
+            egui::Window::new("w")
+                .title_bar(false)
+                .fixed_size([width - 20.0, HEIGHT - 1000.0])
+                .show(ctx, |ui| {
+                    show(
+                        ui,
+                        vm,
+                        &mut cache,
+                        media,
+                        &[],
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                    )
+                });
+        });
+        out.drop_without_applying_deltas();
+        let jobs = media.take_jobs();
+        let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+        for loaded in loaded {
+            media.on_loaded(&ctx, loaded);
+        }
         rows = probe::take(&ctx);
     }
     rows
@@ -376,7 +445,15 @@ fn a_long_user_message_shows_a_head_until_expanded() {
                 .title_bar(false)
                 .fixed_size([WIDTH - 20.0, HEIGHT - 1000.0])
                 .show(ctx, |ui| {
-                    show(ui, &mut v, &mut cache, &Default::default(), &[])
+                    show(
+                        ui,
+                        &mut v,
+                        &mut cache,
+                        &Default::default(),
+                        &[],
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                    )
                 });
         })
         .drop_without_applying_deltas();
@@ -526,7 +603,15 @@ fn y_of(
             ..Default::default()
         };
         let out = ctx.run_ui(input, |ui| {
-            show(ui, vm, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                vm,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         found = out.shapes.iter().find_map(|c| find(&c.shape, needle));
         out.drop_without_applying_deltas();
@@ -723,7 +808,15 @@ fn current_match_tops(ctx: &egui::Context, vm: &mut SessionVm, frames: usize) ->
             ..Default::default()
         };
         let out = ctx.run_ui(input, |ui| {
-            show(ui, vm, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                vm,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         found.clear();
         out.shapes.iter().for_each(|c| tops(&c.shape, &mut found));
@@ -801,7 +894,15 @@ fn streaming_right_after_send_keeps_sticking_to_bottom() {
             ..Default::default()
         };
         let out = ctx.run_ui(input, |ui| {
-            show(ui, v, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                v,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         let found = out.shapes.iter().find_map(|c| find(&c.shape, needle));
         out.drop_without_applying_deltas();
@@ -899,7 +1000,15 @@ fn user_and_assistant_messages_show_their_time_on_a_line_above_at_the_right() {
     let mut shapes = Vec::new();
     for _ in 0..2 {
         let out = ctx.run_ui(input.clone(), |ui| {
-            show(ui, &mut v, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                &mut v,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         shapes.clear();
         out.shapes.iter().for_each(|c| texts(&c.shape, &mut shapes));
@@ -919,6 +1028,162 @@ fn user_and_assistant_messages_show_their_time_on_a_line_above_at_the_right() {
     }
     // Each line belongs to its own message: the second time is below the first message.
     assert!(times[1].1.top() > body("zzuser").bottom());
+}
+
+/// One turn that edits `file` with an Edit call and ends with `reply`.
+fn edited_turn(prompt: &str, file: &str, call_id: &str, reply: &str) -> Vec<Message> {
+    let input = format!(r#"{{"file_path":"{file}","old_string":"a","new_string":"b"}}"#);
+    vec![
+        msg(Role::User, prompt, None, None),
+        msg(Role::ToolCall, "", Some(("Edit", call_id)), Some(&input)),
+        msg(Role::ToolResult, "ok", Some(("Edit", call_id)), Some("{}")),
+        msg(Role::Assistant, reply, None, None),
+    ]
+}
+
+struct CardChat {
+    vm: SessionVm,
+    cache: CommonMarkCache,
+    media: MediaCache,
+}
+
+fn card_harness(vm: SessionVm) -> egui_kittest::Harness<'static, CardChat> {
+    card_harness_with(vm, None)
+}
+
+fn card_harness_with(
+    vm: SessionVm,
+    workspace_last_edit: Option<OffsetDateTime>,
+) -> egui_kittest::Harness<'static, CardChat> {
+    card_harness_at(vm, workspace_last_edit, OffsetDateTime::UNIX_EPOCH)
+}
+
+fn card_harness_at(
+    vm: SessionVm,
+    workspace_last_edit: Option<OffsetDateTime>,
+    app_started_at: OffsetDateTime,
+) -> egui_kittest::Harness<'static, CardChat> {
+    let state = CardChat {
+        vm,
+        cache: CommonMarkCache::default(),
+        media: MediaCache::default(),
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 900.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            move |ui, chat: &mut CardChat| {
+                show(
+                    ui,
+                    &mut chat.vm,
+                    &mut chat.cache,
+                    &chat.media,
+                    &[],
+                    workspace_last_edit,
+                    app_started_at,
+                );
+            },
+            state,
+        );
+    h.run_steps(3);
+    h
+}
+
+fn load_card_media(h: &mut egui_kittest::Harness<'static, CardChat>) {
+    for _ in 0..4 {
+        let jobs = h.state().media.take_jobs();
+        if jobs.is_empty() {
+            h.run_steps(1);
+            continue;
+        }
+        let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+        let ctx = h.ctx.clone();
+        for loaded in loaded {
+            h.state().media.on_loaded(&ctx, loaded);
+        }
+        h.run_steps(1);
+    }
+}
+
+/// A changed turn whose final message uses one `TurnFile`.
+fn file_card_harness(
+    files: Vec<crate::chat::turn_files::TurnFile>,
+) -> egui_kittest::Harness<'static, CardChat> {
+    let mut messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let anchor = messages[1].id;
+    let mut v = vm(std::mem::take(&mut messages));
+    v.turn_files.insert(
+        anchor,
+        crate::chat::turn_files::TurnChanges {
+            files,
+            ..Default::default()
+        },
+    );
+    card_harness(v)
+}
+
+fn turn_file(name: &str) -> crate::chat::turn_files::TurnFile {
+    crate::chat::turn_files::TurnFile {
+        path: PathBuf::from(format!("/tmp/{name}")),
+        added: 2,
+        removed: 1,
+        old: "a
+"
+        .into(),
+        new: "b
+c
+"
+        .into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn only_the_latest_code_turn_gets_the_full_result_card() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = edited_turn("first", "/tmp/a.rs", "e1", "done");
+    messages.extend(edited_turn("second", "/tmp/b.rs", "e2", "done again"));
+    let h = card_harness(vm(messages));
+    // Only the newest code turn has the full card; the older one is a framed files row.
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    assert_eq!(h.get_all_by_label("1 file changed").count(), 2);
+    assert!(h.query_by_label("Looks good").is_none());
+    assert!(h.query_by_label("Fix something").is_none());
+}
+
+#[test]
+fn no_looks_good_or_fix_something_button_appears_on_a_card() {
+    use egui_kittest::kittest::Queryable;
+    let h = card_harness(vm(edited_turn("first", "/tmp/a.rs", "e1", "done")));
+    assert!(h.query_by_label("Looks good").is_none());
+    assert!(h.query_by_label("Fix something").is_none());
+    assert!(h.query_by_label("No checks reported").is_some());
+}
+
+#[test]
+fn the_result_card_shows_before_after_only_with_explicit_alt_text() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let mut explicit = edited_turn("first", "/tmp/a.rs", "e1", "done");
+    if let Some(last) = explicit.last_mut() {
+        last.content_text = "![Before the fix](before.png)\n\n![After the fix](after.png)".into();
+    }
+    let h = card_harness(vm(explicit));
+    assert!(h.query_by_label(t.result_before).is_some());
+    assert!(h.query_by_label(t.result_after).is_some());
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+
+    let mut plain = edited_turn("first", "/tmp/a.rs", "e1", "done");
+    if let Some(last) = plain.last_mut() {
+        last.content_text = "![left picture](before.png)\n\n![right picture](after.png)".into();
+    }
+    let h = card_harness(vm(plain));
+    assert!(h.query_by_label(t.result_before).is_none());
+    assert!(h.query_by_label(t.result_after).is_none());
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
 }
 
 /// Frame cost of a 500-message chat; see `crate::bench`.
@@ -944,7 +1209,15 @@ fn bench_chat_500_messages() {
     let media = MediaCache::default();
     let size = egui::vec2(700.0, 900.0);
     crate::bench::frames("chat 500 messages", size, |ui| {
-        show(ui, &mut v, &mut cache, &media, &[]);
+        show(
+            ui,
+            &mut v,
+            &mut cache,
+            &media,
+            &[],
+            None,
+            OffsetDateTime::UNIX_EPOCH,
+        );
     });
     // Scrolling up through the history, after the warm-up frames settle at the bottom.
     crate::bench::frames_with(
@@ -952,7 +1225,15 @@ fn bench_chat_500_messages() {
         size,
         |frame| crate::bench::wheel(size, if frame < 20 { 0.0 } else { 300.0 }),
         |ui| {
-            show(ui, &mut v, &mut cache, &media, &[]);
+            show(
+                ui,
+                &mut v,
+                &mut cache,
+                &media,
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         },
     );
 }
@@ -1007,7 +1288,15 @@ fn multiline_error_starts_collapsed_in_conversation() {
     let mut texts = Vec::new();
     for _ in 0..2 {
         let out = ctx.run_ui(input.clone(), |ui| {
-            show(ui, &mut v, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                &mut v,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         texts.clear();
         out.shapes
@@ -1067,7 +1356,15 @@ fn drawn_texts(v: &mut SessionVm) -> Vec<(String, egui::Rect)> {
     let mut shapes = Vec::new();
     for _ in 0..3 {
         let out = ctx.run_ui(input.clone(), |ui| {
-            show(ui, v, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                v,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         shapes.clear();
         out.shapes
@@ -1267,61 +1564,1443 @@ fn a_review_is_not_the_models_last_reply_and_does_not_split_the_turn() {
     assert_eq!(cache.last_reply, Some(1));
 }
 
-#[test]
-fn the_card_review_button_is_offered_only_with_reviewers() {
-    let reply = msg(Role::Assistant, "done", None, None);
-    let changes = crate::chat::turn_files::TurnChanges {
-        files: vec![crate::chat::turn_files::TurnFile {
-            path: "/tmp/a.rs".into(),
-            added: 1,
-            removed: 0,
-            old: String::new(),
-            new: "x\n".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let buttons = |reviewers: Vec<(ProviderId, &'static str)>, running: Option<ProviderId>| {
-        let mut v = vm(vec![msg(Role::User, "go", None, None), reply.clone()]);
-        v.turn_files.insert(reply.id, changes.clone());
-        v.reviewers = reviewers;
-        v.review_running = running;
-        let ctx = egui::Context::default();
-        crate::settings::theme::apply(&ctx);
-        let mut cache = CommonMarkCache::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(600.0, 800.0),
-            )),
-            ..Default::default()
-        };
-        let mut glyphs = 0;
-        for _ in 0..3 {
-            let out = ctx.run_ui(input.clone(), |ui| {
-                show(ui, &mut v, &mut cache, &Default::default(), &[]);
-            });
-            glyphs = 0;
-            fn count(s: &egui::Shape, n: &mut usize) {
-                match s {
-                    egui::Shape::Text(t) if t.galley.text() == crate::ui::icons::DIFF_REVIEW => {
-                        *n += 1
-                    }
-                    egui::Shape::Vec(v) => v.iter().for_each(|c| count(c, n)),
-                    _ => {}
-                }
-            }
-            out.shapes.iter().for_each(|c| count(&c.shape, &mut glyphs));
-            out.drop_without_applying_deltas();
-        }
-        glyphs
-    };
-    let with = vec![(ProviderId::Codex, "Codex")];
-    assert_eq!(buttons(with.clone(), None), 1);
-    assert_eq!(buttons(Vec::new(), None), 0, "no provider to ask");
-    assert_eq!(buttons(with, Some(ProviderId::Codex)), 0, "one is running");
+/// A changed turn with shell calls `(command, output, is_error)` and a final checks fence.
+fn checks_turn(report: &str, observed: &[(&str, &str, bool)]) -> Vec<Message> {
+    let mut messages = edited_turn("go", "/tmp/a.rs", "e1", "");
+    let tail = messages.len() - 1;
+    for (i, (command, output, err)) in observed.iter().enumerate() {
+        let id = format!("c{i}");
+        let payload = serde_json::json!({"command": command}).to_string();
+        let call = msg(Role::ToolCall, "", Some(("Bash", &id)), Some(&payload));
+        let mut result = msg(Role::ToolResult, output, Some(("Bash", &id)), None);
+        result.is_error = *err;
+        messages.insert(tail + i * 2, call);
+        messages.insert(tail + i * 2 + 1, result);
+    }
+    let last = messages.last_mut().unwrap();
+    last.content_text = format!("done\n\n```checks\n{report}\n```");
+    messages
 }
 
+#[test]
+fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
+    use egui_kittest::kittest::Queryable;
+    let h = card_harness(vm(checks_turn(
+        "pass | uniquebadge | Unique check description | cargo test -p xade",
+        &[("cargo test -p xade", "test result: ok. 0 failed", false)],
+    )));
+    // Only the card draws this badge; the message hides the checks block.
+    assert!(h.query_by_label_contains("uniquebadge").is_some());
+    assert!(h
+        .query_by_label_contains("Unique check description")
+        .is_none());
+    let mut h = h;
+    h.get_by_label("uniquebadge").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("uniquebadge  Unique check description")
+        .is_some());
+    h.get_by_label("uniquebadge").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("uniquebadge  Unique check description")
+        .is_none());
+
+    // Without a changed-file card, the message draws the same collapsed badges.
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::Assistant,
+            "done\n\n```checks\npass | standalone | Standalone check | cargo test -p xade\n```",
+            None,
+            None,
+        ),
+    ];
+    let mut h = card_harness(vm(messages));
+    assert!(h.query_by_label_contains("standalone").is_some());
+    assert!(h.query_by_label_contains("Standalone check").is_none());
+    h.get_by_label("standalone").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("standalone  Standalone check")
+        .is_some());
+    assert!(h.query_all_by_label_contains("Passed").next().is_some());
+    assert!(h
+        .query_all_by_label_contains("Reported by the model, not confirmed")
+        .next()
+        .is_some());
+    h.get_by_label("standalone").click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label_contains("standalone  Standalone check")
+        .is_none());
+
+    // The view marker is never drawn in the message, with or without a card.
+    let marker = vec![
+        msg(Role::User, "show me", None, None),
+        msg(Role::Assistant, "here\n\n```checks\nview\n```", None, None),
+    ];
+    let h = card_harness(vm(marker));
+    assert!(h.query_by_label_contains("here").is_some());
+    assert!(h.query_by_label_contains("view").is_none());
+}
+
+#[test]
+fn checks_off_shows_a_clickable_grey_badge_and_the_shield_switch_on_the_current_card() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let make = || {
+        let mut v = vm(checks_turn("off", &[]));
+        v.session.checks_enabled = false;
+        v
+    };
+    // Off marker hidden in the message; card shows the off badge.
+    let mut h = card_harness(make());
+    assert!(h.query_by_label("Checks off").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    h.get_by_label("Checks off").click();
+    h.run_steps(2);
+    assert!(h.state().vm.run_checks, "clicking asks for a one-shot run");
+    assert!(!h.state().vm.session.checks_enabled, "still off afterwards");
+
+    // Shield switch turns checks on and asks the window to persist it.
+    let mut h = card_harness(make());
+    h.get_by_label(t.checks_switch_off_tip).click();
+    h.run_steps(2);
+    assert!(h.state().vm.session.checks_enabled);
+    assert_eq!(h.state().vm.checks_changed, Some(true));
+
+    // Observed failures stay on the card red while checks are off; the off badge is hidden.
+    let mut v = vm(checks_turn(
+        "off",
+        &[("cargo test", "test result: FAILED. 1 failed", false)],
+    ));
+    v.session.checks_enabled = false;
+    let h = card_harness(v);
+    assert!(h.query_all_by_label_contains("cargo test").next().is_some());
+    assert!(h.query_by_label("Checks off").is_none());
+
+    // Without a card, an off marker is hidden like view.
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(Role::Assistant, "done\n\n```checks\noff\n```", None, None),
+    ];
+    let h = card_harness(vm(messages));
+    assert!(h.query_by_label_contains("done").is_some());
+    assert!(h.query_by_label("off").is_none());
+}
+
+#[test]
+fn checks_over_twenty_show_the_failure_and_the_cut_count() {
+    use egui_kittest::kittest::Queryable;
+    let mut report = String::new();
+    for i in 0..499 {
+        report.push_str(&format!("pass | p{i} | Pass {i} | cmd {i}\n"));
+    }
+    report.push_str("fail | broken | Broken | cargo test");
+    let h = card_harness(vm(checks_turn(&report, &[])));
+    assert!(h.query_by_label("broken").is_some());
+    assert!(h.query_by_label("480 more checks not shown").is_some());
+}
+
+#[test]
+fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let report = "pass | pgood | Pass description | ./alpha.sh\n\
+        fail | fbad | Fail description | ./beta.sh\n\
+        skip | ggrey | Grey description | later\n\
+        pass | ptwo | Second pass | ./delta.sh\n\
+        pass | pthree | Third pass | ./epsilon.sh";
+    let observed = [
+        ("./alpha.sh", "ok", false),
+        ("./delta.sh", "ok", false),
+        ("./epsilon.sh", "ok", false),
+    ];
+    let mut h = card_harness(vm(checks_turn(report, &observed)));
+    let failed = h.get_by_label_contains("fbad").rect();
+    let grey = h.get_by_label_contains("ggrey").rect();
+    let passed = h.get_by_label_contains("pgood").rect();
+    assert!(
+        failed.min.x < grey.min.x && grey.min.x < passed.min.x,
+        "{failed:?} {grey:?} {passed:?}"
+    );
+    assert!(h.query_by_label_contains("Pass description").is_none());
+    h.get_by_label_contains("fbad").click();
+    h.run_steps(2);
+    for desc in [
+        "Pass description",
+        "Fail description",
+        "Grey description",
+        "Second pass",
+        "Third pass",
+    ] {
+        assert!(
+            h.query_by_label_contains(&format!("  {desc}")).is_some(),
+            "{desc}"
+        );
+    }
+    assert!(h.query_by_label_contains("Show ").is_none());
+
+    // At 400 px the command is dropped; expanding still keeps it on hover (label absent).
+    let mut narrow = card_harness(vm(checks_turn(report, &[])));
+    narrow.set_size(egui::vec2(400.0, 900.0));
+    narrow.run_steps(3);
+    assert!(narrow.query_by_label_contains("fbad").is_some());
+    narrow.get_by_label_contains("fbad").click();
+    narrow.run_steps(2);
+    assert!(narrow
+        .query_by_label_contains("fbad  Fail description")
+        .is_some());
+    assert!(narrow
+        .query_all_by_label_contains("./beta.sh")
+        .all(|node| node.accesskit_node().role() != egui::accesskit::Role::Label));
+}
+
+#[test]
+fn checks_at_400px_show_a_plus_badge_when_badges_overflow() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let report = "fail | failedone | F1 | ./one.sh\n\
+        fail | failedtwo | F2 | ./two.sh\n\
+        pass | passedone | P1 | ./three.sh\n\
+        pass | passedtwo | P2 | ./four.sh\n\
+        pass | passedthree | P3 | ./five.sh";
+    let mut h = card_harness(vm(checks_turn(report, &[])));
+    h.set_size(egui::vec2(400.0, 900.0));
+    h.run_steps(3);
+    let plus = h
+        .query_all_by_label_contains("+")
+        .filter_map(|node| node.accesskit_node().value())
+        .find(|value| value.starts_with('+'));
+    assert!(plus.is_some(), "a +N badge replaces overflowing badges");
+}
+
+#[test]
+fn expanded_checks_align_every_command_and_fit_at_760px() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let report = "pass | alpha | First check | npm run e2e\n\
+        fail | beta | Second check | cargo fmt --check\n\
+        skip | gamma | Third check | later\n\
+        pass | delta | Fourth check | cargo test -p xade --lib chat::conversation::tests::an_extremely_long_command_name";
+    let mut h = card_harness(vm(checks_turn(report, &[])));
+    h.set_size(egui::vec2(760.0, 900.0));
+    h.run_steps(3);
+    h.get_by_label_contains("alpha").click();
+    h.run_steps(2);
+    let labels: Vec<(String, egui::Rect)> = h
+        .query_all_by_role(egui::accesskit::Role::Label)
+        .filter_map(|node| {
+            let text = node.accesskit_node().value()?;
+            Some((text, node.rect()))
+        })
+        .collect();
+    let commands = [
+        "npm run e2e",
+        "cargo fmt --check",
+        "later",
+        "cargo test -p xade",
+    ];
+    let mut rights = Vec::new();
+    for command in commands {
+        let (text, rect) = labels
+            .iter()
+            .find(|(text, _)| text.starts_with(command))
+            .unwrap_or_else(|| panic!("no command label for {command}: {labels:?}"));
+        assert!(text.starts_with(command));
+        rights.push(rect.max.x);
+    }
+    let first = rights[0];
+    assert!(
+        rights.iter().all(|right| (right - first).abs() < 1.0),
+        "commands do not share a right edge: {rights:?}"
+    );
+    assert!(
+        rights.iter().all(|right| *right <= 760.0),
+        "a command runs past the width: {rights:?}"
+    );
+    let shape_max = h
+        .output()
+        .shapes
+        .iter()
+        .map(|shape| shape.shape.visual_bounding_rect().max.x)
+        .fold(0.0_f32, f32::max);
+    assert!(
+        shape_max <= 760.5,
+        "painted content runs past the width: {shape_max}"
+    );
+}
+
+#[test]
+fn ordinary_commands_without_a_report_show_no_checks_reported() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = edited_turn("go", "/tmp/a.rs", "e1", "done");
+    let tail = messages.len() - 1;
+    let calls = [
+        ("ls", "src", false),
+        ("git status", "clean", false),
+        ("rg missing src", "", true),
+    ];
+    for (i, (command, output, err)) in calls.iter().enumerate() {
+        let id = format!("o{i}");
+        let payload = serde_json::json!({"command": command}).to_string();
+        let call = msg(Role::ToolCall, "", Some(("Bash", &id)), Some(&payload));
+        let mut result = msg(Role::ToolResult, output, Some(("Bash", &id)), None);
+        result.is_error = *err;
+        messages.insert(tail + i * 2, call);
+        messages.insert(tail + i * 2 + 1, result);
+    }
+    let h = card_harness(vm(messages));
+    assert!(h.query_by_label("No checks reported").is_some());
+}
+
+#[test]
+fn checks_without_a_report_show_observed_command_badge_or_no_checks_reported() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = edited_turn("go", "/tmp/a.rs", "e1", "done");
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "b1")),
+        Some(r#"{"command":"cargo test --manifest-path foo/Cargo.toml"}"#),
+    );
+    let result = msg(
+        Role::ToolResult,
+        "test result: ok. 0 failed",
+        Some(("Bash", "b1")),
+        None,
+    );
+    messages.insert(tail, call);
+    messages.insert(tail + 1, result);
+    let mut h = card_harness(vm(messages));
+    // Badge is named by the short command, not a generic "Tests".
+    assert!(h.query_by_label("cargo test").is_some());
+    assert!(h.query_by_label("Tests").is_none());
+    assert!(h.query_by_label("No checks reported").is_none());
+    h.get_by_label("cargo test").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Passed  cargo test").is_some());
+
+    let no_checks = card_harness(vm(edited_turn("go", "/tmp/a.rs", "e1", "done")));
+    assert!(no_checks.query_by_label("No checks reported").is_some());
+}
+
+#[test]
+fn docs_only_turns_show_the_framed_row_and_inline_checks_without_a_card() {
+    use egui_kittest::kittest::Queryable;
+    let messages = edited_turn(
+        "write docs",
+        "/tmp/README.md",
+        "e1",
+        "done\n\n```checks\npass | linter | Style clean | cargo fmt --check\n```",
+    );
+    let mut h = card_harness(vm(messages));
+    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert!(h.query_by_label("linter").is_some(), "message draws checks");
+    h.get_by_label("linter").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("linter  Style clean").is_some());
+
+    // A config file counts as code and gets the full card.
+    let h = card_harness(vm(edited_turn("config", "/tmp/Cargo.toml", "e1", "done")));
+    assert!(h.query_by_label_contains("No checks reported").is_some());
+
+    // Code plus docs still gets the full card.
+    let messages = edited_turn("both", "/tmp/a.rs", "e1", "done");
+    let anchor = messages.last().unwrap().id;
+    let mut v = vm(messages);
+    v.turn_files.insert(
+        anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file("a.rs"), turn_file("README.md")],
+            ..Default::default()
+        },
+    );
+    let h = card_harness(v);
+    assert!(h.query_by_label_contains("2 files changed").is_some());
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+
+    // A later docs-only turn leaves the latest code card anchored on the code turn.
+    let mut messages = edited_turn("code", "/tmp/a.rs", "e1", "done");
+    let code_anchor = messages.last().unwrap().id;
+    let docs = edited_turn("docs", "/tmp/README.md", "e2", "done");
+    let docs_anchor = docs.last().unwrap().id;
+    messages.extend(docs);
+    let mut v = vm(messages);
+    v.turn_files.insert(
+        code_anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file("a.rs")],
+            ..Default::default()
+        },
+    );
+    v.turn_files.insert(
+        docs_anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file("README.md"), turn_file("docs/guide.md")],
+            ..Default::default()
+        },
+    );
+    let h = card_harness(v);
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label_contains("2 files changed").is_some());
+
+    // No changes at all: neither a card nor a files row.
+    let h = card_harness(vm(vec![
+        msg(Role::User, "hi", None, None),
+        msg(Role::Assistant, "done", None, None),
+    ]));
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert!(h.query_by_label_contains("files changed").is_none());
+}
+
+#[test]
+fn picture_only_cards_cover_images_svgs_pairs_docs_and_canvas_only() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-pic-card-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    let other = dir.join("other.png");
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    for path in [&shot, &other, &before, &after] {
+        image::RgbaImage::new(200, 100).save(path).unwrap();
+    }
+
+    // Image only: picture card, no checks/files/review/actions, image not drawn twice.
+    let messages = vec![
+        msg(Role::User, "show me", None, None),
+        msg(
+            Role::Assistant,
+            &format!("![shot]({})", shot.display()),
+            None,
+            None,
+        ),
+    ];
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    for label in ["Zoom", crate::i18n::EN.chat.point_and_fix, "Open in window"] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    for absent in ["Looks good", "Fix something", "No checks reported"] {
+        assert!(h.query_by_label(absent).is_none(), "{absent}");
+    }
+    assert_eq!(
+        h.get_all_by_label("shot").count(),
+        1,
+        "picture not drawn twice"
+    );
+    h.set_size(egui::vec2(400.0, 900.0));
+    h.run_steps(3);
+    for label in ["Zoom", crate::i18n::EN.chat.point_and_fix, "Open in window"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= 400.0,
+            "picture-only button fits at 400 px: {rect:?}"
+        );
+    }
+
+    // Only the picture the card shows is hidden; earlier pictures stay inline.
+    let messages = vec![
+        msg(Role::User, "show me two", None, None),
+        msg(
+            Role::Assistant,
+            &format!(
+                "![other]({})\n\n![shot]({})",
+                other.display(),
+                shot.display()
+            ),
+            None,
+            None,
+        ),
+    ];
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert_eq!(h.get_all_by_label("shot").count(), 1);
+    assert!(
+        h.get_all_by_label("other").count() >= 1,
+        "other stays inline"
+    );
+
+    // SVG only: allowed for the picture card (the full card still rejects SVGs).
+    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"red\"/></svg>\n```";
+    let messages = vec![
+        msg(Role::User, "draw", None, None),
+        msg(Role::Assistant, svg, None, None),
+    ];
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h
+        .query_by_label(crate::i18n::EN.chat.point_and_fix)
+        .is_some());
+    assert!(h.query_by_label("Open in window").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert_eq!(h.get_all_by_label("SVG").count(), 1, "SVG drawn once");
+
+    // Before/After pair.
+    let messages = vec![
+        msg(Role::User, "show me before and after", None, None),
+        msg(
+            Role::Assistant,
+            &format!(
+                "![Before fix]({})\n\n![After fix]({})",
+                before.display(),
+                after.display()
+            ),
+            None,
+            None,
+        ),
+    ];
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    for label in [
+        crate::i18n::EN.chat.result_before,
+        crate::i18n::EN.chat.result_after,
+        "Zoom",
+        crate::i18n::EN.chat.point_and_fix,
+        "Open in window",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+
+    // Canvas only: no result card.
+    let h = card_harness(vm(vec![
+        msg(Role::User, "interactive", None, None),
+        msg(
+            Role::Assistant,
+            "```canvas Demo\n<p>hi</p>\n```",
+            None,
+            None,
+        ),
+    ]));
+    assert!(h.query_by_label("Zoom").is_none());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+
+    // Code plus picture: always the full card.
+    let mut h = card_harness(vm(edited_turn(
+        "fix",
+        "/tmp/a.rs",
+        "e1",
+        &format!("done\n\n![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    assert!(h.query_by_label_contains("No checks reported").is_some());
+    assert!(h.query_by_label("Looks good").is_none());
+    assert!(h.query_by_label("Fix something").is_none());
+    assert!(h.query_by_label("Zoom").is_some());
+
+    // Docs only plus picture: picture card with the small files row below, never a review icon.
+    let mut v = vm(edited_turn(
+        "docs",
+        "/tmp/README.md",
+        "e1",
+        &format!("done\n\n![shot]({})", shot.display()),
+    ));
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    let mut h = card_harness(v);
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert!(h.query_by_label("Review with another model").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picture_turn_after_latest_code_turn_keeps_both_cards() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-pic-after-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    let mut messages = edited_turn("fix code", "/tmp/a.rs", "e1", "done");
+    messages.extend(vec![
+        msg(Role::User, "show me", None, None),
+        msg(
+            Role::Assistant,
+            &format!("![shot]({})", shot.display()),
+            None,
+            None,
+        ),
+    ]);
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    assert_eq!(h.get_all_by_label("Zoom").count(), 1);
+    assert!(h.query_by_label("Looks good").is_none());
+    assert!(h.query_by_label("Fix something").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn view_marker_table_matches_the_card_rules_and_anchor() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-view-card-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+
+    // view + picture, no code changed -> picture only; marker hidden.
+    let messages = vec![
+        msg(Role::User, "visualize", None, None),
+        msg(
+            Role::Assistant,
+            &format!("![shot]({})\n\n```checks\nview\n```", shot.display()),
+            None,
+            None,
+        ),
+    ];
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert!(h.query_by_label("view").is_none());
+
+    // view + picture, code changed -> picture only with files row below.
+    let mut h = card_harness(vm(edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "done\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    )));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+
+    // view + code changed, no picture -> full card.
+    let h = card_harness(vm(edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        "done\n\n```checks\nview\n```",
+    )));
+    assert!(h.query_by_label_contains("No checks reported").is_some());
+    assert!(h.query_by_label("view").is_none());
+
+    // view + picture, code changed, Xade saw a check fail -> full card.
+    let mut messages = edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "done\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    );
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "b1")),
+        Some(r#"{"command":"cargo test"}"#),
+    );
+    let result = msg(
+        Role::ToolResult,
+        "test result: FAILED. 1 failed",
+        Some(("Bash", "b1")),
+        None,
+    );
+    messages.insert(tail, call);
+    messages.insert(tail + 1, result);
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.get_all_by_label("cargo test").count() >= 1);
+    assert!(h.query_by_label("view").is_none());
+
+    // view picture-only turn does not take the anchor from an earlier code card.
+    let mut messages = edited_turn("fix code", "/tmp/a.rs", "e1", "done");
+    messages.extend(edited_turn(
+        "visualize",
+        "/tmp/b.rs",
+        "e2",
+        &format!(
+            "here\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    ));
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    assert_eq!(h.get_all_by_label("Zoom").count(), 1);
+    assert!(h.query_by_label_contains("No checks reported").is_some());
+
+    // A failing ordinary command in a view turn is not a check failure: the card stays
+    // picture-only.
+    let mut messages = edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "done\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    );
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "rg1")),
+        Some(r#"{"command":"rg missing src"}"#),
+    );
+    let mut result = msg(Role::ToolResult, "", Some(("Bash", "rg1")), None);
+    result.is_error = true;
+    messages.insert(tail, call);
+    messages.insert(tail + 1, result);
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_view_turn_with_a_fixed_failure_stays_picture_only() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-view-fixed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    let mut messages = edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "done\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    );
+    let tail = messages.len() - 1;
+    let calls = [
+        ("cargo test -p a", "test result: FAILED. 1 failed", false),
+        ("cargo test", "test result: ok. 10 passed; 0 failed", false),
+    ];
+    for (i, (command, output, err)) in calls.iter().enumerate() {
+        let id = format!("fx{i}");
+        let payload = serde_json::json!({"command": command}).to_string();
+        let call = msg(Role::ToolCall, "", Some(("Bash", &id)), Some(&payload));
+        let mut result = msg(Role::ToolResult, output, Some(("Bash", &id)), None);
+        result.is_error = *err;
+        messages.insert(tail + i * 2, call);
+        messages.insert(tail + i * 2 + 1, result);
+    }
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Zoom").is_some(), "picture-only card");
+    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    assert!(h.query_by_label("cargo test").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_view_turn_with_an_unfixed_failure_gets_the_full_card() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-view-unfixed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    let mut messages = edited_turn(
+        "build it",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "done\n\n![shot]({})\n\n```checks\nview\n```",
+            shot.display()
+        ),
+    );
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "uf1")),
+        Some(r#"{"command":"cargo test"}"#),
+    );
+    let result = msg(
+        Role::ToolResult,
+        "test result: FAILED. 1 failed",
+        Some(("Bash", "uf1")),
+        None,
+    );
+    messages.insert(tail, call);
+    messages.insert(tail + 1, result);
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert!(h.get_all_by_label("cargo test").count() >= 1);
+    assert!(h.query_by_label_contains("No checks reported").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_result_card_review_icon_states_follow_the_review() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let changed = vec![turn_file("a.rs")];
+    let make = |reviewers: Vec<(ProviderId, &'static str)>,
+                running: Option<ProviderId>,
+                review: Option<Message>,
+                edited: Option<OffsetDateTime>,
+                started: OffsetDateTime| {
+        let mut messages = vec![
+            msg(Role::User, "go", None, None),
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let anchor = messages[1].id;
+        if let Some(review) = review {
+            messages.push(review);
+        }
+        let mut v = vm(messages);
+        v.turn_files.insert(
+            anchor,
+            crate::chat::turn_files::TurnChanges {
+                files: changed.clone(),
+                ..Default::default()
+            },
+        );
+        v.reviewers = reviewers;
+        v.review_running = running;
+        v.provider_names = vec![(ProviderId::Codex, "Codex")];
+        card_harness_at(v, edited, started)
+    };
+    let epoch = OffsetDateTime::UNIX_EPOCH;
+
+    let mut idle = make(vec![(ProviderId::Codex, "Codex")], None, None, None, epoch);
+    assert!(idle.query_by_label("Review with another model").is_some());
+    let review_button = idle.get_by_label("Review with another model");
+    review_button.click();
+    idle.run_steps(2);
+    assert!(
+        idle.query_by_label("Review with Codex").is_some(),
+        "the review icon opens the provider menu"
+    );
+    idle.get_by_label("Review with Codex").click();
+    idle.run_steps(2);
+    assert_eq!(idle.state().vm.review_pick, Some(ProviderId::Codex));
+
+    let no_reviewers = make(Vec::new(), None, None, None, epoch);
+    assert!(no_reviewers
+        .query_by_label("Review with another model")
+        .is_none());
+
+    let running = make(
+        vec![(ProviderId::Codex, "Codex")],
+        Some(ProviderId::Codex),
+        None,
+        None,
+        epoch,
+    );
+    let running_icon = running.get_by_label("Codex is reviewing\u{2026}");
+    assert!(running_icon.accesskit_node().is_disabled());
+    assert!(running
+        .query_by_label("Review with another model")
+        .is_none());
+
+    let review = guest_review("Bug at a.rs:3.", ProviderId::Codex);
+    let review_at = review.created_at;
+    let mut done = make(
+        vec![(ProviderId::Codex, "Codex")],
+        None,
+        Some(review.clone()),
+        None,
+        epoch,
+    );
+    assert!(done.query_by_label("Reviewed by Codex").is_some());
+    assert!(done.query_by_label("Review again").is_some());
+    assert!(done.query_by_label("Review with another model").is_none());
+    done.get_by_label("Reviewed by Codex").click();
+    done.run_steps(1);
+    assert_eq!(done.state().vm.scroll_to_message, Some(review.id));
+
+    let stale = make(
+        vec![(ProviderId::Codex, "Codex")],
+        None,
+        Some(review.clone()),
+        Some(review_at + time::Duration::seconds(30)),
+        epoch,
+    );
+    assert!(stale
+        .query_by_label_contains("files changed since the review")
+        .is_some());
+    let restored = make(
+        vec![(ProviderId::Codex, "Codex")],
+        None,
+        Some(review),
+        None,
+        review_at + time::Duration::seconds(30),
+    );
+    assert!(restored
+        .query_by_label_contains("files changed since the review")
+        .is_some());
+}
+
+#[test]
+fn a_result_card_starts_with_files_collapsed_then_expands_to_show_more() {
+    use egui_kittest::kittest::Queryable;
+    let files = (1..=6).map(|i| turn_file(&format!("f{i}.rs"))).collect();
+    let mut h = file_card_harness(files);
+    assert!(h.query_by_label_contains("6 files changed").is_some());
+    assert!(h.query_by_label_contains("+12").is_some());
+    assert!(h.query_by_label_contains("\u{2212}6").is_some());
+    for i in 1..=6 {
+        assert!(h.query_by_label_contains(&format!("f{i}.rs")).is_none());
+    }
+    assert!(h.query_by_label_contains("Show 1 more").is_none());
+    h.get_by_label_contains("6 files changed").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("f5.rs").is_some());
+    assert!(h.query_by_label_contains("f6.rs").is_none());
+    h.get_by_label_contains("Show 1 more").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("f6.rs").is_some());
+    assert!(h.query_by_label_contains("Show 1 more").is_none());
+    h.get_by_label_contains("6 files changed").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("f5.rs").is_none());
+    assert!(h.query_by_label_contains("f6.rs").is_none());
+}
+
+#[test]
+fn a_result_card_shows_the_picture_with_zoom_and_point_and_fix() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-card-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let mut messages = edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    );
+    // edited_turn's file must be inside the harness's /tmp cwd.
+    messages[1].tool_payload_json =
+        Some(r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#.into());
+    let mut h = card_harness(vm(messages));
+    load_card_media(&mut h);
+    assert_eq!(
+        h.get_all_by_label("Zoom").count(),
+        1,
+        "single image shown once"
+    );
+    assert_eq!(
+        h.get_all_by_label(crate::i18n::EN.chat.point_and_fix)
+            .count(),
+        1
+    );
+    let key = MediaKey::image(&shot.display().to_string(), Path::new("/tmp"));
+    h.get_by_label("Zoom").click();
+    h.run_steps(2);
+    assert!(h.state().media.zoomed().is_some_and(|zoom| zoom.key == key));
+    h.get_by_label(crate::i18n::EN.chat.point_and_fix).click();
+    h.run_steps(2);
+    assert!(h
+        .state()
+        .media
+        .points
+        .is_active(crate::chat::rich::message::lightbox_point_id(&key)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_newer_code_turn_collapses_the_older_card_and_restores_its_pictures() {
+    use egui_kittest::kittest::Queryable;
+    let before = MediaKey::image("/tmp/before.png", Path::new("/tmp"));
+    let after = MediaKey::image("/tmp/after.png", Path::new("/tmp"));
+    let mut messages = edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        "![Before the fix](before.png)\n\n![After the fix](after.png)",
+    );
+    let h = card_harness(vm(std::mem::take(&mut messages)));
+    assert!(
+        h.state().media.state(&before, false).is_none(),
+        "before hidden by the latest code card"
+    );
+    assert!(
+        h.state().media.state(&after, false).is_some(),
+        "after shown by the card"
+    );
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+
+    // A newer code turn takes over the full card; the older turn's pictures return to its
+    // message and its card becomes only the framed files row.
+    let mut first = edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        "![Before the fix](before.png)\n\n![After the fix](after.png)",
+    );
+    first.extend(edited_turn("second", "/tmp/b.rs", "e2", "done"));
+    let h = card_harness(vm(first));
+    assert!(h.state().media.state(&before, false).is_some());
+    assert!(h.state().media.state(&after, false).is_some());
+    assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    assert_eq!(h.get_all_by_label("1 file changed").count(), 2);
+}
+
+#[test]
+fn result_card_open_in_window_queues_the_shown_picture_and_pair_side() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-card-window-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    for path in [&shot, &before, &after] {
+        image::RgbaImage::new(400, 200).save(path).unwrap();
+    }
+
+    let mut single = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut single);
+    assert_eq!(single.get_all_by_label("Open in window").count(), 1);
+    single.get_by_label("Open in window").click();
+    single.run_steps(2);
+    let requests = single.state().media.take_preview_requests();
+    let [crate::windows::preview::PreviewContent::Picture {
+        owner,
+        title,
+        current,
+        before_after,
+    }] = requests.as_slice()
+    else {
+        panic!("one picture preview request, got {requests:?}");
+    };
+    assert_eq!(
+        *owner,
+        crate::chat::shader::ShaderOwner::Session(single.state().vm.session.id)
+    );
+    assert_eq!(title, "shot");
+    assert_eq!(
+        *current,
+        MediaKey::image(&shot.display().to_string(), Path::new("/tmp"))
+    );
+    assert!(before_after.is_none());
+
+    let mut pair = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "![Before fix]({})\n\n![After fix]({})",
+            before.display(),
+            after.display()
+        ),
+    )));
+    load_card_media(&mut pair);
+    pair.get_by_label("Open in window").click();
+    pair.run_steps(2);
+    let requests = pair.state().media.take_preview_requests();
+    let [crate::windows::preview::PreviewContent::Picture {
+        current,
+        before_after,
+        ..
+    }] = requests.as_slice()
+    else {
+        panic!("one pair preview request, got {requests:?}");
+    };
+    let before_key = MediaKey::image(&before.display().to_string(), Path::new("/tmp"));
+    let after_key = MediaKey::image(&after.display().to_string(), Path::new("/tmp"));
+    assert_eq!(*current, after_key, "After is selected by default");
+    assert_eq!(*before_after, Some((before_key.clone(), after_key.clone())));
+
+    pair.get_by_label(crate::i18n::EN.chat.result_before)
+        .click();
+    pair.run_steps(2);
+    pair.get_by_label("Open in window").click();
+    pair.run_steps(2);
+    let requests = pair.state().media.take_preview_requests();
+    let [crate::windows::preview::PreviewContent::Picture {
+        current,
+        before_after,
+        ..
+    }] = requests.as_slice()
+    else {
+        panic!("one pair preview request after switching, got {requests:?}");
+    };
+    assert_eq!(*current, before_key, "opens the currently selected side");
+    assert_eq!(*before_after, Some((before_key, after_key)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_400px_result_card_keeps_all_three_picture_icons_on_one_row_inside() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-card-400-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    for path in [&shot, &before, &after] {
+        image::RgbaImage::new(400, 200).save(path).unwrap();
+    }
+    for (text, pair) in [
+        (format!("![shot]({})", shot.display()), false),
+        (
+            format!(
+                "![Before fix]({})\n\n![After fix]({})",
+                before.display(),
+                after.display()
+            ),
+            true,
+        ),
+    ] {
+        let mut h = card_harness(vm(edited_turn("first", "/tmp/a.rs", "e1", &text)));
+        h.set_size(egui::vec2(400.0, 900.0));
+        load_card_media(&mut h);
+        for label in ["Zoom", crate::i18n::EN.chat.point_and_fix, "Open in window"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                rect.max.x <= 400.0 && rect.min.x >= 0.0,
+                "{label} fits at 400 px: {rect:?}"
+            );
+        }
+        let singles: Vec<_> = ["Zoom", crate::i18n::EN.chat.point_and_fix, "Open in window"]
+            .iter()
+            .map(|label| h.get_by_label(label).rect())
+            .collect();
+        assert!(
+            singles
+                .windows(2)
+                .all(|pair| (pair[0].center().y - pair[1].center().y).abs() < 1.0),
+            "all three picture icons share a row: {singles:?}"
+        );
+        if pair {
+            let before = h.get_by_label(crate::i18n::EN.chat.result_before).rect();
+            let after = h.get_by_label(crate::i18n::EN.chat.result_after).rect();
+            for rect in [before, after] {
+                assert!(
+                    rect.min.x >= 0.0 && rect.max.x <= 400.0,
+                    "Before/After fits at 400 px: {rect:?}"
+                );
+            }
+            let row = before.center().y;
+            assert!((after.center().y - row).abs() < 1.0);
+            for button in &singles {
+                assert!(
+                    (button.center().y - row).abs() < 1.0,
+                    "picture icons sit on the Before/After row at 400 px: {button:?} vs {row}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_row_review_and_toggle_work_independently_by_mouse_and_keyboard() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let make = |with_done_review: bool| {
+        let mut messages = vec![
+            msg(Role::User, "go", None, None),
+            msg(Role::Assistant, "done", None, None),
+        ];
+        if with_done_review {
+            messages.push(guest_review("Bug in the panel.", ProviderId::Codex));
+        }
+        let anchor = messages[1].id;
+        let mut v = vm(messages);
+        v.turn_files.insert(
+            anchor,
+            crate::chat::turn_files::TurnChanges {
+                files: vec![turn_file("zzfile.rs")],
+                ..Default::default()
+            },
+        );
+        v.reviewers = vec![(ProviderId::Codex, "Codex")];
+        v.provider_names = vec![(ProviderId::Codex, "Codex")];
+        card_harness(v)
+    };
+
+    // Clicking the review menu icon opens the menu without toggling the file list.
+    let mut h = make(true);
+    h.get_by_label(crate::i18n::EN.chat.result_review_again)
+        .click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Review with Codex").is_some());
+    assert!(
+        h.query_by_label_contains("zzfile.rs").is_none(),
+        "still collapsed"
+    );
+
+    // Clicking the summary row toggles the list and never opens the review menu.
+    let mut h = make(false);
+    h.set_size(egui::vec2(400.0, 900.0));
+    h.run_steps(2);
+    h.get_by_label_contains("1 file changed").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("zzfile.rs").is_some());
+    assert!(h.query_by_label("Review with Codex").is_none());
+
+    // Keyboard: the summary row toggles with Space while the review icon opens its menu.
+    let mut h = make(false);
+    // The checks shield switch is the first focusable widget in the card; the files summary is
+    // next.
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("zzfile.rs").is_some());
+    assert!(h.query_by_label("Review with Codex").is_none());
+
+    let review_icon = h.get_by_label("Review with another model");
+    review_icon.focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.query_by_label("Review with Codex").is_some(),
+        "keyboard opens the review menu"
+    );
+    assert!(
+        h.query_by_label_contains("zzfile.rs").is_some(),
+        "opening review leaves the file list open"
+    );
+    assert!(!h
+        .get_by_label_contains("1 file changed")
+        .accesskit_node()
+        .is_focused());
+}
+
+#[test]
+fn a_400px_files_row_stays_one_line_with_both_review_icons_and_aligned_counts() {
+    use egui_kittest::kittest::Queryable;
+    let review = guest_review("Bug at a.rs:3.", ProviderId::Codex);
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(Role::Assistant, "done", None, None),
+        review,
+    ];
+    let anchor = messages[1].id;
+    let mut v = vm(messages);
+    v.turn_files.insert(
+        anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file("a.rs"), turn_file("b.rs")],
+            ..Default::default()
+        },
+    );
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    v.provider_names = vec![(ProviderId::Codex, "Codex")];
+    let mut h = card_harness(v);
+    h.set_size(egui::vec2(400.0, 900.0));
+    h.run_steps(3);
+    let title = h.get_by_label_contains("2 files changed").rect();
+    let added = h.get_by_label("+4").rect();
+    let removed = h.get_by_label("\u{2212}2").rect();
+    let check = h.get_by_label("Reviewed by Codex").rect();
+    let again = h.get_by_label("Review again").rect();
+    for rect in [title, added, removed, check, again] {
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= 400.0,
+            "files row fits at 400 px: {rect:?}"
+        );
+    }
+    let y = title.center().y;
+    for rect in [added, removed, check, again] {
+        assert!(
+            (rect.center().y - y).abs() < 1.0,
+            "files row stays one line: {rect:?} vs {title:?}"
+        );
+    }
+    assert!(
+        check.right() <= again.left() + 1.0,
+        "check and review icons sit side by side: {check:?} {again:?}"
+    );
+    assert!(
+        added.right() <= check.left() + 1.0,
+        "review icons follow the totals: {added:?} {check:?}"
+    );
+
+    // Opening the list keeps the per-file counts lined up with the summary totals, not with
+    // the review icon.
+    h.get_by_label_contains("2 files changed").click();
+    h.run_steps(2);
+    let summary_right = h.get_by_label("\u{2212}2").rect().max.x;
+    let row_right = h
+        .get_all_by_label("\u{2212}1")
+        .map(|node| node.rect().max.x)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        (summary_right - row_right).abs() < 1.0,
+        "summary total {summary_right} vs file row total {row_right}"
+    );
+    assert!(
+        summary_right < h.get_by_label("Review again").rect().min.x,
+        "totals sit before the review icon"
+    );
+}
+
+#[test]
+fn a_result_card_does_not_use_an_svg_as_its_picture() {
+    use egui_kittest::kittest::Queryable;
+    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"red\"/></svg>\n```";
+    let mut h = card_harness(vm(edited_turn("first", "/tmp/a.rs", "e1", svg)));
+    load_card_media(&mut h);
+    assert_eq!(
+        h.get_all_by_label("Zoom").count(),
+        1,
+        "only the inline SVG in the message offers Zoom"
+    );
+    assert_eq!(
+        h.get_all_by_label(crate::i18n::EN.chat.point_and_fix)
+            .count(),
+        1
+    );
+    assert!(h.query_by_label("Fix something").is_none());
+    assert!(h.query_by_label("Looks good").is_none());
+    assert!(h.query_by_label_contains("No checks reported").is_some());
+}
+
+#[test]
+fn a_narrow_result_card_has_bounded_height() {
+    let mut v = vm(edited_turn("first", "/tmp/a.rs", "e1", "done"));
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    let width = 400.0;
+    let rows = render_at(&mut v, Cards::Collapsed, width);
+    let card = rows.last().expect("result card row");
+    assert!(
+        card.allocated.height() < 400.0,
+        "narrow card height stays bounded: {card:?}"
+    );
+    assert!(
+        card.painted.max.x <= width,
+        "narrow card stays inside its width: {card:?}"
+    );
+}
+
+#[test]
+fn a_narrow_result_card_with_a_loaded_single_picture_stays_inside_its_width() {
+    let dir = std::env::temp_dir().join(format!("xade-narrow-one-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let mut v = vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    ));
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    let media = MediaCache::default();
+    let key = MediaKey::image(&shot.display().to_string(), Path::new("/tmp"));
+    let width = 400.0;
+    let rows = render_loaded_at(&mut v, width, &media, std::slice::from_ref(&key));
+    assert!(matches!(
+        media.state(&key, false),
+        Some(MediaState::Ready { .. })
+    ));
+    let card = rows.last().expect("result card row");
+    assert!(card.painted.max.x <= width, "picture card fits: {card:?}");
+    assert!(card.allocated.height() < 400.0, "height bounded: {card:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_narrow_result_card_with_a_loaded_before_after_pair_stays_inside_its_width() {
+    let dir = std::env::temp_dir().join(format!("xade-narrow-pair-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let before_path = dir.join("before.png");
+    let after_path = dir.join("after.png");
+    image::RgbaImage::new(400, 200).save(&before_path).unwrap();
+    image::RgbaImage::new(400, 200).save(&after_path).unwrap();
+    let mut v = vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "![Before fix]({})\n\n![After fix]({})",
+            before_path.display(),
+            after_path.display()
+        ),
+    ));
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    let media = MediaCache::default();
+    let before = MediaKey::image(&before_path.display().to_string(), Path::new("/tmp"));
+    let after = MediaKey::image(&after_path.display().to_string(), Path::new("/tmp"));
+    let width = 400.0;
+    let rows = render_loaded_at(&mut v, width, &media, &[before.clone(), after.clone()]);
+    assert!(matches!(
+        media.state(&before, false),
+        Some(MediaState::Ready { .. })
+    ));
+    assert!(matches!(
+        media.state(&after, false),
+        Some(MediaState::Ready { .. })
+    ));
+    let card = rows.last().expect("result card row");
+    assert!(card.painted.max.x <= width, "pair card fits: {card:?}");
+    assert!(card.allocated.height() < 400.0, "height bounded: {card:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_result_card_without_a_picture_has_no_picture_gap() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-gap-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let plain = {
+        let state = CardChat {
+            vm: vm(edited_turn("first", "/tmp/a.rs", "e1", "done")),
+            cache: CommonMarkCache::default(),
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 900.0])
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui_state(
+                |ui, chat: &mut CardChat| {
+                    show(
+                        ui,
+                        &mut chat.vm,
+                        &mut chat.cache,
+                        &chat.media,
+                        &[],
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                    );
+                },
+                state,
+            );
+        h.run_steps(3);
+        h
+    };
+    let mut with_picture = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut with_picture);
+    let plain_top = plain.get_by_label_contains("1 file changed").rect().top();
+    let picture_top = with_picture
+        .get_by_label_contains("1 file changed")
+        .rect()
+        .top();
+    assert!(plain_top > 0.0);
+    assert!(
+        picture_top > plain_top + 240.0,
+        "a picture takes its own space above the files: {picture_top} vs {plain_top}"
+    );
+    assert!(plain.query_by_label("Zoom").is_none());
+    assert!(plain
+        .query_by_label(crate::i18n::EN.chat.point_and_fix)
+        .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
 #[test]
 fn only_messages_of_tracked_turns_get_a_rewind_button_while_idle() {
     let label =
@@ -1373,7 +3052,15 @@ fn erased_messages_stay_as_copies_while_they_fade_and_then_go() {
             ..Default::default()
         };
         let out = ctx.run_ui(input, |ui| {
-            show(ui, v, &mut cache, &Default::default(), &[]);
+            show(
+                ui,
+                v,
+                &mut cache,
+                &Default::default(),
+                &[],
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+            );
         });
         fn walk(s: &egui::Shape, out: &mut Vec<String>) {
             match s {

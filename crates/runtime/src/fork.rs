@@ -74,6 +74,7 @@ impl RefreshJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         };
         let prompt = format!("{}\n\n{REFRESH_SNAPSHOT_PROMPT}", mention(&path));
         let throwaway = Throwaway {
@@ -261,6 +262,8 @@ impl ForkJob {
             model_id,
             effort,
             auto_mode: src.auto_mode,
+            checks_enabled: src.checks_enabled,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -380,6 +383,7 @@ impl ForkJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         };
         let prompt = format!("{}\n\n{handoff_prompt}", mention(&path));
         let throwaway = Throwaway {

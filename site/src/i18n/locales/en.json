@@ -370,7 +370,7 @@
         },
         "broadcasts": {
           "q": "Do the models in a Multi-Session see everything each other writes?",
-          "a": "No. A model's normal reply is shown only to you. Teammates receive only what it marks as a broadcast, and those are highlighted in the Team feed. After 12 broadcast rounds in a row, delivery pauses until you resume it or send a message."
+          "a": "No. A model's normal reply is shown only to you. Teammates receive only what it marks as a broadcast, and those are highlighted in the Team feed. Broadcast rounds are not limited by default; set max_broadcast_hops in settings.json to pause delivery after a number of rounds in a row."
         },
         "keys": {
           "q": "Do I need API keys?",
@@ -645,7 +645,7 @@
       },
       "charge": {
         "title": "You stay in charge",
-        "text": "The Team feed shows every reply and broadcast, and each model's tab shows its tool calls and edits. Stop All halts everyone, and long model-to-model chains pause for you."
+        "text": "The Team feed shows every reply and broadcast, and each model's tab shows its tool calls and edits. Stop All halts everyone, and you can set an optional cap so long model-to-model chains pause for you."
       }
     }
   },
@@ -867,8 +867,8 @@
         "text": "Besides telling the whole team, a member can write <broadcast to=\"#sonnet-1\"> to reach one teammate or several (#sonnet-1, #neon-1). Only those members receive it, and the Team feed shows who sent it to whom. Handles use #, never @."
       },
       "hops": {
-        "title": "A cap on runaway chats",
-        "text": "After 20 broadcast rounds in a row without a message from you, delivery pauses until you resume or write. Change the number with max_broadcast_hops in settings.json."
+        "title": "An optional cap on runaway chats",
+        "text": "Broadcast rounds are not limited by default. Set max_broadcast_hops in settings.json to pause delivery after that many rounds in a row without a message from you."
       }
     },
     "table": {

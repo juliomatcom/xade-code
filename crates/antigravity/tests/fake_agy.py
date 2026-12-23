@@ -24,6 +24,9 @@ log = os.path.join(here, "in.log")
 fixture = open(os.path.join(here, "fixture")).read().strip()
 idmap = {}
 
+with open(os.path.join(here, "runs.log"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")
+
 
 def read():
     line = sys.stdin.readline()

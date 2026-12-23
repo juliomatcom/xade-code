@@ -134,6 +134,7 @@ impl App {
             WindowKind::Usage => self.usage.is_some(),
             WindowKind::Git => self.git_window.is_some(),
             WindowKind::ChangesReview(id) => self.changes_review_windows.contains_key(&id),
+            WindowKind::Preview(id) => self.previews.contains_key(&id),
         }
     }
 
@@ -157,6 +158,7 @@ impl App {
             WindowKind::Usage => Some(Saved::Usage),
             WindowKind::Git => Some(Saved::Git),
             WindowKind::ChangesReview(_) => Some(Saved::ChangesReview),
+            WindowKind::Preview(_) => None,
             WindowKind::Guide => None,
         }
     }
@@ -322,6 +324,7 @@ impl App {
                 WindowKind::Usage => self.close_usage(),
                 WindowKind::Git => self.close_git_window(),
                 WindowKind::ChangesReview(id) => self.close_changes_review_window(id),
+                WindowKind::Preview(id) => self.close_preview_window(id),
             }
         }
         if let Some(id) = first_dirty {
@@ -686,6 +689,11 @@ impl App {
 
     pub(super) fn drop_session(&mut self, id: SessionId) {
         self.media.shaders.stop_owner(ShaderOwner::Session(id));
+        self.media
+            .canvases
+            .live
+            .stop_owner(ShaderOwner::Session(id));
+        self.close_previews_for_owner(ShaderOwner::Session(id));
         self.sessions.remove(&id);
         self.computer.forget(id);
         self.drop_window(WindowKind::Session(id));
@@ -743,7 +751,8 @@ impl App {
                     | WindowKind::Database
                     | WindowKind::Usage
                     | WindowKind::Git
-                    | WindowKind::ChangesReview(_),
+                    | WindowKind::ChangesReview(_)
+                    | WindowKind::Preview(_),
                 )
                 | None => {}
             }
@@ -822,6 +831,20 @@ impl App {
                 .terminals
                 .get(id)
                 .and_then(|t| self.workspace_for_path(&t.cwd)),
+            WindowKind::Preview(id) => {
+                self.previews
+                    .get(&id)
+                    .and_then(|vm| match vm.content.owner() {
+                        ShaderOwner::Session(sid) => {
+                            self.sessions.get(&sid).map(|vm| vm.session.workspace_id)
+                        }
+                        ShaderOwner::Multi(mid) => self
+                            .multi_sessions
+                            .get(&mid)
+                            .map(|vm| vm.multi.workspace_id),
+                        ShaderOwner::None => None,
+                    })
+            }
             WindowKind::Guide
             | WindowKind::Database
             | WindowKind::Usage

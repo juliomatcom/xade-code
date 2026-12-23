@@ -598,6 +598,7 @@ mod tests {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         };
         let result = extract_capped(
             provider.clone(),

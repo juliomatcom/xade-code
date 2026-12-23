@@ -86,6 +86,7 @@ pub enum Setting {
     SendWhileRunning,
     InputBreakAll,
     SharedMemory,
+    ChecksByDefault,
     MaxBroadcastHops,
     WordWrap,
     ShowWhitespace,
@@ -105,7 +106,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 29] = [
+    pub const ALL: [Setting; 30] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -119,6 +120,7 @@ impl Setting {
         Setting::SendWhileRunning,
         Setting::InputBreakAll,
         Setting::SharedMemory,
+        Setting::ChecksByDefault,
         Setting::MaxBroadcastHops,
         Setting::WordWrap,
         Setting::ShowWhitespace,
@@ -154,6 +156,7 @@ impl Setting {
             Setting::SendWhileRunning => "send_while_running",
             Setting::InputBreakAll => "input_break_all",
             Setting::SharedMemory => "shared_memory",
+            Setting::ChecksByDefault => "checks_by_default",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
             Setting::ShowWhitespace => "show_whitespace",
@@ -188,6 +191,7 @@ impl Setting {
             | Setting::SendWhileRunning
             | Setting::InputBreakAll
             | Setting::SharedMemory
+            | Setting::ChecksByDefault
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
             | Setting::ShowWhitespace
@@ -224,6 +228,9 @@ impl Setting {
             ),
             Setting::InputBreakAll => (|t| t.sm_input_break_all, |t| t.sm_input_break_all_desc),
             Setting::SharedMemory => (|t| t.sm_shared_memory, |t| t.sm_shared_memory_desc),
+            Setting::ChecksByDefault => {
+                (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
+            }
             Setting::MaxBroadcastHops => (
                 |t| t.sm_max_broadcast_hops,
                 |t| t.sm_max_broadcast_hops_desc,

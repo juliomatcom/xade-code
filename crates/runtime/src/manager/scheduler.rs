@@ -304,6 +304,8 @@ impl SessionManager {
             model_id,
             effort: task.effort,
             auto_mode: task.auto_approve,
+            checks_enabled: self.checks_by_default,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,

@@ -277,8 +277,16 @@ pub fn show(
                 }
                 MultiTab::Member(sid) => {
                     if let Some(member) = members.get_mut(&sid) {
-                        out.open_file =
-                            conversation::show(ui, member, md_cache, env.media, &handles);
+                        out.open_file = conversation::show(
+                            ui,
+                            member,
+                            md_cache,
+                            env.media,
+                            &handles,
+                            env.workspace_last_edit,
+                            env.app_started_at,
+                        );
+                        session::flush_checks_actions(member, env);
                     }
                 }
             }

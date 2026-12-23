@@ -109,6 +109,8 @@ fn session(ws: WorkspaceId, title: &str, at: OffsetDateTime) -> Session {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: UsageTotals::default(),
         created_at: at,
         updated_at: at,
@@ -203,6 +205,8 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
+         ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
          ALTER TABLE messages DROP COLUMN sender_handle;
@@ -480,6 +484,8 @@ fn title_update_reindexes_and_delete_cascades() {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -493,6 +499,76 @@ fn title_update_reindexes_and_delete_cascades() {
         .unwrap();
     assert!(f.titles("beta").is_empty());
     assert!(f.titles("gamma").is_empty());
+}
+
+#[test]
+fn checks_enabled_round_trips_updates_and_survives_import_refresh() {
+    let f = Fixture::new();
+    let mut s = session(f.ws, "checks off", f.base);
+    s.checks_enabled = false;
+    let id = s.id;
+    f.writer.send(WriteOp::InsertSession(s)).unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(id)).unwrap();
+    assert!(!row.checks_enabled);
+
+    let update = |checks_enabled| WriteOp::UpdateSession {
+        id,
+        title: None,
+        provider_session_id: None,
+        model_id: None,
+        effort: None,
+        auto_mode: None,
+        checks_enabled,
+        checks_announced: None,
+        preview_snippet: None,
+        usage: None,
+    };
+    f.writer.send(update(Some(true))).unwrap();
+    f.writer.flush().unwrap();
+    assert!(
+        block_on(f.reader.load_session(id))
+            .unwrap()
+            .0
+            .checks_enabled
+    );
+    f.writer.send(update(None)).unwrap();
+    f.writer.flush().unwrap();
+    assert!(
+        block_on(f.reader.load_session(id))
+            .unwrap()
+            .0
+            .checks_enabled
+    );
+
+    // A provider history refresh updates an imported session but keeps the user's checks toggle.
+    let mut imported = session(f.ws, "imported", f.base);
+    imported.provider_id = ProviderId::Claude;
+    imported.provider_session_id = Some("psid-checks".into());
+    imported.origin = SessionOrigin::ClaudeCode;
+    imported.checks_enabled = false;
+    let imported_id = imported.id;
+    f.writer.send(WriteOp::InsertSession(imported)).unwrap();
+    f.writer.flush().unwrap();
+    let mut refreshed = session(f.ws, "refreshed", f.base);
+    refreshed.provider_id = ProviderId::Claude;
+    refreshed.provider_session_id = Some("psid-checks".into());
+    refreshed.origin = SessionOrigin::ClaudeCode;
+    refreshed.checks_enabled = true;
+    f.writer
+        .send(WriteOp::ImportSession {
+            session: refreshed,
+            messages: Vec::new(),
+            workspace_root: PathBuf::from("/tmp/project"),
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(imported_id)).unwrap();
+    assert_eq!(row.title, "refreshed");
+    assert!(
+        !row.checks_enabled,
+        "refresh preserves the stored checks toggle"
+    );
 }
 
 #[test]
@@ -635,6 +711,8 @@ fn last_model_choice_carries_model_effort_and_auto() {
             model_id: Some("opus".into()),
             effort: Some(Effort::High),
             auto_mode: Some(true),
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -831,6 +909,8 @@ fn update_session_and_usage_accumulate() {
             model_id: Some("opus".into()),
             effort: Some(Effort::XHigh),
             auto_mode: Some(true),
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1195,6 +1275,8 @@ fn import_never_touches_xade_origin_and_keeps_local_fields() {
             model_id: None,
             effort: Some(Effort::High),
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1397,6 +1479,8 @@ fn mark_sent_keeps_the_last_sent_model_and_effort_apart_from_the_current_choice(
             model_id: Some("opus".into()),
             effort: Some(Effort::High),
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -2067,6 +2151,8 @@ fn truncating_messages_erases_them_search_rows_and_the_provider_session() {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         })
@@ -2214,6 +2300,8 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
         "ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
+         ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN checks_enabled;
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          PRAGMA user_version = 9;",
@@ -2599,6 +2687,8 @@ fn usage_counts_what_the_cost_grew_by_and_outlives_the_session() {
                 model_id: None,
                 effort: None,
                 auto_mode: None,
+                checks_enabled: None,
+                checks_announced: None,
                 preview_snippet: None,
                 usage: None,
             })

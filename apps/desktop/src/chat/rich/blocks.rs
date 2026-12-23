@@ -30,6 +30,8 @@ pub enum RichBlock<'a> {
         source: &'a str,
         hash: u64,
     },
+    /// A valid `checks` report fence.
+    Checks { source: &'a str },
     /// A paragraph that is one image.
     Image { alt: &'a str, dest: &'a str },
     /// A display math paragraph (`$$...$$` or `\[...\]`).
@@ -47,6 +49,7 @@ pub enum StreamKind {
     Svg,
     Canvas,
     Shader,
+    Checks,
 }
 
 /// A `RichBlock` as ranges of its message.
@@ -66,6 +69,9 @@ pub enum CachedBlock {
         title: Option<Range<usize>>,
         source: Range<usize>,
         hash: u64,
+    },
+    Checks {
+        source: Range<usize>,
     },
     Image {
         alt: Range<usize>,
@@ -108,6 +114,9 @@ impl CachedBlock {
                     .map_or(crate::i18n::t().chat.rich_shader_title, |r| &text[r]),
                 source: &text[source.clone()],
                 hash: *hash,
+            },
+            CachedBlock::Checks { source } => RichBlock::Checks {
+                source: &text[source.clone()],
             },
             CachedBlock::Image { alt, dest } => RichBlock::Image {
                 alt: &text[alt.clone()],
@@ -174,7 +183,10 @@ pub fn parse_streaming(live_text: &str) -> Vec<RichBlock<'_>> {
                 }
                 if let Some((kind, title)) = o.rich {
                     let source = live_text[o.content..start].trim();
-                    if !source.is_empty() {
+                    let valid = !source.is_empty()
+                        && (kind != StreamKind::Checks
+                            || crate::chat::checks::parse_checks(source).is_some());
+                    if valid {
                         push_markdown_str(&mut out, &live_text[done..o.start]);
                         out.push(finished(kind, title, source));
                         done = at;
@@ -207,6 +219,7 @@ pub fn streaming_card(ui: &mut egui::Ui, kind: StreamKind, title: Option<&str>, 
         (StreamKind::Canvas, Some(title)) => (t.rich_building_canvas_titled)(title).into(),
         (StreamKind::Shader, None) => t.rich_building_shader.into(),
         (StreamKind::Shader, Some(title)) => (t.rich_building_shader_titled)(title).into(),
+        (StreamKind::Checks, _) => t.rich_reading_checks.into(),
     };
     egui::Frame::new()
         .fill(crate::settings::theme::glass(
@@ -273,6 +286,8 @@ fn rich_info(info: &str) -> Option<(StreamKind, Option<&str>)> {
         StreamKind::Canvas
     } else if lang.eq_ignore_ascii_case("shader") {
         StreamKind::Shader
+    } else if lang.eq_ignore_ascii_case("checks") {
+        return Some((StreamKind::Checks, None));
     } else {
         return None;
     };
@@ -287,10 +302,12 @@ fn has_rich_fence(text: &str) -> bool {
             let info = text[at..]
                 .trim_start_matches(['`', '~', ' ', '\t'])
                 .as_bytes();
-            [&b"svg"[..], b"canvas", b"shader"].into_iter().any(|lang| {
-                info.get(..lang.len())
-                    .is_some_and(|head| head.eq_ignore_ascii_case(lang))
-            })
+            [&b"svg"[..], b"canvas", b"shader", b"checks"]
+                .into_iter()
+                .any(|lang| {
+                    info.get(..lang.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(lang))
+                })
         })
     })
 }
@@ -311,6 +328,7 @@ fn finished<'a>(kind: StreamKind, title: Option<&'a str>, source: &'a str) -> Ri
             source,
             hash,
         },
+        StreamKind::Checks => RichBlock::Checks { source },
     }
 }
 
@@ -413,7 +431,10 @@ fn split_finalized(text: &str) -> Vec<CachedBlock> {
                         TagEnd::CodeBlock,
                     ) => {
                         let source = text[content].trim();
-                        (!source.is_empty()).then(|| {
+                        let valid = !source.is_empty()
+                            && (kind != StreamKind::Checks
+                                || crate::chat::checks::parse_checks(source).is_some());
+                        valid.then(|| {
                             let hash = fnv1a(source.as_bytes());
                             let source = range_in(text, source);
                             match kind {
@@ -428,6 +449,7 @@ fn split_finalized(text: &str) -> Vec<CachedBlock> {
                                     source,
                                     hash,
                                 },
+                                StreamKind::Checks => CachedBlock::Checks { source },
                             }
                         })
                     }
@@ -520,7 +542,7 @@ fn display_math(para: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
-    use RichBlock::{Canvas, Image, Markdown, Shader, Streaming, Svg};
+    use RichBlock::{Canvas, Checks, Image, Markdown, Shader, Streaming, Svg};
 
     const SVG: &str = "<svg viewBox=\"0 0 1 1\"/>";
 
@@ -592,6 +614,38 @@ mod tests {
         assert_split(
             "````canvas\n```\ninner\n```\n````",
             &[canvas(FALLBACK_TITLE, "```\ninner\n```")],
+        );
+    }
+
+    #[test]
+    fn checks_fences_parse_split_and_stream_until_valid() {
+        let source =
+            "pass | tests | Result card works | cargo test\nfail | e2e | Opens a session | npm run e2e";
+        assert_split(&format!("```checks\n{source}\n```"), &[Checks { source }]);
+        assert_eq!(
+            parse_streaming(&format!("```checks\n{source}\n```")),
+            [Checks { source }]
+        );
+        assert_split("```checks\nview\n```", &[Checks { source: "view" }]);
+
+        // While open, a streaming placeholder hides the raw text.
+        assert_eq!(
+            parse_streaming("Waiting:\n```checks\npass | lint | A"),
+            [
+                Markdown("Waiting:\n"),
+                Streaming {
+                    kind: StreamKind::Checks,
+                    title: None,
+                    bytes: 15
+                }
+            ]
+        );
+        // A block with no valid line is ordinary markdown, finalized and streamed.
+        let invalid = "```checks\nnot | a | valid line\n```\nafter";
+        assert_split(invalid, &[Markdown(invalid)]);
+        assert_eq!(
+            parse_streaming("```checks\nnot a check\n```\n"),
+            [Markdown("```checks\nnot a check\n```\n")]
         );
     }
 
@@ -801,6 +855,7 @@ mod tests {
             streaming_card(ui, StreamKind::Canvas, None, 3);
             streaming_card(ui, StreamKind::Shader, Some("Waves"), 3);
             streaming_card(ui, StreamKind::Shader, None, 3);
+            streaming_card(ui, StreamKind::Checks, None, 12);
         });
         // The spinners repaint forever, so `run` would never settle.
         harness.step();
@@ -811,6 +866,7 @@ mod tests {
             "Building canvas…",
             "Building shader: Waves…",
             "Building shader…",
+            "Reading checks…",
         ] {
             assert!(harness.query_by_label(label).is_some(), "{label}");
         }

@@ -40,10 +40,16 @@ pub struct SessionVm {
     pub diff: Option<DiffState>,
     /// Per-turn "files changed" summaries, computed once per finished turn.
     pub changes: crate::chat::changes_summary::ChangesCache,
+    /// Per-turn result-card data, computed once per finished turn.
+    pub result_cards: crate::chat::result_card::ResultCardCache,
     /// Working tree at the start of the running turn, to find what the turn changed.
     pub turn_base: Option<crate::chat::turn_files::Snapshot>,
     /// A snapshot was requested for the running turn.
     pub turn_snapshotting: bool,
+    /// The card's shield switch asked for this checks state; window sends it.
+    pub checks_changed: Option<bool>,
+    /// The card's off badge asked for one hidden check-only turn.
+    pub run_checks: bool,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.
@@ -86,6 +92,8 @@ pub struct SessionVm {
     pub renaming: Option<String>,
     /// The user just sent a message: the conversation jumps to the bottom and sticks there.
     pub scroll_to_end: bool,
+    /// A reviewed message the result card asked to scroll to.
+    pub scroll_to_message: Option<uuid::Uuid>,
     /// What the transcript draws from `messages`, kept between frames.
     pub transcript: crate::chat::conversation::TranscriptCache,
     /// Heights of the transcript's rows, so only those on screen are drawn.

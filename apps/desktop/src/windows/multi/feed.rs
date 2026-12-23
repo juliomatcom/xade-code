@@ -275,6 +275,8 @@ pub(super) fn team_feed(
                             cwd: &vm.cwd,
                             find: chat_find.as_mut(),
                             shader_owner: ShaderOwner::Multi(vm.multi.id),
+                            skip_media: &[],
+                            hide_checks: false,
                         };
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
@@ -351,6 +353,8 @@ pub(super) fn team_feed(
                                     cwd: &vm.cwd,
                                     find: None,
                                     shader_owner: ShaderOwner::Multi(vm.multi.id),
+                                    skip_media: &[],
+                                    hide_checks: false,
                                 };
                                 background::backed(ui, |ui| {
                                     view.live(ui, ("team_live", sid.0), &member.live_text);
@@ -420,6 +424,7 @@ pub(super) fn combined_entry_row(
                     view.md_cache,
                     view.media,
                     view.cwd,
+                    view.shader_owner,
                     entry.id,
                     &entry.text,
                 );

@@ -311,6 +311,13 @@ mod tests {
     }
 
     #[test]
+    fn handoffs_keep_the_checks_block_verbatim() {
+        let reply = "Done.\n\n```checks\nfail | e2e | Opens a session | npm run e2e\n```";
+        let t = transcript(&[msg(Role::User, "go"), msg(Role::Assistant, reply)]);
+        assert!(t.contains(&format!("[assistant] {reply}\n")));
+    }
+
+    #[test]
     fn nothing_to_send_is_empty() {
         assert_eq!(transcript(&[]), "");
         assert_eq!(transcript(&[msg(Role::System, "x")]), "");

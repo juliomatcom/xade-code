@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
-use tracing::debug;
+use tracing::{debug, warn};
 use xade_core::proc::LeadGroup;
 use xade_core::{
     ComputerMcpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
@@ -59,6 +59,18 @@ pub fn build_args(cfg: &SpawnConfig) -> Vec<String> {
     }
     if let Some(id) = &cfg.resume {
         args.extend(["--resume".to_string(), id.clone()]);
+    }
+    if let Some(text) = &cfg.instructions {
+        match xade_core::instructions::write_file(xade_core::instructions::INSTRUCTIONS_FILE, text)
+        {
+            Ok(path) => args.extend([
+                "--append-system-prompt-file".to_string(),
+                path.to_string_lossy().into_owned(),
+            ]),
+            Err(e) => {
+                warn!(error = %e, "could not write Claude instructions; starting without them")
+            }
+        }
     }
     // Last: the flag takes every value after it.
     if let Some(spec) = &cfg.computer_use {
@@ -415,6 +427,7 @@ mod tests {
             auto_mode: false,
             resume: resume.map(String::from),
             computer_use: None,
+            instructions: None,
         }
     }
 
@@ -525,5 +538,40 @@ mod tests {
             "--resume".into(),
             "abc".into()
         ]));
+    }
+
+    #[test]
+    fn instructions_go_to_append_system_prompt_file_for_new_and_resumed_sessions() {
+        for resume in [None, Some("abc")] {
+            let mut with = cfg(Effort::Default, resume);
+            with.instructions = Some("[Xade Checks]\ncheck".into());
+            let args = build_args(&with);
+            let at = args
+                .iter()
+                .position(|a| a == "--append-system-prompt-file")
+                .expect("flag");
+            let path = &args[at + 1];
+            assert!(!path.contains("[Xade Checks]"), "text stays out of argv");
+            assert_eq!(
+                std::fs::read_to_string(path).expect("instruction file"),
+                "[Xade Checks]\ncheck"
+            );
+            assert!(!args.iter().any(|a| a == "[Xade Checks]\ncheck"));
+            assert!(!args.contains(&"--append-system-prompt".to_string()));
+        }
+        let mut with = cfg(Effort::Default, Some("abc"));
+        with.instructions = Some("[Xade Checks]".into());
+        with.computer_use = Some(ComputerMcpSpec {
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: Vec::new(),
+        });
+        let args = build_args(&with);
+        assert_eq!(args[args.len() - 2], "--mcp-config");
+        let at = args
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")
+            .expect("flag");
+        assert!(at < args.len() - 2);
     }
 }

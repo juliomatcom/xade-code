@@ -219,6 +219,44 @@ pub struct Strings {
     pub rich_canvas_badge: &'static str,
     /// Title of a canvas that has none.
     pub rich_canvas_title: &'static str,
+    /// Placeholder of a canvas snapshot that renders.
+    pub rich_canvas_loading: &'static str,
+    /// Button on a heavy canvas card that starts its snapshot preview.
+    pub rich_canvas_show_preview: &'static str,
+    /// Green pill on a live interactive canvas card.
+    pub rich_canvas_live: &'static str,
+    /// Wakes a frozen canvas card as a live interactive tab.
+    pub rich_canvas_interact: &'static str,
+    /// Closes a live tab and opens a fresh one.
+    pub rich_canvas_restart: &'static str,
+    /// Freezes a live tab onto its latest picture.
+    pub rich_canvas_freeze: &'static str,
+    /// Opens a canvas or picture preview in an Xade window.
+    pub rich_canvas_open_window: &'static str,
+    /// Focuses the already open preview window.
+    pub rich_canvas_show_window: &'static str,
+    /// Accessible label and tooltip of the overflow menu button.
+    pub rich_more: &'static str,
+    /// Badge of a picture preview window.
+    pub preview_badge: &'static str,
+    /// Amber low-memory banner (free MB).
+    pub rich_canvas_low_memory: fn(&str) -> String,
+    /// Amber low-memory banner with Chromium's PSS (free MB, browser MB).
+    pub rich_canvas_low_memory_browser: fn(&str, &str) -> String,
+    /// Placeholder of a streaming checks block.
+    pub rich_reading_checks: &'static str,
+    /// Canvas snapshot failed (reason).
+    pub rich_canvas_failed: fn(&str) -> String,
+    /// Canvas snapshot source exceeded its size cap (KB).
+    pub rich_canvas_too_large: fn(usize) -> String,
+    /// Canvas snapshot failure: the job timed out.
+    pub rich_canvas_timeout: &'static str,
+    /// Canvas snapshot failure: the page stopped answering pings.
+    pub rich_canvas_not_responding: &'static str,
+    /// Canvas snapshot failure: the page crashed.
+    pub rich_canvas_crashed: &'static str,
+    /// Canvas snapshot failure: generic reason shown instead of raw protocol text.
+    pub rich_canvas_failed_generic: &'static str,
     /// Closes the image lightbox.
     pub rich_close: &'static str,
     /// Streaming card of an SVG.
@@ -230,7 +268,7 @@ pub struct Strings {
     /// Placeholder of an image that loads.
     pub rich_loading_image: &'static str,
     /// Opens a canvas in the browser.
-    pub rich_open: &'static str,
+    pub rich_open_in_browser: &'static str,
     /// Opens the address of a web image.
     pub rich_open_url: &'static str,
     /// A canvas was opened in the browser.
@@ -245,6 +283,64 @@ pub struct Strings {
     pub rich_show_source: &'static str,
     /// Opens an image in the lightbox.
     pub rich_zoom: &'static str,
+    /// Toggle for picking a point or area on a picture to draft a fix.
+    pub point_and_fix: &'static str,
+    /// Hint shown while Point & Fix is active.
+    pub point_picking_hint: &'static str,
+    /// Result card: review menu button.
+    pub result_review_with: &'static str,
+    /// Result card: a review is running (provider name).
+    pub result_review_running: fn(&str) -> String,
+    /// Result card: a finished review (provider name).
+    pub result_reviewed_by: fn(&str) -> String,
+    /// Result card: a finished review that may be stale (provider name).
+    pub result_reviewed_stale: fn(&str) -> String,
+    /// Result card: run the review again.
+    pub result_review_again: &'static str,
+    /// Result card: reveal the remaining file rows (count).
+    pub result_show_more: fn(usize) -> String,
+    /// Checks report: status word for a check Xade saw pass.
+    pub checks_passed: &'static str,
+    /// Checks report: status word for a failed check.
+    pub checks_failed: &'static str,
+    /// Checks report: status word for a reported pass Xade never saw run.
+    pub checks_not_confirmed: &'static str,
+    /// Checks report: status word for a skipped check.
+    pub checks_not_run: &'static str,
+    /// Checks report: status word for a check older than a later edit.
+    pub checks_out_of_date: &'static str,
+    /// Checks report: status word for an observed check whose result is unknown.
+    pub checks_ran: &'static str,
+    /// Checks report: hover text for a model-reported pass.
+    pub checks_reported_by_model: &'static str,
+    /// Checks report: nothing reported or observed.
+    pub checks_none: &'static str,
+    /// Checks switch and badge: checks are on.
+    pub checks_on: &'static str,
+    /// Checks switch and badge: checks are off.
+    pub checks_off: &'static str,
+    /// Tooltip while checks are on.
+    pub checks_switch_on_tip: &'static str,
+    /// Tooltip while checks are off.
+    pub checks_switch_off_tip: &'static str,
+    /// Tooltip of the off badge: run checks once for the current turn.
+    pub checks_run_once_tip: &'static str,
+    /// Checks report: how many reported rows were cut over the cap.
+    pub checks_cut: fn(usize) -> String,
+    /// Result card tooltip for a passed check (time, command).
+    pub result_passed_at: fn(&str, &str) -> String,
+    /// Result card tooltip for a stale check (time, command).
+    pub result_stale: fn(&str, &str) -> String,
+    /// Result card tooltip for a failed check (time, command).
+    pub result_failed_at: fn(&str, &str) -> String,
+    /// Result card tooltip for a check that only ran (time, command).
+    pub result_ran_at: fn(&str, &str) -> String,
+    /// Result card tooltip line for an earlier failed command.
+    pub result_prior_failure: fn(&str) -> String,
+    /// Result card preview toggle: before.
+    pub result_before: &'static str,
+    /// Result card preview toggle: after.
+    pub result_after: &'static str,
     /// Hover text of the subagent pill when its window is open.
     pub subagent_close_tip: &'static str,
     /// Hover text of the subagent pill when its window is closed.
@@ -400,12 +496,33 @@ pub const EN: Strings = Strings {
     rich_shader_hide_details: "Hide details",
     rich_canvas_badge: "CANVAS",
     rich_canvas_title: "Interactive Canvas",
+    rich_canvas_loading: "Rendering canvas\u{2026}",
+    rich_reading_checks: "Reading checks\u{2026}",
+    rich_canvas_show_preview: "Show preview",
+    rich_canvas_live: "LIVE",
+    rich_canvas_interact: "Interact",
+    rich_canvas_restart: "Restart",
+    rich_canvas_freeze: "Freeze",
+    rich_canvas_open_window: "Open in window",
+    rich_canvas_show_window: "Show window",
+    rich_more: "More",
+    preview_badge: "PREVIEW",
+    rich_canvas_low_memory: |free| format!("Low memory: {free} MB free"),
+    rich_canvas_low_memory_browser: |free, browser| {
+        format!("Low memory: {free} MB free \u{00b7} browser {browser} MB")
+    },
+    rich_canvas_failed: |reason| format!("Could not render canvas: {reason}"),
+    rich_canvas_too_large: |kb| format!("the source is larger than {kb} KB"),
+    rich_canvas_timeout: "timed out",
+    rich_canvas_not_responding: "the page stopped responding",
+    rich_canvas_crashed: "the page crashed",
+    rich_canvas_failed_generic: "the page could not be rendered",
     rich_close: "Close",
     rich_drawing_visual: "Drawing visual\u{2026}",
     rich_hide_source: "Hide source",
     rich_image_failed: |reason| format!("Could not load image: {reason}"),
     rich_loading_image: "Loading image\u{2026}",
-    rich_open: "Open",
+    rich_open_in_browser: "Open in browser",
     rich_open_url: "Open URL",
     rich_opened: "Opened in browser",
     rich_opening: "Opening\u{2026}",
@@ -413,6 +530,44 @@ pub const EN: Strings = Strings {
     rich_retry: "Retry",
     rich_show_source: "Show source",
     rich_zoom: "Zoom",
+    point_and_fix: "Mark what looks wrong",
+    point_picking_hint: "Click to pin or drag a box (Esc to cancel)",
+    result_review_with: "Review with another model",
+    result_review_running: |name| format!("{name} is reviewing\u{2026}"),
+    result_reviewed_by: |name| format!("Reviewed by {name}"),
+    result_reviewed_stale: |name| {
+        format!("Reviewed by {name} \u{00b7} files changed since the review")
+    },
+    result_review_again: "Review again",
+    result_show_more: |n| format!("Show {n} more"),
+    checks_passed: "Passed",
+    checks_failed: "Failed",
+    checks_not_confirmed: "Not confirmed",
+    checks_not_run: "Not run",
+    checks_out_of_date: "Out of date",
+    checks_ran: "Ran",
+    checks_reported_by_model: "Reported by the model, not confirmed",
+    checks_none: "No checks reported",
+    checks_on: "Checks on",
+    checks_off: "Checks off",
+    checks_switch_on_tip: "Checks are on. Click to skip tests, builds and linters.",
+    checks_switch_off_tip:
+        "Checks are off. Click to run the smallest relevant checks after changes.",
+    checks_run_once_tip: "Run checks once for this turn",
+    checks_cut: |n| {
+        if n == 1 {
+            "1 more check not shown".to_string()
+        } else {
+            format!("{n} more checks not shown")
+        }
+    },
+    result_passed_at: |at, cmd| format!("Passed at {at} \u{2014} {cmd}"),
+    result_stale: |at, cmd| format!("Passed at {at}, may be out of date \u{2014} {cmd}"),
+    result_failed_at: |at, cmd| format!("Failed at {at} \u{2014} {cmd}"),
+    result_ran_at: |at, cmd| format!("Ran at {at} \u{2014} {cmd}"),
+    result_prior_failure: |cmd| format!("Prior failure: {cmd}"),
+    result_before: "Before",
+    result_after: "After",
     subagent_close_tip: "Close the subagent window",
     subagent_open_tip: "Open the subagent chat in its own window",
     subagent_running: |n| {

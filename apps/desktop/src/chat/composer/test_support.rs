@@ -23,6 +23,8 @@ pub(crate) fn vm(input: String) -> SessionVm {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -50,9 +52,12 @@ pub(crate) fn vm(input: String) -> SessionVm {
         rich_blocks: Default::default(),
         diff: None,
         changes: Default::default(),
+        result_cards: Default::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),
+        checks_changed: None,
+        run_checks: false,
         computer_on: false,
         computer_waits: false,
         turn_files: Default::default(),
@@ -73,6 +78,7 @@ pub(crate) fn vm(input: String) -> SessionVm {
         provider_names: Vec::new(),
         renaming: None,
         scroll_to_end: false,
+        scroll_to_message: None,
         transcript: Default::default(),
         row_heights: Default::default(),
     }
@@ -86,6 +92,8 @@ pub(super) fn height_with_note(note: Option<(String, std::time::Instant)>) -> f3
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -126,6 +134,8 @@ pub(super) fn render(input: String) -> egui::Rect {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -161,6 +171,8 @@ pub(super) fn box_rect(status: SessionStatus) -> egui::Rect {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -222,6 +234,8 @@ pub(super) fn frame(
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],

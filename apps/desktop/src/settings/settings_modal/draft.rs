@@ -25,6 +25,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::SendWhileRunning
             | Setting::InputBreakAll
             | Setting::SharedMemory
+            | Setting::ChecksByDefault
             | Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
@@ -69,7 +70,11 @@ impl Draft {
         );
         put("font_family", cfg.font_family.clone().unwrap_or_default());
         put("code_font_family", cfg.code_font_family.clone());
-        put("max_broadcast_hops", cfg.max_broadcast_hops.to_string());
+        put(
+            "max_broadcast_hops",
+            cfg.max_broadcast_hops
+                .map_or_else(String::new, |n| n.to_string()),
+        );
         put("editor.tab_size", cfg.tab_size.to_string());
         put(
             "rich_output_prompt",
@@ -176,6 +181,7 @@ impl Draft {
     /// default applies.
     fn value(&self, id: &str, text: &str) -> Option<Value> {
         Some(match id {
+            "max_broadcast_hops" if text.trim().is_empty() => Value::Null,
             "max_broadcast_hops" | "editor.tab_size" | "remote.udp_port" => text
                 .trim()
                 .parse::<u64>()
@@ -278,6 +284,7 @@ impl Draft {
             Setting::SendWhileRunning => a.send_while_running == b.send_while_running,
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
             Setting::SharedMemory => a.shared_memory == b.shared_memory,
+            Setting::ChecksByDefault => a.checks_by_default == b.checks_by_default,
             Setting::WordWrap => a.word_wrap == b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace == b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
@@ -302,6 +309,7 @@ impl Draft {
             Setting::SendWhileRunning => a.send_while_running = b.send_while_running,
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
             Setting::SharedMemory => a.shared_memory = b.shared_memory,
+            Setting::ChecksByDefault => a.checks_by_default = b.checks_by_default,
             Setting::WordWrap => a.word_wrap = b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace = b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,

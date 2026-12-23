@@ -388,7 +388,7 @@ pub const ES: Strings = Strings {
         rich_hide_source: "Ocultar fuente",
         rich_image_failed: |reason| format!("No se pudo cargar la imagen: {reason}"),
         rich_loading_image: "Cargando imagen\u{2026}",
-        rich_open: "Abrir",
+        rich_open_in_browser: "Abrir en el navegador",
         rich_open_url: "Abrir URL",
         rich_opened: "Abierto en el navegador",
         rich_opening: "Abriendo\u{2026}",
@@ -396,6 +396,7 @@ pub const ES: Strings = Strings {
         rich_retry: "Reintentar",
         rich_show_source: "Mostrar fuente",
         rich_zoom: "Ampliar",
+        point_and_fix: "Marcar lo que está mal",
         subagent_close_tip: "Cerrar la ventana del subagente",
         subagent_open_tip: "Abrir el chat del subagente en su propia ventana",
         subagent_running: |n| {

@@ -225,6 +225,9 @@ impl egui::Plugin for SelectionWatcher {
         for command in &mut output.platform_output.commands {
             if let OutputCommand::CopyText(copied) = command {
                 copied.retain(|c| c != crate::chat::rich::markdown::BREAK_MARK);
+                if copied.contains("```") || copied.contains("~~~") {
+                    *copied = xade_core::checks::plain_text(copied);
+                }
             }
         }
         let Some(pos) = ctx.data_mut(|d| d.remove_temp::<Pos2>(Id::unique(READING))) else {
@@ -276,6 +279,7 @@ pub fn ends_text_selection(ctx: &egui::Context) -> bool {
 
 /// `> ` before every line, ready to type under.
 fn quoted(text: &str) -> String {
+    let text = xade_core::checks::plain_text(text);
     let mut out: String = text
         .trim_end()
         .lines()
@@ -691,7 +695,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         } else if search {
             ctx.open_url(egui::OpenUrl::new_tab(search_url(&text)));
         } else if copy {
-            ctx.copy_text(text);
+            ctx.copy_text(xade_core::checks::plain_text(&text));
         } else if let Some(kind) = chat {
             app.focus(kind);
             match kind {

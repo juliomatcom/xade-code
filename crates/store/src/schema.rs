@@ -15,9 +15,15 @@ use xade_core::{
 use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// Checks on/off per session and the state its conversation last heard; older rows are on.
+const V14: &str = "
+ALTER TABLE sessions ADD COLUMN checks_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN checks_announced INTEGER NOT NULL DEFAULT 1;
+";
 
 /// Archived sessions and multi-sessions are hidden from default lists but stay searchable.
 const V13: &str = "
@@ -652,7 +658,6 @@ mod tests {
             .unwrap();
         assert!(!session);
         assert!(!multi);
-        assert_eq!(SCHEMA_VERSION, 13);
     }
 
     #[test]

@@ -174,6 +174,7 @@ impl Fake {
             auto_mode: auto,
             resume: resume.map(String::from),
             computer_use: None,
+            instructions: None,
         }
     }
 
@@ -187,6 +188,19 @@ impl Fake {
         self.provider
             .spawn(Self::config(model, effort, auto, resume))
             .expect("spawn")
+    }
+
+    fn spawn_with_instructions(
+        &self,
+        model: &str,
+        effort: Effort,
+        auto: bool,
+        resume: Option<&str>,
+        instructions: Option<&str>,
+    ) -> SessionHandle {
+        let mut cfg = Self::config(model, effort, auto, resume);
+        cfg.instructions = instructions.map(String::from);
+        self.provider.spawn(cfg).expect("spawn")
     }
 
     /// A session for a [`ready`] script.
@@ -393,6 +407,48 @@ async fn a_prompt_queued_during_the_handshake_runs_after_it() {
     assert_eq!(sent[1]["params"]["mcpServers"], json!([]));
     assert_eq!(f.texts("session/prompt"), ["hello"]);
     assert_eq!(f.read("runs.log")[0]["argv"], json!(["acp"]));
+}
+
+#[tokio::test]
+async fn instructions_are_merged_into_opencode_config_for_new_and_resumed_sessions() {
+    let f = recorded("simple_turn");
+    let mut h =
+        f.spawn_with_instructions(MODEL, Effort::Default, true, None, Some("[Xade Checks]"));
+    f.wait_for("initialize").await;
+    shutdown(&mut h).await;
+    let env: Option<String> = serde_json::from_value(f.read("env.json").remove(0)).expect("env");
+    let config: Value = serde_json::from_str(&env.expect("set")).expect("json");
+    let list = config["instructions"].as_array().expect("instructions");
+    assert_eq!(list.len(), 1);
+    let path = PathBuf::from(list[0].as_str().expect("path"));
+    assert_eq!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("instructions.md")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("instruction file"),
+        "[Xade Checks]"
+    );
+
+    let mut s = initialize("2.4.2");
+    s.extend([
+        request("session/resume", "resume"),
+        answer(
+            "resume",
+            json!({"configOptions": options("m", "default", &["default"], "build")}),
+        ),
+    ]);
+    let f = scripted(s);
+    let mut h =
+        f.spawn_with_instructions("m", Effort::Default, true, Some(SID), Some("[Xade Checks]"));
+    prompt(&h, "x");
+    f.wait_for("session/resume").await;
+    shutdown(&mut h).await;
+    let env: Option<String> = serde_json::from_value(f.read("env.json").remove(0)).expect("env");
+    let config: Value = serde_json::from_str(&env.expect("set")).expect("json");
+    assert!(config["instructions"]
+        .as_array()
+        .is_some_and(|a| a.len() == 1));
 }
 
 #[tokio::test]

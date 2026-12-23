@@ -70,6 +70,9 @@ pub(crate) enum ActorCmd {
         updated_input: Option<String>,
     },
     SetAutoMode(bool),
+    SetChecksEnabled(bool),
+    /// One hidden check-only turn; no user message is stored.
+    RunChecks,
     SetComputerUse(Option<ComputerMcpSpec>),
     SetModel(String),
     SetEffort(Effort),
@@ -126,6 +129,13 @@ pub(crate) struct Actor {
     team_shared: Option<String>,
     /// The rich-output note (manager preamble) for a fresh provider conversation.
     rich_output: Option<String>,
+    /// The always-on checks report note for a fresh provider conversation.
+    checks_prompt: Option<String>,
+    /// The checks state in a prompt the provider has not answered yet; it becomes
+    /// `session.checks_announced` with the first output, and is dropped when none comes.
+    checks_sent: Option<bool>,
+    /// Top instructions for the provider's own instruction channel, sent on every spawn.
+    instructions: Option<String>,
     /// Whether this provider conversation started fresh (not resumed or imported).
     fresh: bool,
     /// The hand-off sent and not yet seen processed (no assistant output since). Put back when
@@ -227,6 +237,9 @@ impl Actor {
             handoff: None,
             team_shared: None,
             rich_output: None,
+            checks_prompt: None,
+            checks_sent: None,
+            instructions: None,
             fresh,
             handoff_sent: None,
             unstored: false,
@@ -277,6 +290,18 @@ impl Actor {
     /// The rich-output note for a fresh provider conversation.
     pub(crate) fn with_rich_output(mut self, preamble: Option<String>) -> Self {
         self.rich_output = preamble;
+        self
+    }
+
+    /// The always-on checks report note for a fresh provider conversation.
+    pub(crate) fn with_checks_prompt(mut self, prompt: Option<String>) -> Self {
+        self.checks_prompt = prompt;
+        self
+    }
+
+    /// Top instructions delivered by the provider itself on every spawn.
+    pub(crate) fn with_instructions(mut self, instructions: Option<String>) -> Self {
+        self.instructions = instructions;
         self
     }
 
@@ -381,9 +406,9 @@ impl Actor {
 
     /// Builds the first-prompt context for a provider conversation that does not exist yet.
     /// Team members put the byte-identical shared prefix first (memory, common instructions,
-    /// team rules and roster, rich output), then the member-specific tail (identity, own block),
-    /// then history; standalone sessions keep their history, rich output and memory order.
-    /// Called once, so a resumed conversation is never told anything new.
+    /// team rules and roster, rich output, checks), then the member-specific tail (identity, own
+    /// block), then history; standalone sessions keep their history, rich output, checks and
+    /// memory order. Called once, so a resumed conversation is never told anything new.
     async fn add_first_context(&mut self) {
         if std::mem::replace(&mut self.first_context_added, true) {
             return;
@@ -399,6 +424,7 @@ impl Actor {
             }
         }
         let rich_output = self.rich_output.take();
+        let checks_prompt = self.checks_prompt.take();
         if self.team_shared.is_some() {
             let (common, member) = self.team_instructions().await;
             let handle = self.session.agent_handle.as_deref().unwrap_or("assistant");
@@ -410,13 +436,14 @@ impl Actor {
                 common,
                 shared,
                 rich_output,
+                checks_prompt,
                 Some(identity),
                 member,
                 history,
             ]);
         } else {
             let history = self.handoff.take();
-            self.handoff = Self::join_context([history, rich_output, memory]);
+            self.handoff = Self::join_context([history, rich_output, checks_prompt, memory]);
         }
     }
 
@@ -567,6 +594,8 @@ impl Actor {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         }
@@ -700,7 +729,7 @@ impl Actor {
                 self.mark_sent_if_changed();
                 self.human_turn = false;
                 self.set_status(SessionStatus::Streaming);
-                let prompt = self.build_prompt(None, prompt_text).await;
+                let prompt = self.build_prompt(None, prompt_text, true).await;
                 self.command(SessionCommand::SendPrompt(prompt));
             }
             ActorCmd::Interrupt => {
@@ -733,6 +762,23 @@ impl Actor {
             ActorCmd::SetAutoMode(on) => {
                 self.set_auto(on);
                 return self.apply_pending().await;
+            }
+            ActorCmd::SetChecksEnabled(on) => {
+                if self.session.checks_enabled != on {
+                    self.session.checks_enabled = on;
+                    let mut op = self.update();
+                    if let WriteOp::UpdateSession { checks_enabled, .. } = &mut op {
+                        *checks_enabled = Some(on);
+                    }
+                    self.write(op);
+                }
+            }
+            ActorCmd::RunChecks => {
+                if self.status != SessionStatus::Idle {
+                    self.emit(AppEventKind::Error("session is busy".into()));
+                    return true;
+                }
+                self.dispatch_run_checks().await;
             }
             ActorCmd::SetComputerUse(spec) => {
                 self.computer_use = spec;
@@ -844,7 +890,37 @@ impl Actor {
             self.human_turn = self.scheduled.is_none();
             self.set_status(SessionStatus::Streaming);
         }
-        let prompt = self.build_prompt(context, text).await;
+        let prompt = self.build_prompt(context, text, true).await;
+        self.command(SessionCommand::SendPrompt(prompt));
+    }
+
+    /// The provider answered, so its conversation now knows the checks state it was sent.
+    fn confirm_checks_notice(&mut self) {
+        let Some(on) = self.checks_sent.take() else {
+            return;
+        };
+        self.session.checks_announced = on;
+        let mut op = self.update();
+        if let WriteOp::UpdateSession {
+            checks_announced, ..
+        } = &mut op
+        {
+            *checks_announced = Some(on);
+        }
+        self.write(op);
+    }
+
+    /// Sends a hidden one-shot check request; no user message is stored or shown, so the reply
+    /// extends the current turn and updates its result card's checks.
+    async fn dispatch_run_checks(&mut self) {
+        self.ttft_start = Some(tokio::time::Instant::now());
+        self.emit(AppEventKind::Ttft(TtftEvent::Started));
+        self.human_turn = false;
+        self.set_status(SessionStatus::Streaming);
+        self.mark_sent_if_changed();
+        let prompt = self
+            .build_prompt(None, RUN_CHECKS_ONCE.to_string(), false)
+            .await;
         self.command(SessionCommand::SendPrompt(prompt));
     }
 
@@ -1014,7 +1090,12 @@ impl Actor {
         });
     }
 
-    async fn build_prompt(&mut self, context: Option<String>, text: String) -> String {
+    async fn build_prompt(
+        &mut self,
+        context: Option<String>,
+        text: String,
+        notice: bool,
+    ) -> String {
         // A CLI reads a slash command only at the very start: the hand-off waits for the next one.
         if context.is_none() && is_slash_command(&text) {
             return text;
@@ -1028,9 +1109,16 @@ impl Actor {
         let taken = std::mem::take(&mut self.pending_guest_reviews);
         let reviews = guest_review_context(&taken);
         self.guest_reviews_sent.extend(taken);
-        match (handoff, reviews, context) {
-            (None, None, None) => text,
-            (handoff, reviews, context) => [handoff, reviews, context, Some(text)]
+        // Tell the model the current checks state only after it changed or started off.
+        let on = self.session.checks_enabled;
+        let heard = self.checks_sent.unwrap_or(self.session.checks_announced);
+        let checks = (notice && on != heard).then(|| {
+            self.checks_sent = Some(on);
+            checks_notice(on)
+        });
+        match (handoff, reviews, context, checks) {
+            (None, None, None, None) => text,
+            (handoff, reviews, context, checks) => [handoff, reviews, context, checks, Some(text)]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
@@ -1081,6 +1169,7 @@ impl Actor {
         ) {
             self.handoff_sent = None;
             self.guest_reviews_sent.clear();
+            self.confirm_checks_notice();
         }
         // TTFT ends at the first output of the turn.
         let first_output = match &ev {
@@ -1252,6 +1341,7 @@ impl Actor {
                     back.append(&mut self.pending_guest_reviews);
                     self.pending_guest_reviews = back;
                 }
+                self.checks_sent = None;
                 if let Some(h) = self.handoff_sent.take() {
                     // The turn ended without any output: the provider may never have seen it.
                     self.handoff = Some(h);
@@ -1362,6 +1452,7 @@ impl Actor {
             auto_mode: self.session.auto_mode,
             resume: self.session.provider_session_id.clone(),
             computer_use: self.computer_use.clone(),
+            instructions: self.instructions.clone(),
         };
         self.computer_attached.clone_from(&self.computer_use);
         match self.provider.spawn(cfg) {
@@ -1390,6 +1481,18 @@ impl Actor {
         .await;
     }
 }
+
+/// One-line checks state, sent once with the next message after a change.
+fn checks_notice(on: bool) -> String {
+    if on {
+        "[Xade: checks are now on]".to_string()
+    } else {
+        "[Xade: checks are now off]".to_string()
+    }
+}
+
+/// One-shot check request from the result card, overriding checks off for this turn only.
+const RUN_CHECKS_ONCE: &str = "[Xade: run the smallest relevant checks for the current changes once, even if checks are off. End this reply with a ```checks block of what you actually ran this turn using pass/fail/skip rows (not `off`); checks stay off afterwards.]";
 
 /// `/name` or `/plugin:name` first, as opposed to a message that starts with a path.
 fn is_slash_command(text: &str) -> bool {
@@ -1467,6 +1570,8 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1663,6 +1768,8 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,

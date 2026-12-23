@@ -333,6 +333,7 @@ mod tests {
                 auto_mode: false,
                 resume: None,
                 computer_use: None,
+                instructions: None,
             }),
             Err(ProviderError::NotInstalled)
         ));

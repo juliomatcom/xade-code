@@ -61,6 +61,30 @@ fn send_while_running_defaults_to_queue_and_rejects_unknown_values() {
 }
 
 #[test]
+fn max_broadcast_hops_defaults_off_and_accepts_null_or_a_whole_number_from_one_to_one_thousand() {
+    assert_eq!(Config::default().max_broadcast_hops, None);
+    let hops = |json: &str| Config::parse(json).map(|c| c.max_broadcast_hops);
+    assert_eq!(hops("{}"), Ok(None));
+    assert_eq!(hops(r#"{"max_broadcast_hops":null}"#), Ok(None));
+    assert_eq!(hops(r#"{"max_broadcast_hops":1}"#), Ok(Some(1)));
+    assert_eq!(hops(r#"{"max_broadcast_hops":1000}"#), Ok(Some(1000)));
+    for bad in ["0", "1001", "-1", "2.5", r#""5""#, "true", "[]", "{}"] {
+        let err = Config::parse(&format!(r#"{{"max_broadcast_hops":{bad}}}"#)).unwrap_err();
+        assert!(err.contains("max_broadcast_hops"), "{bad}: {err}");
+    }
+    for value in [None, Some(7)] {
+        let cfg = Config {
+            max_broadcast_hops: value,
+            ..Config::default()
+        };
+        let text = file::with_config("{}", &cfg).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), cfg);
+    }
+    let null = file::with_config("{}", &Config::default()).unwrap();
+    assert!(null.contains("\"max_broadcast_hops\": null"), "{null}");
+}
+
+#[test]
 fn send_on_enter_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().send_on_enter);
     assert!(
@@ -147,6 +171,18 @@ fn word_wrap_defaults_to_true_and_must_be_a_bool() {
     assert!(!Config::parse(r#"{"word_wrap":false}"#).unwrap().word_wrap);
     assert!(Config::parse(r#"{"word_wrap":1}"#).is_err());
     assert!(Config::parse(r#"{"word_wrap":null}"#).is_err());
+}
+
+#[test]
+fn checks_by_default_defaults_to_true_and_must_be_a_bool() {
+    assert!(Config::default().checks_by_default);
+    assert!(
+        !Config::parse(r#"{"checks_by_default":false}"#)
+            .unwrap()
+            .checks_by_default
+    );
+    assert!(Config::parse(r#"{"checks_by_default":"no"}"#).is_err());
+    assert!(Config::parse(r#"{"checks_by_default":null}"#).is_err());
 }
 
 #[test]
@@ -965,12 +1001,13 @@ fn changed_config() -> Config {
         terminal_shell: Some(PathBuf::from("/bin/zsh")),
         terminal_transparency: 15,
         shared_memory: false,
+        checks_by_default: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),
         diff_review_prompt: PathBuf::from("c.md"),
         rich_output_prompt: None,
-        max_broadcast_hops: 7,
+        max_broadcast_hops: Some(7),
         remote_udp_port: 47832,
         remote_port_mapping: false,
         remote_worker_url: None,

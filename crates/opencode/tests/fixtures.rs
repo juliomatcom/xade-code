@@ -12,7 +12,7 @@ use xade_acp::rpc::{self, Incoming};
 use xade_core::{ProviderEvent, UsageTotals};
 use xade_opencode::Translator;
 
-const ALL: [&str; 21] = [
+const ALL: [&str; 23] = [
     "background_subagent",
     "bad_model",
     "bad_resume",
@@ -20,6 +20,7 @@ const ALL: [&str; 21] = [
     "edit",
     "edit_auto",
     "edit_deny",
+    "failing_command",
     "interrupt",
     "interrupt_pending_permission",
     "patch",
@@ -30,6 +31,7 @@ const ALL: [&str; 21] = [
     "steer_idle",
     "subagent",
     "thinking",
+    "timeout_command",
     "tool_allow",
     "tool_deny",
     "two_turns",
@@ -499,6 +501,69 @@ fn an_allowed_command() {
     );
     assert_eq!(results(&ev)[0].1, "hello-fixture\n");
     assert_eq!(requests_match_their_calls(&ev), 1);
+}
+
+/// A command moved to the background on timeout is not yet failed, and has no exit code for the
+/// result card to trust as a pass.
+#[test]
+fn timeout_command_has_no_exit_code() {
+    let ev = run("timeout_command");
+    let result = ev
+        .iter()
+        .find_map(|e| match e {
+            ProviderEvent::ToolResult {
+                is_error,
+                output,
+                structured_json,
+                ..
+            } => Some((*is_error, output.as_str(), structured_json.as_deref())),
+            _ => None,
+        })
+        .expect("tool result");
+    assert!(!result.0, "a moved-to-background command is not an error");
+    assert!(result.1.contains("moved to the background"), "{}", result.1);
+    assert!(
+        result.2.is_none(),
+        "no structured exit code is present: {:?}",
+        result.2
+    );
+}
+
+/// A command that exits non-zero is an error even though OpenCode says `completed`.
+#[test]
+fn failing_command_carries_exit_code_as_tool_error() {
+    let ev = run("failing_command");
+    assert_eq!(
+        shape(&ev),
+        ["use:Bash", "result:err", "delta", "text", "turn:ok"]
+    );
+    let result = ev
+        .iter()
+        .find_map(|e| match e {
+            ProviderEvent::ToolResult {
+                is_error,
+                output,
+                structured_json,
+                ..
+            } => Some((
+                *is_error,
+                output.as_str(),
+                structured_json
+                    .as_deref()
+                    .map(|s| serde_json::from_str::<Value>(s).expect("structured json")),
+            )),
+            _ => None,
+        })
+        .expect("tool result");
+    assert!(result.0);
+    assert!(result.1.contains("Exit code: 7"), "{}", result.1);
+    assert_eq!(
+        result
+            .2
+            .as_ref()
+            .map(|v| &v[xade_core::SHELL_EXIT_CODE_KEY]),
+        Some(&json!(7))
+    );
 }
 
 /// A rejected call fails, and the whole prompt ends `cancelled`.

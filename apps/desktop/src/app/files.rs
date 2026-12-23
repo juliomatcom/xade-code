@@ -889,6 +889,11 @@ impl App {
                     }
                     self.resolve_repo(dir, None, None);
                 }
+                let root = workspace_root_containing(&self.home.workspaces, &self.sessions, &path)
+                    .or_else(|| path.parent().map(Path::to_path_buf));
+                if let Some(root) = root {
+                    self.note_workspace_edit(root, OffsetDateTime::now_utc());
+                }
             }
             SaveOutcome::Cancelled => {}
             SaveOutcome::Failed(e) => {

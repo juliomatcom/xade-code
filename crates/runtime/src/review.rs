@@ -263,6 +263,7 @@ impl ReviewJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         };
         let throwaway = Throwaway {
             provider: reviewer,
@@ -372,6 +373,7 @@ impl AskJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         };
         let throwaway = Throwaway {
             provider: id,

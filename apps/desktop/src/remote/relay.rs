@@ -139,11 +139,16 @@ fn role(r: Role) -> RemoteRole {
 
 /// Wire form of a stored message, exactly as persisted.
 pub fn remote_message(m: &Message) -> RemoteMessage {
+    let text = if m.role == Role::Assistant {
+        xade_core::checks::plain_text(&m.content_text)
+    } else {
+        m.content_text.clone()
+    };
     RemoteMessage {
         id: m.id.to_string(),
         seq: m.seq,
         role: role(m.role),
-        text: m.content_text.clone(),
+        text,
         thinking: m.thinking_text.clone(),
         tool_name: m.tool_name.clone(),
         tool_use_id: m.tool_use_id.clone(),
@@ -163,12 +168,16 @@ fn remote_team_message(m: &TeamMessage) -> RemoteTeamMessage {
             ..
         } => (Some(sender_handle.clone()), targets.clone()),
     };
+    let text = match m.kind {
+        TeamMessageKind::Broadcast { .. } => xade_core::checks::plain_text(&m.content_text),
+        TeamMessageKind::User { .. } => m.content_text.clone(),
+    };
     RemoteTeamMessage {
         id: m.id.to_string(),
         seq: m.seq,
         sender_handle,
         targets,
-        text: m.content_text.clone(),
+        text,
         created_at: m.created_at.unix_timestamp(),
     }
 }
@@ -195,6 +204,11 @@ fn tail_keys(messages: &[RemoteMessage]) -> impl Iterator<Item = String> + '_ {
 }
 
 fn live_message(role: RemoteRole, text: String, at: time::OffsetDateTime) -> RemoteMessage {
+    let text = if role == RemoteRole::Assistant {
+        xade_core::checks::plain_text(&text)
+    } else {
+        text
+    };
     RemoteMessage {
         id: Uuid::new_v4().to_string(),
         seq: 0,
@@ -1801,6 +1815,8 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: xade_core::Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
             usage: xade_core::UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -2076,6 +2092,34 @@ mod tests {
             l.cmds.try_recv(),
             Ok(ManagerCmd::CloseMulti { multi_id }) if multi_id.0 == mid
         ));
+    }
+
+    #[test]
+    fn phone_shows_checks_as_a_plain_list() {
+        let m = Message {
+            id: Uuid::new_v4(),
+            session_id: SessionId::new(),
+            seq: 1,
+            role: Role::Assistant,
+            content_text: "Done.\n\n```checks\nfail | e2e | Opens a session | npm run e2e\n```"
+                .into(),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: time::OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+        };
+        let wire = remote_message(&m);
+        assert_eq!(wire.text, "Done.\n\nFailed: e2e, Opens a session");
+        let live = live_message(
+            RemoteRole::Assistant,
+            m.content_text.clone(),
+            time::OffsetDateTime::now_utc(),
+        );
+        assert_eq!(live.text, wire.text);
     }
 
     #[test]

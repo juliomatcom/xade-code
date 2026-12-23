@@ -4,6 +4,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -601,6 +602,8 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     let mut h = common::start_with(dir.path(), vec![Arc::new(claude.clone())]).await;
     h.tx.send(ManagerCmd::SetPreamble(Some("[note]".into())))
         .unwrap();
+    h.tx.send(ManagerCmd::SetChecksPrompt(Some("[checks]".into())))
+        .unwrap();
     h.tx.send(ManagerCmd::CreateMulti {
         workspace_id: h.workspace_id,
         cwd: h.cwd.clone(),
@@ -641,8 +644,148 @@ async fn members_get_the_preamble_after_the_team_instructions() {
             .unwrap_or_else(|| panic!("no {what} in {prompt}"))
     };
     assert!(at("[Team Session Instructions]") < at("[note]"));
-    assert!(at("[note]") < at("You are #opus-1"));
+    assert!(at("[note]") < at("[checks]"));
+    assert!(at("[checks]") < at("You are #opus-1"));
     assert!(prompt.ends_with("hello"));
+}
+
+#[tokio::test]
+async fn team_checks_inherit_the_default_and_toggle_notices_on_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let mut h = common::start_with(dir.path(), vec![Arc::new(claude.clone())]).await;
+    h.tx.send(ManagerCmd::SetChecksByDefault(false)).unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: String::new(),
+        members: vec![spec(ProviderId::Claude, "claude-opus-4-6")],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, members) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let member = members[0].id;
+    assert!(
+        !members[0].checks_enabled,
+        "new members inherit the setting"
+    );
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "hello".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_turns(&mut h, 1).await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: member,
+        on: true,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "again".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_turns(&mut h, 1).await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert!(
+        prompts[0].ends_with("[Xade: checks are now off]\nhello"),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].ends_with("[Xade: checks are now on]\nagain"),
+        "{}",
+        prompts[1]
+    );
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert!(loaded.members[0].0.checks_enabled, "the toggle is stored");
+
+    h.tx.send(ManagerCmd::SetChecksByDefault(true)).unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Second".into(),
+        members: vec![spec(ProviderId::Claude, "claude-opus-4-6")],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let second = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { members, .. } => Some(members[0].checks_enabled),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        second,
+        "a team created after the setting changes starts with it"
+    );
+}
+
+#[tokio::test]
+async fn a_member_reached_only_by_a_broadcast_hears_that_checks_are_off_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["<broadcast>one</broadcast>", "<broadcast>two</broadcast>"],
+    );
+    let mut h = common::start_with(dir.path(), vec![Arc::new(claude.clone())]).await;
+    h.tx.send(ManagerCmd::SetChecksByDefault(false)).unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: String::new(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let multi_id = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, .. } => Some(multi.id),
+            _ => None,
+        })
+        .unwrap();
+    for text in ["#opus-1: go", "#opus-1: again"] {
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: text.into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        wait_turns(&mut h, 2).await;
+    }
+    let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+    assert_eq!(prompts.len(), 2);
+    let notice = "[Xade: checks are now off]";
+    assert_eq!(prompts[0].matches(notice).count(), 1, "{}", prompts[0]);
+    assert!(!prompts[1].contains(notice), "{}", prompts[1]);
 }
 
 #[tokio::test]
@@ -795,6 +938,8 @@ async fn hop_cap_pauses_broadcast_loops_and_interrupt_clears_queues() {
         })
         .unwrap();
 
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(20)))
+        .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
         text: "#opus-1: start ping pong".into(),
@@ -865,7 +1010,7 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
         })
     };
 
-    h.tx.send(ManagerCmd::SetMaxBroadcastHops(3)).unwrap();
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(3))).unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
         text: "#opus-1: start ping pong".into(),
@@ -884,7 +1029,7 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
     assert_eq!(paused_hops(&evs), Some(3));
 
     // Lowered below what the chain has already counted (0 clamps to 1): it pauses at its next hop.
-    h.tx.send(ManagerCmd::SetMaxBroadcastHops(0)).unwrap();
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(0))).unwrap();
     h.tx.send(ManagerCmd::ResumeMultiBroadcasts { multi_id })
         .unwrap();
     let evs = h
@@ -896,6 +1041,97 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
         })
         .await;
     assert_eq!(paused_hops(&evs), Some(1));
+
+    // Setting it back to `None` turns the cap off; the chain keeps going.
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(None)).unwrap();
+    h.tx.send(ManagerCmd::ResumeMultiBroadcasts { multi_id })
+        .unwrap();
+    let turns = Arc::new(AtomicUsize::new(0));
+    let seen = turns.clone();
+    let evs = h
+        .until(10, move |e| {
+            if matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            ) {
+                seen.fetch_add(1, Ordering::SeqCst) + 1 >= 4
+            } else {
+                false
+            }
+        })
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e.kind,
+            AppEventKind::MultiBroadcastPaused { paused: true, .. }
+        )),
+        "clearing the cap still paused"
+    );
+}
+
+#[tokio::test]
+async fn broadcast_hop_cap_is_off_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<broadcast>ping</broadcast>"; 24]);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["<broadcast>pong</broadcast>"; 24]);
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Unlimited Default".into(),
+        members: vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, sonnet_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[1].id)),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "#opus-1: start ping pong".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let turns = Arc::new(AtomicUsize::new(0));
+    let seen = turns.clone();
+    let evs = h
+        .until(15, move |e| {
+            if e.session_id == Some(sonnet_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+            {
+                seen.fetch_add(1, Ordering::SeqCst) + 1 >= 21
+            } else {
+                false
+            }
+        })
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e.kind,
+            AppEventKind::MultiBroadcastPaused { paused: true, .. }
+        )),
+        "the default hop cap paused a team"
+    );
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").len() > 20);
 }
 
 #[tokio::test]
@@ -1187,6 +1423,8 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
         sent_model_id: "claude-opus-4-6".into(),
         sent_effort: Effort::High,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -1362,6 +1600,8 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         sent_model_id: "claude-opus-4-6".into(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -1591,6 +1831,8 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
         sent_model_id: "claude-opus-4-6".into(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -1979,6 +2221,8 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
         ],
     )
     .await;
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(20)))
+        .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
         text: "#opus-1: start".into(),
@@ -2142,7 +2386,7 @@ async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
         ]],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
-    h.tx.send(ManagerCmd::SetMaxBroadcastHops(1)).unwrap();
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(1))).unwrap();
     h.tx.send(ManagerCmd::CreateMulti {
         workspace_id: h.workspace_id,
         cwd: h.cwd.clone(),
@@ -2773,12 +3017,14 @@ async fn high_context_fill_refreshes_lazily_and_deletes_the_old_session_after_fi
         claude.inner.deleted.lock().unwrap().contains(&old_psid)
     })
     .await;
-    let markers: Vec<_> = std::fs::read_dir(&h.forks)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".throwaway"))
-        .collect();
-    assert!(markers.is_empty(), "throwaway marker cleaned after delete");
+    // The marker goes right after the delete returns, on the manager's side.
+    wait_for("throwaway marker cleaned after delete", || {
+        std::fs::read_dir(&h.forks)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".throwaway"))
+    })
+    .await;
     cleanup_scratchpad(multi_id);
 }
 

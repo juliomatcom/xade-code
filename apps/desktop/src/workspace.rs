@@ -34,6 +34,7 @@ use crate::windows::database::{self, DatabaseVm};
 use crate::windows::git::{self as git_window, GitWindowVm};
 use crate::windows::guide::{self, GuideVm};
 use crate::windows::multi::{self, MultiSessionVm};
+use crate::windows::preview::{self, PreviewId, PreviewVm};
 use crate::windows::session;
 use crate::windows::usage::{self, UsageVm};
 use crate::workspace::diff::modal::{self, ModalAction};
@@ -80,6 +81,8 @@ pub enum WindowKind {
     /// What a repo's working tree, branches or pull request change, as a map of files; any number
     /// of them can be open.
     ChangesReview(ChangesReviewId),
+    /// A canvas or picture preview window; any number can be open and none are saved.
+    Preview(PreviewId),
 }
 
 impl WindowKind {
@@ -93,7 +96,8 @@ impl WindowKind {
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
-            | WindowKind::ChangesReview(_) => None,
+            | WindowKind::ChangesReview(_)
+            | WindowKind::Preview(_) => None,
         }
     }
 }
@@ -117,6 +121,7 @@ enum Taken {
     Usage(Box<UsageVm>),
     Git(Box<GitWindowVm>),
     ChangesReview(ChangesReviewId, Box<ChangesReviewWindowVm>),
+    Preview(PreviewId, Box<PreviewVm>),
 }
 
 /// What session views need from `App` while their `SessionVm` is borrowed out of it.
@@ -136,6 +141,10 @@ pub struct Env<'a> {
     pub focused: bool,
     /// The pictures chat shows.
     pub media: &'a MediaCache,
+    /// The newest edit time seen in this window's workspace, when there has been one.
+    pub workspace_last_edit: Option<time::OffsetDateTime>,
+    /// When this app process started; older checks read as stale.
+    pub app_started_at: time::OffsetDateTime,
     /// Takes the working tree's snapshot before a turn's prompt goes out; `None` sends at once.
     pub presnap: Option<&'a crate::app::PreSnap>,
 }
@@ -143,7 +152,7 @@ pub struct Env<'a> {
 /// Builds the `Env` of a window from `App`'s fields, so the borrow stays on those fields and
 /// leaves the others (`md_cache`, the layout) free.
 macro_rules! env {
-    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr) => {
+    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr) => {
         Env {
             cmd_tx: &$app.cmd_tx,
             providers: &$app.providers,
@@ -154,6 +163,8 @@ macro_rules! env {
             ide_context: $ide,
             focused: $focused,
             media: &$app.media,
+            workspace_last_edit: $ws_edit,
+            app_started_at: $app.app_started_at,
             presnap: Some($presnap),
         }
     };
@@ -310,6 +321,15 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                     TabIcon::ChangesReview,
                     tw.pr_close,
                 ),
+                WindowKind::Preview(id) => {
+                    let title = app
+                        .previews
+                        .get(&id)
+                        .map(|vm| vm.content.title().trim().to_string())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| tw.preview_title.to_string());
+                    (title, TabIcon::Preview, tw.preview_close)
+                }
             };
             TabInfo {
                 kind,
@@ -562,6 +582,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             pane.window_rect,
         );
         let tab_infos = tab_infos(app, &tabs);
+        let pane_edit = match kind {
+            WindowKind::Session(id) => app
+                .sessions
+                .get(&id)
+                .and_then(|vm| app.workspace_last_edit_for(vm.session.workspace_id, &vm.cwd)),
+            WindowKind::MultiSession(id) => app
+                .multi_sessions
+                .get(&id)
+                .and_then(|vm| app.workspace_last_edit_for(vm.multi.workspace_id, &vm.cwd)),
+            _ => None,
+        };
         let taken = if collapsed {
             None
         } else {
@@ -599,6 +630,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .changes_review_windows
                     .remove(&id)
                     .map(|vm| Taken::ChangesReview(id, Box::new(vm))),
+                WindowKind::Preview(id) => app
+                    .previews
+                    .remove(&id)
+                    .map(|vm| Taken::Preview(id, Box::new(vm))),
             }
         };
         let mut taken = taken;
@@ -614,7 +649,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             &fork_targets,
             ide_context.as_deref(),
             focused,
-            &presnap
+            &presnap,
+            pane_edit
         );
         let is_maximized = app.layout.maximized_pane == Some(pane_id);
         let wid = pane_win_id(pane_id);
@@ -655,7 +691,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
-            | WindowKind::ChangesReview(_) => theme::bg_window(),
+            | WindowKind::ChangesReview(_)
+            | WindowKind::Preview(_) => theme::bg_window(),
             WindowKind::Editor(_) | WindowKind::Terminal(_) => theme::bg_file(),
         };
         // Files and diffs stay plain: code is colored for one flat color. A terminal shows as much
@@ -779,6 +816,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         };
                         out = changes_review_window::show(ui, vm, &view, &mut app.md_cache);
                     }
+                    Some(Taken::Preview(_, vm)) => {
+                        preview::show(ui, vm, env.media);
+                    }
                 }
             })
         }));
@@ -808,6 +848,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     (Some(Taken::Git(vm)), WindowKind::Git) => app.git_window = Some(*vm),
                     (Some(Taken::ChangesReview(id, vm)), _) => {
                         app.changes_review_windows.insert(id, *vm);
+                    }
+                    (Some(Taken::Preview(id, vm)), _) => {
+                        app.previews.insert(id, *vm);
                     }
                     _ => {}
                 }
@@ -949,7 +992,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             &fork_targets,
                             ide_context.as_deref(),
                             focused,
-                            &presnap
+                            &presnap,
+                            pane_edit
                         );
                         opens.extend(diff_modal_for(&ctx, id, vm, &env));
                     }
@@ -969,7 +1013,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     &fork_targets,
                                     ide_context.as_deref(),
                                     focused,
-                                    &presnap
+                                    &presnap,
+                                    pane_edit
                                 );
                                 opens.extend(diff_modal_for(&ctx, sid, m, &env));
                             }
@@ -990,6 +1035,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(Taken::Git(vm)) => app.git_window = Some(*vm),
             Some(Taken::ChangesReview(id, vm)) => {
                 app.changes_review_windows.insert(id, *vm);
+            }
+            Some(Taken::Preview(id, vm)) => {
+                app.previews.insert(id, *vm);
             }
         }
     }

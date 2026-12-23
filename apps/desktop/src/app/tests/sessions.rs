@@ -359,6 +359,67 @@ fn a_pasted_image_counts_while_in_flight_and_never_underflows() {
 }
 
 #[test]
+fn an_attached_image_focuses_the_end_of_a_pick_draft() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    let mut vm = app.build_session_vm(session, Vec::new(), SessionStatus::Idle);
+    vm.cwd = dir.clone();
+    vm.input = "Pinned point (x=42%, y=18%): ".into();
+    vm.focus_input = false;
+    app.sessions.insert(sid, vm);
+
+    let path = dir.join("pasted.png");
+    std::fs::write(&path, "").unwrap();
+    app.on_msg(UiMsg::ImageAttached {
+        target: WindowKind::Session(sid),
+        result: Ok(path),
+    });
+    let vm = &app.sessions[&sid];
+    assert!(
+        vm.focus_input,
+        "the cursor moves after the appended mention"
+    );
+    assert!(vm.input.starts_with("Pinned point (x=42%, y=18%): "));
+    assert!(vm.input.ends_with("@pasted.png "), "got {:?}", vm.input);
+
+    let multi_id = xade_core::MultiSessionId::new();
+    let now = time::OffsetDateTime::now_utc();
+    let multi = xade_core::MultiSession {
+        id: multi_id,
+        workspace_id: xade_core::WorkspaceId::new(),
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    app.insert_multi_vm(multi, Vec::new(), Vec::new());
+    let path = dir.join("pasted2.png");
+    std::fs::write(&path, "").unwrap();
+    {
+        let vm = app.multi_sessions.get_mut(&multi_id).unwrap();
+        vm.cwd = dir.clone();
+        vm.input = "Pinned area (x=42%, y=18%, w=24%, h=16%): ".into();
+        vm.focus_input = false;
+    }
+    app.on_msg(UiMsg::ImageAttached {
+        target: WindowKind::MultiSession(multi_id),
+        result: Ok(path),
+    });
+    let vm = &app.multi_sessions[&multi_id];
+    assert!(vm.focus_input);
+    assert!(vm
+        .input
+        .starts_with("Pinned area (x=42%, y=18%, w=24%, h=16%): "));
+    assert!(vm.input.ends_with("@pasted2.png "), "got {:?}", vm.input);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_review_shows_while_it_runs_lands_in_the_chat_and_never_touches_the_draft() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
@@ -1315,5 +1376,161 @@ fn started_clears_old_rate_and_cli_started_turn_clears_metrics() {
     app.on_app_event(status_event(SessionStatus::Streaming));
     assert!(app.sessions[&sid].ttft.is_none());
     assert!(app.sessions[&sid].token_rate.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
+    use crate::chat::checks::CheckStatus;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    app.app_started_at = OffsetDateTime::UNIX_EPOCH;
+    let ws = WorkspaceId::new();
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(10);
+    let open = |sid: SessionId| {
+        let mut vm = crate::chat::composer::test_support::vm(String::new());
+        vm.session.id = sid;
+        vm.session.workspace_id = ws;
+        vm.cwd = dir.clone();
+        vm.status = SessionStatus::Idle;
+        vm
+    };
+    let check_sid = SessionId::new();
+    let edit_sid = SessionId::new();
+    app.sessions.insert(check_sid, open(check_sid));
+    app.sessions.insert(edit_sid, open(edit_sid));
+
+    app.on_provider_event_at(
+        check_sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "check-1".into(),
+            name: "Bash".into(),
+            input_json: r#"{"command":"cargo test"}"#.into(),
+        },
+        base,
+    );
+    app.on_provider_event_at(
+        check_sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "check-1".into(),
+            output: "test result: ok. 5 passed; 0 failed".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        base + time::Duration::seconds(1),
+    );
+    let read_check = |app: &mut App| {
+        let vm = app.sessions.get_mut(&check_sid).unwrap();
+        let messages = vm.messages.clone();
+        vm.result_cards
+            .get(&messages, &dir, ProviderId::Claude)
+            .checks
+            .clone()
+    };
+    let checks = read_check(&mut app);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].status, CheckStatus::Passed);
+    assert_eq!(
+        checks[0].shown_status(app.workspace_last_edit_for(ws, &dir), app.app_started_at),
+        CheckStatus::Passed
+    );
+
+    // Another session in the same workspace saves an edit after the check started.
+    let edit_at = base + time::Duration::seconds(3);
+    app.on_provider_event_at(
+        edit_sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "edit-1".into(),
+            name: "Edit".into(),
+            input_json: r#"{"file_path":"a.rs"}"#.into(),
+        },
+        edit_at - time::Duration::seconds(1),
+    );
+    app.on_provider_event_at(
+        edit_sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "edit-1".into(),
+            output: "ok".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        edit_at,
+    );
+    let last_edit = app.workspace_last_edit_for(ws, &dir);
+    assert_eq!(last_edit, Some(edit_at));
+    assert_eq!(
+        checks[0].shown_status(last_edit, app.app_started_at),
+        CheckStatus::OutOfDate,
+        "the other session's edit staled this session's passing check"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn turn_files_events_update_workspace_last_edit() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.workspace_id = ws;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    app.sessions.insert(sid, vm);
+
+    let file = dir.join("changed.rs");
+    std::fs::write(&file, "one\n").unwrap();
+    let mtime = OffsetDateTime::from(std::fs::metadata(&file).unwrap().modified().unwrap());
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            files: vec![crate::chat::turn_files::TurnFile {
+                path: file,
+                added: 1,
+                removed: 0,
+                old: String::new(),
+                new: "one\n".into(),
+                old_state: crate::chat::turn_files::FileState::Missing,
+                new_state: crate::chat::turn_files::FileState::Text("one\n".into()),
+                committed: false,
+            }],
+            ..Default::default()
+        }),
+    });
+    for _ in 0..100 {
+        if app.workspace_last_edit_for(ws, &dir).is_some() {
+            break;
+        }
+        pump(&mut app);
+    }
+    assert_eq!(app.workspace_last_edit_for(ws, &dir), Some(mtime));
+
+    // An untracked turn has unknown changes; its arrival notes an edit even with no files.
+    let earlier = app.workspace_last_edit_for(ws, &dir).unwrap();
+    app.on_msg(crate::app::msg::UiMsg::TurnFiles {
+        session: sid,
+        anchor: uuid::Uuid::new_v4(),
+        changes: crate::chat::turn_files::TurnChanges {
+            untracked: true,
+            ..Default::default()
+        },
+        stored: None,
+        next_base: None,
+    });
+    for _ in 0..100 {
+        if app
+            .workspace_last_edit_for(ws, &dir)
+            .is_some_and(|at| at > earlier)
+        {
+            break;
+        }
+        pump(&mut app);
+    }
+    assert!(
+        app.workspace_last_edit_for(ws, &dir)
+            .is_some_and(|at| at > earlier),
+        "an untracked TurnFiles event must not leave the workspace unedited"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

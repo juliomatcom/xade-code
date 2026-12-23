@@ -107,7 +107,7 @@ pub enum UiMsg {
         message_id: uuid::Uuid,
         report: crate::chat::turn_files::RewindReport,
     },
-    /// What a finished turn changed, for the card after message `anchor`.
+    /// A finished turn's anchored changes, with its record when stored.
     TurnFiles {
         session: SessionId,
         anchor: uuid::Uuid,
@@ -116,6 +116,11 @@ pub enum UiMsg {
         stored: Option<crate::chat::rewind_store::StoredTurn>,
         /// The tree as the turn ended: where the next turn starts.
         next_base: Option<crate::chat::turn_files::Snapshot>,
+    },
+    /// The newest edit time found in a workspace after a turn's file changes.
+    WorkspaceEditTime {
+        root: PathBuf,
+        at: time::OffsetDateTime,
     },
     /// The repo around `dir`, if any, found off the UI thread. `workspace_id` is the workspace
     /// the folder is in; `session` follows the repo when an agent's edit started the lookup.

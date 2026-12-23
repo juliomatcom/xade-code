@@ -174,13 +174,21 @@ impl Translator {
         self.finished_tools.insert(id.clone());
         // The text so far was shown before this result.
         self.flush(out);
+        let exit_code = update.pointer("/rawOutput/exit_code").and_then(exit_code);
+        let mut structured = update.get("content").map(|c| json!({ "content": c }));
+        if let Some(code) = exit_code {
+            match &mut structured {
+                Some(Value::Object(obj)) => {
+                    obj.insert(xade_core::SHELL_EXIT_CODE_KEY.to_string(), json!(code));
+                }
+                _ => structured = Some(json!({ xade_core::SHELL_EXIT_CODE_KEY: code })),
+            }
+        }
         out.push(ProviderEvent::ToolResult {
             tool_use_id: id,
             output: tool_output(update),
-            is_error: status != "completed",
-            structured_json: update
-                .get("content")
-                .map(|c| json!({ "content": c }).to_string()),
+            is_error: tool_is_error(update),
+            structured_json: structured.map(|v| v.to_string()),
         });
     }
 
@@ -197,6 +205,23 @@ impl Translator {
             input_json: tool_input(call),
         });
     }
+}
+
+/// A non-zero `rawOutput.exit_code` marks the command failed even when agy says `completed`.
+fn tool_is_error(update: &Value) -> bool {
+    if let Some(code) = update.pointer("/rawOutput/exit_code").and_then(exit_code) {
+        return code != 0;
+    }
+    update
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "completed")
+}
+
+fn exit_code(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
 fn chunk_text(update: &Value) -> Option<&str> {

@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{QuotaWindow, UsageTotals};
 
+/// Structured tool-result JSON key carrying a shell command's exit code when the provider reports
+/// one. Its presence (and zero value) is what lets the result card trust an exit-free pass.
+pub const SHELL_EXIT_CODE_KEY: &str = "exit_code";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SessionCommand {
     SendPrompt(String),

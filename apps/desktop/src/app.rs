@@ -12,6 +12,7 @@ mod files;
 mod frame;
 mod git;
 mod msg;
+mod preview;
 mod providers;
 mod restore;
 mod rewind;
@@ -78,6 +79,7 @@ use crate::windows::guide::GuideVm;
 use crate::windows::home::HomeState;
 use crate::windows::multi::modal::{self as multi_modal, MultiCreateState};
 use crate::windows::multi::{MultiSessionVm, MultiTab};
+use crate::windows::preview::{PreviewId, PreviewVm};
 use crate::windows::saved::Saved;
 use crate::windows::usage::UsageVm;
 use crate::windows::{home, status_bar};
@@ -201,6 +203,10 @@ pub struct App {
     opening_initial_workspace: bool,
     /// When the app started; caps `startup_loading` so Home can never stay hidden if a task dies.
     started_at: Instant,
+    /// When this process started; checks from earlier runs read as stale.
+    pub(crate) app_started_at: OffsetDateTime,
+    /// Newest edit seen in each workspace root, by root path.
+    pub(crate) workspace_last_edit: HashMap<PathBuf, OffsetDateTime>,
     /// An initial `xade <path>` session waiting for providers still running their preflight,
     /// recording the target workspace in case `home.scope` changes while waiting.
     deferred_new_session: Option<WorkspaceId>,
@@ -241,6 +247,9 @@ pub struct App {
     /// The open Changes Review windows.
     pub changes_review_windows: HashMap<ChangesReviewId, ChangesReviewWindowVm>,
     next_changes_review: u64,
+    /// The open preview windows (canvases and pictures), never saved to windows.txt.
+    pub(crate) previews: HashMap<PreviewId, PreviewVm>,
+    next_preview: u64,
     /// What the repo scan of each workspace found.
     pub git_scans: HashMap<WorkspaceId, GitScan>,
     git_scan_gen: u64,
@@ -405,7 +414,101 @@ pub struct App {
     pub(crate) voice: voice::VoiceApp,
 }
 
+/// The workspace root of a session, falling back to its folder while the workspace list is empty.
+pub(crate) fn workspace_root_for(
+    workspaces: &[Workspace],
+    workspace_id: WorkspaceId,
+    fallback: &Path,
+) -> PathBuf {
+    workspaces
+        .iter()
+        .find(|w| w.id == workspace_id)
+        .map_or_else(|| fallback.to_path_buf(), |w| w.root_path.clone())
+}
+
+/// The workspace root containing `path`, else a session folder holding it.
+pub(crate) fn workspace_root_containing(
+    workspaces: &[Workspace],
+    sessions: &HashMap<SessionId, SessionVm>,
+    path: &Path,
+) -> Option<PathBuf> {
+    fn consider(best: &mut Option<PathBuf>, path: &Path, root: &Path) {
+        if path.starts_with(root)
+            && best
+                .as_ref()
+                .is_none_or(|b| root.as_os_str().len() > b.as_os_str().len())
+        {
+            *best = Some(root.to_path_buf());
+        }
+    }
+    let mut best: Option<PathBuf> = None;
+    for w in workspaces {
+        consider(&mut best, path, &w.root_path);
+    }
+    if best.is_none() {
+        for vm in sessions.values() {
+            consider(&mut best, path, &vm.cwd);
+        }
+    }
+    best
+}
+
+/// Stats a finished turn's changed files off the UI thread and reports the newest edit time.
+pub(crate) fn spawn_turn_edit_scan(
+    rt: &Handle,
+    bridge: &Bridge,
+    root: PathBuf,
+    changes: &crate::chat::turn_files::TurnChanges,
+) {
+    let arrival = OffsetDateTime::now_utc();
+    let untracked = changes.untracked;
+    if changes.files.is_empty() {
+        if untracked {
+            bridge.send(UiMsg::WorkspaceEditTime { root, at: arrival });
+        }
+        return;
+    }
+    let files: Vec<(PathBuf, bool)> = changes
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.path.clone(),
+                f.new_state == crate::chat::turn_files::FileState::Missing,
+            )
+        })
+        .collect();
+    let bridge = bridge.clone();
+    rt.spawn(async move {
+        let at = tokio::task::spawn_blocking(move || {
+            crate::chat::result_card::newest_edit_time(&files, arrival)
+        })
+        .await
+        .unwrap_or(arrival);
+        let at = if untracked { at.max(arrival) } else { at };
+        bridge.send(UiMsg::WorkspaceEditTime { root, at });
+    });
+}
+
 impl App {
+    /// Raises `root`'s last edit time, never moving it backwards.
+    pub(crate) fn note_workspace_edit(&mut self, root: impl Into<PathBuf>, at: OffsetDateTime) {
+        self.workspace_last_edit
+            .entry(root.into())
+            .and_modify(|t| *t = (*t).max(at))
+            .or_insert(at);
+    }
+
+    /// The newest edit seen in `workspace_id`'s root (or the session folder when absent).
+    pub(crate) fn workspace_last_edit_for(
+        &self,
+        workspace_id: WorkspaceId,
+        fallback: &Path,
+    ) -> Option<OffsetDateTime> {
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, fallback);
+        self.workspace_last_edit.get(&root).copied()
+    }
+
     /// Points shader views at the binary re-run as the sandbox child (tests).
     pub fn set_sandbox_exe(&self, exe: PathBuf) {
         self.media.shaders.set_sandbox_exe(exe);
@@ -503,6 +606,8 @@ impl App {
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
             started_at: Instant::now(),
+            app_started_at: OffsetDateTime::now_utc(),
+            workspace_last_edit: HashMap::new(),
             deferred_new_session: None,
             last_provider_loaded: false,
             editors: Editors::default(),
@@ -526,6 +631,8 @@ impl App {
             git_window: None,
             changes_review_windows: HashMap::new(),
             next_changes_review: 0,
+            previews: HashMap::new(),
+            next_preview: 0,
             git_scans: HashMap::new(),
             git_scan_gen: 0,
             errors: ErrorQueue::default(),
@@ -637,6 +744,7 @@ impl App {
         app.apply_config(&cc.egui_ctx, config);
         app.watch_computer(&cc.egui_ctx);
         app.load_preamble(true);
+        app.send_checks_prompt();
         app.send_max_broadcast_hops();
         for id in pending {
             app.retry_preflight(id);
@@ -692,6 +800,8 @@ impl App {
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
             started_at: Instant::now(),
+            app_started_at: OffsetDateTime::now_utc(),
+            workspace_last_edit: HashMap::new(),
             deferred_new_session: None,
             last_provider_loaded: true,
             editors: Editors::default(),
@@ -715,6 +825,8 @@ impl App {
             git_window: None,
             changes_review_windows: HashMap::new(),
             next_changes_review: 0,
+            previews: HashMap::new(),
+            next_preview: 0,
             git_scans: HashMap::new(),
             git_scan_gen: 0,
             errors: ErrorQueue::default(),
@@ -921,6 +1033,9 @@ impl App {
         let _ = self
             .cmd_tx
             .send(ManagerCmd::SetMemoryEnabled(next.shared_memory));
+        let _ = self
+            .cmd_tx
+            .send(ManagerCmd::SetChecksByDefault(next.checks_by_default));
         if let Some(local) = &self.local {
             local.set_disabled_tools(next.local_ai_disabled_tools.clone());
         }
@@ -1107,6 +1222,9 @@ impl App {
             } => {
                 let ide = self.editors.ide_context();
                 if let Some(vm) = self.sessions.get_mut(&session) {
+                    let root =
+                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
                     vm.rewind.settling = false;
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
@@ -1121,6 +1239,7 @@ impl App {
                     }
                 }
             }
+            UiMsg::WorkspaceEditTime { root, at } => self.note_workspace_edit(root, at),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {
@@ -1149,10 +1268,27 @@ impl App {
                     _ => {}
                 }
                 match result {
-                    Ok(path) => self.on_msg(UiMsg::Attached {
-                        target,
-                        paths: vec![path],
-                    }),
+                    Ok(path) => {
+                        self.on_msg(UiMsg::Attached {
+                            target,
+                            paths: vec![path],
+                        });
+                        // The mention lands at the end; put the cursor after it so typed text
+                        // never merges into `@path`.
+                        match target {
+                            WindowKind::Session(id) => {
+                                if let Some(vm) = self.sessions.get_mut(&id) {
+                                    vm.focus_input = true;
+                                }
+                            }
+                            WindowKind::MultiSession(id) => {
+                                if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                                    vm.focus_input = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     Err(message) => match target {
                         WindowKind::Session(id) => {
                             if let Some(vm) = self.sessions.get_mut(&id) {

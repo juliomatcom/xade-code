@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::time::timeout;
 use xade_codex::CodexProvider;
 use xade_core::{Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig};
@@ -31,6 +31,80 @@ fn fake_with_path(path: String) -> Fake {
         log,
         provider: CodexProvider::with_binary(bin),
     }
+}
+
+fn from_frames(frames: &[Value]) -> Fake {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log = dir.path().join("in.log");
+    let bin = dir.path().join("codex");
+    let fixture = dir.path().join("synthetic.ndjson");
+    let text = frames
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&fixture, text + "\n").expect("synthetic fixture");
+    std::fs::write(
+        dir.path().join("fixture"),
+        fixture.to_string_lossy().as_bytes(),
+    )
+    .expect("fixture path");
+    std::os::unix::fs::symlink(format!("{root}/tests/fake_codex.py"), &bin).expect("symlink");
+    Fake {
+        _dir: dir,
+        log,
+        provider: CodexProvider::with_binary(bin),
+    }
+}
+
+fn recorded_frames(name: &str) -> Vec<Value> {
+    let root = env!("CARGO_MANIFEST_DIR");
+    std::fs::read_to_string(format!("{root}/fixtures/{name}.ndjson"))
+        .expect("fixture")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("line"))
+        .collect()
+}
+
+fn after_restart_frames(name: &str) -> Vec<Value> {
+    let all = recorded_frames(name);
+    let start = all
+        .iter()
+        .position(|v| {
+            v["dir"] == "meta"
+                && (v["frame"]["restart"] == true || v["frame"].get("restart").is_some())
+        })
+        .map(|i| i + 1)
+        .expect("restart marker");
+    all[start..].to_vec()
+}
+
+/// Inserts a `config/read` exchange before the fixture's `thread/start` or `thread/resume`.
+fn with_config_read(mut frames: Vec<Value>, response: Value) -> Vec<Value> {
+    let idx = frames
+        .iter()
+        .position(|v| {
+            v["dir"] == "in"
+                && matches!(
+                    v["frame"]["method"].as_str(),
+                    Some("thread/start" | "thread/resume")
+                )
+        })
+        .expect("thread request");
+    let id = frames[idx]["frame"]["id"].clone();
+    let exchange = [
+        json!({
+            "dir": "in",
+            "frame": {"jsonrpc": "2.0", "id": id, "method": "config/read", "params": {}}
+        }),
+        json!({
+            "dir": "out",
+            "frame": {"jsonrpc": "2.0", "id": id, "result": response}
+        }),
+    ];
+    frames.splice(idx..idx, exchange);
+    frames
 }
 
 /// `fixture` is a recorded one (`fixtures/<name>`) or, with a `fake/` prefix, a synthetic one.
@@ -77,6 +151,17 @@ impl Fake {
         auto: bool,
         resume: Option<&str>,
     ) -> SessionHandle {
+        self.spawn_with_instructions(model, effort, auto, resume, None)
+    }
+
+    fn spawn_with_instructions(
+        &self,
+        model: &str,
+        effort: Effort,
+        auto: bool,
+        resume: Option<&str>,
+        instructions: Option<&str>,
+    ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
                 cwd: std::env::temp_dir(),
@@ -85,6 +170,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                instructions: instructions.map(String::from),
             })
             .expect("spawn")
     }
@@ -206,6 +292,108 @@ async fn start_and_turn_sends_handshake_then_turn_start() {
     assert_eq!(sent[3]["params"]["summary"], "concise");
     assert_eq!(sent[3]["params"]["approvalPolicy"], "untrusted");
     assert_eq!(sent[3]["params"]["input"][0]["text"], "hello");
+}
+
+#[tokio::test]
+async fn instructions_are_merged_with_users_developer_instructions_for_new_and_resumed_threads() {
+    let f = from_frames(&with_config_read(
+        recorded_frames("simple_turn"),
+        json!({"config": {"developer_instructions": "USER TEXT"}}),
+    ));
+    let mut h = f.spawn_with_instructions(
+        "gpt-6-luna",
+        Effort::Default,
+        false,
+        None,
+        Some("[Xade Checks]"),
+    );
+    prompt(&h, "hello");
+    until(&mut h, is_turn).await;
+    shutdown(&mut h).await;
+    let sent = f.sent();
+    assert_eq!(sent[2]["method"], "config/read");
+    assert!(sent[2]["params"]["cwd"].as_str().is_some());
+    assert_eq!(sent[3]["method"], "thread/start");
+    assert_eq!(
+        sent[3]["params"]["developerInstructions"],
+        "USER TEXT\n\n[Xade Checks]"
+    );
+    assert_eq!(sent[4]["params"]["input"][0]["text"], "hello");
+
+    let f = from_frames(&with_config_read(
+        recorded_frames("simple_turn"),
+        json!({"config": {}}),
+    ));
+    let mut h = f.spawn_with_instructions(
+        "gpt-6-luna",
+        Effort::Default,
+        false,
+        None,
+        Some("[Xade Checks]"),
+    );
+    prompt(&h, "hello");
+    until(&mut h, is_turn).await;
+    shutdown(&mut h).await;
+    let sent = f.sent();
+    assert_eq!(sent[3]["method"], "thread/start");
+    assert_eq!(sent[3]["params"]["developerInstructions"], "[Xade Checks]");
+
+    // A failed config/read omits ours and leaves the user's config alone.
+    let mut frames = recorded_frames("simple_turn");
+    let idx = frames
+        .iter()
+        .position(|v| v["dir"] == "in" && v["frame"]["method"] == "thread/start")
+        .expect("thread/start");
+    let id = frames[idx]["frame"]["id"].clone();
+    frames.splice(
+        idx..idx,
+        [
+            json!({"dir": "in", "frame": {
+                "jsonrpc": "2.0", "id": id, "method": "config/read", "params": {}
+            }}),
+            json!({"dir": "out", "frame": {
+                "jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": "no config"}
+            }}),
+        ],
+    );
+    let f = from_frames(&frames);
+    let mut h = f.spawn_with_instructions(
+        "gpt-6-luna",
+        Effort::Default,
+        false,
+        None,
+        Some("[Xade Checks]"),
+    );
+    prompt(&h, "hello");
+    until(&mut h, is_turn).await;
+    shutdown(&mut h).await;
+    let sent = f.sent();
+    assert_eq!(sent[2]["method"], "config/read");
+    assert_eq!(sent[3]["method"], "thread/start");
+    assert!(sent[3]["params"].get("developerInstructions").is_none());
+
+    let f = from_frames(&with_config_read(
+        after_restart_frames("resume"),
+        json!({"config": {"developer_instructions": "USER TEXT"}}),
+    ));
+    let mut h = f.spawn_with_instructions(
+        "gpt-6-luna",
+        Effort::Low,
+        false,
+        Some("01a21c06-7939-72e2-83a4-242afac400f4"),
+        Some("[Xade Checks]"),
+    );
+    until(&mut h, |e| matches!(e, ProviderEvent::Started { .. })).await;
+    prompt(&h, "which word?");
+    until(&mut h, is_turn).await;
+    shutdown(&mut h).await;
+    let sent = f.sent();
+    assert_eq!(sent[2]["method"], "config/read");
+    assert_eq!(sent[3]["method"], "thread/resume");
+    assert_eq!(
+        sent[3]["params"]["developerInstructions"],
+        "USER TEXT\n\n[Xade Checks]"
+    );
 }
 
 #[tokio::test]

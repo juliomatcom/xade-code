@@ -532,6 +532,8 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: true,
+        checks_enabled: true,
+        checks_announced: true,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,

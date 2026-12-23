@@ -47,12 +47,14 @@ pub(crate) fn bubble<R>(
     .inner
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn user_bubble(
     ui: &mut egui::Ui,
     cache: &mut CommonMarkCache,
     links: &mut PathLinks,
     media: &crate::chat::media::MediaCache,
     cwd: &Path,
+    owner: crate::chat::shader::ShaderOwner,
     m: &Message,
     find: Option<&mut crate::workspace::find::ChatFind>,
 ) -> Option<ChatLink> {
@@ -108,6 +110,7 @@ pub(super) fn user_bubble(
                 cache,
                 media,
                 cwd,
+                owner,
                 m.id,
                 &m.content_text,
             );

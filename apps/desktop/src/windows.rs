@@ -8,6 +8,7 @@ pub mod guide;
 pub mod header;
 pub mod home;
 pub mod multi;
+pub mod preview;
 
 pub mod saved;
 pub mod session;

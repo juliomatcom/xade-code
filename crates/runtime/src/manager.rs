@@ -28,7 +28,7 @@ use crate::handoff;
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
     team_preamble, wave_snapshot, MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch,
-    PendingUserMsg, RefreshState, TeamMember, TeamState, MAX_BROADCAST_HOPS,
+    PendingUserMsg, RefreshState, TeamMember, TeamState,
 };
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
@@ -78,8 +78,12 @@ pub struct SessionManager {
     next_review_run: u64,
     /// See `ManagerCmd::SetPreamble`.
     preamble: Option<String>,
-    /// See `ManagerCmd::SetMaxBroadcastHops`.
-    max_broadcast_hops: u32,
+    /// See `ManagerCmd::SetChecksPrompt`.
+    checks_prompt: Option<String>,
+    /// Whether new sessions and teams start with checks on; see `SetChecksByDefault`.
+    checks_by_default: bool,
+    /// See `ManagerCmd::SetMaxBroadcastHops`; `None` is no limit.
+    max_broadcast_hops: Option<u32>,
     /// Shared memory; `None` when the manager was given no folder for it.
     memory: Option<Memory>,
     /// Where each opened or created session works, for its `/remember` and `/forget`.
@@ -256,7 +260,9 @@ impl SessionManager {
             review_tx,
             next_review_run: 1,
             preamble: None,
-            max_broadcast_hops: MAX_BROADCAST_HOPS,
+            checks_prompt: None,
+            checks_by_default: true,
+            max_broadcast_hops: None,
             teams_on_disk: memory_dir.clone().map(TeamStore::beside),
             memory: memory_dir.map(Memory::new),
             places: HashMap::new(),
@@ -352,6 +358,8 @@ impl SessionManager {
                         model_id,
                         effort,
                         auto_mode,
+                        checks_enabled: self.checks_by_default,
+                        checks_announced: true,
                         usage: UsageTotals::default(),
                         created_at: now,
                         updated_at: now,
@@ -466,6 +474,12 @@ impl SessionManager {
                 ManagerCmd::SetAutoMode { session_id, on } => {
                     self.forward(session_id, ActorCmd::SetAutoMode(on));
                 }
+                ManagerCmd::SetChecksEnabled { session_id, on } => {
+                    self.forward(session_id, ActorCmd::SetChecksEnabled(on));
+                }
+                ManagerCmd::RunChecks { session_id } => {
+                    self.forward(session_id, ActorCmd::RunChecks);
+                }
                 ManagerCmd::SetComputerUse { session_id, spec } => {
                     self.forward(session_id, ActorCmd::SetComputerUse(spec));
                 }
@@ -525,7 +539,9 @@ impl SessionManager {
                 ManagerCmd::Import => self.start_import(None),
                 ManagerCmd::ImportProvider(id) => self.start_import(Some(id)),
                 ManagerCmd::SetPreamble(preamble) => self.preamble = preamble,
-                ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.max(1),
+                ManagerCmd::SetChecksPrompt(prompt) => self.checks_prompt = prompt,
+                ManagerCmd::SetChecksByDefault(on) => self.checks_by_default = on,
+                ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.map(|v| v.max(1)),
                 ManagerCmd::SetMemoryEnabled(on) => {
                     if let Some(memory) = &self.memory {
                         memory.set_enabled(on);
@@ -688,12 +704,14 @@ impl SessionManager {
             match cmd {
                 ActorCmd::Send(..)
                 | ActorCmd::SendTeamUser { .. }
-                | ActorCmd::SendBroadcast { .. } => {
+                | ActorCmd::SendBroadcast { .. }
+                | ActorCmd::RunChecks => {
                     if !self.wake(id) {
                         return;
                     }
                 }
                 ActorCmd::SetAutoMode(_)
+                | ActorCmd::SetChecksEnabled(_)
                 | ActorCmd::SetComputerUse(_)
                 | ActorCmd::SetModel(_)
                 | ActorCmd::SetEffort(_)
@@ -720,11 +738,22 @@ impl SessionManager {
         }
     }
 
+    /// Where a spawn takes the checks note: as `SpawnConfig::instructions` when the provider
+    /// supports it, else as checks prompt for the first message only.
+    fn checks_delivery(&self, provider: &dyn AgentProvider) -> (Option<String>, Option<String>) {
+        if provider.supports_instructions() {
+            (self.checks_prompt.clone(), None)
+        } else {
+            (None, self.checks_prompt.clone())
+        }
+    }
+
     /// Starts the provider process of a dormant session; false (after reporting) on failure.
     fn wake(&mut self, id: SessionId) -> bool {
         let Some(d) = self.dormant.remove(&id) else {
             return true;
         };
+        let (instructions, checks_prompt) = self.checks_delivery(d.provider.as_ref());
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
@@ -732,6 +761,7 @@ impl SessionManager {
             auto_mode: d.session.auto_mode,
             resume: d.session.provider_session_id.clone(),
             computer_use: d.computer_use.clone(),
+            instructions: instructions.clone(),
         });
         match spawned {
             Ok(handle) => {
@@ -747,6 +777,8 @@ impl SessionManager {
                 .with_handoff(d.handoff)
                 .with_team_shared(d.team_shared)
                 .with_rich_output(self.preamble.clone())
+                .with_checks_prompt(checks_prompt)
+                .with_instructions(instructions)
                 .with_computer_use(d.computer_use)
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
@@ -860,6 +892,8 @@ impl SessionManager {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
             preview_snippet: None,
             usage: None,
         };
@@ -868,6 +902,7 @@ impl SessionManager {
             model_id,
             effort,
             auto_mode,
+            checks_enabled,
             ..
         } = &mut op
         {
@@ -875,6 +910,10 @@ impl SessionManager {
                 ActorCmd::SetAutoMode(on) => {
                     d.session.auto_mode = on;
                     *auto_mode = Some(on);
+                }
+                ActorCmd::SetChecksEnabled(on) => {
+                    d.session.checks_enabled = on;
+                    *checks_enabled = Some(on);
                 }
                 ActorCmd::SetModel(m) => {
                     if d.session.multi_session_id.is_some() {
@@ -1087,6 +1126,7 @@ impl SessionManager {
         let Some(provider) = self.provider(session.provider_id) else {
             return Err("unknown provider".into());
         };
+        let (instructions, checks_prompt) = self.checks_delivery(provider.as_ref());
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1094,6 +1134,7 @@ impl SessionManager {
             auto_mode: session.auto_mode,
             resume: None,
             computer_use: None,
+            instructions: instructions.clone(),
         };
         let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
         let _ = self
@@ -1114,6 +1155,8 @@ impl SessionManager {
         )
         .unstored()
         .with_rich_output(self.preamble.clone())
+        .with_checks_prompt(checks_prompt)
+        .with_instructions(instructions)
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
         self.settle(id, workspace_id, &place_cwd, None);
@@ -1948,6 +1991,8 @@ impl SessionManager {
                 sent_model_id: String::new(),
                 sent_effort: spec.effort,
                 auto_mode: spec.auto_mode,
+                checks_enabled: self.checks_by_default,
+                checks_announced: true,
                 usage: UsageTotals::default(),
                 created_at: now,
                 updated_at: now,
@@ -2071,7 +2116,7 @@ impl SessionManager {
             resolved.push((spec, provider));
         }
         flush(&self.writer).await;
-        let (source_provider_id, source_model_id, source_messages) =
+        let (source_provider_id, source_model_id, source_checks, source_messages) =
             match self.reader.load_session(source_session_id).await {
                 Ok((src, msgs)) => {
                     if src.multi_session_id.is_some() {
@@ -2080,11 +2125,12 @@ impl SessionManager {
                             AppEventKind::Error("Cannot promote a multi-session member.".into()),
                         );
                     }
-                    (src.provider_id, src.model_id, msgs)
+                    (src.provider_id, src.model_id, src.checks_enabled, msgs)
                 }
                 Err(xade_store::StoreError::NotFound) => (
                     resolved[0].0.provider_id,
                     resolved[0].0.model_id.clone(),
+                    self.checks_by_default,
                     Vec::new(),
                 ),
                 Err(e) => {
@@ -2159,6 +2205,8 @@ impl SessionManager {
                 sent_model_id: String::new(),
                 sent_effort: spec.effort,
                 auto_mode: spec.auto_mode,
+                checks_enabled: source_checks,
+                checks_announced: true,
                 usage: UsageTotals::default(),
                 created_at: multi_created_at,
                 updated_at: multi_created_at,
@@ -2784,6 +2832,7 @@ impl SessionManager {
         let team_shared = team_preamble(&roster, scratchpad.as_deref());
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
+        session.checks_announced = true;
         session.usage.context_tokens_used = 0;
         let (computer_use, guest_reviews) = self
             .dormant
@@ -3137,6 +3186,7 @@ impl SessionManager {
         let mut recipients = Vec::new();
         let mut queued_any = false;
         let mut hit_cap = None;
+        let max_hops = self.max_broadcast_hops;
         if let Some(team) = self.teams.get_mut(&multi_id) {
             let Some(sender_member) = team.member_mut(sender) else {
                 return;
@@ -3167,11 +3217,11 @@ impl SessionManager {
                 }
             }
             if queued_any && !team.broadcasts_paused {
-                if team.consecutive_hops >= self.max_broadcast_hops {
+                if max_hops.is_some_and(|cap| team.consecutive_hops >= cap) {
                     team.broadcasts_paused = true;
                     hit_cap = Some(team.consecutive_hops);
                 } else {
-                    team.consecutive_hops += 1;
+                    team.consecutive_hops = team.consecutive_hops.saturating_add(1);
                 }
             }
         }
@@ -3819,6 +3869,8 @@ fn imported_rows(
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: imp.usage,
         created_at: imp.created_at,
         updated_at: imp.updated_at,

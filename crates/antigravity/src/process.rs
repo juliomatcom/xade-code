@@ -32,8 +32,19 @@ type Events = UnboundedSender<ProviderEvent>;
 /// but `initialize` until the first prompt: the conversation is created lazily.
 pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
     // The environment is left exactly as it is.
-    let mut child = Command::new(binary)
-        .arg("acp")
+    let mut command = Command::new(binary);
+    command.arg("acp");
+    if let Some(text) = &cfg.instructions {
+        match xade_acp::instructions::write_agents_dir(text) {
+            Ok(dir) => {
+                command.arg("--add-dir").arg(dir);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not write Antigravity instructions; starting without them")
+            }
+        }
+    }
+    let mut child = command
         .current_dir(&cfg.cwd)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

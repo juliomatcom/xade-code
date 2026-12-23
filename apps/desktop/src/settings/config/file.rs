@@ -36,6 +36,7 @@ pub(super) fn defaults_json() -> String {
             value(super::DEFAULT_TERMINAL_TRANSPARENCY),
         ),
         ("shared_memory", value(true)),
+        ("checks_by_default", value(true)),
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
@@ -324,6 +325,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ),
         ("shared_memory", Managed::Value(cfg.shared_memory.into())),
         (
+            "checks_by_default",
+            Managed::Value(cfg.checks_by_default.into()),
+        ),
+        (
             "input_break_all",
             Managed::Value(cfg.input_break_all.into()),
         ),
@@ -337,7 +342,7 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ),
         (
             "max_broadcast_hops",
-            Managed::Value(cfg.max_broadcast_hops.into()),
+            Managed::Value(cfg.max_broadcast_hops.map_or(Value::Null, Value::from)),
         ),
         (
             "rich_output_prompt",

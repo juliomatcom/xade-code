@@ -40,6 +40,7 @@ pub enum TabIcon {
     Usage,
     Git,
     ChangesReview,
+    Preview,
 }
 
 #[derive(Clone, Debug)]
@@ -451,7 +452,7 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
         TabIcon::Database => controls::paint_centered_glyph(ui, rect, icons::DATABASE, ICON, muted),
         TabIcon::Usage => controls::paint_centered_glyph(ui, rect, icons::USAGE, ICON, muted),
         TabIcon::Git => controls::paint_centered_glyph(ui, rect, icons::GIT_BRANCH, ICON, muted),
-        TabIcon::ChangesReview => {
+        TabIcon::ChangesReview | TabIcon::Preview => {
             controls::paint_centered_glyph(ui, rect, icons::CHANGES_REVIEW, ICON, muted);
         }
     }

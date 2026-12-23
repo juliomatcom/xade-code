@@ -66,6 +66,9 @@ const PREVIOUS_RICH_OUTPUT_PROMPTS: &[&str] = &[include_str!(
     "../../../../assets/prompts/previous/rich-output-1.md"
 )];
 pub const DEFAULT_RICH_OUTPUT_PROMPT_FILE: &str = "prompts/rich-output.md";
+/// The always-on checks report note sent with every new provider conversation (bundled, no
+/// setting and no file copy).
+pub const BUNDLED_CHECKS_PROMPT: &str = include_str!("../../../../assets/prompts/checks.md");
 const MIN_FONT_SIZE: f32 = 9.0;
 const MAX_FONT_SIZE: f32 = 28.0;
 /// How often the file's mtime is checked.
@@ -122,6 +125,8 @@ pub struct Config {
     pub terminal_transparency: u8,
     /// Memory that sessions share, kept in `memory/` beside this file.
     pub shared_memory: bool,
+    /// Whether new sessions and teams have checks (tests, builds, linters) on.
+    pub checks_by_default: bool,
     /// `local_ai.disabled_tools`: tools new Local AI sessions deny so the agent's prompt stays
     /// small (OpenCode permission actions, `*` allowed). Absent or `null` is
     /// `xade_local::DEFAULT_DISABLED_TOOLS`; `[]` denies nothing. Never reaches the OpenCode
@@ -136,8 +141,9 @@ pub struct Config {
     pub diff_review_prompt: PathBuf,
     /// File with the rich output note; same path rules, `None` sends none.
     pub rich_output_prompt: Option<PathBuf>,
-    /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses.
-    pub max_broadcast_hops: u32,
+    /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses;
+    /// `None` is no limit.
+    pub max_broadcast_hops: Option<u32>,
     /// `remote.udp_port`: the Remote Relay's fixed UDP port (for a router port-forward rule);
     /// 0 picks a free one each time.
     pub remote_udp_port: u16,
@@ -192,8 +198,6 @@ impl Config {
     }
 }
 
-/// `max_broadcast_hops` when `settings.json` does not set it.
-pub const DEFAULT_MAX_BROADCAST_HOPS: u32 = 20;
 const DEFAULT_TERMINAL_TRANSPARENCY: u8 = 40;
 /// Past this the terminal's own colors stop being readable over a picture.
 pub const MAX_TERMINAL_TRANSPARENCY: u8 = 80;
@@ -216,6 +220,7 @@ impl Default for Config {
             terminal_shell: None,
             terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
+            checks_by_default: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
                 .map(|t| t.to_string())
@@ -224,7 +229,7 @@ impl Default for Config {
             fork_resume_prompt: PathBuf::from(DEFAULT_FORK_RESUME_PROMPT_FILE),
             diff_review_prompt: PathBuf::from(DEFAULT_DIFF_REVIEW_PROMPT_FILE),
             rich_output_prompt: Some(PathBuf::from(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
-            max_broadcast_hops: DEFAULT_MAX_BROADCAST_HOPS,
+            max_broadcast_hops: None,
             remote_udp_port: 0,
             remote_port_mapping: true,
             remote_worker_url: Some(xade_remote::worker::DEFAULT_URL.into()),
@@ -355,6 +360,11 @@ impl Config {
             Some(Value::Bool(b)) => cfg.shared_memory = *b,
             Some(_) => return Err("shared_memory must be true or false".into()),
         }
+        match obj.get("checks_by_default") {
+            None => {}
+            Some(Value::Bool(b)) => cfg.checks_by_default = *b,
+            Some(_) => return Err("checks_by_default must be true or false".into()),
+        }
         match obj.get("local_ai") {
             None | Some(Value::Null) => {}
             Some(Value::Object(block)) => match block.get("disabled_tools") {
@@ -404,11 +414,13 @@ impl Config {
             Some(_) => return Err("rich_output_prompt must be null or a file path".into()),
         }
         match obj.get("max_broadcast_hops") {
-            None => {}
+            None | Some(Value::Null) => cfg.max_broadcast_hops = None,
             Some(v) => match v.as_u64().filter(|n| (1..=1000).contains(n)) {
-                Some(n) => cfg.max_broadcast_hops = n as u32,
+                Some(n) => cfg.max_broadcast_hops = Some(n as u32),
                 None => {
-                    return Err("max_broadcast_hops must be a whole number from 1 to 1000".into())
+                    return Err(
+                        "max_broadcast_hops must be null or a whole number from 1 to 1000".into(),
+                    )
                 }
             },
         }

@@ -41,6 +41,8 @@ struct FakeProvider {
     respawns_on_auto: AtomicBool,
     /// What `computer_use_follows_auto` answers.
     computer_follows_auto: AtomicBool,
+    /// What `supports_instructions` answers.
+    instructions_supported: AtomicBool,
     /// The scripted turn's answer text instead of "pong".
     answer: Arc<Mutex<Option<String>>>,
 }
@@ -99,6 +101,7 @@ impl FakeProvider {
             import: Mutex::default(),
             respawns_on_auto: AtomicBool::new(false),
             computer_follows_auto: AtomicBool::new(false),
+            instructions_supported: AtomicBool::new(false),
             answer: Arc::default(),
         }
     }
@@ -135,6 +138,9 @@ impl AgentProvider for FakeProvider {
     }
     fn computer_use_follows_auto(&self) -> bool {
         self.computer_follows_auto.load(Ordering::SeqCst)
+    }
+    fn supports_instructions(&self) -> bool {
+        self.instructions_supported.load(Ordering::SeqCst)
     }
     fn delete_session(&self, provider_session_id: &str) -> Result<(), ProviderError> {
         self.delete_calls.fetch_add(1, Ordering::SeqCst);
@@ -692,6 +698,72 @@ async fn a_new_conversation_gets_the_preamble_until_the_provider_answers() {
 }
 
 #[tokio::test]
+async fn a_new_conversation_gets_the_checks_prompt_once_after_rich_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some("[rich]".into())))
+        .unwrap();
+    h.tx.send(ManagerCmd::SetChecksPrompt(Some("[checks]".into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    send(&mut h, id, "second").await;
+    assert_eq!(
+        claude.prompts(),
+        ["[rich]\n\n[checks]\nfirst", "second"],
+        "the checks prompt goes once with the fresh conversation"
+    );
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "resumed").await;
+    assert_eq!(claude.prompts()[2], "resumed");
+
+    // Rich output off: the checks prompt is still sent, alone.
+    h.tx.send(ManagerCmd::SetPreamble(None)).unwrap();
+    let second = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, second, "third").await;
+    assert_eq!(claude.prompts()[3], "[checks]\nthird");
+    assert!(claude
+        .spawns
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| c.instructions.is_none()));
+}
+
+#[tokio::test]
+async fn native_instructions_go_to_the_provider_once_per_spawn_and_not_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some("[rich]".into())))
+        .unwrap();
+    h.tx.send(ManagerCmd::SetChecksPrompt(Some("[checks]".into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    assert_eq!(
+        claude.prompts(),
+        ["[rich]\nfirst"],
+        "the checks prompt is not repeated in the first message"
+    );
+    {
+        let spawns = claude.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].instructions.as_deref(), Some("[checks]"));
+        assert!(spawns[0].resume.is_none());
+    }
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "resumed").await;
+    assert_eq!(claude.prompts()[1], "resumed");
+    let spawns = claude.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 2);
+    assert!(spawns[1].resume.is_some());
+    assert_eq!(spawns[1].instructions.as_deref(), Some("[checks]"));
+}
+
+#[tokio::test]
 async fn a_leading_slash_command_goes_alone_and_the_preamble_follows() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, claude, _agy) = both(dir.path()).await;
@@ -725,6 +797,240 @@ async fn a_fork_gets_the_preamble_after_its_handoff() {
         agy.prompts(),
         [format!("{first}\ngo"), format!("{first}\nretry")]
     );
+}
+
+#[tokio::test]
+async fn checks_start_off_notice_once_and_toggle_notice_only_on_next_user_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    h.tx.send(ManagerCmd::SetChecksByDefault(false)).unwrap();
+    h.create("m");
+    let ev = h.until_status(5, SessionStatus::Idle).await;
+    let session = ev
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::SessionCreated(s) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("SessionCreated");
+    assert!(!session.checks_enabled, "new sessions inherit the setting");
+    let id = session.id;
+
+    send(&mut h, id, "first").await;
+    send(&mut h, id, "second").await;
+    assert_eq!(
+        claude.prompts(),
+        ["[Xade: checks are now off]\nfirst", "second"],
+        "starting off announces once on the first normal message"
+    );
+
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: true,
+    })
+    .unwrap();
+    send(&mut h, id, "third").await;
+    send(&mut h, id, "fourth").await;
+    assert_eq!(
+        claude.prompts()[2..],
+        ["[Xade: checks are now on]\nthird", "fourth"]
+    );
+
+    // Flipping off and on before the next message leaves the known state unchanged.
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: true,
+    })
+    .unwrap();
+    send(&mut h, id, "fifth").await;
+    assert_eq!(claude.prompts()[4], "fifth");
+
+    // A slash command goes alone and keeps the pending notice for the next normal message.
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    send(&mut h, id, "/compact").await;
+    send(&mut h, id, "sixth").await;
+    assert_eq!(claude.prompts()[5], "/compact");
+    assert_eq!(claude.prompts()[6], "[Xade: checks are now off]\nsixth");
+
+    xade_runtime::flush(&h.writer).await;
+    let (row, msgs) = h.reader.load_session(id).await.unwrap();
+    assert!(!row.checks_enabled, "the last flip is stored");
+    let users: Vec<&str> = msgs
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| m.content_text.as_str())
+        .collect();
+    assert_eq!(
+        users,
+        ["first", "second", "third", "fourth", "fifth", "/compact", "sixth"]
+    );
+    assert!(msgs.iter().all(|m| !m.content_text.contains("[Xade:")));
+}
+
+#[tokio::test]
+async fn toggling_checks_on_a_dormant_session_notifies_on_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    send(&mut h, id, "woken").await;
+    assert_eq!(
+        claude.prompts(),
+        ["first", "[Xade: checks are now off]\nwoken"]
+    );
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert!(!row.checks_enabled);
+}
+
+#[tokio::test]
+async fn a_checks_flip_made_before_closing_is_announced_after_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "second").await;
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "third").await;
+    assert_eq!(
+        claude.prompts(),
+        ["first", "[Xade: checks are now off]\nsecond", "third"],
+        "the flip survives closing, and once heard it is not repeated"
+    );
+}
+
+#[tokio::test]
+async fn a_checks_notice_the_provider_never_answered_goes_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    *claude.next_turn.lock().unwrap() = Some(Turn::ErrorNoOutput);
+    for text in ["second", "third", "fourth"] {
+        send(&mut h, id, text).await;
+    }
+    assert_eq!(
+        claude.prompts()[1..],
+        [
+            "[Xade: checks are now off]\nsecond",
+            "[Xade: checks are now off]\nthird",
+            "fourth"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn run_checks_sends_a_hidden_one_shot_and_keeps_the_notice_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: id,
+        on: false,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::RunChecks { session_id: id }).unwrap();
+    h.until_status(5, SessionStatus::Idle).await;
+    let run = claude.prompts().pop().unwrap();
+    assert!(
+        run.starts_with("[Xade: run the smallest relevant checks"),
+        "{run}"
+    );
+    send(&mut h, id, "after").await;
+    assert_eq!(
+        claude.prompts().last().unwrap(),
+        "[Xade: checks are now off]\nafter"
+    );
+
+    xade_runtime::flush(&h.writer).await;
+    let (_, msgs) = h.reader.load_session(id).await.unwrap();
+    let users: Vec<&str> = msgs
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .map(|m| m.content_text.as_str())
+        .collect();
+    assert_eq!(
+        users,
+        ["first", "after"],
+        "the check request is never stored"
+    );
+    assert!(msgs.iter().all(|m| !m.content_text.contains("[Xade:")));
+}
+
+#[tokio::test]
+async fn fork_copies_checks_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _claude, _agy) = both(dir.path()).await;
+    let src = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, src, "remember the word apple").await;
+    h.tx.send(ManagerCmd::SetChecksEnabled {
+        session_id: src,
+        on: false,
+    })
+    .unwrap();
+    send(&mut h, src, "checks off now").await;
+    close(&mut h, src).await;
+    let new = fork(&mut h, src, ProviderId::Antigravity).await;
+    let (row, _) = h.reader.load_session(new).await.unwrap();
+    assert!(!row.checks_enabled);
+}
+
+#[tokio::test]
+async fn throwaway_snapshot_turns_skip_instructions_while_forks_get_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    agy.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetChecksPrompt(Some("[checks]".into())))
+        .unwrap();
+    let src = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, src, "remember the word apple").await;
+    close(&mut h, src).await;
+    let new = fork(&mut h, src, ProviderId::Antigravity).await;
+    open(&mut h, new).await;
+    send(&mut h, new, "go").await;
+    let snapshots = claude.spawns.lock().unwrap().clone();
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].instructions.as_deref(), Some("[checks]"));
+    assert_eq!(
+        snapshots[1].instructions, None,
+        "the fork snapshot throwaway turn gets no instructions"
+    );
+    assert!(snapshots[1].resume.is_none());
+    let fork_spawns = agy.spawns.lock().unwrap().clone();
+    assert_eq!(fork_spawns.len(), 1);
+    assert_eq!(fork_spawns[0].instructions.as_deref(), Some("[checks]"));
+    assert!(!agy.prompts()[0].contains("[checks]"));
 }
 
 const PROMPT: &str = "Write the handoff.";
@@ -1687,6 +1993,8 @@ async fn an_imported_session_forks_into_an_xade_session() {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -2309,6 +2617,9 @@ async fn a_review_runs_on_the_chosen_model_and_a_supported_effort() {
     }];
     let agy = Arc::new(agy);
     let mut h = common::start_with(dir.path(), vec![claude.clone(), agy.clone()]).await;
+    agy.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetChecksPrompt(Some("[checks]".into())))
+        .unwrap();
     if !dirty_repo(&h.cwd) {
         return;
     }
@@ -2348,6 +2659,10 @@ async fn a_review_runs_on_the_chosen_model_and_a_supported_effort() {
             ("gem", Effort::Default),
             ("fake", Effort::Default)
         ]
+    );
+    assert!(
+        spawns.iter().all(|c| c.instructions.is_none()),
+        "diff review throwaway turns get no top instructions"
     );
 }
 

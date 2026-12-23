@@ -100,14 +100,46 @@ pub fn show(
                 let clis = [vm.session.provider_id];
                 crate::chat::welcome::show(ui, &clis, &(t.welcome_single)(name));
             } else {
-                out.open_file = conversation::show(ui, vm, md_cache, env.media, &[])
+                out.open_file = conversation::show(
+                    ui,
+                    vm,
+                    md_cache,
+                    env.media,
+                    &[],
+                    env.workspace_last_edit,
+                    env.app_started_at,
+                )
             }
         });
     if let Some(reviewer) = vm.review_pick.take() {
         out.review = Some(reviewer);
     }
-    subagent_window(ui.ctx(), vm, md_cache, env.media);
+    flush_checks_actions(vm, env);
+    subagent_window(
+        ui.ctx(),
+        vm,
+        md_cache,
+        env.media,
+        env.workspace_last_edit,
+        env.app_started_at,
+    );
+    flush_checks_actions(vm, env);
     out
+}
+
+/// Sends the checks actions the result card asked for while drawing.
+pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
+    if let Some(on) = vm.checks_changed.take() {
+        let _ = env.cmd_tx.send(ManagerCmd::SetChecksEnabled {
+            session_id: vm.session.id,
+            on,
+        });
+    }
+    if std::mem::take(&mut vm.run_checks) {
+        let _ = env.cmd_tx.send(ManagerCmd::RunChecks {
+            session_id: vm.session.id,
+        });
+    }
 }
 
 /// Width kept free after the model name for the multi button and its gap.
@@ -743,6 +775,8 @@ fn subagent_window(
     vm: &mut SessionVm,
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
+    workspace_last_edit: Option<time::OffsetDateTime>,
+    app_started_at: time::OffsetDateTime,
 ) {
     if !vm.view_subagents {
         return;
@@ -762,7 +796,15 @@ fn subagent_window(
             );
             ui.separator();
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
-            conversation::show(ui, vm, md_cache, media, &[]);
+            conversation::show(
+                ui,
+                vm,
+                md_cache,
+                media,
+                &[],
+                workspace_last_edit,
+                app_started_at,
+            );
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
         });
     vm.view_subagents = open && vm.view_subagents;

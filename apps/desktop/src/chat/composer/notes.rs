@@ -177,6 +177,8 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],

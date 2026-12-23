@@ -355,7 +355,7 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
             if inline_ticks.is_none() {
                 if in_broadcast {
                     if starts_with_ci(&raw_line[i..], "</broadcast>") {
-                        let content = broadcast.trim().to_string();
+                        let content = crate::checks::strip_checks(&broadcast).trim().to_string();
                         broadcast.clear();
                         if !content.is_empty() {
                             segments.push(TextSegment::Broadcast {
@@ -664,6 +664,29 @@ mod tests {
             "gemini-4-neon",
         ]);
         assert_eq!(handles, ["opus-1", "sonnet-1", "sonnet-2", "neon-1"]);
+    }
+
+    #[test]
+    fn checks_blocks_are_stripped_only_inside_broadcasts() {
+        let text = "Done.\n\n```checks\npass | lint | Clean | cargo clippy\n```\n                    <broadcast>\nPlan.\n```checks\nfail | e2e | Opens a session | npm run e2e\n```\n</broadcast>\n                    ```checks\nview\n```";
+        let segs = split_broadcast_segments(text);
+        let broadcast = segs
+            .iter()
+            .find_map(|s| match s {
+                TextSegment::Broadcast { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .expect("broadcast");
+        assert_eq!(broadcast, "Plan.");
+        let plain = segs
+            .iter()
+            .find_map(|s| match s {
+                TextSegment::Plain(content) => Some(content.as_str()),
+                _ => None,
+            })
+            .expect("plain");
+        assert!(plain.contains("pass | lint | Clean | cargo clippy"));
+        assert!(plain.contains("```checks"));
     }
 
     #[test]

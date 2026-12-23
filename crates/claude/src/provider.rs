@@ -259,6 +259,10 @@ impl AgentProvider for ClaudeProvider {
         Ok(())
     }
 
+    fn supports_instructions(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         true
     }

@@ -221,6 +221,7 @@ fn thread_error(err: &RpcError, resuming: bool) -> String {
 
 enum Pending {
     Initialize,
+    ConfigRead { ours: String },
     Thread,
     StartTurn,
     Steer { text: String },
@@ -437,6 +438,21 @@ impl Agent {
 
     async fn begin_thread(&mut self) {
         self.phase = Phase::StartingThread;
+        if let Some(ours) = self.cfg.instructions.clone() {
+            let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
+            let cwd = cwd.to_string_lossy().into_owned();
+            self.request(
+                "config/read",
+                json!({"cwd": cwd}),
+                Pending::ConfigRead { ours },
+            )
+            .await;
+            return;
+        }
+        self.send_thread_request(None).await;
+    }
+
+    async fn send_thread_request(&mut self, developer_instructions: Option<String>) {
         let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
         let cwd = cwd.to_string_lossy().into_owned();
         let mut params = json!({
@@ -446,6 +462,9 @@ impl Agent {
         });
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
+        }
+        if let Some(instructions) = developer_instructions {
+            params["developerInstructions"] = json!(instructions);
         }
         match self.cfg.resume.clone() {
             Some(tid) => {
@@ -623,6 +642,25 @@ impl Agent {
                     self.fail(msg);
                 }
             },
+            Pending::ConfigRead { ours } => {
+                let developer = match result {
+                    Ok(r) => match r.get("config") {
+                        Some(config) => match config.get("developer_instructions") {
+                            Some(Value::String(user)) if !user.trim().is_empty() => {
+                                Some(format!("{user}\n\n{ours}"))
+                            }
+                            Some(Value::String(_)) | Some(Value::Null) | None => Some(ours),
+                            Some(_) => None,
+                        },
+                        None => None,
+                    },
+                    Err(e) => {
+                        debug!(error = %e.message, "config/read failed; omitting Xade developer instructions");
+                        None
+                    }
+                };
+                self.send_thread_request(developer).await;
+            }
             Pending::Thread => match result {
                 Ok(r) => self.on_thread_ready(&r).await,
                 Err(e) => {

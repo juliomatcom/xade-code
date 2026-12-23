@@ -1,9 +1,11 @@
 //! Domain types and the provider contract. No I/O, bar the `proc` OS shims for child processes.
 
+pub mod checks;
 pub mod computer;
 pub mod error;
 pub mod events;
 pub mod ids;
+pub mod instructions;
 pub mod memory;
 pub mod model;
 pub mod multi;
@@ -17,7 +19,7 @@ pub mod token_rate;
 
 pub use computer::ComputerMcpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
-pub use events::{ProviderEvent, SessionCommand};
+pub use events::{ProviderEvent, SessionCommand, SHELL_EXIT_CODE_KEY};
 pub use ids::{MultiSessionId, ProviderId, ScheduleId, SessionId, TeamId, WorkspaceId};
 pub use memory::{
     apply_memory_op, extract_memory_tags, format_memory_preamble, parse_memory_entries,

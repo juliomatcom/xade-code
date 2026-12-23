@@ -126,6 +126,13 @@ pub struct Session {
     pub sent_model_id: String,
     pub sent_effort: Effort,
     pub auto_mode: bool,
+    /// Checks (tests, builds, linters) run and report in this session.
+    #[serde(default = "checks_default")]
+    pub checks_enabled: bool,
+    /// The checks state the provider conversation last confirmed hearing (a new one starts as on).
+    /// A difference from `checks_enabled` goes out as one line with the next message.
+    #[serde(default = "checks_default")]
+    pub checks_announced: bool,
     pub usage: UsageTotals,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -139,6 +146,10 @@ pub struct Session {
     /// Hidden from default session listings while remaining searchable.
     #[serde(default)]
     pub archived: bool,
+}
+
+fn checks_default() -> bool {
+    true
 }
 
 impl Session {
@@ -290,6 +301,8 @@ pub struct SpawnConfig {
     pub resume: Option<String>,
     /// The `computer` tool, only for a session with Computer Use enabled.
     pub computer_use: Option<ComputerMcpSpec>,
+    /// Always-on top instructions delivered through the provider's own instruction channel.
+    pub instructions: Option<String>,
 }
 
 #[cfg(test)]

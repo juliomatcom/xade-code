@@ -1534,6 +1534,8 @@ fn test_session(ws: WorkspaceId, title: &str) -> xade_core::Session {
         sent_model_id: String::new(),
         sent_effort: xade_core::Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
         usage: xade_core::UsageTotals::default(),
         created_at: now,
         updated_at: now,

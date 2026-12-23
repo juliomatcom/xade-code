@@ -111,6 +111,13 @@ impl App {
         });
     }
 
+    /// Sends the always-on checks report note to the manager once, at startup.
+    pub(super) fn send_checks_prompt(&self) {
+        let _ = self.cmd_tx.send(ManagerCmd::SetChecksPrompt(Some(
+            config::BUNDLED_CHECKS_PROMPT.trim().to_string(),
+        )));
+    }
+
     /// Rewrites `settings.json` with the defaults; the watcher applies them within `POLL`.
     pub fn restore_default_settings(&mut self) {
         let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {

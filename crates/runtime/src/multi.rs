@@ -19,10 +19,6 @@ pub(crate) fn wave_snapshot() -> WaveSnapshot {
     Arc::new(OnceCell::new())
 }
 
-/// Consecutive agent-to-agent broadcast hops allowed before auto-delivery pauses for user review,
-/// until `ManagerCmd::SetMaxBroadcastHops` says otherwise.
-pub(crate) const MAX_BROADCAST_HOPS: u32 = 20;
-
 /// Signal sent from a multi-session member's `SessionActor` back to `SessionManager`.
 pub(crate) enum MemberSignal {
     Status {

@@ -31,7 +31,7 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 - To reach only some teammates, put their handles in the tag: `<broadcast to="#sonnet-1, #neon-1">...</broadcast>`. Only those members receive it, and the Team feed and the sender's message show who it went to (`#opus-1 → #sonnet-1`). Handles are written with `#`, never `@` (that is for files). Unknown or ambiguous handles, or a sender mixed with unknown names, send it to the whole team; a `to` naming only the sender keeps the message in the Team feed addressed to the sender and delivers it to nobody. Handles match exactly, by a unique prefix, or within one edit for four or more characters.
 - Xade Code explains these rules, and who is on the team, in each member's first prompt. It adds no tools or MCP servers to your CLIs. When to broadcast is each model's own call.
 - Broadcasts are delivered when the sender's turn ends, not mid-turn. A broadcast never interrupts a busy member: it waits until that recipient's turn ends, and several waiting ones arrive together.
-- After 20 broadcast rounds without a message from you, delivery pauses. Click **Resume broadcasts** or send a message. Change the number with [`max_broadcast_hops`](settings.md#general-keys).
+- Broadcast rounds are not limited by default. To make delivery pause after a run of agent-to-agent broadcasts without a message from you, set [`max_broadcast_hops`](settings.md#general-keys) to a whole number from 1 to 1000; clicking **Resume broadcasts** or sending a message continues.
 
 ## Follow the work
 

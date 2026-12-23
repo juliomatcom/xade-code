@@ -97,6 +97,38 @@ fn backup_results_are_reported_and_a_checked_file_waits_for_confirmation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn the_checks_prompt_is_sent_once_with_rich_output_on_or_off() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = cmd_tx;
+    for rich in [
+        Some(std::path::PathBuf::from("prompts/rich-output.md")),
+        None,
+    ] {
+        app.config.rich_output_prompt = rich;
+        while cmd_rx.try_recv().is_ok() {}
+        app.send_checks_prompt();
+        let sent: Vec<ManagerCmd> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+        assert_eq!(sent.len(), 1, "one command from startup");
+        assert!(matches!(
+            &sent[0],
+            ManagerCmd::SetChecksPrompt(Some(prompt))
+                if prompt == config::BUNDLED_CHECKS_PROMPT.trim()
+        ));
+        assert!(
+            !sent
+                .iter()
+                .any(|cmd| matches!(cmd, ManagerCmd::SetPreamble(_))),
+            "the rich-output preamble stays separate"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What an import changed for the running app: the manager re-reads imported schedules, the
 /// prompts and the diff review choices apply without a restart.
 #[test]
@@ -511,7 +543,7 @@ fn invalid_values_block_save_and_show_inline_errors() {
         assert!(draft.error(id).is_some(), "{id} has an error");
     }
     assert!(!draft.is_valid());
-    assert_eq!(app.config.max_broadcast_hops, 20);
+    assert_eq!(app.config.max_broadcast_hops, None);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     // Fixing them lifts the block.
     {
@@ -523,6 +555,37 @@ fn invalid_values_block_save_and_show_inline_errors() {
     }
     settings_frame(&mut app, &ctx, vec![]);
     assert!(app.settings_modal.as_ref().unwrap().draft().is_valid());
+    let built = app
+        .settings_modal
+        .as_mut()
+        .unwrap()
+        .draft_mut()
+        .build()
+        .unwrap();
+    assert_eq!(built.max_broadcast_hops, Some(5));
+}
+
+#[test]
+fn a_blank_broadcast_hop_field_turns_the_limit_off() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, _file) = settings_app(&rt);
+    app.open_settings();
+    {
+        let draft = app.settings_modal.as_mut().unwrap().draft_mut();
+        *draft.text_mut("max_broadcast_hops") = "5".into();
+    }
+    app.settings_modal.as_mut().unwrap().request_save();
+    settings_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.config.max_broadcast_hops, Some(5));
+
+    app.open_settings();
+    {
+        let draft = app.settings_modal.as_mut().unwrap().draft_mut();
+        *draft.text_mut("max_broadcast_hops") = String::new();
+    }
+    app.settings_modal.as_mut().unwrap().request_save();
+    settings_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.config.max_broadcast_hops, None);
 }
 
 #[test]

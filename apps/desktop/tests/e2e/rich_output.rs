@@ -81,8 +81,12 @@ fn a_streamed_turn_draws_its_visuals_as_they_complete() {
         .query_by_label_contains(&(xade::i18n::EN.chat.rich_image_failed)(""))
         .is_none());
     assert_eq!(shown(&x.ui, "Demo App"), 1);
-    // One card only: the `html` block stays code.
+    // One card only: the `html` block stays code. Its actions live in the "…" menu.
     assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_canvas_badge), 1);
-    assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_open), 1);
+    assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_open_in_browser), 0);
+    assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_show_source), 1);
+    x.ui.get_by_label(xade::i18n::EN.chat.rich_more).click();
+    x.ui.run_steps(2);
+    assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_open_in_browser), 1);
     assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_show_source), 2);
 }

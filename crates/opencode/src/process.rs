@@ -142,6 +142,7 @@ pub fn spawn_session_with_config(
         })
         .transpose()?;
     let extra_config = with_computer(extra_config, cfg.computer_use.as_ref());
+    let extra_config = with_instructions(extra_config, cfg.instructions.as_deref());
     let config_env = merge_config_json(existing.as_deref(), extra_config.as_ref(), !cfg.auto_mode)?;
     let spawned = spawn_child(binary, &cfg.cwd, config_env.as_deref())?;
 
@@ -210,10 +211,33 @@ fn with_computer(extra: Option<Value>, spec: Option<&ComputerMcpSpec>) -> Option
     Some(extra)
 }
 
+/// Adds the instruction file for `text` to the child's inline config, or leaves the config as
+/// it was when the file could not be written. The merge appends it to any top-level
+/// `instructions` array the user already has.
+fn with_instructions(extra: Option<Value>, text: Option<&str>) -> Option<Value> {
+    let Some(text) = text else {
+        return extra;
+    };
+    let path = match xade_acp::instructions::write_file(xade_acp::instructions::OPENCODE_FILE, text)
+    {
+        Ok(path) => path,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not write OpenCode instructions; starting without them");
+            return extra;
+        }
+    };
+    let mut extra = extra.unwrap_or_else(|| json!({}));
+    deep_merge(
+        &mut extra,
+        &json!({"instructions": [path.to_string_lossy()]}),
+    );
+    Some(extra)
+}
+
 /// The `OPENCODE_CONFIG_CONTENT` for a child: `existing` (the user's own) deep-merged with
-/// `extra` (objects merge key by key; anything else in `extra` replaces), and with `auto_off`
-/// the `ask` rules of [`add_ask_rules`] on top. `None` when there is nothing to add, so the
-/// child keeps the user's environment untouched.
+/// `extra` (objects merge key by key; anything else in `extra` replaces, except top-level
+/// `instructions` which appends), and with `auto_off` the `ask` rules of [`add_ask_rules`] on
+/// top. `None` when there is nothing to add, so the child keeps the user's environment untouched.
 pub fn merge_config_json(
     existing: Option<&str>,
     extra: Option<&Value>,
@@ -224,9 +248,22 @@ pub fn merge_config_json(
     }
     let mut config = parse_existing(existing, what(auto_off))?;
     if let Some(extra) = extra {
+        let mut extra = extra.clone();
+        // Top-level `instructions` is a list Xade appends to the user's own list, never replaces.
+        let instructions = extra
+            .as_object_mut()
+            .and_then(|o| o.remove("instructions"))
+            .and_then(|value| match value {
+                Value::Array(list) => Some(list),
+                _ => {
+                    tracing::warn!(
+                        "top-level `instructions` is not a list; skipping Xade's instructions"
+                    );
+                    None
+                }
+            });
         // `permissions` is a rule list where the last match wins: `extra`'s rules go in front so
         // the user's own rules still override them, instead of being replaced like other arrays.
-        let mut extra = extra.clone();
         let rules = extra
             .as_object_mut()
             .and_then(|o| o.remove("permissions"))
@@ -245,6 +282,20 @@ pub fn merge_config_json(
             })?;
             list.splice(0..0, rules);
             *slot = Value::Array(list);
+        }
+        if let Some(instructions) = instructions {
+            let root = config
+                .as_object_mut()
+                .ok_or_else(|| config_error(what(auto_off), "it is not a JSON object"))?;
+            match root.get_mut("instructions") {
+                None | Some(Value::Null) => {
+                    root.insert("instructions".into(), Value::Array(instructions));
+                }
+                Some(Value::Array(list)) => list.extend(instructions),
+                Some(_) => {
+                    tracing::warn!("top-level `instructions` is not a list; leaving it unchanged");
+                }
+            }
         }
     }
     if auto_off {
@@ -1353,6 +1404,31 @@ mod tests {
             merge_config_json(Some("// not json"), None, false).expect("merge"),
             None
         );
+    }
+
+    #[test]
+    fn user_instructions_are_kept_before_the_xade_instruction_file() {
+        let mine = json!({"instructions": ["/mine/a.md"]});
+        let extra = json!({"instructions": ["/xade/instructions.md"]});
+        for auto_off in [false, true] {
+            let c = merged(Some(&mine.to_string()), Some(&extra), auto_off).expect("config");
+            assert_eq!(
+                c["instructions"],
+                json!(["/mine/a.md", "/xade/instructions.md"])
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_list_user_instructions_value_is_left_alone_and_ours_skipped() {
+        let mine = json!({"instructions": "not-a-list", "theme": "x"});
+        let extra = json!({"instructions": ["/xade/instructions.md"], "keybind": "mine"});
+        for auto_off in [false, true] {
+            let c = merged(Some(&mine.to_string()), Some(&extra), auto_off).expect("config");
+            assert_eq!(c["instructions"], "not-a-list");
+            assert_eq!(c["theme"], "x");
+            assert_eq!(c["keybind"], "mine");
+        }
     }
 
     #[test]

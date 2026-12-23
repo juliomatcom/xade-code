@@ -38,6 +38,10 @@ pub struct Strings {
     pub session_untitled: &'static str,
     /// Close tooltip of a session window.
     pub session_close: &'static str,
+    /// Title of a preview window whose preview has no title.
+    pub preview_title: &'static str,
+    /// Close tooltip of a preview window.
+    pub preview_close: &'static str,
     /// Tooltip of the session title, which a click renames.
     pub session_rename_tip: &'static str,
     /// Shown while a fork is being prepared.
@@ -995,6 +999,8 @@ pub const EN: Strings = Strings {
     session_agent_fallback: "agent",
     session_untitled: "New session",
     session_close: "Close session",
+    preview_title: "Preview",
+    preview_close: "Close preview",
     session_rename_tip: "Click to rename",
     session_fork_preparing: "Preparing fork\u{2026}",
     session_fork_empty: "Nothing to fork yet",

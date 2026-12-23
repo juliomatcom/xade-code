@@ -41,6 +41,8 @@ fn painted_members(
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -180,6 +182,8 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -502,6 +506,8 @@ fn bench_team_feed_3_members_150_messages() {
     let media = Default::default();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -693,6 +699,8 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
             |ui, w: &mut TeamHeader| {
                 let env = Env {
                     presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     cmd_tx: &w.tx,
                     providers: &[],
                     fork_targets: &[],
@@ -862,4 +870,87 @@ fn team_cache_warning_lists_only_expired_idle_members() {
     assert!(!note.contains("#sonnet-1"), "{note}");
     assert!(!note.contains("#haiku-1"), "{note}");
     assert!(!note.contains("#neon-1"), "{note}");
+}
+
+struct TeamInput {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+}
+
+#[test]
+fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let mut opus = crate::chat::composer::test_support::vm(String::new());
+    opus.session.agent_handle = Some("opus-1".into());
+    let mut sonnet = crate::chat::composer::test_support::vm(String::new());
+    sonnet.session.agent_handle = Some("sonnet-1".into());
+    let ids = vec![opus.session.id, sonnet.session.id];
+    let now = opus.session.created_at;
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: opus.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
+    let members = HashMap::from([(opus.session.id, opus), (sonnet.session.id, sonnet)]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = TeamInput {
+        vm,
+        members,
+        cache: CommonMarkCache::default(),
+        tx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            move |ui, w: &mut TeamInput| {
+                let media = Default::default();
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: false,
+                    media: &media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(t.checks_on).is_some());
+    h.get_by_label_contains(t.checks_on).click();
+    h.run_steps(2);
+    assert!(h
+        .state()
+        .members
+        .values()
+        .all(|m| !m.session.checks_enabled));
+    assert!(h.query_by_label_contains(t.checks_off).is_some());
+    let mut toggled = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let ManagerCmd::SetChecksEnabled { session_id, on } = cmd {
+            assert!(!on);
+            toggled.push(session_id);
+        }
+    }
+    toggled.sort_by_key(|id| id.0);
+    let mut expected = ids;
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(toggled, expected);
 }

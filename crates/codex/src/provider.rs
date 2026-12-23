@@ -452,6 +452,10 @@ impl AgentProvider for CodexProvider {
         CodexProvider::cli_version(self)
     }
 
+    fn supports_instructions(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         // An older CLI may reject the server's settings, which would fail the whole session.
         CodexProvider::cli_version(self).is_some_and(|v| has_computer_use(&v))
@@ -749,6 +753,7 @@ mod tests {
                 auto_mode: false,
                 resume: None,
                 computer_use: None,
+                instructions: None,
             }),
             Err(ProviderError::NotInstalled)
         ));

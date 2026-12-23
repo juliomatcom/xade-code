@@ -16,7 +16,9 @@ use super::blocks::{
 };
 use super::markdown::markdown;
 use super::path_links::{ChatLink, PathLinks};
-use crate::chat::canvas::{Canvases, Status, OPENED_FOR};
+use crate::chat::canvas::live::LiveCardKey;
+use crate::chat::canvas::ui::{self as canvas_ui, CanvasControlCtx};
+use crate::chat::canvas::SnapshotKey;
 use crate::chat::media::{self, MediaCache, MediaKey, MediaState, Zoom};
 use crate::chat::shader::{self, ShaderOwner};
 use crate::settings::theme;
@@ -53,6 +55,10 @@ pub struct RichView<'a> {
     pub find: Option<&'a mut find::ChatFind>,
     /// The session or multi-session window this view belongs to.
     pub shader_owner: ShaderOwner,
+    /// Pictures already shown by an open result card, skipped in the message body.
+    pub skip_media: &'a [MediaKey],
+    /// The result card is open and already shows the checks block.
+    pub hide_checks: bool,
 }
 
 /// `text` as drawn: a scheduled run's `<schedule_status>` verdict is for the app, not the reader.
@@ -82,14 +88,63 @@ impl RichView<'_> {
         while i < blocks.len() {
             // Two or more pictures in a row sit side by side.
             let (run, consumed) = picture_run(blocks, text, i);
+            let skipped = |dest: &str| {
+                let key = MediaKey::image(dest, self.cwd);
+                self.skip_media.contains(&key)
+            };
+            let kept: Vec<(&str, &str)> = run
+                .iter()
+                .copied()
+                .filter(|(_, dest)| !skipped(dest))
+                .collect();
+            if !run.is_empty() && kept.len() != run.len() {
+                if kept.len() > 1 {
+                    let pictures = kept.iter().enumerate().map(|(n, &(alt, dest))| {
+                        let picture = Picture {
+                            key: MediaKey::image(dest, self.cwd),
+                            title: if alt.is_empty() { dest } else { alt },
+                            source: None,
+                            attachment: false,
+                            strip: true,
+                            owner: self.shader_owner,
+                        };
+                        (egui::Id::unique(("rich_img", id, i, n)), picture)
+                    });
+                    show_picture_strip(
+                        ui,
+                        self.md_cache,
+                        self.media,
+                        ("rich_img_strip", id, i),
+                        pictures,
+                    );
+                } else if let Some(&(alt, dest)) = kept.first() {
+                    let picture = Picture {
+                        key: MediaKey::image(dest, self.cwd),
+                        title: if alt.is_empty() { dest } else { alt },
+                        source: None,
+                        attachment: false,
+                        strip: false,
+                        owner: self.shader_owner,
+                    };
+                    picture.show(
+                        ui,
+                        self.md_cache,
+                        self.media,
+                        egui::Id::unique(("rich_img", id, i, 0)),
+                    );
+                }
+                i += consumed;
+                continue;
+            }
             if run.len() > 1 {
-                let pictures = run.iter().enumerate().map(|(n, &(alt, dest))| {
+                let pictures = kept.iter().enumerate().map(|(n, &(alt, dest))| {
                     let picture = Picture {
                         key: MediaKey::image(dest, self.cwd),
                         title: if alt.is_empty() { dest } else { alt },
                         source: None,
                         attachment: false,
                         strip: true,
+                        owner: self.shader_owner,
                     };
                     (egui::Id::unique(("rich_img", id, i, n)), picture)
                 });
@@ -111,6 +166,20 @@ impl RichView<'_> {
                             .markdown_block(ui, self.md_cache, self.cwd, (id, i), md, find);
                     clicked = clicked.or(link);
                 }
+                RichBlock::Checks { source } => {
+                    let marker = matches!(
+                        crate::chat::checks::parse_checks(source),
+                        Some(
+                            crate::chat::checks::ChecksBlock::View
+                                | crate::chat::checks::ChecksBlock::Off
+                        )
+                    );
+                    if !marker && !self.hide_checks {
+                        let block_id = egui::Id::unique(("rich_checks", self.shader_owner, id, i));
+                        draw_checks(ui, source, block_id);
+                    }
+                }
+                RichBlock::Svg { hash, .. } if self.skip_media.contains(&MediaKey::Svg(hash)) => {}
                 rich => {
                     let id = egui::Id::unique(("rich_block", self.shader_owner, id, i));
                     draw(
@@ -191,6 +260,7 @@ pub fn attached_image_previews(
     cache: &mut CommonMarkCache,
     media: &MediaCache,
     cwd: &Path,
+    owner: ShaderOwner,
     message_id: Uuid,
     text: &str,
 ) {
@@ -216,6 +286,7 @@ pub fn attached_image_previews(
                 source: None,
                 attachment: true,
                 strip,
+                owner,
             },
         )
     });
@@ -301,6 +372,7 @@ fn draw(
                 source: Some(source),
                 attachment: false,
                 strip: false,
+                owner,
             };
             picture.show(ui, cache, media, id);
         }
@@ -311,6 +383,7 @@ fn draw(
                 source: None,
                 attachment: false,
                 strip: false,
+                owner,
             };
             picture.show(ui, cache, media, id);
         }
@@ -326,8 +399,10 @@ fn draw(
                 title,
                 source,
                 hash,
+                owner,
+                streaming,
             };
-            card.show(ui, cache, &media.canvases, id);
+            card.show(ui, cache, media, id);
         }
         RichBlock::Shader {
             title,
@@ -346,8 +421,26 @@ fn draw(
                     .show_card(ui, cache, title, source, hash, owner, id);
             }
         }
+        RichBlock::Checks { source } => draw_checks(ui, source, id),
         RichBlock::Streaming { kind, title, bytes } => streaming_card(ui, kind, title, bytes),
     }
+}
+
+fn draw_checks(ui: &mut egui::Ui, source: &str, id: egui::Id) {
+    let Some(crate::chat::checks::ChecksBlock::Report(report)) =
+        crate::chat::checks::parse_checks(source)
+    else {
+        return;
+    };
+    let rows = crate::chat::checks::reported_rows(&report);
+    crate::chat::checks::show_rows_with_cut(
+        ui,
+        &rows,
+        report.cut,
+        None,
+        time::OffsetDateTime::UNIX_EPOCH,
+        id,
+    );
 }
 
 fn code(ui: &mut egui::Ui, cache: &mut CommonMarkCache, id: egui::Id, lang: &str, source: &str) {
@@ -412,11 +505,18 @@ fn secondary_small_button(label: &str) -> egui::Button<'_> {
     secondary_button(label).small()
 }
 
-/// A `canvas` block: its card, which opens it in the browser.
+/// Fixed body height so placeholder and snapshot do not jump when it lands.
+const CANVAS_SNAPSHOT_HEIGHT: f32 = 280.0;
+
+/// A `canvas` block: its card, with an inline snapshot when Chromium is available and the
+/// unchanged Open-in-browser fallback otherwise.
+#[derive(Clone, Copy)]
 struct Canvas<'a> {
     title: &'a str,
     source: &'a str,
     hash: u64,
+    owner: ShaderOwner,
+    streaming: bool,
 }
 
 impl Canvas<'_> {
@@ -424,69 +524,309 @@ impl Canvas<'_> {
         self,
         ui: &mut egui::Ui,
         cache: &mut CommonMarkCache,
-        canvases: &Canvases,
+        media: &MediaCache,
         id: egui::Id,
     ) {
         let t = &crate::i18n::t().chat;
         let open_id = id.with("source");
         let was_open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         let mut open = was_open;
-        egui::Frame::new()
+        media.canvases.drain_snapshot_results(ui.ctx());
+        media.canvases.drain_live(ui.ctx());
+        let snapshots_on = !self.streaming && !media.canvases.snapshot_unavailable();
+        let snap_key = crate::chat::canvas::snapshot_key(self.hash, ui.ctx().pixels_per_point());
+        let live_card = LiveCardKey::new(self.owner, self.hash);
+        let live_active = snapshots_on && media.canvases.live.is_live(live_card);
+        let live_error = media.canvases.live.ended_error(live_card);
+        let preview_open = snapshots_on && media.canvases.live.preview_open(live_card);
+        if preview_open
+            && !matches!(
+                media.canvases.snapshot_state(&snap_key),
+                Some(MediaState::Ready { .. })
+            )
+        {
+            if let Some(image) = media.canvases.live.last_good(live_card) {
+                media.canvases.store_live_frame(ui.ctx(), snap_key, image);
+            }
+        }
+        let current = snapshots_on
+            .then(|| media.canvases.snapshot_state(&snap_key))
+            .flatten();
+        let fallback = snapshots_on
+            .then(|| media.canvases.snapshot_fallback(self.hash, &snap_key))
+            .flatten();
+        let displayed: Option<(SnapshotKey, MediaState)> = match &current {
+            Some(state @ MediaState::Ready { .. }) => Some((snap_key, state.clone())),
+            _ => fallback.clone(),
+        };
+        let ready = displayed
+            .as_ref()
+            .is_some_and(|(_, state)| matches!(state, MediaState::Ready { .. }));
+        let needs_preview = snapshots_on
+            && media
+                .canvases
+                .snapshot_needs_preview(self.hash, self.source);
+        let mut preview_clicked = false;
+        let mut interact_clicked = false;
+        let frame = egui::Frame::new()
             .fill(theme::glass(theme::bg_raised()))
             .corner_radius(theme::CARD_RADIUS)
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.push_id(id, |ui| {
-                    egui::Sides::new().shrink_left().truncate().show(
-                        ui,
-                        |ui| {
-                            controls::badge(ui, t.rich_canvas_badge, theme::accent());
-                            ui.label(RichText::new(self.title).strong());
-                            let size = format_bytes(self.source.len());
-                            ui.colored_label(theme::text_muted(), size);
-                        },
-                        // Laid out from the right.
-                        |ui| {
-                            let label = if open {
-                                t.rich_hide_source
+                    egui::Sides::new()
+                        .height(canvas_ui::card_control_height(ui))
+                        .shrink_left()
+                        .truncate()
+                        .show(
+                            ui,
+                            |ui| {
+                                controls::badge(ui, t.rich_canvas_badge, theme::accent());
+                                if live_active {
+                                    controls::badge(ui, t.rich_canvas_live, theme::ok());
+                                }
+                                ui.label(RichText::new(self.title).strong());
+                                let size = format_bytes(self.source.len());
+                                ui.colored_label(theme::text_muted(), size);
+                            },
+                            // Laid out from the right.
+                            |ui| {
+                                let controls = canvas_ui::controls(
+                                    ui,
+                                    media,
+                                    CanvasControlCtx {
+                                        owner: self.owner,
+                                        title: self.title,
+                                        source: self.source,
+                                        hash: self.hash,
+                                        snapshot_key: snap_key,
+                                        snapshots_on,
+                                        live_active,
+                                        ready,
+                                        preview_open,
+                                        open_window_button: true,
+                                        show_source: Some(open),
+                                        icon_controls: false,
+                                        displayed_key: displayed.as_ref().map(|(key, _)| *key),
+                                    },
+                                );
+                                if controls.source_toggle {
+                                    open = !open;
+                                }
+                            },
+                        );
+                    if snapshots_on {
+                        ui.add_space(6.0);
+                        if live_active {
+                            if preview_open {
+                                if let Some((shown_key, state)) = &displayed {
+                                    media
+                                        .canvases
+                                        .touch_snapshot(shown_key, ui.ctx().cumulative_pass_nr());
+                                    self.snapshot_picture(ui, media, *shown_key, state, false);
+                                } else {
+                                    self.loading_placeholder(ui);
+                                }
                             } else {
-                                t.rich_show_source
-                            };
-                            if ui.add(secondary_button(label)).clicked() {
-                                open = !open;
+                                self.live_body(ui, media, live_card, displayed.as_ref());
                             }
-                            self.open_button(ui, canvases);
-                        },
-                    );
+                        } else if needs_preview && displayed.is_none() {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add(canvas_ui::card_button(ui, t.rich_canvas_show_preview))
+                                    .clicked()
+                                {
+                                    media.canvases.allow_snapshot_preview(self.hash);
+                                    preview_clicked = true;
+                                }
+                                if ui
+                                    .add(canvas_ui::card_button(ui, t.rich_canvas_interact))
+                                    .clicked()
+                                {
+                                    interact_clicked = true;
+                                }
+                            });
+                            if let Some(error) = &live_error {
+                                self.live_error_row(ui, media, snap_key, error);
+                            }
+                        } else {
+                            self.snapshot_body(
+                                ui,
+                                media,
+                                &snap_key,
+                                current.as_ref(),
+                                displayed.as_ref(),
+                                true,
+                            );
+                            if let Some(error) = &live_error {
+                                self.live_error_row(ui, media, snap_key, error);
+                            }
+                        }
+                    }
                 });
             });
         if open != was_open {
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
+        let visible = ui.is_rect_visible(frame.response.rect);
+        if interact_clicked {
+            canvas_ui::interact(ui, media, self.owner, self.hash, snap_key, self.source);
+        }
         if open {
             code(ui, cache, id.with("code"), "html", self.source);
         }
+        if snapshots_on && visible {
+            if live_active {
+                if preview_open {
+                    if !needs_preview || preview_clicked {
+                        media
+                            .canvases
+                            .request_snapshot(ui.ctx(), snap_key, self.source);
+                    }
+                } else {
+                    media.canvases.live.card_drawn(ui.ctx(), live_card);
+                }
+            } else if !needs_preview || preview_clicked {
+                media
+                    .canvases
+                    .request_snapshot(ui.ctx(), snap_key, self.source);
+            }
+        }
     }
 
-    fn open_button(&self, ui: &mut egui::Ui, canvases: &Canvases) {
+    fn live_body(
+        &self,
+        ui: &mut egui::Ui,
+        media: &MediaCache,
+        card: LiveCardKey,
+        displayed: Option<&(SnapshotKey, MediaState)>,
+    ) {
         let t = &crate::i18n::t().chat;
-        let label = match canvases.status(self.hash) {
-            None => {
-                if ui.add(secondary_button(t.rich_open)).clicked() {
-                    canvases.open(self.title, self.source, self.hash);
+        if !media.canvases.live.show_live_picture(ui, card, self.title) {
+            if let Some((key, state)) = displayed {
+                self.snapshot_picture(ui, media, *key, state, false);
+            } else {
+                self.loading_placeholder(ui);
+            }
+        }
+        if let Some(reading) = media.canvases.live.low_memory() {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let free = reading.available_mb.to_string();
+                let message = match reading.browser_mb {
+                    Some(browser) => {
+                        (t.rich_canvas_low_memory_browser)(&free, &browser.to_string())
+                    }
+                    None => (t.rich_canvas_low_memory)(&free),
+                };
+                ui.colored_label(theme::warn(), message);
+                if ui
+                    .add(canvas_ui::card_button(ui, t.rich_canvas_freeze))
+                    .clicked()
+                {
+                    media.canvases.live.freeze(ui.ctx(), self.owner, self.hash);
                 }
-                return;
-            }
-            Some(Status::Opening) => t.rich_opening,
-            Some(Status::Opened(at)) => {
-                // Back to "Open" on time even when nothing else repaints.
-                ui.ctx()
-                    .request_repaint_after(OPENED_FOR.saturating_sub(at.elapsed()));
-                t.rich_opened
-            }
-        };
-        ui.add_enabled(false, secondary_button(label));
+            });
+        }
     }
+
+    fn live_error_row(
+        &self,
+        ui: &mut egui::Ui,
+        media: &MediaCache,
+        snap_key: SnapshotKey,
+        error: &str,
+    ) {
+        canvas_ui::live_error_row(ui, media, self.owner, snap_key, self.source, error);
+    }
+
+    fn loading_placeholder(&self, ui: &mut egui::Ui) {
+        let t = &crate::i18n::t().chat;
+        egui::Frame::new()
+            .fill(theme::glass(theme::bg_terminal()))
+            .corner_radius(theme::CARD_RADIUS)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), CANVAS_SNAPSHOT_HEIGHT - 16.0),
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        ui.label(RichText::new(t.rich_canvas_loading).color(theme::text_muted()));
+                    },
+                );
+            });
+    }
+
+    fn snapshot_body(
+        &self,
+        ui: &mut egui::Ui,
+        media: &MediaCache,
+        key: &SnapshotKey,
+        current: Option<&MediaState>,
+        displayed: Option<&(SnapshotKey, MediaState)>,
+        wake_live: bool,
+    ) {
+        let t = &crate::i18n::t().chat;
+        if let Some((shown_key, state)) = displayed {
+            media
+                .canvases
+                .touch_snapshot(shown_key, ui.ctx().cumulative_pass_nr());
+            self.snapshot_picture(ui, media, *shown_key, state, wake_live);
+        }
+        match current {
+            Some(MediaState::Ready { .. }) => {}
+            Some(MediaState::Failed(reason)) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(theme::danger(), (t.rich_canvas_failed)(reason));
+                    if ui.add(canvas_ui::card_button(ui, t.rich_retry)).clicked() {
+                        media.canvases.retry_snapshot(key);
+                    }
+                });
+            }
+            None | Some(MediaState::Loading) => {
+                if displayed.is_none() {
+                    self.loading_placeholder(ui);
+                }
+            }
+        }
+    }
+
+    fn snapshot_picture(
+        &self,
+        ui: &mut egui::Ui,
+        media: &MediaCache,
+        key: SnapshotKey,
+        state: &MediaState,
+        wake_live: bool,
+    ) {
+        let MediaState::Ready { texture, size, .. } = state else {
+            return;
+        };
+        let room = egui::vec2(ui.available_width().min(560.0), CANVAS_SNAPSHOT_HEIGHT);
+        let fitted = fit(*size, room);
+        let response = ui.add(
+            egui::Image::new((texture.id(), fitted))
+                .fit_to_exact_size(fitted)
+                .alt_text(self.title)
+                .sense(if wake_live {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                }),
+        );
+        if wake_live
+            && response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            canvas_ui::interact(ui, media, self.owner, self.hash, key, self.source);
+        }
+    }
+}
+
+pub(crate) fn lightbox_point_id(key: &MediaKey) -> egui::Id {
+    egui::Id::unique(("media_lightbox_point", key))
 }
 
 /// One inline SVG or image.
@@ -499,6 +839,8 @@ struct Picture<'a> {
     attachment: bool,
     /// One of several pictures laid out side by side (see `show_picture_strip`).
     strip: bool,
+    /// The chat window that owns Point & Fix.
+    owner: ShaderOwner,
 }
 
 impl Picture<'_> {
@@ -549,6 +891,7 @@ impl Picture<'_> {
                     texture,
                     size,
                     vector,
+                    ..
                 }) => {
                     // Never larger than 1:1.
                     let fitted = fit(*size, room - padding(*vector)).min(*size);
@@ -568,7 +911,25 @@ impl Picture<'_> {
                                 key: self.key.clone(),
                                 title: self.title.to_string(),
                                 source: self.source.map(Into::into),
+                                owner: self.owner,
                             });
+                        }
+                        if self.owner != ShaderOwner::None
+                            && ui
+                                .add(secondary_small_button(t.point_and_fix))
+                                .on_hover_text(t.point_and_fix)
+                                .clicked()
+                        {
+                            media.zoom(Zoom {
+                                key: self.key.clone(),
+                                title: self.title.to_string(),
+                                source: self.source.map(Into::into),
+                                owner: self.owner,
+                            });
+                            let point_id = lightbox_point_id(&self.key);
+                            if !media.points.is_active(point_id) {
+                                media.points.toggle(point_id);
+                            }
                         }
                         self.actions(ui, &mut open);
                     });
@@ -735,6 +1096,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
             texture,
             size,
             vector,
+            ..
         }) => {
             let [w, h] = texture.size();
             *vector || w < size.x as usize || h < size.y as usize
@@ -753,10 +1115,12 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     let margins = Vec2::splat(2.0 * f32::from(crate::ui::MODAL_MARGIN));
     let room = ctx.content_rect().size() * LIGHTBOX_SHARE - margins;
     let room = room - egui::vec2(0.0, LIGHTBOX_HEADER);
+    let point_id = lightbox_point_id(&zoom.key);
     let mut close = false;
     let modal = crate::ui::modal(ctx, egui::Id::unique("media_lightbox"))
         .plain()
         .show(ctx, |ui| {
+            let _ = crate::chat::point::cancel_on_escape(ui, &media.points, point_id);
             let sized = match (&shown, known) {
                 (Some(MediaState::Ready { size, vector, .. }), _) => Some((*size, *vector)),
                 (None | Some(MediaState::Loading), known) => known,
@@ -775,9 +1139,32 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                     egui::Sides::new().shrink_left().truncate().show(
                         ui,
                         |ui| {
-                            ui.label(RichText::new(&zoom.title).strong());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&zoom.title).strong());
+                                if media.points.is_active(point_id) {
+                                    ui.label(
+                                        RichText::new(t.point_picking_hint)
+                                            .small()
+                                            .color(theme::text_muted()),
+                                    );
+                                }
+                            });
                         },
-                        |ui| close = ui.button(t.rich_close).clicked(),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                if zoom.owner != ShaderOwner::None {
+                                    let active = media.points.is_active(point_id);
+                                    let mut button = secondary_small_button(t.point_and_fix);
+                                    if active {
+                                        button = button.fill(theme::active_fill());
+                                    }
+                                    if ui.add(button).on_hover_text(t.point_and_fix).clicked() {
+                                        media.points.toggle(point_id);
+                                    }
+                                }
+                                close = ui.button(t.rich_close).clicked();
+                            });
+                        },
                     );
                 })
                 .response
@@ -801,15 +1188,34 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
             }
             ui.vertical_centered(|ui| match &shown {
                 Some(MediaState::Ready {
-                    texture, vector, ..
+                    image,
+                    texture,
+                    vector,
+                    ..
                 }) => {
+                    let mut image_rect = egui::Rect::NOTHING;
                     framed(ui, *vector, |ui| {
-                        ui.add(
+                        let response = ui.add(
                             egui::Image::new((texture.id(), fitted))
                                 .fit_to_exact_size(fitted)
                                 .alt_text(&zoom.title),
                         );
+                        image_rect = response.rect;
                     });
+                    if !upgrading
+                        && media.points.is_active(point_id)
+                        && crate::chat::point::show_overlay(
+                            ui,
+                            image_rect,
+                            image.as_ref(),
+                            *vector,
+                            zoom.owner,
+                            &media.points,
+                            point_id,
+                        )
+                    {
+                        close = true;
+                    }
                 }
                 Some(MediaState::Failed(reason)) => {
                     ui.colored_label(theme::danger(), (t.rich_image_failed)(reason));
@@ -825,6 +1231,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
             });
         });
     if close || modal.should_close() {
+        media.points.cancel();
         media.close_zoom();
     }
 }
@@ -843,9 +1250,14 @@ mod tests {
         media: MediaCache,
         id: Uuid,
         text: &'static str,
+        owner: ShaderOwner,
     }
 
     fn chat(text: &'static str) -> Harness<'static, Chat> {
+        chat_owned(text, ShaderOwner::None)
+    }
+
+    fn chat_owned(text: &'static str, owner: ShaderOwner) -> Harness<'static, Chat> {
         let state = Chat {
             md_cache: CommonMarkCache::default(),
             links: PathLinks::default(),
@@ -853,6 +1265,7 @@ mod tests {
             media: MediaCache::default(),
             id: Uuid::new_v4(),
             text,
+            owner,
         };
         let mut harness = Harness::builder().with_size([800.0, 700.0]).build_ui_state(
             |ui, chat: &mut Chat| {
@@ -863,7 +1276,9 @@ mod tests {
                     media: &chat.media,
                     cwd: Path::new("/no/such/dir"),
                     find: None,
-                    shader_owner: ShaderOwner::None,
+                    shader_owner: chat.owner,
+                    skip_media: &[],
+                    hide_checks: false,
                 };
                 view.message(ui, chat.id, chat.text);
                 lightbox(ui.ctx(), &chat.media);
@@ -946,6 +1361,7 @@ mod tests {
                     &mut a.md_cache,
                     &a.media,
                     Path::new("/no/such/dir"),
+                    ShaderOwner::None,
                     Uuid::nil(),
                     &a.text,
                 );
@@ -1201,20 +1617,371 @@ mod tests {
         assert!(h.query_by_label("Open URL").is_none());
     }
 
+    fn canvas_hash(text: &'static str) -> u64 {
+        let mut blocks = crate::chat::rich::blocks::RichBlocksCache::default();
+        let id = Uuid::nil();
+        for block in blocks.blocks(id, text) {
+            if let crate::chat::rich::blocks::RichBlock::Canvas { hash, .. } = block.view(text) {
+                return hash;
+            }
+        }
+        panic!("no canvas block");
+    }
+
+    fn unstepped_chat(
+        text: &'static str,
+        owner: ShaderOwner,
+        media: MediaCache,
+    ) -> Harness<'static, Chat> {
+        let state = Chat {
+            md_cache: CommonMarkCache::default(),
+            links: PathLinks::default(),
+            blocks: RichBlocksCache::default(),
+            media,
+            id: Uuid::new_v4(),
+            text,
+            owner,
+        };
+        Harness::builder()
+            .with_size([800.0, 700.0])
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui_state(
+                |ui, chat: &mut Chat| {
+                    let mut view = RichView {
+                        md_cache: &mut chat.md_cache,
+                        links: &mut chat.links,
+                        blocks: &mut chat.blocks,
+                        media: &chat.media,
+                        cwd: Path::new("/no/such/dir"),
+                        find: None,
+                        shader_owner: chat.owner,
+                        skip_media: &[],
+                        hide_checks: false,
+                    };
+                    view.message(ui, chat.id, chat.text);
+                    lightbox(ui.ctx(), &chat.media);
+                },
+                state,
+            )
+    }
+
+    #[test]
+    fn a_canvas_snapshot_renders_inline_and_point_and_fix_opens_pick_mode() {
+        use crate::chat::canvas::snapshot_key;
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let mut h = unstepped_chat(text, owner, MediaCache::default());
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        h.state().media.canvases.install_snapshot_for_test(
+            &h.ctx,
+            key,
+            std::sync::Arc::new(egui::ColorImage::filled(
+                [4, 2],
+                egui::Color32::from_rgb(10, 20, 30),
+            )),
+        );
+        h.step();
+        h.run_steps(2);
+        assert!(h.query_by_label("Rendering canvas…").is_none());
+        assert!(h
+            .query_by_label(crate::i18n::EN.chat.point_and_fix)
+            .is_some());
+        assert!(h.query_by_label("Interact").is_some());
+        assert!(h.query_by_label("Open in window").is_some());
+        assert!(h.query_by_label("Open in browser").is_none());
+        assert!(h.query_by_label("Show source").is_none());
+        assert!(h.query_by_label("More").is_some());
+
+        click(&mut h, crate::i18n::EN.chat.point_and_fix);
+        assert!(h.query_by_label("Close").is_some(), "lightbox opened");
+        let media_key = MediaKey::Snapshot(key);
+        assert!(h
+            .state()
+            .media
+            .zoomed()
+            .is_some_and(|zoom| zoom.key == media_key));
+        assert!(h
+            .state()
+            .media
+            .points
+            .is_active(lightbox_point_id(&media_key)));
+    }
+
+    #[test]
+    fn a_canvas_snapshot_failure_shows_an_error_and_retry() {
+        use crate::chat::canvas::snapshot_key;
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let mut h = unstepped_chat(text, ShaderOwner::None, MediaCache::default());
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        h.state()
+            .media
+            .canvases
+            .fail_snapshot_for_test(key, "timed out");
+        h.step();
+        h.run_steps(2);
+        assert!(h
+            .query_by_label_contains("Could not render canvas")
+            .is_some());
+        assert!(h.query_by_label("Retry").is_some());
+    }
+
+    #[test]
+    fn a_heavy_canvas_waits_for_show_preview_before_queueing() {
+        let text = "```canvas Heavy\n<canvas id=\"c\"></canvas><script>document.getElementById('c').getContext('webgl');</script>\n```";
+        let mut h = unstepped_chat(text, ShaderOwner::None, MediaCache::default());
+        h.step();
+        h.run_steps(2);
+        assert!(h.query_by_label("Show preview").is_some());
+        assert!(h.query_by_label("Interact").is_some());
+        assert!(h.query_by_label("Rendering canvas…").is_none());
+        assert!(
+            !h.state().media.canvases.snapshot_worker_started(),
+            "a heavy card does not start the snapshot worker before the click"
+        );
+        click(&mut h, "Show preview");
+        h.run_steps(1);
+        assert!(
+            h.state().media.canvases.snapshot_worker_started(),
+            "the click queues the preview"
+        );
+        assert!(h.query_by_label("Show preview").is_none());
+    }
+
+    #[test]
+    fn a_live_canvas_card_shows_controls_memory_banner_and_point_and_fix() {
+        use crate::chat::canvas::snapshot_key;
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let media = MediaCache::default();
+        let mut h = unstepped_chat(text, owner, media);
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        let image = std::sync::Arc::new(egui::ColorImage::filled(
+            [8, 5],
+            egui::Color32::from_rgb(10, 20, 30),
+        ));
+        h.state()
+            .media
+            .canvases
+            .live
+            .simulate_live_for_test(&h.ctx, owner, key, image);
+        h.state().media.canvases.live.simulate_memory_for_test(Some(
+            crate::chat::canvas::memory::MemoryReading {
+                available_mb: 1000,
+                browser_mb: Some(42),
+            },
+        ));
+        h.step();
+        h.run_steps(2);
+        for label in [
+            "LIVE",
+            crate::i18n::EN.chat.point_and_fix,
+            "Open in window",
+            "More",
+        ] {
+            assert!(
+                h.query_by_label(label).is_some(),
+                "{label} on live canvas card"
+            );
+        }
+        for label in ["Restart", "Open in browser", "Show source"] {
+            assert!(
+                h.query_by_label(label).is_none(),
+                "{label} moved into the overflow menu"
+            );
+        }
+        assert!(
+            h.get_all_by_label("Freeze").count() >= 2,
+            "one Freeze in the header and one in the low-memory banner"
+        );
+        let header_freeze = h
+            .get_all_by_label("Freeze")
+            .map(|node| node.rect())
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("header Freeze");
+        let row = [
+            header_freeze,
+            h.get_by_label(crate::i18n::EN.chat.point_and_fix).rect(),
+            h.get_by_label("Open in window").rect(),
+            h.get_by_label("More").rect(),
+        ];
+        let height = row[0].height();
+        let center_y = row[0].center().y;
+        for rect in row {
+            assert!(
+                (rect.height() - height).abs() < 1.0,
+                "card text controls share one height: {row:?}"
+            );
+            assert!(
+                (rect.center().y - center_y).abs() < 1.0,
+                "card controls share a center line: {row:?}"
+            );
+        }
+        assert!(h
+            .query_by_label_contains("Low memory: 1000 MB free")
+            .is_some());
+        assert!(h.query_by_label_contains("browser 42 MB").is_some());
+
+        click(&mut h, "More");
+        for label in ["Restart", "Open in browser", "Show source"] {
+            assert!(
+                h.query_by_label(label).is_some(),
+                "{label} in the overflow menu"
+            );
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+
+        click(&mut h, crate::i18n::EN.chat.point_and_fix);
+        let media_key = MediaKey::Snapshot(key);
+        assert!(h
+            .state()
+            .media
+            .zoomed()
+            .is_some_and(|zoom| zoom.key == media_key));
+        assert!(h.state().media.state(&media_key, false).is_some());
+        assert!(h
+            .state()
+            .media
+            .points
+            .is_active(lightbox_point_id(&media_key)));
+    }
+
+    #[test]
+    fn a_live_canvas_card_shows_last_picture_and_show_window_while_preview_is_open() {
+        use crate::chat::canvas::snapshot_key;
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let media = MediaCache::default();
+        let mut h = unstepped_chat(text, owner, media);
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        let image = std::sync::Arc::new(egui::ColorImage::filled(
+            [8, 5],
+            egui::Color32::from_rgb(10, 20, 30),
+        ));
+        h.state().media.canvases.install_snapshot_for_test(
+            &h.ctx,
+            key,
+            std::sync::Arc::clone(&image),
+        );
+        h.state()
+            .media
+            .canvases
+            .live
+            .simulate_live_for_test(&h.ctx, owner, key, image);
+        h.state()
+            .media
+            .canvases
+            .live
+            .set_preview_open(LiveCardKey::new(owner, hash), true);
+        h.step();
+        h.run_steps(2);
+        assert!(h.query_by_label("LIVE").is_some());
+        assert!(h.query_by_label("Show window").is_some());
+        assert!(h.query_by_label("Open in window").is_none());
+        assert!(h.query_by_label("Restart").is_none());
+        let card_key = LiveCardKey::new(owner, hash);
+        let picture = h
+            .get_all_by_label("Demo")
+            .map(|node| node.rect())
+            .max_by(|a, b| {
+                (a.width() * a.height())
+                    .partial_cmp(&(b.width() * b.height()))
+                    .unwrap()
+            })
+            .expect("last picture");
+        h.get_all_by_label("Demo")
+            .find(|node| node.rect() == picture)
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        assert!(
+            !h.state().media.canvases.live.is_focused(card_key),
+            "the chat card neither draws nor sends input while the preview owns the page"
+        );
+        click(&mut h, "Show window");
+        let requests = h.state().media.take_preview_requests();
+        assert!(matches!(
+            requests.as_slice(),
+            [crate::windows::preview::PreviewContent::Canvas {
+                owner: got,
+                source_hash,
+                ..
+            }] if *got == owner && *source_hash == hash
+        ));
+    }
+
+    #[test]
+    fn a_failed_live_canvas_shows_the_error_banner_and_restart() {
+        use crate::chat::canvas::snapshot_key;
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let mut h = unstepped_chat(text, owner, MediaCache::default());
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        h.state().media.canvases.install_snapshot_for_test(
+            &h.ctx,
+            key,
+            std::sync::Arc::new(egui::ColorImage::filled(
+                [4, 2],
+                egui::Color32::from_rgb(10, 20, 30),
+            )),
+        );
+        h.state().media.canvases.live.simulate_ended_for_test(
+            owner,
+            hash,
+            "the page stopped responding",
+        );
+        h.step();
+        h.run_steps(2);
+        assert!(h
+            .query_by_label_contains("Could not render canvas: the page stopped responding")
+            .is_some());
+        assert!(h.query_by_label("Restart").is_some());
+        assert!(h.query_by_label("Interact").is_some());
+    }
+
+    #[test]
+    fn a_canvas_without_chromium_keeps_the_browser_card_unchanged() {
+        let media = MediaCache::default();
+        media.canvases.mark_snapshots_unavailable_for_test();
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let mut h = unstepped_chat(text, ShaderOwner::None, media);
+        h.step();
+        assert!(h.query_by_label("Rendering canvas…").is_none());
+        for label in ["CANVAS", "Demo", "9 B", "More"] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+        click(&mut h, "More");
+        for label in ["Open in browser", "Show source"] {
+            assert!(h.query_by_label(label).is_some(), "{label}");
+        }
+    }
+
     #[test]
     fn a_canvas_card_shows_its_source_and_follows_the_open() {
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let mut h = chat(text);
-        for label in ["CANVAS", "Demo", "9 B", "Open"] {
+        for label in ["CANVAS", "Demo", "9 B", "More"] {
             assert!(h.query_by_label(label).is_some(), "{label}");
         }
+        click(&mut h, "More");
         click(&mut h, "Show source");
+        click(&mut h, "More");
+        assert!(h.query_by_label("Hide source").is_some());
         click(&mut h, "Hide source");
+        click(&mut h, "More");
         assert!(h.query_by_label("Show source").is_some());
 
-        click(&mut h, "Open");
+        click(&mut h, "Open in browser");
+        click(&mut h, "More");
         assert!(h.query_by_label("Opening…").is_some());
-        assert!(h.query_by_label("Open").is_none());
+        assert!(h.query_by_label("Open in browser").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
         let jobs = h.state().media.canvases.take_jobs();
         let [Job::Canvas { hash, title, .. }] = jobs.as_slice() else {
             panic!("one canvas job, got {jobs:?}");
@@ -1223,6 +1990,7 @@ mod tests {
         // The browser is not started here: the result is what `App` would deliver.
         h.state().media.canvases.finished(*hash, true);
         h.run_steps(2);
+        click(&mut h, "More");
         assert!(h.query_by_label("Opened in browser").is_some());
     }
 
@@ -1280,5 +2048,122 @@ mod tests {
         let text = Box::leak(format!("{}![x](x.png)", "line\n\n".repeat(80)).into_boxed_str());
         let h = chat(text);
         assert!(h.state().media.take_jobs().is_empty());
+    }
+
+    fn large_picture(
+        text_owner: ShaderOwner,
+    ) -> (std::path::PathBuf, Harness<'static, Chat>, MediaKey) {
+        let dir = std::env::temp_dir().join(format!("xade-point-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        image::RgbaImage::new(1000, 1000).save(&path).unwrap();
+        let text: &'static str = Box::leak(format!("![shot]({})", path.display()).into_boxed_str());
+        let mut h = chat_owned(text, text_owner);
+        assert_eq!(load(&mut h), 1, "inline preview");
+        let key = MediaKey::File(path);
+        click(&mut h, crate::i18n::EN.chat.point_and_fix);
+        (dir, h, key)
+    }
+
+    fn lightbox_image_rect(h: &Harness<'static, Chat>) -> egui::Rect {
+        h.get_all_by_label("shot")
+            .map(|node| node.rect())
+            .max_by(|a, b| {
+                (a.width() * a.height())
+                    .partial_cmp(&(b.width() * b.height()))
+                    .unwrap()
+            })
+            .expect("lightbox image")
+    }
+
+    fn click_pos(h: &mut Harness<'static, Chat>, pos: egui::Pos2) {
+        h.hover_at(pos);
+        h.drag_at(pos);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn point_and_fix_opens_the_lightbox_and_esc_cancels_then_closes() {
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let (dir, mut h, key) = large_picture(owner);
+        let point_id = lightbox_point_id(&key);
+        assert!(h.query_by_label("Close").is_some(), "lightbox opened");
+        assert!(h.state().media.points.is_active(point_id));
+        assert_eq!(load(&mut h), 1, "sharp decode");
+        h.run_steps(2);
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Close").is_some(),
+            "first Esc cancels the pick, not the lightbox"
+        );
+        assert!(!h.state().media.points.is_active(point_id));
+        assert!(h.state().media.take_jobs().is_empty(), "no pick draft");
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.query_by_label("Close").is_none(), "second Esc closes");
+        assert!(h.state().media.zoomed().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_lightbox_clears_pick_mode() {
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let (dir, mut h, key) = large_picture(owner);
+        let point_id = lightbox_point_id(&key);
+        assert!(h.state().media.points.is_active(point_id));
+        click(&mut h, "Close");
+        assert!(h.query_by_label("Close").is_none());
+        assert!(h.state().media.zoomed().is_none());
+        assert!(!h.state().media.points.is_active(point_id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_completed_lightbox_pick_closes_and_queues_one_draft_for_its_owner() {
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let (dir, mut h, key) = large_picture(owner);
+        let point_id = lightbox_point_id(&key);
+        let pos = lightbox_image_rect(&h).center();
+
+        // While upgrading to the sharp image, picks are not accepted yet.
+        click_pos(&mut h, pos);
+        assert!(h.state().media.points.take_actions().is_empty());
+        assert!(h.state().media.points.is_active(point_id));
+        assert!(h.query_by_label("Close").is_some());
+
+        assert_eq!(load(&mut h), 1, "sharp decode");
+        h.run_steps(2);
+        click_pos(&mut h, pos);
+        assert!(h.query_by_label("Close").is_none(), "pick closes lightbox");
+        assert!(h.state().media.zoomed().is_none());
+        assert!(!h.state().media.points.is_active(point_id));
+        let actions = h.state().media.points.take_actions();
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            crate::chat::point::PointAction::Draft {
+                owner: got,
+                crop,
+                rect,
+                is_pin,
+            } => {
+                assert_eq!(*got, owner);
+                assert!(*is_pin);
+                assert_eq!((rect.w, rect.h), (0.0, 0.0));
+                assert!((rect.x - 0.5).abs() < 0.03 && (rect.y - 0.5).abs() < 0.03);
+                assert_eq!(crop.size[0], crop.size[1]);
+            }
+        }
+        assert!(h.state().media.points.take_actions().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

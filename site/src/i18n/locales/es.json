@@ -366,7 +366,7 @@
         },
         "broadcasts": {
           "q": "¿Los modelos de una Multisesión ven todo lo que escribe cada uno?",
-          "a": "No. La respuesta normal de un modelo solo se muestra a ti. Los compañeros reciben únicamente lo que marca como difusión, y esas difusiones se resaltan en el feed del equipo. Tras 12 rondas de difusión seguidas, la entrega se pausa hasta que la reanudes o envíes un mensaje."
+          "a": "No. La respuesta normal de un modelo solo se muestra a ti. Los compañeros reciben únicamente lo que marca como difusión, y esas difusiones se resaltan en el feed del equipo. Las rondas de difusión no tienen límite por defecto; configura max_broadcast_hops en settings.json para pausar la entrega tras un número de rondas seguidas."
         },
         "keys": {
           "q": "¿Necesito claves de API?",
@@ -645,7 +645,7 @@
       },
       "charge": {
         "title": "Tú mantienes el control",
-        "text": "El feed del equipo muestra cada respuesta y difusión, y la pestaña de cada modelo muestra sus llamadas a herramientas y ediciones. Detener todo detiene a todos, y las cadenas largas de modelo a modelo se pausan para que decidas tú."
+        "text": "El feed del equipo muestra cada respuesta y difusión, y la pestaña de cada modelo muestra sus llamadas a herramientas y ediciones. Detener todo detiene a todos, y puedes fijar un límite opcional para que las cadenas largas de modelo a modelo se pausen para que decidas tú."
       }
     }
   },
@@ -867,8 +867,8 @@
         "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"#sonnet-1\"> para llegar a un compañero o a varios (#sonnet-1, #neon-1). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Los handles usan #, nunca @."
       },
       "hops": {
-        "title": "Un límite para los chats descontrolados",
-        "text": "Tras 20 rondas de broadcast seguidas sin un mensaje tuyo, la entrega se pausa hasta que reanudes o escribas. Cambia el número con max_broadcast_hops en settings.json."
+        "title": "Un límite opcional para los chats descontrolados",
+        "text": "Las rondas de broadcast no tienen límite por defecto. Configura max_broadcast_hops en settings.json para pausar la entrega tras ese número de rondas seguidas sin un mensaje tuyo."
       }
     },
     "table": {

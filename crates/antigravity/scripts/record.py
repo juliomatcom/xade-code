@@ -291,6 +291,11 @@ def s_tool_deny(r):
     r.prompt("Use the run_command tool to run `touch denied.txt`. If it is denied, reply DENIED.", "deny")
 
 
+def s_failing_command(r):
+    start(r)
+    r.prompt("Use the run_command tool to run `sh -c 'exit 7'`, then reply DONE.", "allow")
+
+
 def s_edit(r):
     with open(os.path.join(r.cwd, "readme.txt"), "w") as f:
         f.write("a sample file\n")

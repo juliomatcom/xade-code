@@ -64,6 +64,7 @@ impl eframe::App for App {
         }
         self.stop_local_servers();
         self.media.shaders.stop_all();
+        self.media.canvases.shutdown();
         // Last: whatever asking did not end, including the children a CLI started itself.
         xade_core::proc::kill_descendants();
     }
@@ -123,6 +124,10 @@ impl App {
         self.media.shaders.poll_workers(ctx);
         self.media.shaders.handle_escape(ctx);
         self.media.shaders.release_on_click_outside(ctx);
+        self.media.canvases.drain_live(ctx);
+        self.media.canvases.live.handle_escape(ctx);
+        self.media.canvases.live.release_on_click_outside(ctx);
+        self.media.canvases.live.release_if_unfocused(ctx);
         self.guard_close(ctx);
         crate::workspace::tab_drag::cancel_on_escape(self, ctx);
         self.handle_shortcuts(ctx);
@@ -313,6 +318,7 @@ impl App {
                 View::Home => home::grid(self, ui),
                 View::Workspace => workspace::show(self, ui),
             });
+        self.drain_preview_requests();
         let ctx = ui.ctx().clone();
         // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
         // Settings panel's Esc handler close it too.
@@ -363,7 +369,42 @@ impl App {
         for action in self.media.shaders.take_actions() {
             self.apply_shader_action(action);
         }
+        for action in self.media.points.take_actions() {
+            self.apply_point_action(action);
+        }
         self.run_chat_jobs(&ctx);
+    }
+
+    /// Attaches a Point & Fix crop and drafts its description into its owner's composer.
+    pub(crate) fn apply_point_action(&mut self, action: crate::chat::point::PointAction) {
+        match action {
+            crate::chat::point::PointAction::Draft {
+                owner,
+                crop,
+                rect,
+                is_pin,
+            } => {
+                let Some(target) = shader_window(owner) else {
+                    return;
+                };
+                self.attach_image_for(target, crop);
+                match target {
+                    WindowKind::Session(id) => {
+                        if let Some(vm) = self.sessions.get_mut(&id) {
+                            crate::chat::point::append_point_draft(&mut vm.input, rect, is_pin);
+                            vm.focus_input = true;
+                        }
+                    }
+                    WindowKind::MultiSession(id) => {
+                        if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                            crate::chat::point::append_point_draft(&mut vm.input, rect, is_pin);
+                            vm.focus_input = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Attaches a captured shader frame or drafts a shader fix into its window's composer.
@@ -404,6 +445,9 @@ impl App {
     /// Runs the loads, browser opens and shader pauses the chats asked for this frame.
     pub(super) fn run_chat_jobs(&self, ctx: &egui::Context) {
         self.media.shaders.end_frame(ctx);
+        self.media.canvases.live.end_frame(ctx);
+        self.media.canvases.drain_live(ctx);
+        self.media.canvases.drain_snapshot_results(ctx);
         for job in self.media.canvases.take_jobs() {
             let bridge = self.bridge.clone();
             self.rt.spawn_blocking(move || {

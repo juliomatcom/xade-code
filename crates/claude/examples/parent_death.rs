@@ -43,6 +43,7 @@ fn helper(cwd: &str) {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            instructions: None,
         })
         .expect("spawn");
     println!("ready");

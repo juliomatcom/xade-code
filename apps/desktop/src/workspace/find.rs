@@ -377,13 +377,14 @@ fn find_messages(
         let n = match m.role {
             Role::User => markdown_count(cache, &m.content_text, query),
             Role::Assistant => {
+                let text = crate::chat::rich::message::displayed(&m.content_text);
                 let segments = if team {
-                    split_broadcast_segments(&m.content_text)
+                    split_broadcast_segments(&text)
                 } else {
                     Vec::new()
                 };
                 if segments.is_empty() {
-                    reply_matches(rich, cache, m.id, &m.content_text, query, memory)
+                    reply_matches(rich, cache, m.id, &text, query, memory)
                 } else {
                     let each = segments
                         .iter()
@@ -541,7 +542,8 @@ pub fn update(app: &mut App, ctx: &egui::Context) {
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
-            | WindowKind::ChangesReview(_),
+            | WindowKind::ChangesReview(_)
+            | WindowKind::Preview(_),
         )
         | None => 0,
     };
@@ -593,7 +595,8 @@ pub fn update(app: &mut App, ctx: &egui::Context) {
                 | WindowKind::Database
                 | WindowKind::Usage
                 | WindowKind::Git
-                | WindowKind::ChangesReview(_),
+                | WindowKind::ChangesReview(_)
+                | WindowKind::Preview(_),
             )
             | None => None,
         };
@@ -946,6 +949,53 @@ mod tests {
             let on = find_messages(&messages, "needle", &mut rich, &mut cache, team, true);
             assert_eq!(on, [0, 0], "{team}");
         }
+    }
+
+    #[test]
+    fn a_chat_search_skips_hidden_checks_and_schedule_tags() {
+        let m = Message {
+            id: Uuid::new_v4(),
+            session_id: xade_core::SessionId::new(),
+            seq: 1,
+            role: Role::Assistant,
+            content_text: "Visible needle.\n\n```checks\npass | hidden | Hidden needle | cargo test needle\n```\n\
+                <schedule_status>success needle hiddenneedle</schedule_status>"
+                .into(),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: time::OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+        };
+        let mut rich = RichBlocksCache::default();
+        let mut cache = markdown::new_cache();
+        let messages = [m];
+        assert_eq!(
+            find_messages(&messages, "needle", &mut rich, &mut cache, false, true),
+            [0]
+        );
+        assert!(find_messages(&messages, "hidden", &mut rich, &mut cache, false, true).is_empty());
+        assert!(find_messages(
+            &messages,
+            "hiddenneedle",
+            &mut rich,
+            &mut cache,
+            false,
+            true
+        )
+        .is_empty());
+        assert!(find_messages(
+            &messages,
+            "schedule_status",
+            &mut rich,
+            &mut cache,
+            false,
+            true
+        )
+        .is_empty());
     }
 
     /// A message with every way markdown hides or splits text.

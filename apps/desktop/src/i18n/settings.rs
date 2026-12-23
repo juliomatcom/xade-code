@@ -254,6 +254,10 @@ pub struct Strings {
     pub sm_input_break_all_desc: &'static str,
     pub sm_shared_memory: &'static str,
     pub sm_shared_memory_desc: &'static str,
+    /// Setting: checks on by default for new chats.
+    pub sm_checks_by_default: &'static str,
+    /// Explanation of `checks_by_default`.
+    pub sm_checks_by_default_desc: &'static str,
     pub sm_max_broadcast_hops: &'static str,
     pub sm_max_broadcast_hops_desc: &'static str,
     pub sm_word_wrap: &'static str,
@@ -431,8 +435,10 @@ pub const EN: Strings = Strings {
     sm_input_break_all_desc: "Lets the message box break a long word at any letter instead of overflowing. On by default.",
     sm_shared_memory: "Shared memory",
     sm_shared_memory_desc: "Lets sessions share the notes kept in the memory folder. On by default.",
+    sm_checks_by_default: "Checks on by default",
+    sm_checks_by_default_desc: "New sessions and teams run the smallest relevant tests, builds and linters after code changes and report them on the result card. Each chat can toggle this in its composer. On by default.",
     sm_max_broadcast_hops: "Max broadcast hops",
-    sm_max_broadcast_hops_desc: "How many times in a row agents of a team may pass messages to each other before it pauses, from 1 to 1000. The default is 20.",
+    sm_max_broadcast_hops_desc: "How many agent-to-agent broadcasts a team may chain in a row before it pauses, from 1 to 1000. Leave it blank to turn the limit off (the default).",
     sm_word_wrap: "Word wrap",
     sm_word_wrap_desc: "Wraps long lines in file windows instead of scrolling sideways. On by default.",
     sm_show_whitespace: "Show whitespace",

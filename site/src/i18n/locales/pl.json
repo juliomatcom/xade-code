@@ -366,7 +366,7 @@
         },
         "broadcasts": {
           "q": "Czy modele w Multi-Session widzą wszystko, co pisze każdy z nich?",
-          "a": "Nie. Zwykła odpowiedź modelu jest widoczna tylko dla Ciebie. Koledzy z zespołu dostają tylko to, co model oznaczy jako rozgłoszenie; są one wyróżnione w kanale zespołu. Po 12 kolejnych rundach rozgłoszeń dostarczanie wstrzymuje się, dopóki go nie wznowisz lub nie wyślesz wiadomości."
+          "a": "Nie. Zwykła odpowiedź modelu jest widoczna tylko dla Ciebie. Koledzy z zespołu dostają tylko to, co model oznaczy jako rozgłoszenie; są one wyróżnione w kanale zespołu. Rundy rozgłoszeń nie mają domyślnego limitu; ustaw max_broadcast_hops w settings.json, aby wstrzymać dostarczanie po wybranej liczbie kolejnych rund."
         },
         "keys": {
           "q": "Czy potrzebuję kluczy API?",
@@ -645,7 +645,7 @@
       },
       "charge": {
         "title": "Ty dowodzisz",
-        "text": "Kanał zespołu pokazuje każdą odpowiedź i rozgłoszenie, a karta każdego modelu pokazuje jego wywołania narzędzi i edycje. Zatrzymaj wszystkie zatrzymuje wszystkich, a długie łańcuchy przekazów między modelami czekają na Twoją decyzję."
+        "text": "Kanał zespołu pokazuje każdą odpowiedź i rozgłoszenie, a karta każdego modelu pokazuje jego wywołania narzędzi i edycje. Zatrzymaj wszystkie zatrzymuje wszystkich, a opcjonalny limit wstrzymuje długie łańcuchy przekazów między modelami, czekając na Twoją decyzję."
       }
     }
   },
@@ -867,8 +867,8 @@
         "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"#sonnet-1\">, aby dotrzeć do jednego członka lub kilku (#sonnet-1, #neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z #, nigdy z @."
       },
       "hops": {
-        "title": "Limit dla niekontrolowanych czatów",
-        "text": "Po 20 rundach broadcastu z rzędu bez wiadomości od Ciebie dostarczanie wstrzymuje się, aż wznowisz lub napiszesz. Zmień liczbę przez max_broadcast_hops w settings.json."
+        "title": "Opcjonalny limit dla niekontrolowanych czatów",
+        "text": "Rundy broadcastu nie mają domyślnego limitu. Ustaw max_broadcast_hops w settings.json, aby wstrzymać dostarczanie po tylu rundach z rzędu bez wiadomości od Ciebie."
       }
     },
     "table": {

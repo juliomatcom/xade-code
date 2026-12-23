@@ -3,7 +3,7 @@ Verified against opencode 2.4.2 with fixtures in `crates/opencode/fixtures/` (re
 
 ## Spawn
 - `opencode acp`, cwd = session directory, no other flags, own process group.
-- Environment untouched, except that an Auto OFF process gets `OPENCODE_CONFIG_CONTENT` (see Permissions).
+- Environment untouched, except that an Auto OFF process gets `OPENCODE_CONFIG_CONTENT` (see Permissions), and any process with Xade top instructions gets `OPENCODE_CONFIG_CONTENT` `instructions` with `<temp>/xade-instructions-<uid>/<hash>/instructions.md` appended after the user's top-level instructions.
 - `opencode acp` starts a private `opencode serve --stdio` in a separate process group; it and running tools exit when the acp process's stdin closes or the process is killed (e2e: shutdown_leaves_none_of_our_processes).
 - Binary lookup: `$PATH`, `~/.opencode/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`; relative PATH entries are skipped.
 - A user's background `opencode serve --service` may be running: Xade never signals processes it did not start. One-shot commands pass `--standalone` so they never contact or start that daemon, and run with cwd `/` (OpenCode runs plugins found in parent folders of its cwd, and `/tmp` is world-writable).
@@ -29,7 +29,7 @@ Verified against opencode 2.4.2 with fixtures in `crates/opencode/fixtures/` (re
 - Request `session/request_permission`, numeric id from 0, options `once` (allow_once), `always` (allow_always), `reject` (reject_once) (tool_allow). Allow replies `once`.
 - Rejecting fails the tool ("The user declined this tool call") and ends the prompt `cancelled` (tool_deny, edit_deny).
 - OpenCode's defaults allow nearly everything without asking, so Auto OFF sets `OPENCODE_CONFIG_CONTENT` with `ask` rules for `shell`, `edit`, `write`, `patch`, `webfetch`, `websearch`, `execute`, `generate_image`, at top level and for agents `build`, `explore`, `general`; appended to a value the user already set; one that is not a JSON object fails the spawn.
-- Rules are last-match-wins and the inline config merges last: only `ask` is ever injected, so under Auto OFF a user `deny` on those actions becomes a prompt (e2e: auto_off_asks_even_when_the_project_allows_the_shell).
+- Rules are last-match-wins and the inline config merges last: only `ask` is ever injected, so under Auto OFF a user `deny` on those actions becomes a prompt (e2e: auto_off_asks_even_when_the_project_allows_the_shell); arrays replace during deep merge except the top-level `instructions` key, which appends Xade's file after the user's entries.
 - Auto OFF also switches the session to mode `build` (a custom default agent's own `allow` would run unasked) and ends the session if that is refused or not offered (e2e: auto_off_asks_even_with_a_permissive_default_agent).
 - Auto ON leaves the environment alone, so user `deny` rules stay `deny`, and any request is answered `allow` (e2e: auto_on_never_weakens_a_deny).
 - Not gated by those rules: MCP tools (each is its own action, `<server>_<tool>`), and custom subagents with their own `allow` rules.
@@ -46,7 +46,7 @@ Verified against opencode 2.4.2 with fixtures in `crates/opencode/fixtures/` (re
 - `agent_message_chunk` → `TextDelta`, buffered, flushed as `AssistantText` before a thought, tool call or result, permission request and turn end. Thought → `ThinkingProgress` (chars/4).
 - One `ToolUse` per call, only once it is in progress, terminal or asked about; never from `pending`.
 - Names become Claude's: `shell` → Bash, `read` → Read, `write` → Write, `edit` → Edit; `patch` → Write for a single added file, else Edit with `structuredPatch` hunks (line numbers start at 1; a context line names each file when several or moved; a deletion shows a marker line). A patch that cannot be parsed, or whose reported locations are not all in it, is shown as raw text.
-- A terminal status → one `ToolResult` (error unless completed). A completed Write carries the previewed old text; with Auto ON none exists, so the diff shows the whole new content.
+- A terminal status → one `ToolResult`; `rawOutput.metadata.exit` is carried as structured `exit_code`, non-zero making it an error even when `completed` (failing_command fixture), else error unless completed; a timed-out command is `completed` with `metadata.status:"running"` and no exit (timeout_command fixture), so it never counts as a trusted pass. A completed Write carries the previewed old text; with Auto ON none exists, so the diff shows the whole new content.
 - `PermissionRequest` shows the request's own mapped name and input.
 - Prompt response → `TurnComplete` (`cost_usd` 0); `cancelled` → interrupted; any other non-`end_turn` stop → error.
 

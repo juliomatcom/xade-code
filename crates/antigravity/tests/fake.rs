@@ -48,6 +48,17 @@ impl Fake {
         auto: bool,
         resume: Option<&str>,
     ) -> SessionHandle {
+        self.spawn_with_instructions(model, effort, auto, resume, None)
+    }
+
+    fn spawn_with_instructions(
+        &self,
+        model: &str,
+        effort: Effort,
+        auto: bool,
+        resume: Option<&str>,
+        instructions: Option<&str>,
+    ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
                 cwd: std::env::temp_dir(),
@@ -56,6 +67,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                instructions: instructions.map(String::from),
             })
             .expect("spawn")
     }
@@ -182,6 +194,40 @@ async fn a_prompt_queued_during_the_handshake_runs_in_order() {
     assert_eq!(sent[0]["params"]["protocolVersion"], 1);
     assert_eq!(sent[2]["params"]["configId"], "model");
     assert_eq!(sent[3]["params"]["prompt"][0]["text"], "hello");
+}
+
+#[tokio::test]
+async fn instructions_add_the_agents_folder_for_new_and_resumed_sessions() {
+    for resume in [None, Some("33d6d48a-d458-40f8-9917-8bee5fc305b4")] {
+        let f = fake(if resume.is_some() {
+            "bad_resume"
+        } else {
+            "simple_turn"
+        });
+        let mut h = f.spawn_with_instructions(
+            "gemini-3.8-flash",
+            Effort::Default,
+            false,
+            resume,
+            Some("[Xade Checks]"),
+        );
+        wait_for_log(&f, "initialize").await;
+        let _ = timeout(Duration::from_secs(5), shutdown(&mut h)).await;
+        let runs: Vec<Value> = std::fs::read_to_string(f._dir.path().join("runs.log"))
+            .expect("runs")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        let argv = runs[0]["argv"].as_array().expect("argv");
+        assert_eq!(argv[0], "acp");
+        assert_eq!(argv[1], "--add-dir");
+        let dir = PathBuf::from(argv[2].as_str().expect("dir"));
+        let agents = dir.join("AGENTS.md");
+        assert_eq!(
+            std::fs::read_to_string(agents).expect("AGENTS.md"),
+            "[Xade Checks]"
+        );
+    }
 }
 
 #[tokio::test]
@@ -712,6 +758,7 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
                     auto_mode: false,
                     resume: resume.map(String::from),
                     computer_use,
+                    instructions: None,
                 })
                 .expect("spawn");
             prompt(&h, "hi");

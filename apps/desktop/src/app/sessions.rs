@@ -287,6 +287,8 @@ impl App {
                         model_id: None,
                         effort: None,
                         auto_mode: None,
+                        checks_enabled: None,
+                        checks_announced: None,
                         preview_snippet: None,
                         usage: None,
                     });
@@ -629,8 +631,15 @@ impl App {
             .map(|vm| vm.member_ids.clone())
             .unwrap_or_default();
         self.media.shaders.stop_owner(ShaderOwner::Multi(id));
+        self.media.canvases.live.stop_owner(ShaderOwner::Multi(id));
+        self.close_previews_for_owner(ShaderOwner::Multi(id));
         for sid in member_ids {
             self.media.shaders.stop_owner(ShaderOwner::Session(sid));
+            self.media
+                .canvases
+                .live
+                .stop_owner(ShaderOwner::Session(sid));
+            self.close_previews_for_owner(ShaderOwner::Session(sid));
         }
         self.background_multi.remove(&id);
         self.restoring.remove(&Saved::MultiSession(id));
@@ -802,9 +811,12 @@ impl App {
             rich_blocks: RichBlocksCache::default(),
             diff: None,
             changes: Default::default(),
+            result_cards: Default::default(),
             turn_base: None,
             turn_snapshotting: false,
             rewind: Default::default(),
+            checks_changed: None,
+            run_checks: false,
             computer_on: false,
             computer_waits: false,
             turn_files: Default::default(),
@@ -825,6 +837,7 @@ impl App {
             provider_names: Vec::new(),
             renaming: None,
             scroll_to_end: false,
+            scroll_to_message: None,
             transcript: Default::default(),
             row_heights: Default::default(),
         }

@@ -285,6 +285,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::SharedMemory => {
                 controls::checkbox(ui, &mut draft.cfg.shared_memory, t.sm_enabled);
             }
+            Setting::ChecksByDefault => {
+                controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
+            }
             Setting::WordWrap => {
                 controls::checkbox(ui, &mut draft.cfg.word_wrap, t.sm_enabled);
             }
@@ -352,7 +355,10 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 let w = field_width(ui);
                 text_field(ui, draft.text_mut(key), t.sm_blank_default, w);
             }
-            Setting::MaxBroadcastHops | Setting::TabSize | Setting::UdpPort => {
+            Setting::MaxBroadcastHops => {
+                text_field(ui, draft.text_mut(key), t.sm_blank_off, 110.0);
+            }
+            Setting::TabSize | Setting::UdpPort => {
                 text_field(ui, draft.text_mut(key), "", 90.0);
             }
             Setting::WorkerUrl => {

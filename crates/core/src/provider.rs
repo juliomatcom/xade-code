@@ -46,6 +46,11 @@ pub trait AgentProvider: Send + Sync {
     fn update_cli(&self) -> Result<(), ProviderError> {
         Err(ProviderError::Spawn("not supported".into()))
     }
+    /// Whether `spawn` delivers `SpawnConfig::instructions` through the provider's own
+    /// instructions channel (system prompt, developer instructions or instruction files).
+    fn supports_instructions(&self) -> bool {
+        false
+    }
     /// Whether `spawn` gives the CLI `SpawnConfig::computer_use`.
     fn supports_computer_use(&self) -> bool {
         false

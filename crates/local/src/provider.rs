@@ -297,12 +297,16 @@ impl AgentProvider for LocalProvider {
         }
     }
 
-    /// Returns at once; the model loads in the session's task. Must be called inside a tokio
-    /// runtime.
+    fn supports_instructions(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         true
     }
 
+    /// Returns at once; the model loads in the session's task. Must be called inside a tokio
+    /// runtime.
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let opencode = self.opencode_binary().ok_or(ProviderError::NotInstalled)?;
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -737,6 +741,7 @@ mod tests {
             auto_mode: auto,
             resume: None,
             computer_use: None,
+            instructions: None,
         }
     }
 

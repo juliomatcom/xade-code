@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
-use xade_core::{SavedTeam, ScheduleId, ScheduledTask};
+use xade_core::{Role, SavedTeam, ScheduleId, ScheduledTask, TeamMessageKind};
 use xade_runtime::ScheduleStore;
 use xade_store::{BackupImportCounts, StoreBackup, StoreReader, WriteOp, WriterHandle};
 
@@ -175,10 +175,20 @@ pub async fn export_to_path(
     target: &Path,
 ) -> Result<ExportSummary, String> {
     xade_runtime::flush(writer).await;
-    let store = reader
+    let mut store = reader
         .export_backup()
         .await
         .map_err(|e| (crate::i18n::t().settings.backup_err_read_conversations)(&e.to_string()))?;
+    for m in &mut store.messages {
+        if m.role == Role::Assistant {
+            m.content_text = xade_core::checks::plain_text(&m.content_text);
+        }
+    }
+    for tm in &mut store.team_messages {
+        if matches!(tm.kind, TeamMessageKind::Broadcast { .. }) {
+            tm.content_text = xade_core::checks::plain_text(&tm.content_text);
+        }
+    }
     let (paths, target) = (paths.clone(), target.to_path_buf());
     tokio::task::spawn_blocking(move || {
         let backup = Backup {
@@ -795,6 +805,8 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -904,6 +916,31 @@ mod tests {
 
     fn rejects(edit: impl FnOnce(&mut Value)) -> String {
         validate_text(&envelope(edit)).unwrap_err()
+    }
+
+    #[test]
+    fn export_shows_checks_as_a_plain_list() {
+        let data = Data::new();
+        let (sid, _) = fill(&data);
+        let mut m = message(
+            sid,
+            "Done.\n\n```checks\nfail | e2e | Opens a session | npm run e2e\n```",
+        );
+        m.id = uuid::Uuid::new_v4();
+        m.seq = 2;
+        m.role = Role::Assistant;
+        data.writer.send(WriteOp::InsertMessage(m)).unwrap();
+        let path = data.export("checks.json");
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let text = value["store"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content_text"].as_str())
+            .find(|t| t.contains("Done."))
+            .expect("assistant text");
+        assert_eq!(text, "Done.\n\nFailed: e2e, Opens a session");
+        assert!(!text.contains("```checks"));
     }
 
     #[test]
@@ -1529,6 +1566,25 @@ mod tests {
             let msg = rejects(|v| v["review_prefs"] = Value::from(text));
             assert!(msg.contains("diff review choices"), "{text}: {msg}");
         }
+    }
+
+    #[test]
+    fn a_backup_without_checks_enabled_imports_with_checks_on() {
+        let mut value: Value = serde_json::from_str(&envelope(|_| {})).unwrap();
+        for session in value["store"]["sessions"].as_array_mut().unwrap() {
+            assert!(session
+                .as_object_mut()
+                .unwrap()
+                .remove("checks_enabled")
+                .is_some());
+        }
+        let validated = validate_text(&value.to_string()).unwrap();
+        let dest = Data::new();
+        apply_import(&dest.writer, validated, &dest.paths).unwrap();
+        dest.writer.flush().unwrap();
+        let store = block_on(dest.reader.export_backup()).unwrap();
+        assert!(!store.sessions.is_empty());
+        assert!(store.sessions.iter().all(|s| s.checks_enabled));
     }
 
     #[test]

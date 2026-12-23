@@ -2,7 +2,7 @@
 Verified against `agy` 1.5.16 with fixtures in `crates/antigravity/fixtures/` (re-record with `crates/antigravity/scripts/record.py <scenario> <mktemp -d>` after a CLI upgrade). Fixture lines are `{"dir": "in"|"out"|"meta", "frame": …}`; `meta` marks `restart` between two processes. Integration is ACP (`agy acp`, JSON-RPC 2.0, one JSON object per line); `agy -p --input-format stream-json` has no approval channel and is not used.
 
 ## Spawn
-- `agy acp` with `cwd` = the session directory, no other flags, environment untouched; logs go to `~/.gemini/antigravity-cli/log/`, never read.
+- `agy acp` with `cwd` = the session directory, environment untouched, plus `--add-dir <temp>/xade-instructions-<uid>/<hash>` (holding `AGENTS.md` with only Xade top instructions) when instructions are set; logs go to `~/.gemini/antigravity-cli/log/`, never read.
 - Closing stdin exits 0 (fixtures end with `exit_code: 0`).
 - Binary lookup: `$PATH`, `~/.gemini/bin/agy`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`.
 - Unknown method sent to agy: error `-32601 "Method not found: <m>"` (fixture `unknown_method`).
@@ -33,7 +33,7 @@ Verified against `agy` 1.5.16 with fixtures in `crates/antigravity/fixtures/` (r
 - `agent_message_chunk` → `TextDelta`, buffered; the buffer is flushed as `AssistantText` before a thought, a tool call or result, a permission request and at turn end (so cancel keeps the text); leaked `<update_steps_note />` tags outside code are stripped.
 - `agent_thought_chunk` → `ThinkingProgress{chars/4}`; text is never stored; resets each turn.
 - First sight of a `toolCallId` (from `tool_call`, an update, or a permission request) → one `ToolUse` (`rawInput`, else `args`, else `{}`).
-- Terminal `tool_call_update` (any status but `pending`/`in_progress`) → one `ToolResult`, `is_error` unless `completed`, `structured_json` = `{"content":…}`. Output: `rawOutput.output`, else `rawOutput` as a string, else `content` text, else `"<path>: edited"` per diff, else empty.
+- Terminal `tool_call_update` (any status but `pending`/`in_progress`) → one `ToolResult`, `is_error` from non-zero `rawOutput.exit_code` when present (failing_command fixture), else unless `completed`, `structured_json` = `{"content":…}`. Output: `rawOutput.output`, else `rawOutput` as a string, else `content` text, else `"<path>: edited"` per diff, else empty.
 - `usage_update` → stored as the context figures; no event.
 - `session/prompt` response: not the last outstanding → usage summed and any buffered text flushed (`AssistantText`), no `TurnComplete`; last → `TurnComplete` (usage summed, `cost_usd` 0). `cancelled` or the interrupt flag → `interrupted`; any `stopReason` but `end_turn` → `is_error` plus `Error("Antigravity stopped: …")`. A JSON-RPC error on a prompt → `Error`, plus an error `TurnComplete` if it was the last. Steering (`send_prompt` while prompts are outstanding) also flushes buffered text first.
 - Updates for another `sessionId` (`rpc::update_for`), unknown `sessionUpdate` values and unparsable lines are skipped.

@@ -298,6 +298,12 @@ pub(super) fn unified_composer(
         }
     };
     let box_width = input_box.response.rect.width();
+    let checks_on = !vm.member_ids.is_empty()
+        && vm
+            .member_ids
+            .iter()
+            .all(|sid| members.get(sid).is_some_and(|m| m.session.checks_enabled));
+    let mut toggle_checks = None;
     composer::controls_row(ui, box_width, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -345,11 +351,25 @@ pub(super) fn unified_composer(
                     steer = alt_steer;
                 }
             }
+            if composer::checks_pill(ui, checks_on).clicked() {
+                toggle_checks = Some(!checks_on);
+            }
             if let Some((usage, working, rate, ttft)) = tab_usage {
                 composer::session_stats(ui, usage, working, rate, ttft);
             }
         });
     });
+    if let Some(on) = toggle_checks {
+        for &sid in &vm.member_ids {
+            if let Some(member) = members.get_mut(&sid) {
+                member.session.checks_enabled = on;
+            }
+            let _ = env.cmd_tx.send(ManagerCmd::SetChecksEnabled {
+                session_id: sid,
+                on,
+            });
+        }
+    }
 
     if do_send && target_alive && !attaching {
         let (inline_target, body) = parse_user_target(&vm.input, handles);

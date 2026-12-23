@@ -11,9 +11,11 @@ pub const DATABASE: &str = "\u{10E1DE}"; // database
 pub const USAGE: &str = "\u{10E152}"; // chart-bar-horizontal, stood up by subset-icons.py
 pub const WORKSPACE: &str = "\u{10E560}"; // desktop
 pub const STOP: &str = "\u{10E46C}"; // stop
+pub const PAUSE: &str = "\u{10E39E}"; // pause
 pub const CLOSE: &str = "\u{10E4F6}"; // x
 pub const COLLAPSE: &str = "\u{10E32A}"; // minus
 pub const MAXIMIZE: &str = "\u{10E45E}"; // square
+pub const ZOOM: &str = "\u{10E0A6}"; // arrows-out-simple
 pub const RESTORE: &str = "\u{10E1CC}"; // copy-simple
 pub const APPROVE: &str = "\u{10E182}"; // check
 pub const DENY: &str = "\u{10E3DE}"; // prohibit
@@ -99,9 +101,11 @@ mod tests {
             DATABASE,
             WORKSPACE,
             STOP,
+            PAUSE,
             CLOSE,
             COLLAPSE,
             MAXIMIZE,
+            ZOOM,
             RESTORE,
             APPROVE,
             DENY,

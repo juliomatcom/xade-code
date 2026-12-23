@@ -98,11 +98,13 @@ fn reset_puts_a_setting_back_and_the_changed_mark_follows() {
     draft.cfg.local_ai_disabled_tools.push("x".into());
     *draft.text_mut("editor.tab_size") = "8".into();
     draft.cfg.rich_output_prompt = None;
+    draft.cfg.checks_by_default = false;
     for s in [
         Setting::SendWhileRunning,
         Setting::DisabledTools,
         Setting::TabSize,
         Setting::RichOutputPrompt,
+        Setting::ChecksByDefault,
     ] {
         assert!(!draft.same(s, &defaults), "{s:?} changed");
         draft.reset(s, &defaults);
@@ -167,6 +169,7 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         ("editor.tab_size", "two"),
         ("remote.udp_port", "80"),
         ("remote.udp_port", "70000"),
+        ("max_broadcast_hops", "0"),
         ("max_broadcast_hops", "1001"),
         ("voice.language", "English"),
         ("voice.model", ""),
@@ -181,6 +184,7 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         assert!(draft.error(id).is_none(), "{id} fixed");
     }
     for (id, good) in [
+        ("max_broadcast_hops", "5"),
         ("editor.tab_size", "8"),
         ("remote.udp_port", "0"),
         ("remote.udp_port", "47832"),
@@ -191,6 +195,22 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         draft.recheck();
         assert!(draft.error(id).is_none(), "{id}={good:?}");
     }
+}
+
+#[test]
+fn blank_broadcast_hops_turns_the_limit_off_and_a_number_sets_it() {
+    let mut draft = Draft::from_config(&Config {
+        max_broadcast_hops: Some(5),
+        ..Config::default()
+    });
+    assert_eq!(draft.text("max_broadcast_hops"), "5");
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, Some(5));
+    *draft.text_mut("max_broadcast_hops") = String::new();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, None);
+    *draft.text_mut("max_broadcast_hops") = "   ".into();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, None);
+    *draft.text_mut("max_broadcast_hops") = "5".into();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, Some(5));
 }
 
 #[test]
