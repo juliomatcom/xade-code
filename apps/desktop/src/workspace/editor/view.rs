@@ -118,6 +118,7 @@ pub(super) fn content(
     };
     let is_image = vm.is_image();
     let markdown_file = !is_image && vm.is_markdown();
+    let conflicts = vm.conflict_count();
     let path = vm.path.clone();
     let mut reveal_in_sidebar = None;
     let mut reveal_in_explorer = None;
@@ -127,6 +128,13 @@ pub(super) fn content(
         |ui| {
             ui.add(egui::Label::new(RichText::new(label).strong()).truncate())
                 .on_hover_text(hover);
+            if conflicts > 0 {
+                ui.label(
+                    RichText::new((t.editor_conflicts)(conflicts))
+                        .small()
+                        .color(theme::text_muted()),
+                );
+            }
             if let Some(img) = vm.image.as_mut() {
                 ui.label(
                     RichText::new(format!("{} \u{00D7} {}", img.size[0], img.size[1]))
@@ -320,6 +328,7 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
         text_galley,
         last_cursor,
         pending_line,
+        conflicts,
         ..
     } = vm;
     let id = *id;
@@ -334,6 +343,8 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
     };
     let edit_id = editor_text_id(id);
     let focused = ui.memory(|m| m.has_focus(edit_id));
+    // A conflict button clicked this frame: the block's start and the side kept.
+    let mut resolve = None;
     // Wrapped text never scrolls sideways.
     let scrolled = egui::ScrollArea::new([!wrap, true])
         .auto_shrink([false, false])
@@ -373,8 +384,9 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
                     state.store(ui.ctx(), edit_id);
                     ui.memory_mut(|m| m.request_focus(edit_id));
                 }
-                // The band under the cursor's line goes beneath the text: its slot is taken now
-                // and filled once the rows are known.
+                // The tint of conflict blocks and the band under the cursor's line go beneath the
+                // text: their slots are taken now and filled once the rows are known.
+                let tint = ui.painter().add(egui::Shape::Noop);
                 let band = ui.painter().add(egui::Shape::Noop);
                 let output = egui::TextEdit::multiline(text)
                     .id(edit_id)
@@ -406,6 +418,18 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
                     *dirty = true;
                     *revision += 1;
                     text_galley.set_revision(*revision);
+                }
+                let blocks = conflicts.of(text, *revision);
+                if !blocks.is_empty() {
+                    let (shapes, clicked) = conflict_marks(
+                        ui,
+                        &output.galley,
+                        output.galley_pos,
+                        output.response.rect,
+                        blocks,
+                    );
+                    ui.painter().set(tint, egui::Shape::Vec(shapes));
+                    resolve = clicked;
                 }
                 // The cached galley, not the output's: a selection copies that one every frame.
                 if let Some(laid) = text_galley.galley.as_ref().filter(|_| wrap) {
@@ -460,6 +484,72 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
             });
         });
     crate::ui::selection_menu::transcript(ui, scrolled.inner_rect);
+    if let Some((start, choice)) = resolve {
+        vm.resolve_conflict(ui.ctx(), start, choice);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Tints the current and incoming sides of the conflict blocks on screen, and puts Accept
+/// buttons at the right end of each `<<<<<<<` line. Returns the tint and the button clicked.
+fn conflict_marks(
+    ui: &mut egui::Ui,
+    galley: &egui::Galley,
+    pos: egui::Pos2,
+    bounds: egui::Rect,
+    blocks: &[conflict::Located],
+) -> (Vec<egui::Shape>, Option<(usize, ConflictChoice)>) {
+    let t = &crate::i18n::t().workspace;
+    let clip = ui.clip_rect();
+    // The chars on screen, so blocks above and below cost nothing.
+    let first: usize = galley.cursor_from_pos(clip.min - pos).index.into();
+    let last: usize = galley.cursor_from_pos(clip.max - pos).index.into();
+    let mut shapes = Vec::new();
+    let mut clicked = None;
+    for block in blocks
+        .iter()
+        .skip_while(|b| b.end < first)
+        .take_while(|b| b.start <= last)
+    {
+        for (chars, color) in [
+            (&block.current, theme::diff_del_bg()),
+            (&block.incoming, theme::diff_add_bg()),
+        ] {
+            if chars.is_empty() {
+                continue;
+            }
+            let top = cursor_line_rect(galley, pos, chars.start, bounds);
+            let bottom = cursor_line_rect(galley, pos, chars.end - 1, bounds);
+            shapes.push(egui::Shape::rect_filled(top.union(bottom), 0.0, color));
+        }
+        let row = galley.pos_from_cursor(egui::text::CCursor::new(block.start));
+        let right = clip.right().min(bounds.right()) - 4.0;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(bounds.left().max(clip.left()), pos.y + row.min.y),
+            egui::pos2(right, pos.y + row.max.y),
+        );
+        if !rect.intersects(clip) {
+            continue;
+        }
+        let mut row_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("conflict", block.start))
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        row_ui.spacing_mut().button_padding.y = 0.0;
+        // Right to left: the last one reads first.
+        for (label, choice) in [
+            (t.editor_accept_both, ConflictChoice::Both),
+            (t.editor_accept_incoming, ConflictChoice::Incoming),
+            (t.editor_accept_current, ConflictChoice::Current),
+        ] {
+            if row_ui.small_button(label).clicked() {
+                clicked = Some((block.start, choice));
+            }
+        }
+    }
+    (shapes, clicked)
 }
 
 /// The band across the whole line (every row of it, when it wraps) that holds the char `index`,
