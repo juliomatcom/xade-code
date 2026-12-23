@@ -542,6 +542,9 @@ fn worker_callback_flag_try_recv_receives_200_frames() -> Result<(), DynError> {
     Ok(())
 }
 
+/// Mesa's software renderer ends any loop after 65535 iterations, so this one is not truly endless
+/// there: each iteration is heavy, and the largest frame of it (`endless_frame`) far outlasts the
+/// watchdogs.
 #[cfg(test)]
 fn endless_shader() -> Result<InitShader, DynError> {
     let source = r#"
@@ -549,6 +552,10 @@ fn image(pixel: vec2f) -> vec4f {
     var v = pixel / u.size;
     loop {
         v = fract(v + vec2f(0.07, 0.11));
+        v = sin(sin(sin(sin(sin(sin(sin(sin(v * 9.0))))))));
+        v = sin(sin(sin(sin(sin(sin(sin(sin(v * 9.0))))))));
+        v = sin(sin(sin(sin(sin(sin(sin(sin(v * 9.0))))))));
+        v = sin(sin(sin(sin(sin(sin(sin(sin(v * 9.0))))))));
         if (u.mouse_down > 1u) {
             break;
         }
@@ -557,6 +564,10 @@ fn image(pixel: vec2f) -> vec4f {
 }
 "#;
     Ok(prepare_shader(source)?.init_shader())
+}
+
+fn endless_frame() -> FrameReq {
+    FrameReq::new(1280, 720, FIXED_DT, 0.0)
 }
 
 fn client_endless_shader_times_out_and_recovers() -> Result<(), DynError> {
@@ -579,7 +590,7 @@ fn client_endless_shader_times_out_and_recovers() -> Result<(), DynError> {
     }
     client.init_shader(&endless_shader()?)?;
     let started = Instant::now();
-    let result = client.request_frame(FrameReq::new(160, 90, FIXED_DT, 0.0));
+    let result = client.request_frame(endless_frame());
     let elapsed = started.elapsed();
     match result {
         Err(SandboxError::FrameTimeout(timeout)) => {
@@ -629,7 +640,7 @@ fn client_child_self_watchdog_fires_before_parent_timeout() -> Result<(), DynErr
     }
     client.init_shader(&endless_shader()?)?;
     let started = Instant::now();
-    let result = client.request_frame(FrameReq::new(160, 90, FIXED_DT, 0.0));
+    let result = client.request_frame(endless_frame());
     let elapsed = started.elapsed();
     match result {
         Ok(frame) => {
