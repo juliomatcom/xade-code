@@ -104,7 +104,11 @@ impl AgentProvider for FakeProvider {
                 }
             }
         });
-        Ok(SessionHandle { commands, events })
+        Ok(SessionHandle {
+            commands,
+            events,
+            instructions_delivered: false,
+        })
     }
     fn import_sessions(&self) -> Vec<ImportedSession> {
         self.scans.fetch_add(1, Ordering::SeqCst);

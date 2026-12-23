@@ -305,10 +305,13 @@ fn show_canvas(
                 }
                 let fitted = fit_canvas(ui.available_size());
                 draw_centered(ui, fitted, |ui| {
-                    media
-                        .canvases
-                        .live
-                        .show_live_picture_in(ui, live_card, title, fitted);
+                    media.canvases.live.show_live_picture_in(
+                        ui,
+                        live_card,
+                        title,
+                        fitted,
+                        media.points.any_active(),
+                    );
                 });
                 media.canvases.live.card_drawn(ui.ctx(), live_card);
             } else {
@@ -484,6 +487,7 @@ fn show_picture(
                             owner,
                             &media.points,
                             point_id,
+                            None,
                         )
                     {
                         ui.ctx().request_repaint();

@@ -174,6 +174,10 @@ impl AgentProvider for DemoProvider {
                 }
             }
         });
-        Ok(SessionHandle { commands, events })
+        Ok(SessionHandle {
+            commands,
+            events,
+            instructions_delivered: false,
+        })
     }
 }

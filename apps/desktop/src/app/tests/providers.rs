@@ -226,11 +226,15 @@ fn refresh_sessions_rechecks_failed_providers_before_importing() {
     assert!(app.home.pending.contains(&agy), "the failed one re-checks");
     assert!(!app.home.pending.contains(&claude), "a passing one is left");
     assert!(matches!(cmds.try_recv(), Ok(ManagerCmd::Import)));
-    let msg = app.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let UiMsg::Preflight(id, result) = msg else {
-        panic!("not a Preflight");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (id, result) = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(left > Duration::ZERO, "no Preflight for {agy:?} arrived");
+        match app.events_rx.recv_timeout(left).unwrap() {
+            UiMsg::Preflight(id, result) if id == agy => break (id, result),
+            _ => {}
+        }
     };
-    assert_eq!(id, agy);
     app.on_msg(UiMsg::Preflight(id, result));
     assert!(app.available(agy), "the new login shows without a restart");
     let _ = std::fs::remove_dir_all(&dir);

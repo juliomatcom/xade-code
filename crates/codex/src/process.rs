@@ -2,6 +2,7 @@
 //! that owns the child and its stdin, speaks JSON-RPC 2.0 and turns what comes back into
 //! `ProviderEvent`s.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -73,6 +74,7 @@ pub fn spawn_session(
     let (line_tx, line_rx) = mpsc::unbounded_channel();
     let stderr_tail: StderrTail = Arc::default();
 
+    let instructions_delivered = cfg.instructions.is_some();
     let reader = tokio::spawn(read_stdout(stdout, line_tx));
     let err_reader = tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
     tokio::spawn(run(
@@ -90,6 +92,7 @@ pub fn spawn_session(
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 
@@ -222,10 +225,60 @@ fn thread_error(err: &RpcError, resuming: bool) -> String {
 enum Pending {
     Initialize,
     ConfigRead { ours: String },
-    Thread,
+    Thread { with_instructions: bool },
     StartTurn,
     Steer { text: String },
     Interrupt,
+}
+
+/// Whether a Codex fact means the model answered, so fallback instructions already landed.
+fn is_output_event(ev: &ProviderEvent) -> bool {
+    match ev {
+        ProviderEvent::TextDelta(text) | ProviderEvent::ToolInputDelta(text) => !text.is_empty(),
+        ProviderEvent::AssistantText { text } => !text.is_empty(),
+        ProviderEvent::ThinkingProgress { .. } | ProviderEvent::ToolUse { .. } => true,
+        _ => false,
+    }
+}
+
+/// `/name` or `/plugin:name` first, as opposed to a message that starts with a path.
+fn is_slash_command(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+/// User developer instructions after `config/read` with ours (never replacing theirs). An error
+/// or unusable shape returns the reason, meaning ours must fall back to the first turn prompt.
+fn developer_instructions_from_config(
+    result: &Result<Value, RpcError>,
+    ours: &str,
+) -> Result<String, String> {
+    let value = result.as_ref().map_err(|e| e.message.clone())?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| "config/read result is not an object".to_string())?;
+    let config = root
+        .get("config")
+        .ok_or_else(|| "config/read result has no config".to_string())?
+        .as_object()
+        .ok_or_else(|| "config is not an object".to_string())?;
+    match config.get("developer_instructions") {
+        None | Some(Value::Null) => Ok(ours.to_string()),
+        Some(Value::String(user)) if user.trim().is_empty() => Ok(ours.to_string()),
+        Some(Value::String(user)) => Ok(format!("{user}\n\n{ours}")),
+        Some(_) => Err("developer_instructions is not a string".to_string()),
+    }
+}
+
+fn rejects_developer_instructions(err: &RpcError) -> bool {
+    let lower = err.message.to_lowercase();
+    err.code == -32602
+        || lower.contains("developerinstructions")
+        || lower.contains("developer_instructions")
+        || lower.contains("developer instructions")
+        || lower.contains("unknown field")
+        || lower.contains("invalid params")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +314,14 @@ struct Agent {
     /// Approval requests shown to the user, by `id_key(&id)`.
     permissions: HashMap<String, Approval>,
     translator: Translator,
+    /// The native Channel failed; prepend our text to the first real turn prompt.
+    fallback_delivery: bool,
+    /// A prompt carrying the fallback text was sent.
+    fallback_in_prompt: Cell<bool>,
+    /// The model has emitted output, so the fallback text reached it.
+    instructions_answered: Cell<bool>,
+    /// The thread request was already retried once without `developerInstructions`.
+    thread_retry_used: bool,
 }
 
 impl Agent {
@@ -287,11 +348,43 @@ impl Agent {
             interrupt_pending: false,
             permissions: HashMap::new(),
             translator: Translator::new(),
+            fallback_delivery: false,
+            fallback_in_prompt: Cell::new(false),
+            instructions_answered: Cell::new(false),
+            thread_retry_used: false,
         }
     }
 
     fn emit(&self, ev: ProviderEvent) {
+        if is_output_event(&ev) && self.fallback_in_prompt.get() {
+            self.instructions_answered.set(true);
+        }
         let _ = self.events.send(ev);
+    }
+
+    /// The native channel could not carry the text; keep it for the first turn prompt.
+    fn activate_fallback(&mut self) {
+        self.fallback_delivery = self.cfg.instructions.is_some();
+    }
+
+    /// Prepends the top text to a new turn prompt when the native channel failed, unless the
+    /// prompt already carries it.
+    fn fallback_prompt(&self, text: String) -> String {
+        if !self.fallback_delivery || self.instructions_answered.get() {
+            return text;
+        }
+        let Some(ours) = self.cfg.instructions.as_deref() else {
+            return text;
+        };
+        if is_slash_command(&text) {
+            return text;
+        }
+        self.fallback_in_prompt.set(true);
+        if text.starts_with(ours) {
+            text
+        } else {
+            format!("{ours}\n{text}")
+        }
     }
 
     fn emit_all(&self, evs: Vec<ProviderEvent>) {
@@ -463,17 +556,19 @@ impl Agent {
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
         }
+        let with_instructions = developer_instructions.is_some();
         if let Some(instructions) = developer_instructions {
             params["developerInstructions"] = json!(instructions);
         }
+        let pending = Pending::Thread { with_instructions };
         match self.cfg.resume.clone() {
             Some(tid) => {
                 params["threadId"] = json!(tid);
                 params["excludeTurns"] = json!(true);
-                self.request("thread/resume", params, Pending::Thread).await;
+                self.request("thread/resume", params, pending).await;
             }
             None => {
-                self.request("thread/start", params, Pending::Thread).await;
+                self.request("thread/start", params, pending).await;
             }
         }
     }
@@ -510,6 +605,7 @@ impl Agent {
         let Some(tid) = self.thread_id.clone() else {
             return;
         };
+        let text = self.fallback_prompt(text);
         self.turn_starting = true;
         self.interrupted = false;
         self.interrupt_pending = false;
@@ -643,29 +739,37 @@ impl Agent {
                 }
             },
             Pending::ConfigRead { ours } => {
-                let developer = match result {
-                    Ok(r) => match r.get("config") {
-                        Some(config) => match config.get("developer_instructions") {
-                            Some(Value::String(user)) if !user.trim().is_empty() => {
-                                Some(format!("{user}\n\n{ours}"))
-                            }
-                            Some(Value::String(_)) | Some(Value::Null) | None => Some(ours),
-                            Some(_) => None,
-                        },
-                        None => None,
-                    },
-                    Err(e) => {
-                        debug!(error = %e.message, "config/read failed; omitting Xade developer instructions");
+                let developer = match developer_instructions_from_config(&result, &ours) {
+                    Ok(merged) => Some(merged),
+                    Err(why) => {
+                        tracing::warn!(
+                            error = %why,
+                            "Codex config/read unusable; sending Xade instructions in the prompt instead"
+                        );
+                        self.activate_fallback();
                         None
                     }
                 };
                 self.send_thread_request(developer).await;
             }
-            Pending::Thread => match result {
+            Pending::Thread { with_instructions } => match result {
                 Ok(r) => self.on_thread_ready(&r).await,
                 Err(e) => {
-                    let msg = thread_error(&e, self.cfg.resume.is_some());
-                    self.fail(msg);
+                    if with_instructions
+                        && !self.thread_retry_used
+                        && rejects_developer_instructions(&e)
+                    {
+                        self.thread_retry_used = true;
+                        self.activate_fallback();
+                        tracing::warn!(
+                            error = %e.message,
+                            "Codex rejected developerInstructions; retrying the thread once without them"
+                        );
+                        self.send_thread_request(None).await;
+                    } else {
+                        let msg = thread_error(&e, self.cfg.resume.is_some());
+                        self.fail(msg);
+                    }
                 }
             },
             Pending::StartTurn => match result {

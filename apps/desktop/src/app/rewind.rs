@@ -175,9 +175,11 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
     }
 }
 
-/// Drops from the turn's changes the files the session's own edit tool calls do not name: the
-/// working tree also moves under other sessions in the same folder. The rewind store keeps the
-/// full list; only what is shown, and what a review is scoped to, is narrowed.
+/// Keeps the turn's own files: git's list, except where git cannot say whose a file is. Those
+/// (another session worked in the repo during the turn, or the file changed only through
+/// commits, which a pull also brings) stay only when the session's own calls name them. The
+/// rewind store keeps the full list; only what is shown, and what a review is scoped to, is
+/// narrowed.
 pub fn keep_own_files(vm: &SessionVm, anchor: uuid::Uuid, changes: &mut TurnChanges) {
     let Some(end) = vm.messages.iter().position(|m| m.id == anchor) else {
         return;
@@ -193,8 +195,56 @@ pub fn keep_own_files(vm: &SessionVm, anchor: uuid::Uuid, changes: &mut TurnChan
         .unwrap_or(0);
     let paths: Vec<std::path::PathBuf> = changes.files.iter().map(|f| f.path.clone()).collect();
     let mut own =
-        xade_runtime::named_by_edit_calls(&vm.messages[start..=end], &vm.cwd, &paths).into_iter();
-    changes.files.retain(|_| own.next().unwrap_or(false));
+        xade_runtime::named_by_calls(&vm.messages[start..=end], &vm.cwd, &paths).into_iter();
+    let shared = vm.turn_shared;
+    changes
+        .files
+        .retain(|f| own.next().unwrap_or(false) || !(shared || f.committed));
+}
+
+/// Session `id` is about to stream: when its turn starts, marks it and the other running turns in
+/// the same repo as shared. A new turn forgets what the one before it shared. `windowless` says a
+/// run without a window works somewhere: every running turn then counts as shared.
+pub fn note_shared_turns(
+    sessions: &mut std::collections::HashMap<SessionId, SessionVm>,
+    id: SessionId,
+    windowless: bool,
+) {
+    let running = |vm: &SessionVm| {
+        matches!(
+            vm.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        )
+    };
+    if windowless {
+        for vm in sessions.values_mut().filter(|vm| running(vm)) {
+            vm.turn_shared = true;
+        }
+    }
+    if sessions.get(&id).is_none_or(running) {
+        return;
+    }
+    // A turn whose comparison still runs can yet pick up the new turn's edits.
+    let working = |vm: &SessionVm| running(vm) || vm.rewind.settling;
+    let Some(root) = sessions
+        .get(&id)
+        .and_then(|vm| xade_runtime::git::repo_root(&vm.cwd))
+    else {
+        return;
+    };
+    let mut shared = windowless;
+    for (other, vm) in sessions.iter_mut() {
+        if *other != id
+            && working(vm)
+            && xade_runtime::git::repo_root(&vm.cwd).as_ref() == Some(&root)
+        {
+            vm.turn_shared = true;
+            shared = true;
+        }
+    }
+    if let Some(vm) = sessions.get_mut(&id) {
+        vm.turn_shared = shared;
+    }
 }
 
 /// Sends the oldest queued message as a turn of its own. `base` is the snapshot the previous

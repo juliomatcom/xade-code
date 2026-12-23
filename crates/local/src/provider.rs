@@ -15,7 +15,7 @@ use xade_core::{
     AgentProvider, Effort, ModelOption, ProviderError, ProviderEvent, ProviderId, SessionCommand,
     SessionHandle, SpawnConfig, TextWeights, TokenCounting,
 };
-use xade_opencode::process::{spawn_session_with_config, QUIET_PERIOD};
+use xade_opencode::process::{spawn_session_with_config_and_instructions, QUIET_PERIOD};
 use xade_opencode::OpenCodeProvider;
 
 use crate::hardware::{detect_hardware, HardwareInfo};
@@ -301,14 +301,32 @@ impl AgentProvider for LocalProvider {
         true
     }
 
+    fn instructions_apply_on_resume(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         true
     }
 
     /// Returns at once; the model loads in the session's task. Must be called inside a tokio
     /// runtime.
-    fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
+    fn spawn(&self, mut cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let opencode = self.opencode_binary().ok_or(ProviderError::NotInstalled)?;
+        let (instructions_path, instructions_text) = match cfg.instructions.take() {
+            Some(text) => match xade_acp::instructions::write_file(
+                xade_acp::instructions::OPENCODE_FILE,
+                &text,
+            ) {
+                Ok(path) => (Some(path), Some(text)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "could not write Local instructions; starting without them");
+                    (None, None)
+                }
+            },
+            None => (None, None),
+        };
+        let instructions_delivered = instructions_path.is_some();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         tokio::spawn(run_session(
@@ -318,6 +336,8 @@ impl AgentProvider for LocalProvider {
                 opencode,
                 quiet: self.quiet,
                 disabled_tools: read(&self.disabled_tools),
+                instructions_path,
+                instructions_text,
             },
             cfg,
             cmd_rx,
@@ -326,6 +346,7 @@ impl AgentProvider for LocalProvider {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered,
         })
     }
 
@@ -346,6 +367,11 @@ struct Launch {
     opencode: PathBuf,
     quiet: Duration,
     disabled_tools: Vec<String>,
+    /// The instruction file already written at spawn; passed to OpenCode once, never rewritten.
+    instructions_path: Option<PathBuf>,
+    /// Its text, kept only so a late config merge that drops the path still falls back to a
+    /// prompt instead of losing the instructions.
+    instructions_text: Option<String>,
 }
 
 /// Ends a session that never started: the error, then the exit the session waits for.
@@ -382,6 +408,8 @@ async fn run_session(
         opencode,
         quiet,
         disabled_tools,
+        instructions_path,
+        instructions_text,
     } = launch;
     let id = cfg.model_id.clone();
     let model = {
@@ -437,16 +465,29 @@ async fn run_session(
     let _ = events.send(ProviderEvent::Status(String::new()));
     cfg.model_id = format!("{PROVIDER_KEY}/{}", model.id);
     let extra = opencode_config(&model, &lease, &disabled_tools);
-    let mut inner = match spawn_session_with_config(&opencode, cfg, quiet, Some(extra)) {
+    let mut inner = match spawn_session_with_config_and_instructions(
+        &opencode,
+        cfg,
+        quiet,
+        Some(extra),
+        instructions_path.as_deref(),
+    ) {
         Ok(inner) => inner,
         Err(e) => {
             fail(&events, provider_message(&e));
             return;
         }
     };
+    let mut fallback_instructions = instructions_text.filter(|_| !inner.instructions_delivered);
+    if fallback_instructions.is_some() {
+        tracing::warn!("OpenCode dropped the Local instructions; sending them in prompts instead");
+    }
+    let mut fallback_in_prompt = false;
     let mut progress = Progress::default();
     for command in queued {
         progress.sent(&command);
+        let (command, used) = prepare_command(command, &fallback_instructions);
+        fallback_in_prompt |= used;
         let _ = inner.commands.send(command);
     }
 
@@ -459,6 +500,8 @@ async fn run_session(
             command = commands.recv(), if commands_open => match command {
                 Some(command) => {
                     progress.sent(&command);
+                    let (command, used) = prepare_command(command, &fallback_instructions);
+                    fallback_in_prompt |= used;
                     let _ = inner.commands.send(command);
                 }
                 None => {
@@ -489,6 +532,10 @@ async fn run_session(
                 Some(event) => {
                     if ends_waiting(&event) {
                         progress.stop();
+                    }
+                    if is_output_event(&event) && fallback_in_prompt {
+                        fallback_in_prompt = false;
+                        fallback_instructions = None;
                     }
                     let exited = matches!(event, ProviderEvent::Exited { .. });
                     if events.send(session_event(event)).is_err() && commands_open {
@@ -534,6 +581,47 @@ impl Progress {
         self.awaiting = false;
         // A request in flight finishes on its own and its answer is ignored.
         self.poll = None;
+    }
+}
+
+/// Whether an event means the model answered, so the fallback text already reached it.
+fn is_output_event(event: &ProviderEvent) -> bool {
+    match event {
+        ProviderEvent::TextDelta(text) | ProviderEvent::ToolInputDelta(text) => !text.is_empty(),
+        ProviderEvent::AssistantText { text } => !text.is_empty(),
+        ProviderEvent::ThinkingProgress { .. }
+        | ProviderEvent::ToolUse { .. }
+        | ProviderEvent::PermissionRequest { .. } => true,
+        _ => false,
+    }
+}
+
+/// `/name` or `/plugin:name` first, as opposed to a message that starts with a path.
+fn is_slash_command(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+/// Adds the prewritten instructions to a prompt when the late config merge dropped their file;
+/// slash commands go alone and return false until a real prompt carries the text.
+fn prepare_command(
+    command: SessionCommand,
+    instructions: &Option<String>,
+) -> (SessionCommand, bool) {
+    let SessionCommand::SendPrompt(prompt) = command else {
+        return (command, false);
+    };
+    let Some(top) = instructions.as_deref() else {
+        return (SessionCommand::SendPrompt(prompt), false);
+    };
+    if is_slash_command(&prompt) {
+        return (SessionCommand::SendPrompt(prompt), false);
+    }
+    if prompt.starts_with(top) {
+        (SessionCommand::SendPrompt(prompt), true)
+    } else {
+        (SessionCommand::SendPrompt(format!("{top}\n{prompt}")), true)
     }
 }
 
@@ -835,6 +923,113 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unwritable_instruction_root_starts_without_instructions_in_config() {
+        let rig = Rig::new(&script());
+        let model = seed(&rig.store, "o", "A-GGUF", "Q4_K_M");
+        let sandbox = tempfile::tempdir().unwrap();
+        let blocked = sandbox.path().join("instructions-root");
+        std::fs::write(&blocked, "a file where the root folder belongs").unwrap();
+        let provider = rig.provider(fake_binary(rig.tmp.path(), "llama", 0), 60_000);
+        let mut config = cfg(&model.id, false);
+        config.instructions = Some("[Xade Checks]".into());
+        let mut handle = xade_core::instructions::with_root(&blocked, || provider.spawn(config))
+            .expect("spawn still starts");
+        assert!(
+            !handle.instructions_delivered,
+            "a failed write must send the text in the prompt"
+        );
+        handle
+            .commands
+            .send(SessionCommand::SendPrompt("hello".into()))
+            .unwrap();
+        let evs = until(&mut handle, is_turn).await;
+        assert!(evs.contains(&ProviderEvent::TextDelta("hi from local".into())));
+        handle.commands.send(SessionCommand::Shutdown).unwrap();
+        until(&mut handle, is_exit).await;
+        let text: String = serde_json::from_value(rig.log_env()).unwrap();
+        let config: Value = serde_json::from_str(&text).unwrap();
+        assert!(config.get("instructions").is_none(), "{config}");
+        provider.shutdown();
+    }
+
+    #[test]
+    fn local_fallback_prepends_instructions_to_prompts_until_an_answer() {
+        let top = Some("[Xade Checks]".to_string());
+        let prompt = |text: &str, top: &Option<String>| {
+            prepare_command(SessionCommand::SendPrompt(text.into()), top)
+        };
+        assert_eq!(
+            prompt("hello", &top),
+            (
+                SessionCommand::SendPrompt("[Xade Checks]\nhello".into()),
+                true
+            )
+        );
+        assert_eq!(
+            prompt("/compact", &top),
+            (SessionCommand::SendPrompt("/compact".into()), false),
+            "a slash command goes alone and does not count as sent"
+        );
+        assert_eq!(
+            prompt("hello", &None),
+            (SessionCommand::SendPrompt("hello".into()), false),
+            "an answer ends the fallback"
+        );
+        assert_eq!(
+            prompt("[Xade Checks]\nhello", &top),
+            (
+                SessionCommand::SendPrompt("[Xade Checks]\nhello".into()),
+                true
+            ),
+            "never twice"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_instructions_are_written_once_and_passed_to_the_child() {
+        let rig = Rig::new(&script());
+        let model = seed(&rig.store, "o", "A-GGUF", "Q4_K_M");
+        let root = rig.tmp.path().join("own-instructions-root");
+        let provider = rig.provider(fake_binary(rig.tmp.path(), "llama", 0), 60_000);
+        let mut config = cfg(&model.id, false);
+        config.instructions = Some("[Xade Checks]".into());
+        let mut handle =
+            xade_core::instructions::with_root(&root, || provider.spawn(config)).expect("spawn");
+        assert!(handle.instructions_delivered);
+        handle
+            .commands
+            .send(SessionCommand::SendPrompt("hello".into()))
+            .unwrap();
+        until(&mut handle, is_turn).await;
+        handle.commands.send(SessionCommand::Shutdown).unwrap();
+        until(&mut handle, is_exit).await;
+        let text: String = serde_json::from_value(rig.log_env()).unwrap();
+        let config: Value = serde_json::from_str(&text).unwrap();
+        let list = config["instructions"].as_array().expect("instructions");
+        assert_eq!(list.len(), 1);
+        let path = PathBuf::from(list[0].as_str().expect("path"));
+        assert!(path.starts_with(&root), "{}", path.display());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[Xade Checks]");
+        let prompts: Vec<_> = rig
+            .log("in.log")
+            .into_iter()
+            .filter(|f| f["method"] == "session/prompt")
+            .map(|f| {
+                f["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            prompts,
+            ["hello"],
+            "the channel carried the text, not the prompt"
+        );
+        provider.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_child_gets_the_local_provider_the_prefixed_model_and_the_right_permissions() {
         let model_id = "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M";
         for auto in [false, true] {
@@ -956,6 +1151,7 @@ mod tests {
         let SessionHandle {
             commands,
             mut events,
+            ..
         } = handle;
         eventually("loading started again", || !pids(&rig.store).is_empty()).await;
         drop(commands);

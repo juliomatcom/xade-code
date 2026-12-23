@@ -26,6 +26,7 @@ fn session() -> Session {
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -120,6 +121,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         result_cards: Default::default(),
         turn_base: None,
         turn_snapshotting: false,
+        turn_shared: false,
         rewind: Default::default(),
         checks_changed: None,
         run_checks: false,
@@ -1149,7 +1151,8 @@ fn only_the_latest_code_turn_gets_the_full_result_card() {
     let h = card_harness(vm(messages));
     // Only the newest code turn has the full card; the older one is a framed files row.
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
-    assert_eq!(h.get_all_by_label("1 file changed").count(), 2);
+    assert_eq!(h.get_all_by_label("1 file").count(), 1);
+    assert_eq!(h.get_all_by_label("1 file changed").count(), 1);
     assert!(h.query_by_label("Looks good").is_none());
     assert!(h.query_by_label("Fix something").is_none());
 }
@@ -1409,20 +1412,14 @@ fn a_guest_review_is_named_and_tagged_and_the_turns_changes_card_stays_above_it(
     };
     let badge = find(crate::i18n::EN.chat.review_badge);
     let name = find("Agy");
-    let card = find("1 file changed in the working tree");
+    let card = find("1 file");
     let body = find("Bug at a.rs:3.");
     assert!(name.top() < body.top() && badge.top() < body.top());
     assert!(
         card.top() < name.top(),
         "the card ends the turn, above the review"
     );
-    assert_eq!(
-        shapes
-            .iter()
-            .filter(|(t, _)| t.contains("file changed in the working tree"))
-            .count(),
-        1
-    );
+    assert_eq!(shapes.iter().filter(|(t, _)| *t == "1 file").count(), 1);
 }
 
 #[test]
@@ -1589,18 +1586,19 @@ fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
         "pass | uniquebadge | Unique check description | cargo test -p xade",
         &[("cargo test -p xade", "test result: ok. 0 failed", false)],
     )));
-    // Only the card draws this badge; the message hides the checks block.
+    // Only the card draws this check; the message hides the checks block.
     assert!(h.query_by_label_contains("uniquebadge").is_some());
     assert!(h
         .query_by_label_contains("Unique check description")
         .is_none());
     let mut h = h;
-    h.get_by_label("uniquebadge").click();
+    let t = &crate::i18n::EN.chat;
+    h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
     assert!(h
         .query_by_label_contains("uniquebadge  Unique check description")
         .is_some());
-    h.get_by_label("uniquebadge").click();
+    h.get_by_label(t.result_hide_checks_files).click();
     h.run_steps(2);
     assert!(h
         .query_by_label_contains("uniquebadge  Unique check description")
@@ -1698,8 +1696,11 @@ fn checks_over_twenty_show_the_failure_and_the_cut_count() {
         report.push_str(&format!("pass | p{i} | Pass {i} | cmd {i}\n"));
     }
     report.push_str("fail | broken | Broken | cargo test");
-    let h = card_harness(vm(checks_turn(&report, &[])));
-    assert!(h.query_by_label("broken").is_some());
+    let mut h = card_harness(vm(checks_turn(&report, &[])));
+    assert!(h.query_by_label_contains("broken").is_some());
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
     assert!(h.query_by_label("480 more checks not shown").is_some());
 }
 
@@ -1725,7 +1726,8 @@ fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px()
         "{failed:?} {grey:?} {passed:?}"
     );
     assert!(h.query_by_label_contains("Pass description").is_none());
-    h.get_by_label_contains("fbad").click();
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
     h.run_steps(2);
     for desc in [
         "Pass description",
@@ -1739,14 +1741,16 @@ fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px()
             "{desc}"
         );
     }
-    assert!(h.query_by_label_contains("Show ").is_none());
+    assert!(h.query_by_label_contains("Show 1 more").is_none());
 
     // At 400 px the command is dropped; expanding still keeps it on hover (label absent).
     let mut narrow = card_harness(vm(checks_turn(report, &[])));
     narrow.set_size(egui::vec2(400.0, 900.0));
     narrow.run_steps(3);
     assert!(narrow.query_by_label_contains("fbad").is_some());
-    narrow.get_by_label_contains("fbad").click();
+    narrow
+        .get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
     narrow.run_steps(2);
     assert!(narrow
         .query_by_label_contains("fbad  Fail description")
@@ -1784,7 +1788,8 @@ fn expanded_checks_align_every_command_and_fit_at_760px() {
     let mut h = card_harness(vm(checks_turn(report, &[])));
     h.set_size(egui::vec2(760.0, 900.0));
     h.run_steps(3);
-    h.get_by_label_contains("alpha").click();
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
     h.run_steps(2);
     let labels: Vec<(String, egui::Rect)> = h
         .query_all_by_role(egui::accesskit::Role::Label)
@@ -1872,11 +1877,12 @@ fn checks_without_a_report_show_observed_command_badge_or_no_checks_reported() {
     messages.insert(tail, call);
     messages.insert(tail + 1, result);
     let mut h = card_harness(vm(messages));
-    // Badge is named by the short command, not a generic "Tests".
-    assert!(h.query_by_label("cargo test").is_some());
+    // The check is named by the short command, not a generic "Tests".
+    assert!(h.query_by_label("Passed: cargo test").is_some());
     assert!(h.query_by_label("Tests").is_none());
     assert!(h.query_by_label("No checks reported").is_none());
-    h.get_by_label("cargo test").click();
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("Passed  cargo test").is_some());
 
@@ -1917,7 +1923,7 @@ fn docs_only_turns_show_the_framed_row_and_inline_checks_without_a_card() {
         },
     );
     let h = card_harness(v);
-    assert!(h.query_by_label_contains("2 files changed").is_some());
+    assert!(h.query_by_label("2 files").is_some());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
 
     // A later docs-only turn leaves the latest code card anchored on the code turn.
@@ -1943,7 +1949,7 @@ fn docs_only_turns_show_the_framed_row_and_inline_checks_without_a_card() {
     );
     let h = card_harness(v);
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
-    assert!(h.query_by_label_contains("1 file changed").is_some());
+    assert!(h.query_by_label("1 file").is_some());
     assert!(h.query_by_label_contains("2 files changed").is_some());
 
     // No changes at all: neither a card nor a files row.
@@ -2442,14 +2448,15 @@ fn a_result_card_starts_with_files_collapsed_then_expands_to_show_more() {
     use egui_kittest::kittest::Queryable;
     let files = (1..=6).map(|i| turn_file(&format!("f{i}.rs"))).collect();
     let mut h = file_card_harness(files);
-    assert!(h.query_by_label_contains("6 files changed").is_some());
+    let t = &crate::i18n::EN.chat;
+    assert!(h.query_by_label("6 files").is_some());
     assert!(h.query_by_label_contains("+12").is_some());
     assert!(h.query_by_label_contains("\u{2212}6").is_some());
     for i in 1..=6 {
         assert!(h.query_by_label_contains(&format!("f{i}.rs")).is_none());
     }
     assert!(h.query_by_label_contains("Show 1 more").is_none());
-    h.get_by_label_contains("6 files changed").click();
+    h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("f5.rs").is_some());
     assert!(h.query_by_label_contains("f6.rs").is_none());
@@ -2457,7 +2464,7 @@ fn a_result_card_starts_with_files_collapsed_then_expands_to_show_more() {
     h.run_steps(3);
     assert!(h.query_by_label_contains("f6.rs").is_some());
     assert!(h.query_by_label_contains("Show 1 more").is_none());
-    h.get_by_label_contains("6 files changed").click();
+    h.get_by_label(t.result_hide_checks_files).click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("f5.rs").is_none());
     assert!(h.query_by_label_contains("f6.rs").is_none());
@@ -2540,7 +2547,8 @@ fn a_newer_code_turn_collapses_the_older_card_and_restores_its_pictures() {
     assert!(h.state().media.state(&before, false).is_some());
     assert!(h.state().media.state(&after, false).is_some());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
-    assert_eq!(h.get_all_by_label("1 file changed").count(), 2);
+    assert_eq!(h.get_all_by_label("1 file changed").count(), 1);
+    assert_eq!(h.get_all_by_label("1 file").count(), 1);
 }
 
 #[test]
@@ -2616,6 +2624,10 @@ fn result_card_open_in_window_queues_the_shown_picture_and_pair_side() {
     pair.get_by_label(crate::i18n::EN.chat.result_before)
         .click();
     pair.run_steps(2);
+    assert!(
+        pair.state().media.zoomed().is_none(),
+        "the Before/After toggle does not open Zoom"
+    );
     pair.get_by_label("Open in window").click();
     pair.run_steps(2);
     let requests = pair.state().media.take_preview_requests();
@@ -2682,13 +2694,19 @@ fn a_400px_result_card_keeps_all_three_picture_icons_on_one_row_inside() {
                     rect.min.x >= 0.0 && rect.max.x <= 400.0,
                     "Before/After fits at 400 px: {rect:?}"
                 );
+                assert!(
+                    (rect.center().y - after.center().y).abs() < 1.0,
+                    "Before/After share their row"
+                );
             }
-            let row = before.center().y;
-            assert!((after.center().y - row).abs() < 1.0);
             for button in &singles {
                 assert!(
-                    (button.center().y - row).abs() < 1.0,
-                    "picture icons sit on the Before/After row at 400 px: {button:?} vs {row}"
+                    button.center().y < before.center().y,
+                    "picture icons sit in the top-right group above the toggle: {button:?} vs {before:?}"
+                );
+                assert!(
+                    button.max.x <= 400.0 && button.min.y >= 0.0,
+                    "picture icons fit at 400 px: {button:?}"
                 );
             }
         }
@@ -2732,23 +2750,21 @@ fn files_row_review_and_toggle_work_independently_by_mouse_and_keyboard() {
         "still collapsed"
     );
 
-    // Clicking the summary row toggles the list and never opens the review menu.
+    // Clicking the arrow toggles the list and never opens the review menu.
+    let t = &crate::i18n::EN.chat;
     let mut h = make(false);
     h.set_size(egui::vec2(400.0, 900.0));
     h.run_steps(2);
-    h.get_by_label_contains("1 file changed").click();
+    h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("zzfile.rs").is_some());
     assert!(h.query_by_label("Review with Codex").is_none());
 
-    // Keyboard: the summary row toggles with Space while the review icon opens its menu.
+    // Keyboard: the arrow toggles with Space while the review icon opens its menu.
     let mut h = make(false);
-    // The checks shield switch is the first focusable widget in the card; the files summary is
-    // next.
-    h.key_press(egui::Key::Tab);
-    h.run_steps(2);
-    h.key_press(egui::Key::Tab);
-    h.run_steps(2);
+    let arrow = h.get_by_label(t.result_show_checks_files);
+    arrow.focus();
+    h.run_steps(1);
     h.key_press(egui::Key::Space);
     h.run_steps(2);
     assert!(h.query_by_label_contains("zzfile.rs").is_some());
@@ -2768,7 +2784,7 @@ fn files_row_review_and_toggle_work_independently_by_mouse_and_keyboard() {
         "opening review leaves the file list open"
     );
     assert!(!h
-        .get_by_label_contains("1 file changed")
+        .get_by_label(t.result_hide_checks_files)
         .accesskit_node()
         .is_focused());
 }
@@ -2796,22 +2812,22 @@ fn a_400px_files_row_stays_one_line_with_both_review_icons_and_aligned_counts() 
     let mut h = card_harness(v);
     h.set_size(egui::vec2(400.0, 900.0));
     h.run_steps(3);
-    let title = h.get_by_label_contains("2 files changed").rect();
+    let files = h.get_by_label("2 files").rect();
     let added = h.get_by_label("+4").rect();
     let removed = h.get_by_label("\u{2212}2").rect();
     let check = h.get_by_label("Reviewed by Codex").rect();
     let again = h.get_by_label("Review again").rect();
-    for rect in [title, added, removed, check, again] {
+    for rect in [files, added, removed, check, again] {
         assert!(
             rect.min.x >= 0.0 && rect.max.x <= 400.0,
             "files row fits at 400 px: {rect:?}"
         );
     }
-    let y = title.center().y;
+    let y = files.center().y;
     for rect in [added, removed, check, again] {
         assert!(
             (rect.center().y - y).abs() < 1.0,
-            "files row stays one line: {rect:?} vs {title:?}"
+            "files row stays one line: {rect:?} vs {files:?}"
         );
     }
     assert!(
@@ -2819,27 +2835,464 @@ fn a_400px_files_row_stays_one_line_with_both_review_icons_and_aligned_counts() 
         "check and review icons sit side by side: {check:?} {again:?}"
     );
     assert!(
-        added.right() <= check.left() + 1.0,
-        "review icons follow the totals: {added:?} {check:?}"
+        added.left() >= files.right() - 1.0 && removed.left() >= added.right() - 1.0,
+        "files count and totals keep their order: {files:?} {added:?} {removed:?}"
+    );
+    assert!(
+        removed.right() <= check.left() + 1.0,
+        "review icons follow the totals: {removed:?} {check:?}"
     );
 
-    // Opening the list keeps the per-file counts lined up with the summary totals, not with
-    // the review icon.
-    h.get_by_label_contains("2 files changed").click();
+    // Opening the list aligns per-file counts to the right edge, like expanded commands.
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
     h.run_steps(2);
     let summary_right = h.get_by_label("\u{2212}2").rect().max.x;
     let row_right = h
         .get_all_by_label("\u{2212}1")
         .map(|node| node.rect().max.x)
         .fold(f32::MIN, f32::max);
+    let arrow_right = h
+        .get_by_label(crate::i18n::EN.chat.result_hide_checks_files)
+        .rect()
+        .max
+        .x;
     assert!(
-        (summary_right - row_right).abs() < 1.0,
-        "summary total {summary_right} vs file row total {row_right}"
+        (row_right - arrow_right).abs() < 1.0,
+        "file row total {row_right} aligns to the expanded content right edge {arrow_right}"
     );
     assert!(
         summary_right < h.get_by_label("Review again").rect().min.x,
-        "totals sit before the review icon"
+        "summary totals sit before the review icon"
     );
+}
+
+#[test]
+fn a_before_after_pair_keeps_after_picture_area_and_row_when_toggling() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let dir = std::env::temp_dir().join(format!("xade-card-pair-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    image::RgbaImage::new(200, 800).save(&before).unwrap();
+    image::RgbaImage::new(800, 200).save(&after).unwrap();
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!(
+            "![Before the fix]({})\n\n![After the fix]({})",
+            before.display(),
+            after.display()
+        ),
+    )));
+    let before_key = MediaKey::image(&before.display().to_string(), &dir);
+    h.state().media.show(&h.ctx, &before_key, false, None);
+    load_card_media(&mut h);
+    h.run_steps(2);
+    let image_node = |h: &egui_kittest::Harness<'static, CardChat>, label: &str| {
+        h.query_all_by_label(label)
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
+            .unwrap_or_else(|| panic!("no image {label}"))
+            .rect()
+    };
+    let row = h.get_by_label("1 file").rect();
+    let after_rect = image_node(&h, "After the fix");
+    assert!(
+        (after_rect.width() / after_rect.height() - 4.0).abs() < 0.2,
+        "after keeps its proportions: {after_rect:?}"
+    );
+    assert!(
+        (after_rect.bottom() - row.top()).abs() < 0.5,
+        "after bottom {} vs row top {}",
+        after_rect.bottom(),
+        row.top()
+    );
+    let toggle = h.get_by_label(crate::i18n::EN.chat.result_before).rect();
+
+    h.get_by_label(crate::i18n::EN.chat.result_before).click();
+    h.run_steps(2);
+    let row_after = h.get_by_label("1 file").rect();
+    assert_eq!(row_after, row, "toggling never moves the row or chat");
+    let before_rect = image_node(&h, "Before the fix");
+    assert!(
+        (before_rect.width() / before_rect.height() - 0.25).abs() < 0.02,
+        "before keeps its proportions inside after's area: {before_rect:?}"
+    );
+    assert!(
+        before_rect.height() <= after_rect.height() + 0.5,
+        "before fits inside after's picture area: {before_rect:?} vs {after_rect:?}"
+    );
+    assert!(
+        (before_rect.center().x - after_rect.center().x).abs() < 0.5
+            && (before_rect.center().y - after_rect.center().y).abs() < 0.5,
+        "before is centered in after's picture area: {before_rect:?} vs {after_rect:?}"
+    );
+    assert_eq!(
+        h.get_by_label(crate::i18n::EN.chat.result_before).rect(),
+        toggle,
+        "the pair toggle stays in place"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_loaded_picture_sits_directly_above_the_row_with_default_spacing() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let dir = std::env::temp_dir().join(format!("xade-card-gap-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![preview]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    let image = h
+        .query_all_by_label("preview")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
+        .expect("loaded picture");
+    let row = h.get_by_label("1 file").rect();
+    assert!(
+        (image.rect().bottom() - row.top()).abs() < 0.5,
+        "picture bottom {} vs row top {}",
+        image.rect().bottom(),
+        row.top()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picture_controls_stay_hidden_until_hover_or_focus_and_do_not_move_layout() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let dir = std::env::temp_dir().join(format!("xade-card-hover-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    let t = &crate::i18n::EN.chat;
+    let has_overlay = |h: &egui_kittest::Harness<'static, CardChat>| {
+        h.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect)
+                if rect.fill == crate::settings::theme::overlay_fill())
+        })
+    };
+    assert!(!has_overlay(&h), "controls start hidden");
+    let zoom_before = h.get_by_label("Zoom").rect();
+    let point_before = h.get_by_label(t.point_and_fix).rect();
+    let open_before = h.get_by_label("Open in window").rect();
+    let row_before = h.get_by_label("1 file").rect();
+    let arrow_before = h.get_by_label(t.result_show_checks_files).rect();
+
+    let image_rect = h.get_by_label("shot").rect();
+    h.hover_at(image_rect.center());
+    h.run_steps(2);
+    assert!(has_overlay(&h), "hovering the picture shows the controls");
+    assert_eq!(h.get_by_label("Zoom").rect(), zoom_before);
+    assert_eq!(h.get_by_label(t.point_and_fix).rect(), point_before);
+    assert_eq!(h.get_by_label("Open in window").rect(), open_before);
+    assert_eq!(h.get_by_label("1 file").rect(), row_before);
+    assert_eq!(
+        h.get_by_label(t.result_show_checks_files).rect(),
+        arrow_before
+    );
+
+    h.hover_at(egui::pos2(2.0, 2.0));
+    h.run_steps(2);
+    assert!(!has_overlay(&h), "leaving the picture hides the controls");
+
+    // Hidden controls are still reachable by Tab; focus shows the group.
+    let mut reached = false;
+    for _ in 0..12 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+        if h.get_by_label("Zoom").accesskit_node().is_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the hidden picture controls");
+    assert!(has_overlay(&h), "keyboard focus shows the control group");
+    assert_eq!(h.get_by_label("Zoom").rect(), zoom_before);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(
+        h.state().media.zoomed().is_some(),
+        "Enter activates the focused Zoom control"
+    );
+    assert_eq!(h.get_by_label("1 file").rect(), row_before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picture_controls_do_not_open_zoom_and_clicking_the_picture_still_does() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-card-click-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.png");
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    h.get_by_label("Open in window").click();
+    h.run_steps(2);
+    assert!(
+        h.state().media.zoomed().is_none(),
+        "Open in window does not also open Zoom"
+    );
+    assert_eq!(h.state().media.take_preview_requests().len(), 1);
+
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    let image_rect = h.get_by_label("shot").rect();
+    h.hover_at(image_rect.center());
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: image_rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: image_rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert!(
+        h.state().media.zoomed().is_some(),
+        "clicking the picture opens Zoom"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_arrow_opens_and_closes_both_checks_and_files() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let report = "pass | alpha | Alpha description | cargo test";
+    let mut messages = edited_turn("go", "/tmp/zz-results.rs", "e1", "done");
+    // Add a shell check so the card has both lists.
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "b1")),
+        Some(r#"{"command":"cargo test"}"#),
+    );
+    let result = msg(
+        Role::ToolResult,
+        "test result: ok. 0 failed",
+        Some(("Bash", "b1")),
+        None,
+    );
+    messages.insert(tail, call);
+    messages.insert(tail + 1, result);
+    messages[tail + 2].content_text = format!("done\n\n```checks\n{report}\n```");
+    let anchor = messages.last().unwrap().id;
+    let mut v = vm(messages);
+    v.turn_files.insert(
+        anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file("unique-file.rs")],
+            ..Default::default()
+        },
+    );
+    let mut h = card_harness(v);
+    assert_eq!(h.get_all_by_label(t.result_show_checks_files).count(), 1);
+    assert!(h.query_by_label_contains("Alpha description").is_none());
+    assert!(h.query_by_label_contains("unique-file.rs").is_none());
+    h.get_by_label(t.result_show_checks_files).click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Alpha description").is_some());
+    assert!(h.query_by_label_contains("unique-file.rs").is_some());
+    assert!(h.query_by_label(t.result_show_checks_files).is_none());
+    assert_eq!(h.get_all_by_label(t.result_hide_checks_files).count(), 1);
+    h.get_by_label(t.result_hide_checks_files).click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Alpha description").is_none());
+    assert!(h.query_by_label_contains("unique-file.rs").is_none());
+    assert_eq!(h.get_all_by_label(t.result_show_checks_files).count(), 1);
+}
+
+#[test]
+fn cut_checks_show_in_the_plus_count_and_tooltip_even_when_all_listed_fit() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let mut report = String::new();
+    for i in 0..25 {
+        report.push_str(&format!("pass | p{i} | Description {i} | cmd{i}\n"));
+    }
+    let mut h = card_harness(vm(checks_turn(&report, &[])));
+    h.set_size(egui::vec2(1800.0, 900.0));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Not confirmed: p19").is_some(),
+        "all 20 listed checks fit"
+    );
+    let plus = h
+        .query_all_by_label_contains("+5")
+        .find(|node| {
+            let access = node.accesskit_node();
+            access
+                .value()
+                .or_else(|| access.label())
+                .is_some_and(|text| text == "+5")
+        })
+        .expect("cut checks appear in +N even when every listed check fits");
+    h.hover_at(plus.rect().center());
+    h.run_steps(40);
+    assert!(
+        h.query_by_label_contains("5 more checks not shown")
+            .is_some(),
+        "the tooltip names the cut count"
+    );
+}
+
+#[test]
+fn an_overflow_that_hides_a_failure_is_red() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let mut report = String::new();
+    for i in 0..8 {
+        report.push_str(&format!(
+            "fail | failing-check-{i} | Failure {i} | ./fail-{i}.sh\n"
+        ));
+    }
+    let mut h = card_harness(vm(checks_turn(&report, &[])));
+    h.set_size(egui::vec2(360.0, 900.0));
+    h.run_steps(3);
+    let node_text = |node: &egui_kittest::Node<'_>| -> String {
+        let access = node.accesskit_node();
+        access
+            .value()
+            .or_else(|| access.label())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let plus = h
+        .query_all_by_role(egui::accesskit::Role::Label)
+        .find(|node| {
+            let text = node_text(node);
+            text.starts_with('+') && text.contains("Failed")
+        })
+        .expect("overflow shows +N with a hidden failure");
+    assert!(node_text(&plus).contains("Failed"));
+    let plus_rect = plus.rect();
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(egui::Color32::WHITE, |s| s.format.color);
+                out.push((
+                    t.galley.text().to_string(),
+                    color,
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    let (_, color, _) = texts
+        .iter()
+        .find(|(text, _, rect)| {
+            text.strip_prefix('+')
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+                && plus_rect.intersects(*rect)
+        })
+        .expect("+N text is painted inside its node");
+    assert_eq!(
+        *color,
+        crate::settings::theme::danger(),
+        "hidden failure tints +N red"
+    );
+}
+
+#[test]
+fn tall_and_wide_pictures_keep_their_proportions() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let dir = std::env::temp_dir().join(format!("xade-card-props-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tall = dir.join("tall.png");
+    let wide = dir.join("wide.png");
+    image::RgbaImage::new(200, 800).save(&tall).unwrap();
+    image::RgbaImage::new(800, 100).save(&wide).unwrap();
+
+    let mut h = card_harness(vm(edited_turn(
+        "tall",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![tall]({})", tall.display()),
+    )));
+    load_card_media(&mut h);
+    let image = h
+        .query_all_by_label("tall")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
+        .expect("tall picture node");
+    let rect = image.rect();
+    assert!(
+        (rect.height() - 480.0).abs() <= 1.0,
+        "height capped: {rect:?}"
+    );
+    assert!(
+        (rect.width() / rect.height() - 0.25).abs() < 0.02,
+        "tall picture keeps its proportions: {rect:?}"
+    );
+    assert!(
+        rect.min.x > 20.0,
+        "narrow tall picture is centered: {rect:?}"
+    );
+
+    let mut h = card_harness(vm(edited_turn(
+        "wide",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![wide]({})", wide.display()),
+    )));
+    load_card_media(&mut h);
+    let image = h
+        .query_all_by_label("wide")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
+        .expect("wide picture node");
+    let rect = image.rect();
+    assert!(
+        rect.height() < 480.0,
+        "wide picture is under the cap: {rect:?}"
+    );
+    assert!(
+        (rect.width() / rect.height() - 8.0).abs() < 0.2,
+        "wide picture keeps its proportions: {rect:?}"
+    );
+    assert!(
+        rect.width() > 600.0,
+        "wide picture fills the card width: {rect:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2951,7 +3404,7 @@ fn a_result_card_without_a_picture_has_no_picture_gap() {
     let dir = std::env::temp_dir().join(format!("xade-gap-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let shot = dir.join("shot.png");
-    image::RgbaImage::new(400, 200).save(&shot).unwrap();
+    image::RgbaImage::new(400, 300).save(&shot).unwrap();
     let plain = {
         let state = CardChat {
             vm: vm(edited_turn("first", "/tmp/a.rs", "e1", "done")),
@@ -2985,11 +3438,8 @@ fn a_result_card_without_a_picture_has_no_picture_gap() {
         &format!("![shot]({})", shot.display()),
     )));
     load_card_media(&mut with_picture);
-    let plain_top = plain.get_by_label_contains("1 file changed").rect().top();
-    let picture_top = with_picture
-        .get_by_label_contains("1 file changed")
-        .rect()
-        .top();
+    let plain_top = plain.get_by_label("1 file").rect().top();
+    let picture_top = with_picture.get_by_label("1 file").rect().top();
     assert!(plain_top > 0.0);
     assert!(
         picture_top > plain_top + 240.0,

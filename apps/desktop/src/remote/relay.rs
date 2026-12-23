@@ -1817,6 +1817,7 @@ mod tests {
             auto_mode: false,
             checks_enabled: true,
             checks_announced: true,
+            instructed_session: None,
             usage: xade_core::UsageTotals::default(),
             created_at: now,
             updated_at: now,

@@ -380,7 +380,7 @@ const SESSION_COLS: &str = "id, workspace_id, provider_id, provider_session_id, 
     preview_snippet, model_id, effort, auto_mode, context_tokens_used, context_window_max,
     input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at, updated_at,
     origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status,
-    archived, checks_enabled, checks_announced";
+    archived, checks_enabled, checks_announced, instructed_session";
 
 fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -418,6 +418,7 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
         archived: r.get(23)?,
         checks_enabled: r.get(24)?,
         checks_announced: r.get(25)?,
+        instructed_session: r.get(26)?,
     })
 }
 

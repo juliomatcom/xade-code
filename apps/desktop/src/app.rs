@@ -201,6 +201,8 @@ pub struct App {
     deferred_restore_has_saved: bool,
     /// True while an initial `xade <path>` workspace is still being registered on startup.
     opening_initial_workspace: bool,
+    /// Scheduled runs working without a window: which folder they change is not known here.
+    windowless_running: HashSet<SessionId>,
     /// When the app started; caps `startup_loading` so Home can never stay hidden if a task dies.
     started_at: Instant,
     /// When this process started; checks from earlier runs read as stale.
@@ -390,6 +392,8 @@ pub struct App {
     pub update_status: Option<crate::settings::update::UpdateStatus>,
     /// The pictures chat shows, shared by every window.
     pub(crate) media: MediaCache,
+    /// Live canvas picks waiting for element details or their timeout before drafting.
+    pub(crate) pending_points: Vec<crate::chat::point::PendingPoint>,
     /// The picture asked for behind windows; one loaded for anything else is dropped.
     pub(crate) window_background: Option<background::Request>,
     /// Every scheduled task, as last reported.
@@ -605,6 +609,7 @@ impl App {
             deferred_restore: None,
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
+            windowless_running: HashSet::new(),
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
@@ -721,6 +726,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            pending_points: Vec::new(),
             window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
@@ -743,8 +749,8 @@ impl App {
         }
         app.apply_config(&cc.egui_ctx, config);
         app.watch_computer(&cc.egui_ctx);
-        app.load_preamble(true);
-        app.send_checks_prompt();
+        app.seed_default_prompts();
+        app.send_core_instructions();
         app.send_max_broadcast_hops();
         for id in pending {
             app.retry_preflight(id);
@@ -799,6 +805,7 @@ impl App {
             deferred_restore: None,
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
+            windowless_running: HashSet::new(),
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
@@ -919,6 +926,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            pending_points: Vec::new(),
             window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,

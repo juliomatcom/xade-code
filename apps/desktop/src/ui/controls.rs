@@ -274,6 +274,14 @@ pub fn icon_button_size(ui: &egui::Ui, glyph: &str) -> egui::Vec2 {
     )
 }
 
+/// A small square ghost icon button for compact rows (the result card row).
+pub const COMPACT_ICON: f32 = 26.0;
+
+/// A compact square ghost icon button, sized `COMPACT_ICON` in both directions.
+pub fn compact_icon_button<'a>(ui: &egui::Ui, _glyph: &str) -> egui::Button<'a> {
+    icon_button(ui, _glyph).min_size(egui::Vec2::splat(COMPACT_ICON))
+}
+
 /// A ghost button for `glyph` alone, as wide as a text button holding it (the padding of the
 /// theme around the glyph's advance) and one control tall. Its text is empty: draw the glyph on
 /// the response with `paint_button_glyph`, centered by its ink (the glyphs sit off center in
@@ -289,6 +297,53 @@ pub fn paint_button_glyph(ui: &egui::Ui, resp: &egui::Response, glyph: &str) {
     let size = egui::TextStyle::Button.resolve(ui.style()).size;
     let color = ui.style().interact(resp).text_color();
     paint_centered_glyph(ui, resp.rect, glyph, size, color);
+}
+
+/// A compact row icon button at an exact rect: ghost hover fill, centered glyph, keyboard
+/// activation with Enter/Space, accessible name and hover text `label`. Returns whether it was
+/// activated this frame.
+#[allow(clippy::too_many_arguments)]
+pub fn card_icon_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    glyph: &str,
+    label: &str,
+    color: egui::Color32,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, radius, theme::active_fill());
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, theme::glass(theme::bg_hover()));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let size = egui::TextStyle::Button.resolve(ui.style()).size;
+    paint_centered_glyph(ui, rect, glyph, size, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    let _ = response;
+    clicked
 }
 
 /// A ghost icon button with `label` as its hover text and accessible name.

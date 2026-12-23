@@ -43,6 +43,18 @@ struct FakeProvider {
     computer_follows_auto: AtomicBool,
     /// What `supports_instructions` answers.
     instructions_supported: AtomicBool,
+    /// What `instructions_apply_on_resume` answers.
+    instructions_apply_resume: AtomicBool,
+    /// Simulates a provider whose instruction-file/config write failed at spawn.
+    instructions_write_fails: AtomicBool,
+    /// How many prompts exit with an error before any output.
+    exit_before_output: Arc<AtomicUsize>,
+    /// When set, an exit before output emits an error TurnComplete between Error and Exited.
+    exit_with_turn_complete: Arc<AtomicBool>,
+    /// How many spawns exit immediately before any prompt arrives.
+    exit_on_spawn: Arc<AtomicUsize>,
+    /// An interrupt of a held turn exits with an error instead of ending the turn.
+    exit_on_interrupt: Arc<AtomicBool>,
     /// The scripted turn's answer text instead of "pong".
     answer: Arc<Mutex<Option<String>>>,
 }
@@ -53,8 +65,10 @@ enum Turn {
     StopBeforeStart,
     /// `Started`, then stopped with no output.
     StartedThenStop,
-    /// Ends in error with no output.
+    /// Ends in error with no output (no Error event, no Exited).
     ErrorNoOutput,
+    /// Emits an Error event, then an error TurnComplete, without exiting.
+    ErrorTurnNoExit,
     /// No reply until an interrupt, which ends the turn stopped.
     Hold,
     /// `Started`, then a normal turn with no text.
@@ -67,6 +81,8 @@ enum Turn {
     Computer,
     /// `Started`, some text, then the turn ends as given.
     Partial { is_error: bool, interrupted: bool },
+    /// Waits for a second prompt, then exits with an error before any output.
+    ExitOnSecondPrompt,
 }
 
 fn turn_complete(is_error: bool, interrupted: bool) -> ProviderEvent {
@@ -102,6 +118,12 @@ impl FakeProvider {
             respawns_on_auto: AtomicBool::new(false),
             computer_follows_auto: AtomicBool::new(false),
             instructions_supported: AtomicBool::new(false),
+            instructions_apply_resume: AtomicBool::new(false),
+            instructions_write_fails: AtomicBool::new(false),
+            exit_before_output: Arc::new(AtomicUsize::new(0)),
+            exit_with_turn_complete: Arc::new(AtomicBool::new(false)),
+            exit_on_spawn: Arc::new(AtomicUsize::new(0)),
+            exit_on_interrupt: Arc::new(AtomicBool::new(false)),
             answer: Arc::default(),
         }
     }
@@ -142,6 +164,9 @@ impl AgentProvider for FakeProvider {
     fn supports_instructions(&self) -> bool {
         self.instructions_supported.load(Ordering::SeqCst)
     }
+    fn instructions_apply_on_resume(&self) -> bool {
+        self.instructions_apply_resume.load(Ordering::SeqCst)
+    }
     fn delete_session(&self, provider_session_id: &str) -> Result<(), ProviderError> {
         self.delete_calls.fetch_add(1, Ordering::SeqCst);
         if self.delete_fails.load(Ordering::SeqCst) {
@@ -155,6 +180,8 @@ impl AgentProvider for FakeProvider {
     }
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         assert!(!self.spawn_panics.swap(false, Ordering::SeqCst), "boom");
+        let instructions_delivered =
+            cfg.instructions.is_some() && !self.instructions_write_fails.load(Ordering::SeqCst);
         let model_id = cfg.model_id.clone();
         let n = self.started.fetch_add(1, Ordering::SeqCst);
         let psid = cfg.resume.clone().unwrap_or_else(|| match n {
@@ -166,16 +193,47 @@ impl AgentProvider for FakeProvider {
         let responses = self.responses.clone();
         let updated_inputs = self.updated_inputs.clone();
         let answer = self.answer.clone();
+        let exit_before_output = self.exit_before_output.clone();
+        let exit_with_turn_complete = self.exit_with_turn_complete.clone();
+        let exit_on_spawn = self.exit_on_spawn.clone();
+        let exit_on_interrupt = self.exit_on_interrupt.clone();
         self.spawns.lock().unwrap().push(cfg);
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
+            let exit_now = |ev_tx: &mpsc::UnboundedSender<ProviderEvent>, msg: &str| {
+                let _ = ev_tx.send(ProviderEvent::Error(msg.into()));
+                if exit_with_turn_complete.load(Ordering::SeqCst) {
+                    let _ = ev_tx.send(turn_complete(true, false));
+                }
+                let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+            };
+            if exit_on_spawn
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                let _ = ev_tx.send(ProviderEvent::Error("provider exited at startup".into()));
+                let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                return;
+            }
             let mut holding = false;
             let mut asking = false;
+            let mut exit_on_next_prompt = false;
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     SessionCommand::SendPrompt(text) => {
                         prompts.lock().unwrap().push(text);
+                        if exit_on_next_prompt {
+                            exit_now(&ev_tx, "provider exited before output");
+                            return;
+                        }
+                        if exit_before_output
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .is_ok()
+                        {
+                            exit_now(&ev_tx, "provider exited before output");
+                            return;
+                        }
                         if holding {
                             continue;
                         }
@@ -194,6 +252,12 @@ impl AgentProvider for FakeProvider {
                                 continue;
                             }
                             Some(Turn::ErrorNoOutput) => {
+                                let _ = ev_tx.send(turn_complete(true, false));
+                                continue;
+                            }
+                            Some(Turn::ErrorTurnNoExit) => {
+                                let _ =
+                                    ev_tx.send(ProviderEvent::Error("provider turn failed".into()));
                                 let _ = ev_tx.send(turn_complete(true, false));
                                 continue;
                             }
@@ -242,6 +306,10 @@ impl AgentProvider for FakeProvider {
                                     tool_name: "Bash".into(),
                                     input_json: r#"{"command":"ls"}"#.into(),
                                 });
+                                continue;
+                            }
+                            Some(Turn::ExitOnSecondPrompt) => {
+                                exit_on_next_prompt = true;
                                 continue;
                             }
                             Some(Turn::Computer) => {
@@ -332,6 +400,12 @@ impl AgentProvider for FakeProvider {
                     }
                     SessionCommand::Interrupt if holding => {
                         holding = false;
+                        if exit_on_interrupt.swap(false, Ordering::SeqCst) {
+                            let _ = ev_tx
+                                .send(ProviderEvent::Error("provider exited after stop".into()));
+                            let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                            return;
+                        }
                         let _ = ev_tx.send(turn_complete(false, true));
                     }
                     SessionCommand::Shutdown => {
@@ -342,7 +416,11 @@ impl AgentProvider for FakeProvider {
                 }
             }
         });
-        Ok(SessionHandle { commands, events })
+        Ok(SessionHandle {
+            commands,
+            events,
+            instructions_delivered,
+        })
     }
 }
 
@@ -744,13 +822,16 @@ async fn native_instructions_go_to_the_provider_once_per_spawn_and_not_the_promp
     send(&mut h, id, "first").await;
     assert_eq!(
         claude.prompts(),
-        ["[rich]\nfirst"],
-        "the checks prompt is not repeated in the first message"
+        ["first"],
+        "top instructions go through the channel, not the first message"
     );
     {
         let spawns = claude.spawns.lock().unwrap();
         assert_eq!(spawns.len(), 1);
-        assert_eq!(spawns[0].instructions.as_deref(), Some("[checks]"));
+        assert_eq!(
+            spawns[0].instructions.as_deref(),
+            Some("[rich]\n\n[checks]")
+        );
         assert!(spawns[0].resume.is_none());
     }
     close(&mut h, id).await;
@@ -760,7 +841,10 @@ async fn native_instructions_go_to_the_provider_once_per_spawn_and_not_the_promp
     let spawns = claude.spawns.lock().unwrap();
     assert_eq!(spawns.len(), 2);
     assert!(spawns[1].resume.is_some());
-    assert_eq!(spawns[1].instructions.as_deref(), Some("[checks]"));
+    assert_eq!(
+        spawns[1].instructions.as_deref(),
+        Some("[rich]\n\n[checks]")
+    );
 }
 
 #[tokio::test]
@@ -792,7 +876,7 @@ async fn a_fork_gets_the_preamble_after_its_handoff() {
     *agy.next_turn.lock().unwrap() = Some(Turn::ErrorNoOutput);
     send(&mut h, new, "go").await;
     send(&mut h, new, "retry").await;
-    let first = format!("{}\n\n[note]", snapshot_line(&h, new));
+    let first = format!("[note]\n{}", snapshot_line(&h, new));
     assert_eq!(
         agy.prompts(),
         [format!("{first}\ngo"), format!("{first}\nretry")]
@@ -991,6 +1075,8 @@ async fn run_checks_sends_a_hidden_one_shot_and_keeps_the_notice_pending() {
 async fn fork_copies_checks_enabled() {
     let dir = tempfile::tempdir().unwrap();
     let (mut h, _claude, _agy) = both(dir.path()).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
     let src = create(&mut h, ProviderId::Claude).await;
     send(&mut h, src, "remember the word apple").await;
     h.tx.send(ManagerCmd::SetChecksEnabled {
@@ -1003,6 +1089,792 @@ async fn fork_copies_checks_enabled() {
     let new = fork(&mut h, src, ProviderId::Antigravity).await;
     let (row, _) = h.reader.load_session(new).await.unwrap();
     assert!(!row.checks_enabled);
+    assert_eq!(
+        row.instructed_session, None,
+        "a fork starts without a receipt"
+    );
+    xade_runtime::flush(&h.writer).await;
+    let (src_row, _) = h.reader.load_session(src).await.unwrap();
+    assert_eq!(src_row.instructed_session.as_deref(), Some("fake-session"));
+}
+
+async fn old_session_without_receipt(h: &Harness, psid: &str) -> SessionId {
+    let now = time::OffsetDateTime::now_utc();
+    let id = SessionId::new();
+    let session = xade_core::Session {
+        id,
+        workspace_id: h.workspace_id,
+        provider_id: ProviderId::Claude,
+        provider_session_id: Some(psid.into()),
+        origin: xade_core::SessionOrigin::Xade,
+        title: "old".into(),
+        preview_snippet: String::new(),
+        model_id: "m".into(),
+        effort: Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: Effort::Default,
+        auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
+        usage: UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+    };
+    h.writer
+        .send(xade_store::WriteOp::InsertSession(session))
+        .unwrap();
+    xade_runtime::flush(&h.writer).await;
+    id
+}
+
+async fn memory_harness(dir: &std::path::Path, provider: Arc<FakeProvider>) -> (Harness, PathBuf) {
+    let cwd = dir.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let db = dir.join("workspace.db");
+    let writer = xade_store::StoreWriter::spawn(&db).unwrap();
+    let workspace_id = xade_core::WorkspaceId::new();
+    writer
+        .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+            id: workspace_id,
+            root_path: cwd.clone(),
+            display_name: "project".into(),
+            last_opened_at: time::OffsetDateTime::now_utc(),
+            is_open: true,
+        }))
+        .unwrap();
+    xade_runtime::flush(&writer).await;
+    let reader = xade_store::StoreReader::open(&db).unwrap();
+    let forks = dir.join("forks");
+    let memory = dir.join("memory");
+    let (tx, rx) = xade_runtime::SessionManager::start_with(
+        vec![provider],
+        writer.clone(),
+        reader.clone(),
+        Some(forks.clone()),
+        Some(memory.clone()),
+        None,
+    );
+    (
+        Harness {
+            tx,
+            rx,
+            reader,
+            writer,
+            workspace_id,
+            cwd,
+            forks,
+        },
+        memory,
+    )
+}
+
+#[tokio::test]
+async fn top_instructions_are_sent_once_and_a_resume_without_receipt_gets_them_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    send(&mut h, id, "second").await;
+    assert_eq!(claude.prompts(), ["first", "second"]);
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+    assert_eq!(
+        claude.spawns.lock().unwrap()[0].instructions.as_deref(),
+        Some(NOTE)
+    );
+
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "resumed").await;
+    assert_eq!(claude.prompts()[2], "resumed");
+    assert_eq!(claude.spawns.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_resume_without_a_receipt_prepends_unless_the_provider_applies_text_on_resume() {
+    for applies in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .instructions_apply_resume
+            .store(applies, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = old_session_without_receipt(&h, "old-psid").await;
+        open(&mut h, id).await;
+        assert!(claude.spawns.lock().unwrap().is_empty());
+        send(&mut h, id, "hello").await;
+        {
+            let spawns = claude.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 1);
+            assert_eq!(spawns[0].resume.as_deref(), Some("old-psid"));
+            assert_eq!(spawns[0].instructions.as_deref(), Some(NOTE));
+        }
+        let wanted = if applies { "hello" } else { "[note]\nhello" };
+        assert_eq!(claude.prompts(), [wanted], "applies={applies}");
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.instructed_session.as_deref(), Some("old-psid"));
+        send(&mut h, id, "again").await;
+        assert_eq!(claude.prompts()[1], "again");
+        assert_eq!(claude.spawns.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_without_output_leaves_no_receipt_and_the_next_answer_records_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    *claude.next_turn.lock().unwrap() = Some(Turn::ErrorNoOutput);
+    send(&mut h, id, "first").await;
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session, None);
+    send(&mut h, id, "again").await;
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+    assert_eq!(claude.prompts(), ["first", "again"]);
+}
+
+#[tokio::test]
+async fn a_provider_file_write_failure_sends_the_top_text_in_the_first_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    claude
+        .instructions_write_fails
+        .store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    send(&mut h, id, "second").await;
+    assert_eq!(claude.prompts(), ["[note]\nfirst", "second"]);
+    assert_eq!(
+        claude.spawns.lock().unwrap()[0].instructions.as_deref(),
+        Some(NOTE),
+        "the provider was still offered the native channel"
+    );
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+}
+
+#[tokio::test]
+async fn a_startup_exit_before_output_respawns_without_instructions_and_resends_the_prompt() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "first".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        let ev = h.until_status(5, SessionStatus::Idle).await;
+        assert_eq!(
+            claude.prompts(),
+            ["first", "[note]\nfirst"],
+            "{with_turn_complete}"
+        );
+        {
+            let spawns = claude.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 2, "one startup retry, no loop");
+            assert_eq!(spawns[0].instructions.as_deref(), Some(NOTE));
+            assert_eq!(spawns[1].instructions, None, "the retry skips the channel");
+            assert!(spawns[1].resume.is_none());
+        }
+        assert!(
+            !ev.iter().any(|e| matches!(
+                e.kind,
+                AppEventKind::Error(_)
+                    | AppEventKind::Provider(ProviderEvent::Error(_), _)
+                    | AppEventKind::Status(SessionStatus::Error(_))
+            )),
+            "the first startup error is suppressed when the retry works: {ev:?}"
+        );
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.provider_session_id.as_deref(), Some("fake-session-1"));
+        assert_eq!(
+            row.instructed_session.as_deref(),
+            Some("fake-session-1"),
+            "the receipt is written only after the retried prompt answers"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_startup_exit_before_the_first_message_still_leaves_the_prompt_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    claude.exit_on_spawn.store(1, Ordering::SeqCst);
+    let id = create(&mut h, ProviderId::Claude).await;
+    eventually(|| claude.spawns.lock().unwrap().len() == 2).await;
+    send(&mut h, id, "hello").await;
+    assert_eq!(claude.prompts(), ["[note]\nhello"]);
+    {
+        let spawns = claude.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 2);
+        assert_eq!(spawns[0].instructions.as_deref(), Some(NOTE));
+        assert_eq!(spawns[1].instructions, None);
+    }
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session-1"));
+}
+
+#[tokio::test]
+async fn a_second_startup_exit_is_a_normal_error_with_no_more_retries() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        claude.exit_before_output.store(2, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "first".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        let ev = h
+            .until(5, |e| {
+                matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+            })
+            .await;
+        assert_eq!(claude.prompts(), ["first", "[note]\nfirst"]);
+        assert_eq!(claude.spawns.lock().unwrap().len(), 2);
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::Error(_), _) | AppEventKind::Error(_)
+                ))
+                .count(),
+            1,
+            "only the second error is shown: {ev:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(claude.spawns.lock().unwrap().len(), 2, "no retry loop");
+    }
+}
+
+#[tokio::test]
+async fn stop_or_close_during_startup_does_not_trigger_the_exit_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    *claude.next_turn.lock().unwrap() = Some(Turn::Hold);
+    claude.exit_on_interrupt.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "first".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until_status(5, SessionStatus::Streaming).await;
+    h.tx.send(ManagerCmd::Interrupt { session_id: id }).unwrap();
+    h.until(5, |e| {
+        matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    assert_eq!(claude.spawns.lock().unwrap().len(), 1);
+
+    let id = create(&mut h, ProviderId::Claude).await;
+    *claude.next_turn.lock().unwrap() = Some(Turn::Hold);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "second".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until_status(5, SessionStatus::Streaming).await;
+    close(&mut h, id).await;
+    assert_eq!(
+        claude.spawns.lock().unwrap().len(),
+        2,
+        "no respawn on close"
+    );
+}
+
+#[tokio::test]
+async fn after_a_startup_fallback_later_actor_respawns_skip_the_channel() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        send(&mut h, id, "first").await;
+        assert_eq!(claude.prompts(), ["first", "[note]\nfirst"]);
+        assert_eq!(claude.spawns.lock().unwrap().len(), 2);
+
+        h.tx.send(ManagerCmd::SetModel {
+            session_id: id,
+            model_id: "opus".into(),
+        })
+        .unwrap();
+        eventually(|| {
+            claude
+                .spawns
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|s| s.model_id == "opus")
+        })
+        .await;
+        {
+            let spawns = claude.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 3);
+            assert_eq!(
+                spawns[2].instructions, None,
+                "later respawns skip the channel"
+            );
+            assert_eq!(spawns[2].resume.as_deref(), Some("fake-session-1"));
+        }
+        send(&mut h, id, "second").await;
+        assert_eq!(
+            claude.prompts()[2..],
+            ["[note]\nsecond"],
+            "a respawn that skips the channel sends the text in the prompt"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_startup_exit_on_a_resume_without_receipt_does_not_prepend_twice() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = old_session_without_receipt(&h, "old-psid").await;
+        open(&mut h, id).await;
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        send(&mut h, id, "hello").await;
+        assert_eq!(claude.prompts(), ["[note]\nhello", "[note]\nhello"]);
+        {
+            let spawns = claude.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 2);
+            assert_eq!(spawns[0].resume.as_deref(), Some("old-psid"));
+            assert_eq!(spawns[1].resume.as_deref(), Some("old-psid"));
+            assert_eq!(spawns[1].instructions, None);
+        }
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.instructed_session.as_deref(), Some("old-psid"));
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_chat_with_a_receipt_gets_the_text_when_the_restart_skips_the_channel() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        send(&mut h, id, "first").await;
+        close(&mut h, id).await;
+        open(&mut h, id).await;
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        send(&mut h, id, "second").await;
+        assert_eq!(
+            claude.prompts(),
+            ["first", "second", "[note]\nsecond"],
+            "the retry skipped the channel, so the receipt no longer hides it"
+        );
+        {
+            let spawns = claude.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 3);
+            assert_eq!(spawns[1].resume.as_deref(), Some("fake-session"));
+            assert_eq!(spawns[1].instructions.as_deref(), Some(NOTE));
+            assert_eq!(spawns[2].instructions, None);
+            assert_eq!(spawns[2].resume.as_deref(), Some("fake-session"));
+        }
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+    }
+}
+
+#[tokio::test]
+async fn a_write_failure_on_resume_with_a_receipt_prepends_once_per_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first").await;
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    claude
+        .instructions_write_fails
+        .store(true, Ordering::SeqCst);
+    send(&mut h, id, "resumed").await;
+    send(&mut h, id, "clean").await;
+    assert_eq!(
+        claude.prompts(),
+        ["first", "[note]\nresumed", "clean"],
+        "the failed spawn prepends despite the receipt; its answer confirms the spawn"
+    );
+    {
+        let spawns = claude.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 2);
+        assert_eq!(spawns[1].resume.as_deref(), Some("fake-session"));
+        assert_eq!(spawns[1].instructions.as_deref(), Some(NOTE));
+    }
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+}
+
+#[tokio::test]
+async fn a_startup_fallback_keeps_the_handoff_review_context_and_checks_order() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, agy) = both(dir.path()).await;
+        if !dirty_repo(&h.cwd) {
+            return;
+        }
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        agy.instructions_supported.store(true, Ordering::SeqCst);
+        agy.exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let src = create(&mut h, ProviderId::Claude).await;
+        send(&mut h, src, "remember the word apple").await;
+        close(&mut h, src).await;
+        let new = fork(&mut h, src, ProviderId::Antigravity).await;
+        open(&mut h, new).await;
+        h.tx.send(ManagerCmd::SetChecksEnabled {
+            session_id: new,
+            on: false,
+        })
+        .unwrap();
+        review(&h, new, ProviderId::Claude);
+        h.until(10, review_ended).await;
+        agy.exit_before_output.store(1, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: new,
+            text: "first".into(),
+            delivery: None,
+            context: Some("<ctx>".into()),
+        })
+        .unwrap();
+        h.until_status(5, SessionStatus::Idle).await;
+        let original = format!(
+            "{}\n<guest_diff_review reviewer=\"Fake\">\npong\n</guest_diff_review>\n<ctx>\n[Xade: checks are now off]\nfirst",
+            snapshot_line(&h, new)
+        );
+        assert_eq!(
+            agy.prompts(),
+            [original.clone(), format!("{NOTE}\n{original}")],
+            "the retry prepends only the top block, before the preserved order"
+        );
+        assert_eq!(agy.spawns.lock().unwrap().len(), 2);
+        assert_eq!(agy.spawns.lock().unwrap()[1].instructions, None);
+    }
+}
+
+#[tokio::test]
+async fn a_startup_fallback_resends_queued_unanswered_prompts_in_order_until_the_first_answer() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        *claude.next_turn.lock().unwrap() = Some(Turn::ExitOnSecondPrompt);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "first".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        h.until_status(5, SessionStatus::Streaming).await;
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "second".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        eventually(|| claude.prompts().len() == 4).await;
+        assert_eq!(
+            claude.prompts(),
+            ["first", "second", "[note]\nfirst", "second"],
+            "both unanswered prompts are resent in order; only the first carries the top text"
+        );
+        assert_eq!(claude.spawns.lock().unwrap().len(), 2);
+        assert_eq!(claude.spawns.lock().unwrap()[1].instructions, None);
+        h.until_status(5, SessionStatus::Idle).await;
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_is_written_only_after_the_fallback_prompt_is_answered() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        *claude.next_turn.lock().unwrap() = Some(Turn::ErrorNoOutput);
+        send(&mut h, id, "first").await;
+        assert_eq!(claude.prompts(), ["first", "[note]\nfirst"]);
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.instructed_session, None);
+        send(&mut h, id, "again").await;
+        assert_eq!(claude.prompts()[2], "[note]\nagain");
+        xade_runtime::flush(&h.writer).await;
+        let (row, _) = h.reader.load_session(id).await.unwrap();
+        assert_eq!(row.instructed_session.as_deref(), Some("fake-session-1"));
+    }
+}
+
+#[tokio::test]
+async fn an_error_turn_with_no_exit_reaches_idle_and_shows_its_error_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    *claude.next_turn.lock().unwrap() = Some(Turn::ErrorTurnNoExit);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "first".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    let ev = h.until_status(5, SessionStatus::Idle).await;
+    assert_eq!(claude.prompts(), ["first"]);
+    assert_eq!(claude.spawns.lock().unwrap().len(), 1);
+    assert_eq!(
+        ev.iter()
+            .filter(|e| matches!(e.kind, AppEventKind::Provider(ProviderEvent::Error(_), _)))
+            .count(),
+        1,
+        "the held error is shown once when no exit follows: {ev:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_error_turn_then_a_later_exit_does_not_respawn() {
+    for with_turn_complete in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, _agy) = both(dir.path()).await;
+        claude.instructions_supported.store(true, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+            .unwrap();
+        let id = create(&mut h, ProviderId::Claude).await;
+        *claude.next_turn.lock().unwrap() = Some(Turn::ErrorTurnNoExit);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "first".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        h.until_status(5, SessionStatus::Idle).await;
+        claude
+            .exit_with_turn_complete
+            .store(with_turn_complete, Ordering::SeqCst);
+        claude.exit_before_output.store(1, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "second".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        h.until(5, |e| {
+            matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+        })
+        .await;
+        assert_eq!(
+            claude.spawns.lock().unwrap().len(),
+            1,
+            "no respawn after a turn ended"
+        );
+        assert_eq!(claude.prompts(), ["first", "second"]);
+    }
+}
+
+#[tokio::test]
+async fn an_instruction_read_error_is_shown_only_once_in_the_same_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Arc::new(FakeProvider::new(ProviderId::Claude));
+    let (mut h, memory) = memory_harness(dir.path(), claude).await;
+    std::fs::create_dir_all(memory.join("global.md")).unwrap();
+    h.create_on(ProviderId::Claude, "m", Effort::Default, true);
+    let ev = h.until_status(5, SessionStatus::Idle).await;
+    let id = ev
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::SessionCreated(s) => Some(s.id),
+            _ => None,
+        })
+        .expect("SessionCreated");
+    let read_errors = |evs: &[xade_runtime::AppEvent]| {
+        evs.iter()
+            .filter(|e| {
+                e.session_id == Some(id)
+                    && matches!(&e.kind, AppEventKind::Error(m)
+                        if m.contains("Could not read memory"))
+            })
+            .count()
+    };
+    assert_eq!(read_errors(&ev), 1, "reported at spawn: {ev:?}");
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "first".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    let ev = h.until_status(5, SessionStatus::Idle).await;
+    assert_eq!(
+        read_errors(&ev),
+        0,
+        "the pre-prompt gather repeats no error: {ev:?}"
+    );
+}
+
+#[tokio::test]
+async fn memory_added_after_create_respawns_before_the_first_prompt_when_delivered_at_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Arc::new(FakeProvider::new(ProviderId::Claude));
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    let (mut h, memory) = memory_harness(dir.path(), claude.clone()).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    {
+        let spawns = claude.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 1);
+        let top = spawns[0].instructions.as_deref().unwrap();
+        assert!(top.starts_with("[note]\n\n[Xade Memory]"), "{top}");
+        assert!(!top.contains("- editor: use helix"), "{top}");
+    }
+    std::fs::create_dir_all(&memory).unwrap();
+    std::fs::write(memory.join("global.md"), "- editor: use helix\n").unwrap();
+    send(&mut h, id, "first").await;
+    {
+        let spawns = claude.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 2, "rescanned before the first prompt");
+        let top = spawns[1].instructions.as_deref().unwrap();
+        assert!(top.starts_with("[note]\n\n[Xade Memory]"), "{top}");
+        assert!(top.contains("- editor: use helix"), "{top}");
+        assert!(spawns[1].resume.is_none());
+    }
+    assert_eq!(claude.prompts(), ["first"]);
+    send(&mut h, id, "second").await;
+    assert_eq!(claude.prompts(), ["first", "second"]);
+    assert_eq!(claude.spawns.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_rewind_drops_the_receipt_with_the_provider_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    let first = send_as(&mut h, id, "first").await;
+    send(&mut h, id, "second").await;
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+
+    let left = rewind(&mut h, id, first).await.expect("rewound");
+    assert!(left.is_empty());
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.provider_session_id, None);
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session"));
+    send(&mut h, id, "after").await;
+    assert_eq!(claude.prompts().last().unwrap(), "[note]\nafter");
+    xade_runtime::flush(&h.writer).await;
+    let (row, _) = h.reader.load_session(id).await.unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("fake-session-1"));
 }
 
 #[tokio::test]
@@ -1682,7 +2554,7 @@ async fn an_import_never_takes_the_snapshot_turns_own_conversation() {
 }
 
 #[tokio::test]
-async fn an_imported_session_never_gets_the_preamble() {
+async fn an_imported_session_gets_top_instructions_once_on_its_next_prompt() {
     // Imports skip temp dirs, so the project lives under the target dir.
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let (mut h, claude, _agy) = both(dir.path()).await;
@@ -1694,7 +2566,8 @@ async fn an_imported_session_never_gets_the_preamble() {
     let id = page.items[0].target.session_id().unwrap();
     open(&mut h, id).await;
     send(&mut h, id, "go on").await;
-    assert_eq!(claude.prompts(), ["go on"]);
+    send(&mut h, id, "once more").await;
+    assert_eq!(claude.prompts(), ["[note]\ngo on", "once more"]);
 }
 
 #[tokio::test]
@@ -1995,6 +2868,7 @@ async fn an_imported_session_forks_into_an_xade_session() {
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,

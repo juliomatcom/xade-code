@@ -76,16 +76,6 @@ impl Draft {
                 .map_or_else(String::new, |n| n.to_string()),
         );
         put("editor.tab_size", cfg.tab_size.to_string());
-        put(
-            "rich_output_prompt",
-            path(
-                cfg.rich_output_prompt
-                    .as_deref()
-                    .unwrap_or(std::path::Path::new(
-                        config::DEFAULT_RICH_OUTPUT_PROMPT_FILE,
-                    )),
-            ),
-        );
         put("fork_handoff_prompt", path(&cfg.fork_handoff_prompt));
         put("fork_resume_prompt", path(&cfg.fork_resume_prompt));
         put("diff_review_prompt", path(&cfg.diff_review_prompt));
@@ -173,10 +163,6 @@ impl Draft {
         self.errors.is_empty() && self.clash.is_none()
     }
 
-    pub fn rich_on(&self) -> bool {
-        self.cfg.rich_output_prompt.is_some()
-    }
-
     /// The value a buffer stands for in settings.json; `None` leaves a blank shortcut out, so the
     /// default applies.
     fn value(&self, id: &str, text: &str) -> Option<Value> {
@@ -187,10 +173,6 @@ impl Draft {
                 .parse::<u64>()
                 .map_or_else(|_| Value::from(text), Value::from),
             "font_family" | "code_font_family" if text.trim().is_empty() => Value::Null,
-            "rich_output_prompt" if !self.rich_on() => Value::Null,
-            "rich_output_prompt" if text.trim().is_empty() => {
-                Value::from(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE)
-            }
             _ if id.starts_with("shortcuts.") && text.trim().is_empty() => return None,
             _ => Value::from(text),
         })
@@ -290,7 +272,6 @@ impl Draft {
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
             Setting::DisabledTools => a.local_ai_disabled_tools == b.local_ai_disabled_tools,
             Setting::PortMapping => a.remote_port_mapping == b.remote_port_mapping,
-            Setting::RichOutputPrompt => self.rich_on() == d.rich_on() && text(),
             _ => text(),
         }
     }
@@ -315,10 +296,6 @@ impl Draft {
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,
             Setting::DisabledTools => a.local_ai_disabled_tools = b.local_ai_disabled_tools.clone(),
             Setting::PortMapping => a.remote_port_mapping = b.remote_port_mapping,
-            Setting::RichOutputPrompt => {
-                a.rich_output_prompt = b.rich_output_prompt.clone();
-                self.reset_text(s.key(), d);
-            }
             _ => {
                 debug_assert!(is_text(s));
                 self.reset_text(s.key(), d);

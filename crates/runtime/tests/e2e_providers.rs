@@ -3,7 +3,7 @@
 //!
 //! `XADE_E2E_AGY=1 cargo test -p xade-runtime --test e2e_providers -- --ignored --test-threads=1`
 //!
-//! Cheap models only (`haiku`, `gemini-3.8-flash`), tiny prompts, a temp store. Every provider
+//! Cheap models only (`haiku`, `gemini-4-neon` at Low), tiny prompts, a temp store. Every provider
 //! conversation a test created is deleted through `delete_session`, even when it fails.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -27,7 +27,7 @@ use xade_opencode::OpenCodeProvider;
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd};
 
 const CLAUDE: &str = "haiku";
-const AGY: &str = "gemini-3.8-flash";
+const AGY: &str = "gemini-4-neon";
 const CODEX: &str = "gpt-6-luna";
 const OPENCODE: &str = "opencode-go/glm-5.3-flash";
 const GROK: &str = "grok-4.7";
@@ -140,6 +140,15 @@ fn model(p: ProviderId) -> &'static str {
     }
 }
 
+/// Antigravity's cheapest level; the other test providers have no effort for these models.
+fn effort(p: ProviderId) -> Effort {
+    if p == ProviderId::Antigravity {
+        Effort::Low
+    } else {
+        Effort::Default
+    }
+}
+
 impl Ctx {
     /// Events through the first one `stop` accepts; remembers every conversation started.
     async fn until(&mut self, stop: impl Fn(&AppEvent) -> bool) -> Vec<AppEvent> {
@@ -173,7 +182,7 @@ impl Ctx {
     }
 
     async fn create(&mut self, p: ProviderId) -> SessionId {
-        self.h.create_on(p, model(p), Effort::Default, true);
+        self.h.create_on(p, model(p), effort(p), true);
         let evs = self.until(|e| is_status(e, &SessionStatus::Idle)).await;
         evs.iter()
             .find_map(|e| match &e.kind {
@@ -638,6 +647,12 @@ async fn fork_recalls(from: ProviderId, to: ProviderId) {
         .send(ManagerCmd::SetModel {
             session_id: new,
             model_id: model(to).into(),
+        })
+        .unwrap();
+    c.h.tx
+        .send(ManagerCmd::SetEffort {
+            session_id: new,
+            effort: effort(to),
         })
         .unwrap();
     let said = c.send(new, RECALL).await;

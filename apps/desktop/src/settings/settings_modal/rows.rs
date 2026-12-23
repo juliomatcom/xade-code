@@ -1,8 +1,6 @@
 //! The rows of the Settings window: the shared row layout, one control per setting, and the
 //! Colors and Shortcuts tabs.
 
-use std::path::PathBuf;
-
 use egui::RichText;
 
 use super::draft::{color_id, shortcut_id};
@@ -368,16 +366,6 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::VoiceCliPath => {
                 let w = field_width(ui);
                 text_field(ui, draft.text_mut(key), t.sm_blank_auto, w);
-            }
-            Setting::RichOutputPrompt => {
-                ui.vertical(|ui| {
-                    let mut on = draft.rich_on();
-                    if controls::checkbox(ui, &mut on, t.sm_enabled).changed() {
-                        draft.cfg.rich_output_prompt =
-                            on.then(|| PathBuf::from(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE));
-                    }
-                    ui.add_enabled_ui(on, |ui| prompt_file(ui, draft, key, act));
-                });
             }
             Setting::ForkHandoffPrompt | Setting::ForkResumePrompt | Setting::DiffReviewPrompt => {
                 ui.vertical(|ui| prompt_file(ui, draft, key, act));

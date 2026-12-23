@@ -264,6 +264,7 @@ impl ForkJob {
             auto_mode: src.auto_mode,
             checks_enabled: src.checks_enabled,
             checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,

@@ -77,7 +77,7 @@ fn the_default_draft_is_valid_and_builds_the_default_config() {
 #[test]
 fn a_draft_of_any_config_builds_that_config() {
     let cfg = Config::parse(
-        r##"{"font_size": 15.5, "send_while_running": "steer", "rich_output_prompt": null,
+        r##"{"font_size": 15.5, "send_while_running": "steer",
         "terminal_shell": "/bin/zsh", "remote": {"worker_url": ""},
         "voice": {"cli_path": "/x/whisper-cli", "language": "es"},
         "theme_light": {"accent": "#010203"}, "shortcuts": {"new_session": "cmd+alt+n"}}"##,
@@ -97,13 +97,11 @@ fn reset_puts_a_setting_back_and_the_changed_mark_follows() {
     draft.cfg.send_while_running = SendMode::Steer;
     draft.cfg.local_ai_disabled_tools.push("x".into());
     *draft.text_mut("editor.tab_size") = "8".into();
-    draft.cfg.rich_output_prompt = None;
     draft.cfg.checks_by_default = false;
     for s in [
         Setting::SendWhileRunning,
         Setting::DisabledTools,
         Setting::TabSize,
-        Setting::RichOutputPrompt,
         Setting::ChecksByDefault,
     ] {
         assert!(!draft.same(s, &defaults), "{s:?} changed");
@@ -141,24 +139,6 @@ fn a_blank_shortcut_leaves_the_default_and_a_blank_font_is_the_default_font() {
     *draft.text_mut("font_family") = "  ".into();
     let cfg = draft.build().unwrap();
     assert_eq!(cfg, Config::default());
-}
-
-#[test]
-fn the_rich_output_note_is_off_when_unchecked_and_defaults_when_blank() {
-    let mut draft = Draft::from_config(&Config::default());
-    draft.cfg.rich_output_prompt = None;
-    assert_eq!(draft.build().unwrap().rich_output_prompt, None);
-    draft.cfg.rich_output_prompt = Some("x.md".into());
-    *draft.text_mut("rich_output_prompt") = "mine.md".into();
-    assert_eq!(
-        draft.build().unwrap().rich_output_prompt,
-        Some("mine.md".into())
-    );
-    *draft.text_mut("rich_output_prompt") = String::new();
-    assert_eq!(
-        draft.build().unwrap().rich_output_prompt,
-        Some(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE.into())
-    );
 }
 
 #[test]

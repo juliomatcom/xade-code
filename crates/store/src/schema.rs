@@ -15,9 +15,16 @@ use xade_core::{
 use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+const MIGRATIONS: &[&str] = &[
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// The provider conversation that has received the session's top instructions.
+const V15: &str = "
+ALTER TABLE sessions ADD COLUMN instructed_session TEXT;
+";
 
 /// Checks on/off per session and the state its conversation last heard; older rows are on.
 const V14: &str = "

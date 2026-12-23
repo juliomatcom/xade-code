@@ -11,6 +11,10 @@ use crate::token_rate::TokenCounting;
 pub struct SessionHandle {
     pub commands: mpsc::UnboundedSender<SessionCommand>,
     pub events: mpsc::UnboundedReceiver<ProviderEvent>,
+    /// Whether this spawn put `SpawnConfig::instructions` into the provider's instruction
+    /// channel. A failed write or merge reports false; the actor then sends the text in the
+    /// prompt instead.
+    pub instructions_delivered: bool,
 }
 
 pub trait AgentProvider: Send + Sync {
@@ -49,6 +53,11 @@ pub trait AgentProvider: Send + Sync {
     /// Whether `spawn` delivers `SpawnConfig::instructions` through the provider's own
     /// instructions channel (system prompt, developer instructions or instruction files).
     fn supports_instructions(&self) -> bool {
+        false
+    }
+    /// Whether instructions added on a resumed process are applied by the CLI (OpenCode and
+    /// Antigravity do; Claude and Codex ignore text added to an existing conversation).
+    fn instructions_apply_on_resume(&self) -> bool {
         false
     }
     /// Whether `spawn` gives the CLI `SpawnConfig::computer_use`.

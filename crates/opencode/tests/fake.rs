@@ -411,9 +411,13 @@ async fn a_prompt_queued_during_the_handshake_runs_after_it() {
 
 #[tokio::test]
 async fn instructions_are_merged_into_opencode_config_for_new_and_resumed_sessions() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("instructions");
     let f = recorded("simple_turn");
-    let mut h =
-        f.spawn_with_instructions(MODEL, Effort::Default, true, None, Some("[Xade Checks]"));
+    let mut h = xade_core::instructions::with_root(&root, || {
+        f.spawn_with_instructions(MODEL, Effort::Default, true, None, Some("[Xade Checks]"))
+    });
+    assert!(h.instructions_delivered);
     f.wait_for("initialize").await;
     shutdown(&mut h).await;
     let env: Option<String> = serde_json::from_value(f.read("env.json").remove(0)).expect("env");
@@ -439,8 +443,10 @@ async fn instructions_are_merged_into_opencode_config_for_new_and_resumed_sessio
         ),
     ]);
     let f = scripted(s);
-    let mut h =
-        f.spawn_with_instructions("m", Effort::Default, true, Some(SID), Some("[Xade Checks]"));
+    let mut h = xade_core::instructions::with_root(&root, || {
+        f.spawn_with_instructions("m", Effort::Default, true, Some(SID), Some("[Xade Checks]"))
+    });
+    assert!(h.instructions_delivered);
     prompt(&h, "x");
     f.wait_for("session/resume").await;
     shutdown(&mut h).await;
@@ -449,6 +455,31 @@ async fn instructions_are_merged_into_opencode_config_for_new_and_resumed_sessio
     assert!(config["instructions"]
         .as_array()
         .is_some_and(|a| a.len() == 1));
+}
+
+#[tokio::test]
+async fn an_unwritable_instruction_root_starts_without_instructions_in_config() {
+    let f = recorded("simple_turn");
+    let sandbox = tempfile::tempdir().unwrap();
+    let blocked = sandbox.path().join("instructions-root");
+    std::fs::write(&blocked, "a file where the root folder belongs").unwrap();
+    let mut h = xade_core::instructions::with_root(&blocked, || {
+        f.spawn_with_instructions(MODEL, Effort::Default, true, None, Some("[Xade Checks]"))
+    });
+    assert!(
+        !h.instructions_delivered,
+        "a failed write must send the text in the prompt"
+    );
+    prompt(&h, "hello");
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(texts(&evs), ["hello fixture"]);
+    shutdown(&mut h).await;
+    let env: Option<String> = serde_json::from_value(f.read("env.json").remove(0)).expect("env");
+    assert!(
+        env.as_ref()
+            .is_none_or(|text| !text.contains("instructions")),
+        "{env:?}"
+    );
 }
 
 #[tokio::test]
@@ -1529,6 +1560,7 @@ async fn dropping_the_handle_shuts_the_child_down() {
     let SessionHandle {
         commands,
         mut events,
+        ..
     } = h;
     drop(commands);
     let evs = timeout(WAIT, async {

@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 use xade_claude::process::spawn_session;
@@ -90,4 +91,33 @@ async fn auto_mode_leaves_a_question_to_the_user_and_the_answer_goes_back_as_the
         "the questions go back with the answers"
     );
     let _ = handle.commands.send(SessionCommand::Shutdown);
+}
+
+#[tokio::test]
+async fn an_unwritable_instruction_root_starts_without_the_flag_and_reports_not_delivered() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let blocked = sandbox.path().join("instructions-root");
+    std::fs::write(&blocked, "a file where the root folder belongs").unwrap();
+    let cfg = SpawnConfig {
+        cwd: sandbox.path().to_path_buf(),
+        model_id: "haiku".into(),
+        effort: Effort::Default,
+        auto_mode: true,
+        resume: None,
+        computer_use: None,
+        instructions: Some("[Xade Checks]".into()),
+    };
+    let args =
+        xade_core::instructions::with_root(&blocked, || xade_claude::process::build_args(&cfg));
+    assert!(
+        !args.iter().any(|a| a == "--append-system-prompt-file"),
+        "{args:?}"
+    );
+    let handle =
+        xade_core::instructions::with_root(&blocked, || spawn_session(Path::new("/bin/true"), cfg))
+            .expect("the process still starts");
+    assert!(
+        !handle.instructions_delivered,
+        "a failed write must send the text in the prompt"
+    );
 }

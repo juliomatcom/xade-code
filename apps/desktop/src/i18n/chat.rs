@@ -299,6 +299,16 @@ pub struct Strings {
     pub result_review_again: &'static str,
     /// Result card: reveal the remaining file rows (count).
     pub result_show_more: fn(usize) -> String,
+    /// Result card row: number of changed files, without "changed".
+    pub result_files: fn(usize) -> String,
+    /// Result card arrow: show checks and files.
+    pub result_show_checks_files: &'static str,
+    /// Result card arrow: hide checks and files.
+    pub result_hide_checks_files: &'static str,
+    /// File summary arrow: show files.
+    pub result_show_files: &'static str,
+    /// File summary arrow: hide files.
+    pub result_hide_files: &'static str,
     /// Checks report: status word for a check Xade saw pass.
     pub checks_passed: &'static str,
     /// Checks report: status word for a failed check.
@@ -540,6 +550,11 @@ pub const EN: Strings = Strings {
     },
     result_review_again: "Review again",
     result_show_more: |n| format!("Show {n} more"),
+    result_files: |n| format!("{n} {}", if n == 1 { "file" } else { "files" }),
+    result_show_checks_files: "Show checks and files",
+    result_hide_checks_files: "Hide checks and files",
+    result_show_files: "Show files",
+    result_hide_files: "Hide files",
     checks_passed: "Passed",
     checks_failed: "Failed",
     checks_not_confirmed: "Not confirmed",

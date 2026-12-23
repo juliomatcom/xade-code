@@ -57,15 +57,10 @@ pub const DEFAULT_FORK_RESUME_PROMPT_FILE: &str = "prompts/fork-resume.md";
 /// What a diff review's reviewer is told to do (same handling as the fork prompt).
 pub const BUNDLED_DIFF_REVIEW_PROMPT: &str = xade_runtime::BUNDLED_DIFF_REVIEW_PROMPT;
 pub const DEFAULT_DIFF_REVIEW_PROMPT_FILE: &str = "prompts/diff-review.md";
-/// The note a new provider conversation starts with, so models know chat renders visuals (same
-/// handling as the fork prompt).
+/// What chat can render, part of every session's top instructions (bundled, no setting and no file
+/// copy).
 pub const BUNDLED_RICH_OUTPUT_PROMPT: &str =
     include_str!("../../../../assets/prompts/rich-output.md");
-/// Earlier bundled texts: a prompt file still equal to one was never edited, so it is updated.
-const PREVIOUS_RICH_OUTPUT_PROMPTS: &[&str] = &[include_str!(
-    "../../../../assets/prompts/previous/rich-output-1.md"
-)];
-pub const DEFAULT_RICH_OUTPUT_PROMPT_FILE: &str = "prompts/rich-output.md";
 /// The always-on checks report note sent with every new provider conversation (bundled, no
 /// setting and no file copy).
 pub const BUNDLED_CHECKS_PROMPT: &str = include_str!("../../../../assets/prompts/checks.md");
@@ -139,8 +134,6 @@ pub struct Config {
     pub fork_resume_prompt: PathBuf,
     /// File with the instructions a diff review's reviewer gets; same path rules.
     pub diff_review_prompt: PathBuf,
-    /// File with the rich output note; same path rules, `None` sends none.
-    pub rich_output_prompt: Option<PathBuf>,
     /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses;
     /// `None` is no limit.
     pub max_broadcast_hops: Option<u32>,
@@ -228,7 +221,6 @@ impl Default for Config {
             fork_handoff_prompt: PathBuf::from(DEFAULT_FORK_PROMPT_FILE),
             fork_resume_prompt: PathBuf::from(DEFAULT_FORK_RESUME_PROMPT_FILE),
             diff_review_prompt: PathBuf::from(DEFAULT_DIFF_REVIEW_PROMPT_FILE),
-            rich_output_prompt: Some(PathBuf::from(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
             max_broadcast_hops: None,
             remote_udp_port: 0,
             remote_port_mapping: true,
@@ -403,15 +395,6 @@ impl Config {
                 cfg.diff_review_prompt = PathBuf::from(s.trim());
             }
             Some(_) => return Err("diff_review_prompt must be a file path".into()),
-        }
-        match obj.get("rich_output_prompt") {
-            None => {}
-            Some(Value::Null) => cfg.rich_output_prompt = None,
-            Some(Value::String(s)) => {
-                let file = s.trim();
-                cfg.rich_output_prompt = (!file.is_empty()).then(|| PathBuf::from(file));
-            }
-            Some(_) => return Err("rich_output_prompt must be null or a file path".into()),
         }
         match obj.get("max_broadcast_hops") {
             None | Some(Value::Null) => cfg.max_broadcast_hops = None,

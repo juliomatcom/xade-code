@@ -971,25 +971,23 @@ mod tests {
             assert!(err.contains(needle), "{bad}: {err}");
         }
         // Scalar nulls stay literal values.
-        let scalar_null: Map<String, Value> = serde_json::from_str(
-            r#"{"terminal_shell":null,"rich_output_prompt":null,"voice":{"cli_path":null}}"#,
-        )
-        .unwrap();
+        let scalar_null: Map<String, Value> =
+            serde_json::from_str(r#"{"terminal_shell":null,"voice":{"cli_path":null}}"#).unwrap();
         assert_eq!(validate_keys(&scalar_null, &schema), Ok(()));
     }
 
     #[test]
     fn merge_patch_preserves_nulls_and_untouched_siblings() {
         let mut base: Map<String, Value> = serde_json::from_str(
-            r##"{"rich_output_prompt":"prompts/r.md","editor":{"insert_spaces":true,"tab_size":2},"theme":{"bg_app":"#111111","text":"#ffffff"}}"##,
+            r##"{"terminal_shell":"/bin/zsh","editor":{"insert_spaces":true,"tab_size":2},"theme":{"bg_app":"#111111","text":"#ffffff"}}"##,
         )
         .unwrap();
         let patch: Map<String, Value> = serde_json::from_str(
-            r##"{"rich_output_prompt":null,"editor":{"tab_size":4},"theme":{"bg_app":"#222222"}}"##,
+            r##"{"terminal_shell":null,"editor":{"tab_size":4},"theme":{"bg_app":"#222222"}}"##,
         )
         .unwrap();
         merge_patch(&mut base, &patch);
-        assert_eq!(base.get("rich_output_prompt"), Some(&Value::Null));
+        assert_eq!(base.get("terminal_shell"), Some(&Value::Null));
         assert_eq!(base["editor"]["insert_spaces"], Value::Bool(true));
         assert_eq!(base["editor"]["tab_size"], Value::from(4));
         assert_eq!(base["theme"]["bg_app"], Value::from("#222222"));

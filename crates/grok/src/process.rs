@@ -77,6 +77,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered: false,
     })
 }
 

@@ -125,6 +125,7 @@ impl App {
         self.media.shaders.handle_escape(ctx);
         self.media.shaders.release_on_click_outside(ctx);
         self.media.canvases.drain_live(ctx);
+        self.poll_pending_points(ctx);
         self.media.canvases.live.handle_escape(ctx);
         self.media.canvases.live.release_on_click_outside(ctx);
         self.media.canvases.live.release_if_unfocused(ctx);
@@ -375,7 +376,8 @@ impl App {
         self.run_chat_jobs(&ctx);
     }
 
-    /// Attaches a Point & Fix crop and drafts its description into its owner's composer.
+    /// Attaches a Point & Fix crop and drafts its description into its owner's composer. A live
+    /// canvas pick waits off the UI thread for its element details or the 150 ms timeout first.
     pub(crate) fn apply_point_action(&mut self, action: crate::chat::point::PointAction) {
         match action {
             crate::chat::point::PointAction::Draft {
@@ -383,27 +385,132 @@ impl App {
                 crop,
                 rect,
                 is_pin,
+                live_source,
             } => {
-                let Some(target) = shader_window(owner) else {
-                    return;
-                };
-                self.attach_image_for(target, crop);
-                match target {
-                    WindowKind::Session(id) => {
-                        if let Some(vm) = self.sessions.get_mut(&id) {
-                            crate::chat::point::append_point_draft(&mut vm.input, rect, is_pin);
-                            vm.focus_input = true;
-                        }
+                if let Some(source_hash) = live_source {
+                    let card = crate::chat::canvas::live::LiveCardKey::new(owner, source_hash);
+                    let current = self.media.canvases.live.last_good(card);
+                    let matches = current.as_deref().is_some_and(|image| {
+                        crate::chat::point::matches_current_frame(image, &crop, rect, is_pin)
+                    });
+                    if !self.media.canvases.live.is_live(card) || !matches {
+                        self.apply_point_draft(owner, crop, rect, is_pin, None);
+                        return;
                     }
-                    WindowKind::MultiSession(id) => {
-                        if let Some(vm) = self.multi_sessions.get_mut(&id) {
-                            crate::chat::point::append_point_draft(&mut vm.input, rect, is_pin);
-                            vm.focus_input = true;
-                        }
+                    let ctx = self.bridge.ctx.clone();
+                    let pick = crate::chat::point::ElementPick {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        is_pin,
+                    };
+                    if let Some(reply) =
+                        self.media.canvases.live.element_at(card, pick, ctx.clone())
+                    {
+                        const WAIT: Duration = Duration::from_millis(150);
+                        let deadline = Instant::now() + WAIT;
+                        self.pending_points
+                            .push(crate::chat::point::PendingPoint::new(
+                                owner,
+                                crop,
+                                rect,
+                                is_pin,
+                                source_hash,
+                                reply,
+                                deadline,
+                            ));
+                        ctx.request_repaint_after(WAIT);
+                        return;
                     }
-                    _ => {}
+                }
+                self.apply_point_draft(owner, crop, rect, is_pin, None);
+            }
+        }
+    }
+
+    /// Applies one Point & Fix draft: the crop and text are inserted together, once.
+    fn apply_point_draft(
+        &mut self,
+        owner: ShaderOwner,
+        crop: std::sync::Arc<egui::ColorImage>,
+        rect: crate::chat::point::NormalizedRect,
+        is_pin: bool,
+        element: Option<crate::chat::point::PageElement>,
+    ) {
+        let Some(target) = shader_window(owner) else {
+            return;
+        };
+        self.attach_image_for(target, crop);
+        match target {
+            WindowKind::Session(id) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    crate::chat::point::append_point_draft(
+                        &mut vm.input,
+                        rect,
+                        is_pin,
+                        element.as_ref(),
+                    );
+                    vm.focus_input = true;
                 }
             }
+            WindowKind::MultiSession(id) => {
+                if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                    crate::chat::point::append_point_draft(
+                        &mut vm.input,
+                        rect,
+                        is_pin,
+                        element.as_ref(),
+                    );
+                    vm.focus_input = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolves pending live canvas picks after their element reply or timeout. A late reply or a
+    /// pick whose chat/card closed meanwhile never touches the composer.
+    pub(super) fn poll_pending_points(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let pending = std::mem::take(&mut self.pending_points);
+        let mut keep = Vec::with_capacity(pending.len());
+        let mut earliest: Option<Instant> = None;
+        for mut point in pending {
+            let owner_open = match point.owner {
+                ShaderOwner::None => false,
+                ShaderOwner::Session(id) => self.sessions.contains_key(&id),
+                ShaderOwner::Multi(id) => self.multi_sessions.contains_key(&id),
+            };
+            if !owner_open {
+                continue;
+            }
+            let card = crate::chat::canvas::live::LiveCardKey::new(point.owner, point.source_hash);
+            if !self.media.canvases.live.is_live(card) {
+                self.apply_point_draft(point.owner, point.crop, point.rect, point.is_pin, None);
+                continue;
+            }
+            match point.poll(now) {
+                crate::chat::point::PendingPoll::Waiting => {
+                    let deadline = point.deadline();
+                    earliest = Some(earliest.map_or(deadline, |d| d.min(deadline)));
+                    keep.push(point);
+                }
+                crate::chat::point::PendingPoll::Done(element) => {
+                    self.apply_point_draft(
+                        point.owner,
+                        std::sync::Arc::clone(&point.crop),
+                        point.rect,
+                        point.is_pin,
+                        element,
+                    );
+                }
+                crate::chat::point::PendingPoll::Cancel => {}
+            }
+        }
+        self.pending_points = keep;
+        if let Some(deadline) = earliest {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
     }
 

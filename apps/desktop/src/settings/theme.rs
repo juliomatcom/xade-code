@@ -26,6 +26,49 @@ pub(crate) fn set_picture(shown: bool) {
     PICTURE.store(shown, Ordering::Relaxed);
 }
 
+/// The result card's fill, one surface for the picture's underside, row and expanded lists:
+/// `glass(bg_window())` while a window background picture shows, otherwise a 5% neutral tint
+/// (white on dark themes, black on light).
+pub fn card_fill() -> Color32 {
+    let picture = PICTURE.load(Ordering::Relaxed);
+    let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).1.clone();
+    card_fill_for(&palette, picture)
+}
+
+fn card_fill_for(palette: &Palette, picture: bool) -> Color32 {
+    if picture {
+        return palette.bg_window.gamma_multiply(GLASS);
+    }
+    let tint = if is_light(palette.bg_window) {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let [r, g, b, _] = tint.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, 13)
+}
+
+/// The result card's 1 px outline: 13% of the theme's text color.
+pub fn card_outline() -> Color32 {
+    let [r, g, b, a] = text().to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.13).round() as u8)
+}
+
+/// Fill behind floating picture controls: black at 60% in every theme (they sit on a picture).
+pub fn overlay_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 0, 0, 153)
+}
+
+/// Fill behind the selected segment of a floating Before/After toggle: black at 85%.
+pub fn overlay_selected_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 0, 0, 217)
+}
+
+/// Icons and text of floating picture controls: white in every theme.
+pub fn overlay_text() -> Color32 {
+    Color32::WHITE
+}
+
 /// `fill` for a card, bubble, code block or message box in a window's body: see-through while a
 /// picture shows behind the window. Never for popups and modals, which cover other content.
 pub fn glass(fill: Color32) -> Color32 {
@@ -1098,6 +1141,47 @@ mod palette_tests {
                 let (a, b) = (luminance(ansi[i]), luminance(bg));
                 let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(contrast >= 3.0, "{mode:?} ANSI {i}: {contrast}");
+            }
+        }
+    }
+
+    #[test]
+    fn card_surface_over_a_background_picture_keeps_text_and_status_colors_readable() {
+        let luminance = |c: Color32| {
+            0.2126 * linear_channel(c.r())
+                + 0.7152 * linear_channel(c.g())
+                + 0.0722 * linear_channel(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for mode in [Mode::Dark, Mode::Light, Mode::Abyss, Mode::Sunset] {
+            let p = Palette::preset(mode);
+            let fill = card_fill_for(&p, true);
+            let mut worst = [f32::MAX; 5];
+            for g in 0..=255u8 {
+                let pixel = Color32::from_rgb(g, g, g);
+                if contrast(pixel, p.text) < 4.5 || contrast(pixel, p.text_muted) < 3.0 {
+                    continue;
+                }
+                let over = pixel.blend(fill);
+                for (slot, fg) in
+                    worst
+                        .iter_mut()
+                        .zip([p.text, p.text_muted, p.ok, p.warn, p.danger])
+                {
+                    *slot = slot.min(contrast(fg, over));
+                }
+            }
+            assert!(
+                worst[0] >= 4.5 && worst[1] >= 4.5,
+                "{mode:?}: text {:.2} muted {:.2}",
+                worst[0],
+                worst[1]
+            );
+            for (label, ratio) in ["ok", "warn", "danger"].into_iter().zip(worst[2..].iter()) {
+                assert!(*ratio >= 4.0, "{mode:?}: {label} contrast {ratio:.2}");
             }
         }
     }

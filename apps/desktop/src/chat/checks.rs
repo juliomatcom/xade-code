@@ -162,17 +162,13 @@ fn set_expanded(ctx: &egui::Context, id: egui::Id, open: bool) {
     ctx.data_mut(|d| d.insert_temp(id.with("checks_open"), open));
 }
 
-/// Shared result-card checks state id.
-pub fn card_state_id(id: uuid::Uuid) -> egui::Id {
-    egui::Id::unique(("result_checks", id))
-}
-
 const ROW_HEIGHT: f32 = 24.0;
+const SHIELD_W: f32 = 26.0;
 const EXPANDED_ROW_HEIGHT: f32 = 22.0;
 /// Below this width the command is dropped so the description keeps the room.
 const COMMAND_MIN_WIDTH: f32 = 460.0;
 
-fn status_word(status: CheckStatus) -> &'static str {
+pub(crate) fn status_word(status: CheckStatus) -> &'static str {
     let t = &crate::i18n::t().chat;
     match status {
         CheckStatus::Passed | CheckStatus::PassedReported => t.checks_passed,
@@ -192,14 +188,15 @@ fn badge_visual(tone: CheckTone) -> (&'static str, egui::Color32) {
     }
 }
 
-fn status_line(status: CheckStatus) -> String {
+pub(crate) fn status_line(status: CheckStatus) -> String {
     if status == CheckStatus::PassedReported {
         return crate::i18n::t().chat.checks_reported_by_model.to_string();
     }
     status_word(status).to_string()
 }
 
-fn badge_tooltip(row: &CheckRow, status: CheckStatus) -> String {
+/// Hover text and accessible explanation of one check row.
+pub(crate) fn row_tooltip(row: &CheckRow, status: CheckStatus) -> String {
     let mut lines = vec![status_line(status)];
     if !row.description.is_empty() {
         lines.push(row.description.clone());
@@ -302,32 +299,6 @@ fn plus_badge(ui: &mut egui::Ui, hidden: usize, failed: bool) -> egui::Response 
         .response
 }
 
-/// What the result card's checks section asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardChecksOut {
-    None,
-    ToggleExpanded,
-    /// Run the checks once for this turn (the off badge was clicked).
-    RunChecks,
-    SetChecksEnabled(bool),
-}
-
-/// Everything the result card's checks section draws.
-pub struct CardChecks<'a> {
-    pub rows: &'a [CheckRow],
-    pub cut: usize,
-    /// Checks were off for this turn (or the session), so an empty row says `Checks off`.
-    pub off: bool,
-    pub checks_enabled: bool,
-    /// The current card shows the shield switch.
-    pub show_switch: bool,
-    pub workspace_last_edit: Option<OffsetDateTime>,
-    pub app_started_at: OffsetDateTime,
-    pub id: egui::Id,
-}
-
-const SHIELD_W: f32 = 26.0;
-
 /// Draws the checks section: a collapsed badge row with a chevron, expanding to one row per
 /// check. Narrow widths drop the command before the description.
 #[allow(dead_code)]
@@ -376,6 +347,18 @@ pub fn show_rows_with_cut(
     show_cut_and_rows(ui, rows, cut, open, workspace_last_edit, app_started_at);
 }
 
+/// Expanded checks of a card: the cut count (when reported rows were cut) and one row per
+/// check. The collapsed row, arrow and combined files drawer are drawn by the caller.
+pub(crate) fn show_expanded_rows(
+    ui: &mut egui::Ui,
+    rows: &[CheckRow],
+    cut: usize,
+    workspace_last_edit: Option<OffsetDateTime>,
+    app_started_at: OffsetDateTime,
+) {
+    show_cut_and_rows(ui, rows, cut, true, workspace_last_edit, app_started_at);
+}
+
 fn show_cut_and_rows(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
@@ -400,97 +383,13 @@ fn show_cut_and_rows(
     }
 }
 
-/// The result card's checks section: rows when present (failures still red when checks are off),
-/// else a grey `Checks off` badge that runs checks once, or `No checks reported`; the current
-/// card also carries the shield switch.
-pub fn show_card(ui: &mut egui::Ui, card: CardChecks<'_>) -> CardChecksOut {
-    if card.rows.is_empty() {
-        return empty_card_row(ui, card.off, card.checks_enabled, card.show_switch, card.id);
-    }
-    let mut open = is_expanded(ui.ctx(), card.id);
-    let (toggled, switch) = badge_row(
-        ui,
-        card.rows,
-        card.workspace_last_edit,
-        card.app_started_at,
-        open,
-        card.id,
-        card.show_switch.then_some(card.checks_enabled),
-    );
-    if toggled {
-        open = !open;
-        set_expanded(ui.ctx(), card.id, open);
-    }
-    show_cut_and_rows(
-        ui,
-        card.rows,
-        card.cut,
-        open,
-        card.workspace_last_edit,
-        card.app_started_at,
-    );
-    match switch {
-        Some(on) => CardChecksOut::SetChecksEnabled(on),
-        None if toggled => CardChecksOut::ToggleExpanded,
-        None => CardChecksOut::None,
-    }
-}
-
-fn empty_card_row(
-    ui: &mut egui::Ui,
-    off: bool,
-    checks_enabled: bool,
-    show_switch: bool,
-    id: egui::Id,
-) -> CardChecksOut {
-    let t = &crate::i18n::t().chat;
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::hover());
-    let switch_w = if show_switch { SHIELD_W } else { 0.0 };
-    let content = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2((rect.right() - switch_w).max(rect.left()), rect.bottom()),
-    );
-    let mut out = CardChecksOut::None;
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(content)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    child.set_clip_rect(rect);
-    if off {
-        let button = egui::Button::new(RichText::new(t.checks_off).color(theme::text_muted()))
-            .fill(theme::text_muted().gamma_multiply(0.14))
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS));
-        if child
-            .add(button)
-            .on_hover_text(t.checks_run_once_tip)
-            .clicked()
-        {
-            out = CardChecksOut::RunChecks;
-        }
-    } else {
-        child.label(
-            RichText::new(t.checks_none)
-                .small()
-                .color(theme::text_muted()),
-        );
-    }
-    if show_switch {
-        let shield_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.right() - switch_w, rect.top()),
-            rect.right_bottom(),
-        );
-        if let Some(on) = shield_button(ui, shield_rect, id, checks_enabled) {
-            out = CardChecksOut::SetChecksEnabled(on);
-        }
-    }
-    out
-}
-
 /// The shield switch in the card's checks row; returns the state it asks for when clicked.
-fn shield_button(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, on: bool) -> Option<bool> {
+pub(crate) fn shield_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    on: bool,
+) -> Option<bool> {
     let t = &crate::i18n::t().chat;
     let tip = if on {
         t.checks_switch_on_tip
@@ -502,7 +401,7 @@ fn shield_button(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, on: bool) ->
     let color = if on { theme::ok() } else { theme::text_muted() };
     let inner = rect.shrink(2.0);
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
-    if on {
+    if response.is_pointer_button_down_on() {
         ui.painter()
             .rect_filled(inner, radius, theme::active_fill());
     } else if response.hovered() {
@@ -518,10 +417,20 @@ fn shield_button(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, on: bool) ->
         );
     }
     controls::paint_centered_glyph(ui, rect, icons::SECURE, 13.0, color);
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip);
-    response.clicked().then_some(!on)
+    let _ = response;
+    clicked.then_some(!on)
 }
 
 fn badge_row(
@@ -583,7 +492,7 @@ fn badge_row(
     for (i, row) in rows.iter().take(shown).enumerate() {
         let status = row.shown_status(workspace_last_edit, app_started_at);
         let response = badge(&mut child, status, &names[i]);
-        badge_rects.push((response.rect, badge_tooltip(row, status)));
+        badge_rects.push((response.rect, row_tooltip(row, status)));
     }
     let hidden = rows.len() - shown;
     if hidden > 0 {
@@ -937,7 +846,7 @@ mod tests {
         };
         assert_eq!(tone(row.status), CheckTone::Grey);
         assert_eq!(
-            badge_tooltip(&row, CheckStatus::PassedReported),
+            row_tooltip(&row, CheckStatus::PassedReported),
             "Reported by the model, not confirmed\nTests pass\ncargo test"
         );
         let Some(ChecksBlock::Report(report)) =
@@ -1015,9 +924,9 @@ mod tests {
             detail_is_command: true,
             started_at: None,
         };
-        let tip = badge_tooltip(&row, CheckStatus::Passed);
+        let tip = row_tooltip(&row, CheckStatus::Passed);
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
-        let with_failure = badge_tooltip(&row, CheckStatus::Failed);
+        let with_failure = row_tooltip(&row, CheckStatus::Failed);
         assert!(with_failure.starts_with("Failed\n"));
     }
 }

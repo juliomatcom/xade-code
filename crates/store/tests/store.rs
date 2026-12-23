@@ -111,6 +111,7 @@ fn session(ws: WorkspaceId, title: &str, at: OffsetDateTime) -> Session {
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: at,
         updated_at: at,
@@ -206,6 +207,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
          ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN instructed_session;
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
@@ -237,8 +239,9 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
     let writer = StoreWriter::spawn(&path).unwrap();
     let reader = StoreReader::open(&path).unwrap();
     assert_eq!(user_version(&path), SCHEMA_VERSION);
-    let (_, msgs) = block_on(reader.load_session(id)).unwrap();
+    let (row, msgs) = block_on(reader.load_session(id)).unwrap();
     assert_eq!(msgs.len(), 1);
+    assert_eq!(row.instructed_session, None);
     assert_eq!(
         (msgs[0].content_text.as_str(), msgs[0].provider_id),
         ("old text", None)
@@ -486,6 +489,7 @@ fn title_update_reindexes_and_delete_cascades() {
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -521,6 +525,7 @@ fn checks_enabled_round_trips_updates_and_survives_import_refresh() {
         auto_mode: None,
         checks_enabled,
         checks_announced: None,
+        instructed_session: None,
         preview_snippet: None,
         usage: None,
     };
@@ -540,6 +545,26 @@ fn checks_enabled_round_trips_updates_and_survives_import_refresh() {
             .0
             .checks_enabled
     );
+
+    // The instruction receipt is a nullable provider session id and round-trips as such.
+    f.writer
+        .send(WriteOp::UpdateSession {
+            id,
+            title: None,
+            provider_session_id: None,
+            model_id: None,
+            effort: None,
+            auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: Some("psid-2".into()),
+            preview_snippet: None,
+            usage: None,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(id)).unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("psid-2"));
 
     // A provider history refresh updates an imported session but keeps the user's checks toggle.
     let mut imported = session(f.ws, "imported", f.base);
@@ -713,6 +738,7 @@ fn last_model_choice_carries_model_effort_and_auto() {
             auto_mode: Some(true),
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -911,6 +937,7 @@ fn update_session_and_usage_accumulate() {
             auto_mode: Some(true),
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1277,6 +1304,7 @@ fn import_never_touches_xade_origin_and_keeps_local_fields() {
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1481,6 +1509,7 @@ fn mark_sent_keeps_the_last_sent_model_and_effort_apart_from_the_current_choice(
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -2153,6 +2182,7 @@ fn truncating_messages_erases_them_search_rows_and_the_provider_session() {
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -2301,6 +2331,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
          ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN instructed_session;
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
@@ -2312,10 +2343,9 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
     let writer = StoreWriter::spawn(&path).unwrap();
     let reader = StoreReader::open(&path).unwrap();
     assert_eq!(user_version(&path), SCHEMA_VERSION);
-    assert_eq!(
-        block_on(reader.load_session(id)).unwrap().0.schedule_status,
-        None
-    );
+    let old = block_on(reader.load_session(id)).unwrap().0;
+    assert_eq!(old.schedule_status, None);
+    assert_eq!(old.instructed_session, None);
     writer
         .send(WriteOp::SetSessionScheduleStatus {
             session_id: id,
@@ -2689,6 +2719,7 @@ fn usage_counts_what_the_cost_grew_by_and_outlives_the_session() {
                 auto_mode: None,
                 checks_enabled: None,
                 checks_announced: None,
+                instructed_session: None,
                 preview_snippet: None,
                 usage: None,
             })

@@ -272,28 +272,6 @@ fn the_default_fork_prompt_is_created_once_and_never_overwritten() {
 }
 
 #[test]
-fn an_unedited_rich_output_prompt_is_updated_and_an_edited_one_is_kept() {
-    let dir = temp_dir();
-    let file = dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE);
-    let after_start = || {
-        ensure_default_prompts(&dir);
-        std::fs::read_to_string(&file).unwrap()
-    };
-    assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "created");
-    for previous in PREVIOUS_RICH_OUTPUT_PROMPTS {
-        assert_ne!(previous.trim(), BUNDLED_RICH_OUTPUT_PROMPT.trim());
-        for old in [previous.to_string(), previous.replace('\n', "\r\n")] {
-            std::fs::write(&file, old).unwrap();
-            assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "updated");
-        }
-        let edited = format!("{previous}\n- Mine.\n");
-        std::fs::write(&file, &edited).unwrap();
-        assert_eq!(after_start(), edited, "kept");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn a_missing_empty_or_unreadable_fork_prompt_falls_back_with_a_warning() {
     let dir = temp_dir();
     let missing = dir.join("none.md");
@@ -389,27 +367,18 @@ fn the_bundled_fork_prompt_is_the_shipped_asset() {
 }
 
 #[test]
-fn rich_output_prompt_defaults_on_takes_a_path_and_can_be_turned_off() {
-    let file = |text| Config::parse(text).unwrap().rich_output_prompt;
-    assert_eq!(file("{}"), Some(PathBuf::from("prompts/rich-output.md")));
-    assert_eq!(
-        file(r#"{"rich_output_prompt":" /tmp/r.md "}"#),
-        Some(PathBuf::from("/tmp/r.md"))
-    );
-    assert_eq!(file(r#"{"rich_output_prompt":null}"#), None);
-    assert_eq!(file(r#"{"rich_output_prompt":""}"#), None);
-    assert!(Config::parse(r#"{"rich_output_prompt":3}"#).is_err());
-
+fn rich_output_is_built_in_and_an_old_setting_is_ignored_and_its_file_kept() {
+    for old in [r#""mine.md""#, "null", "3"] {
+        let text = format!(r#"{{"rich_output_prompt":{old}}}"#);
+        assert_eq!(Config::parse(&text).unwrap(), Config::default(), "{old}");
+    }
     let dir = temp_dir();
+    let file = dir.join("prompts/rich-output.md");
     ensure_default_prompts(&dir);
-    let seeded = dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE);
-    let bundled = Some(BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string());
-    assert_eq!(read_rich_output_prompt(&seeded), (bundled.clone(), None));
-    std::fs::write(&seeded, " \n").unwrap();
-    assert_eq!(read_rich_output_prompt(&seeded), (None, None));
-    let (text, warning) = read_rich_output_prompt(&dir.join("none.md"));
-    assert_eq!(text, bundled);
-    assert!(warning.unwrap().starts_with("Rich output prompt"));
+    assert!(!file.exists(), "no copy is made");
+    std::fs::write(&file, "mine").unwrap();
+    ensure_default_prompts(&dir);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1006,7 +975,6 @@ fn changed_config() -> Config {
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),
         diff_review_prompt: PathBuf::from("c.md"),
-        rich_output_prompt: None,
         max_broadcast_hops: Some(7),
         remote_udp_port: 47832,
         remote_port_mapping: false,

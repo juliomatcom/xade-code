@@ -133,6 +133,10 @@ pub struct Session {
     /// A difference from `checks_enabled` goes out as one line with the next message.
     #[serde(default = "checks_default")]
     pub checks_announced: bool,
+    /// The `provider_session_id` that has received the top instructions. Compared with the
+    /// current id: a new, replaced, rewound or refreshed conversation has none.
+    #[serde(default)]
+    pub instructed_session: Option<String>,
     pub usage: UsageTotals,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,

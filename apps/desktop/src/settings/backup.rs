@@ -45,7 +45,7 @@ pub struct Backup {
     /// The tasks of `schedules.json`; absent from a backup made before scheduling.
     #[serde(default)]
     pub schedules: Vec<ScheduledTask>,
-    /// The `prompts/*.md` files (fork, diff review, rich output).
+    /// The `prompts/*.md` files (fork, diff review).
     #[serde(default)]
     pub prompts: BTreeMap<String, String>,
     /// The text of `review_prefs.json`.
@@ -807,6 +807,7 @@ mod tests {
             auto_mode: false,
             checks_enabled: true,
             checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1491,11 +1492,6 @@ mod tests {
         );
         assert_eq!(read(&dest.paths.prompts_dir.join("diff-review.md")), "mine");
         assert_eq!(read(&resume), "custom resume");
-        // The seeded rich output prompt is not in the backup and stays.
-        assert_eq!(
-            read(&dest.paths.prompts_dir.join("rich-output.md")),
-            config::BUNDLED_RICH_OUTPUT_PROMPT
-        );
     }
 
     #[test]

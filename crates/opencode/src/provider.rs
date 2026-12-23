@@ -182,6 +182,10 @@ impl AgentProvider for OpenCodeProvider {
         true
     }
 
+    fn instructions_apply_on_resume(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         true
     }

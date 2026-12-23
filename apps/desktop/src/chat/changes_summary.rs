@@ -100,7 +100,7 @@ impl ChangesCache {
 
 const VISIBLE_ROWS: usize = 5;
 
-fn added_color(added: usize) -> egui::Color32 {
+pub(crate) fn added_color(added: usize) -> egui::Color32 {
     if added == 0 {
         theme::text_muted()
     } else {
@@ -108,7 +108,7 @@ fn added_color(added: usize) -> egui::Color32 {
     }
 }
 
-fn removed_color(removed: usize) -> egui::Color32 {
+pub(crate) fn removed_color(removed: usize) -> egui::Color32 {
     if removed == 0 {
         theme::text_muted()
     } else {
@@ -174,8 +174,42 @@ fn source_title(files: usize, source: Source) -> String {
     }
 }
 
-/// Height of the collapsed summary row; also used by the transcript height estimate.
-pub const SUMMARY_ROW_HEIGHT: f32 = 24.0;
+/// Height of one card row (result card or files-only summary).
+pub const CARD_ROW_HEIGHT: f32 = 42.0;
+/// Side padding of a card row and its expanded content.
+pub const CARD_ROW_PAD: f32 = 14.0;
+/// Gap between the row's right-hand groups.
+pub(crate) const CARD_GAP: f32 = 6.0;
+/// Gap between added and removed totals.
+pub(crate) const CARD_COUNT_GAP: f32 = 4.0;
+/// Bottom padding under expanded content.
+pub(crate) const CARD_EXPANDED_BOTTOM: f32 = 10.0;
+/// Top spacing before expanded content.
+pub(crate) const CARD_EXPANDED_TOP: f32 = 2.0;
+/// Side of a compact row icon button.
+pub(crate) const CARD_ICON: f32 = controls::COMPACT_ICON;
+
+/// Height of expanded file rows (five then Show more), matching `file_rows`.
+pub(crate) fn files_expanded_height(files: usize) -> f32 {
+    if files == 0 {
+        return 0.0;
+    }
+    let rows = files.min(VISIBLE_ROWS) as f32;
+    let mut height = rows * 20.0 + (rows - 1.0).max(0.0) * 4.0;
+    if files > VISIBLE_ROWS {
+        height += 4.0 + 20.0;
+    }
+    height
+}
+
+/// Row estimate for a files-only summary card: the 42 px row, plus expanded files.
+pub fn row_estimate(files: usize, open: bool) -> f32 {
+    let mut height = CARD_ROW_HEIGHT;
+    if open && files > 0 {
+        height += CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(files);
+    }
+    height
+}
 
 fn open_id(id: Uuid) -> egui::Id {
     egui::Id::unique(("changes_open", id))
@@ -186,21 +220,11 @@ pub fn is_expanded(ctx: &egui::Context, id: Uuid) -> bool {
     ctx.data(|d| d.get_temp::<bool>(open_id(id)).unwrap_or(false))
 }
 
-fn set_expanded(ctx: &egui::Context, id: Uuid, open: bool) {
+pub(crate) fn set_expanded(ctx: &egui::Context, id: Uuid, open: bool) {
     ctx.data_mut(|d| d.insert_temp(open_id(id), open));
 }
 
-/// The collapsed summary line: chevron and title left, totals right, then the review icons at
-/// the right end. The title/totals area is one clickable, keyboard-focusable toggle; the review
-/// icons are separate targets.
-struct SummaryOut {
-    toggled: bool,
-    review: Option<ProviderId>,
-    scroll_to: Option<Uuid>,
-}
-
 const REVIEW_ICON_GAP: f32 = 4.0;
-const REVIEW_ROW_GAP: f32 = 6.0;
 
 fn review_check_color(stale: bool) -> egui::Color32 {
     if stale {
@@ -210,21 +234,20 @@ fn review_check_color(stale: bool) -> egui::Color32 {
     }
 }
 
-fn review_icon_width(
-    ui: &egui::Ui,
+pub(crate) fn review_icon_width(
+    _ui: &egui::Ui,
     state: ReviewState<'_>,
     reviewers: &[(ProviderId, &'static str)],
 ) -> f32 {
     match state {
         ReviewState::Idle if reviewers.is_empty() => 0.0,
-        ReviewState::Idle => controls::icon_button_size(ui, icons::CHANGES_REVIEW).x,
-        ReviewState::Running { .. } => controls::icon_button_size(ui, icons::CHANGES_REVIEW).x,
+        ReviewState::Idle => CARD_ICON,
+        ReviewState::Running { .. } => CARD_ICON,
         ReviewState::Done { .. } => {
-            let check = controls::icon_button_size(ui, icons::APPROVE).x;
             if reviewers.is_empty() {
-                check
+                CARD_ICON
             } else {
-                check + REVIEW_ICON_GAP + controls::icon_button_size(ui, icons::CHANGES_REVIEW).x
+                CARD_ICON + REVIEW_ICON_GAP + CARD_ICON
             }
         }
     }
@@ -236,7 +259,7 @@ fn review_menu_icon(
     out: &mut ReviewControl,
     label: &str,
 ) {
-    let button = controls::icon_button(ui, icons::CHANGES_REVIEW);
+    let button = controls::compact_icon_button(ui, icons::CHANGES_REVIEW);
     let resp = egui::containers::menu::MenuButton::from_button(button)
         .ui(ui, |ui| {
             out.review =
@@ -248,7 +271,7 @@ fn review_menu_icon(
     resp.on_hover_text(label);
 }
 
-fn review_icons(
+pub(crate) fn review_icons(
     ui: &mut egui::Ui,
     state: ReviewState<'_>,
     reviewers: &[(ProviderId, &'static str)],
@@ -263,7 +286,7 @@ fn review_icons(
         }
         ReviewState::Running { provider, name } => {
             let label = (t.result_review_running)(name);
-            let button = controls::icon_button(ui, icons::CHANGES_REVIEW);
+            let button = controls::compact_icon_button(ui, icons::CHANGES_REVIEW);
             let resp = ui.add_enabled(false, button);
             let logo = egui::Rect::from_center_size(resp.rect.center(), egui::vec2(17.0, 17.0));
             if let Some(icon) = crate::chat::conversation::cli_symbol(ui.ctx(), provider) {
@@ -296,7 +319,7 @@ fn review_icons(
             } else {
                 (t.result_reviewed_by)(name)
             };
-            let resp = ui.add(controls::icon_button(ui, icons::APPROVE));
+            let resp = ui.add(controls::compact_icon_button(ui, icons::APPROVE));
             let size = egui::TextStyle::Button.resolve(ui.style()).size;
             controls::paint_centered_glyph(
                 ui,
@@ -316,7 +339,23 @@ fn review_icons(
     out
 }
 
-fn summary_row(
+fn row_text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, theme::text())
+        .size()
+        .x
+}
+
+/// The collapsed summary line: title left, totals and review icons right, and the one arrow that
+/// opens the file list.
+struct SummaryOut {
+    toggled: bool,
+    review: Option<ProviderId>,
+    scroll_to: Option<Uuid>,
+}
+
+fn file_summary_row(
     ui: &mut egui::Ui,
     id: Uuid,
     files: &[FileChange],
@@ -325,96 +364,90 @@ fn summary_row(
     state: ReviewState<'_>,
     reviewers: &[(ProviderId, &'static str)],
 ) -> SummaryOut {
+    let t = &crate::i18n::t().chat;
     let title = source_title(files.len(), source);
     let (added, removed) = files
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
     let width = ui.available_width();
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, SUMMARY_ROW_HEIGHT), egui::Sense::hover());
-    let radius = egui::CornerRadius::same(theme::CHIP_RADIUS);
-    let hovered = ui.rect_contains_pointer(rect);
-    let pressed = hovered && ui.input(|i| i.pointer.primary_down());
-    if hovered {
-        let fill = if pressed {
-            theme::active_fill()
-        } else {
-            theme::glass(theme::bg_hover())
-        };
-        ui.painter().rect_filled(rect, radius, fill);
-    }
+    let (row_rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, CARD_ROW_HEIGHT), egui::Sense::hover());
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(row_rect.left() + CARD_ROW_PAD, row_rect.top()),
+        egui::pos2(row_rect.right() - CARD_ROW_PAD, row_rect.bottom()),
+    );
+    let arrow_left = inner.right() - CARD_ICON;
+    let arrow_rect = egui::Rect::from_min_size(
+        egui::pos2(arrow_left, row_rect.center().y - CARD_ICON / 2.0),
+        egui::vec2(CARD_ICON, CARD_ICON),
+    );
     let review_width = review_icon_width(ui, state, reviewers);
-    let row_gap = if review_width > 0.0 {
-        REVIEW_ROW_GAP
+    let review_right = arrow_left - CARD_GAP;
+    let review_left = review_right - review_width;
+    let added_text = format!("+{added}");
+    let removed_text = format!("\u{2212}{removed}");
+    let counts_width =
+        row_text_width(ui, &added_text) + CARD_COUNT_GAP + row_text_width(ui, &removed_text);
+    let totals_right = if review_width > 0.0 {
+        review_left - CARD_GAP
     } else {
-        0.0
+        arrow_left - CARD_GAP
     };
-    let content_right = (rect.right() - review_width - row_gap).max(rect.left());
-    let content_rect = egui::Rect::from_min_max(rect.min, egui::pos2(content_right, rect.bottom()));
-    let toggle_right = (rect.right() - review_width).max(rect.left());
-    let toggle_rect = egui::Rect::from_min_max(rect.min, egui::pos2(toggle_right, rect.bottom()));
-    let review_rect = egui::Rect::from_min_max(egui::pos2(toggle_right, rect.top()), rect.max);
-    let mut child = ui.new_child(
+    let totals_left = (totals_right - counts_width).max(inner.left());
+    let title_right = (totals_left - CARD_GAP).max(inner.left());
+
+    let title_rect = egui::Rect::from_min_max(inner.min, egui::pos2(title_right, inner.bottom()));
+    let mut title_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(content_rect)
-            .layout(Layout::left_to_right(Align::Center)),
+            .max_rect(title_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child.style_mut().interaction.selectable_labels = false;
-    egui::Sides::new()
-        .height(SUMMARY_ROW_HEIGHT)
-        .shrink_left()
-        .truncate()
-        .show(
-            &mut child,
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let chevron = if open {
-                    icons::EXPANDED
-                } else {
-                    icons::COLLAPSED
-                };
-                ui.label(RichText::new(chevron).color(theme::text_muted()));
-                ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
-            },
-            |ui| {
-                counts(ui, added, removed);
-            },
-        );
-    let response = ui.interact(
-        toggle_rect,
-        egui::Id::unique(("changes_summary_row", id)),
-        egui::Sense::click(),
+    title_ui.set_clip_rect(title_rect);
+    title_ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+
+    let counts_rect = egui::Rect::from_min_max(
+        egui::pos2(totals_left, inner.top()),
+        egui::pos2(totals_right, inner.bottom()),
     );
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(1.0, theme::accent()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let keyboard = response.has_focus()
-        && ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-        });
-    let toggled = response.clicked() || keyboard;
-    if toggled {
-        response.request_focus();
-    }
+    let mut totals_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(counts_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    totals_ui.spacing_mut().item_spacing.x = CARD_COUNT_GAP;
+    counts(&mut totals_ui, added, removed);
+
     let mut review = None;
     let mut scroll_to = None;
     if review_width > 0.0 {
-        let mut review_child = ui.new_child(
+        let review_rect = egui::Rect::from_min_max(
+            egui::pos2(review_left.max(inner.left()), inner.top()),
+            egui::pos2(review_right.max(inner.left()), inner.bottom()),
+        );
+        let mut review_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(review_rect)
-                .layout(Layout::right_to_left(Align::Center)),
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        review_child.spacing_mut().item_spacing.x = REVIEW_ICON_GAP;
-        let control = review_icons(&mut review_child, state, reviewers);
+        review_ui.spacing_mut().item_spacing.x = REVIEW_ICON_GAP;
+        let control = review_icons(&mut review_ui, state, reviewers);
         review = control.review;
         scroll_to = control.scroll_to;
     }
+
+    let (glyph, label) = if open {
+        (icons::EXPANDED, t.result_hide_files)
+    } else {
+        (icons::COLLAPSED, t.result_show_files)
+    };
+    let toggled = controls::card_icon_button(
+        ui,
+        arrow_rect,
+        egui::Id::unique(("files_arrow", id)),
+        glyph,
+        label,
+        theme::text_muted(),
+    );
     SummaryOut {
         toggled,
         review,
@@ -500,20 +533,11 @@ fn path_job(ui: &egui::Ui, rel: &Path, max_width: f32) -> egui::text::LayoutJob 
     job
 }
 
-fn file_row(
-    ui: &mut egui::Ui,
-    index: usize,
-    cwd: &Path,
-    file: &FileChange,
-    right_inset: f32,
-) -> Option<usize> {
+fn file_row(ui: &mut egui::Ui, index: usize, cwd: &Path, file: &FileChange) -> Option<usize> {
     let rel = file.path.strip_prefix(cwd).unwrap_or(&file.path);
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if right_inset > 0.0 {
-                ui.add_space(right_inset);
-            }
             counts(ui, file.added, file.removed);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let width = ui.available_width();
@@ -528,12 +552,11 @@ fn file_row(
     clicked.then_some(index)
 }
 
-fn file_rows(
+pub(crate) fn file_rows(
     ui: &mut egui::Ui,
     id: Uuid,
     cwd: &Path,
     files: &[FileChange],
-    right_inset: f32,
 ) -> Option<usize> {
     let t = &crate::i18n::t().chat;
     let show_all_id = egui::Id::unique(("changes_rows_all", id));
@@ -549,7 +572,7 @@ fn file_rows(
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         for (i, f) in files.iter().take(shown).enumerate() {
-            if let Some(index) = file_row(ui, i, cwd, f, right_inset) {
+            if let Some(index) = file_row(ui, i, cwd, f) {
                 clicked = Some(index);
             }
         }
@@ -592,20 +615,25 @@ pub fn body_with_review(
 ) -> CardOut {
     ui.set_width(ui.available_width());
     let mut open = is_expanded(ui.ctx(), id);
-    let out = summary_row(ui, id, files, source, open, review, reviewers);
+    let out = file_summary_row(ui, id, files, source, open, review, reviewers);
     if out.toggled {
         open = !open;
         set_expanded(ui.ctx(), id, open);
     }
     let file = if open {
-        ui.add_space(4.0);
-        let review_width = review_icon_width(ui, review, reviewers);
-        let inset = if review_width > 0.0 {
-            review_width + REVIEW_ROW_GAP
-        } else {
-            0.0
-        };
-        file_rows(ui, id, cwd, files, inset)
+        let mut clicked = None;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: CARD_ROW_PAD as i8,
+                right: CARD_ROW_PAD as i8,
+                top: CARD_EXPANDED_TOP as i8,
+                bottom: CARD_EXPANDED_BOTTOM as i8,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                clicked = file_rows(ui, id, cwd, files);
+            });
+        clicked
     } else {
         None
     };
@@ -616,8 +644,34 @@ pub fn body_with_review(
     }
 }
 
-/// Draws the framed, collapsible card used for older docs/framed turns, with its review icon at
-/// the end of the summary line.
+/// Draws the result card shape: one rounded surface with the given fill and a 1 px outline,
+/// clearing item spacing so a picture and the row below touch.
+pub(crate) fn card_frame<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    fill: egui::Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let response = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
+        .inner_margin(egui::Margin::ZERO)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(width);
+            add(ui)
+        });
+    ui.painter().rect_stroke(
+        response.response.rect,
+        egui::CornerRadius::same(theme::CARD_RADIUS),
+        egui::Stroke::new(1.0, theme::card_outline()),
+        egui::StrokeKind::Inside,
+    );
+    response.inner
+}
+
+/// Draws the framed, collapsible files card used for older/docs-only turns, with its review icon
+/// at the right end of the row.
 pub fn show_with_review(
     ui: &mut egui::Ui,
     id: Uuid,
@@ -626,15 +680,10 @@ pub fn show_with_review(
     source: Source,
     reviewers: &[(ProviderId, &'static str)],
 ) -> CardOut {
-    egui::Frame::new()
-        .fill(theme::glass(theme::bg_terminal()))
-        .corner_radius(theme::CARD_RADIUS)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            body_with_review(ui, id, cwd, files, source, ReviewState::Idle, reviewers)
-        })
-        .inner
+    let width = ui.available_width();
+    card_frame(ui, width, theme::card_fill(), |ui| {
+        body_with_review(ui, id, cwd, files, source, ReviewState::Idle, reviewers)
+    })
 }
 
 #[cfg(test)]
@@ -676,6 +725,17 @@ mod tests {
         t.extend(edits.iter().flatten().cloned());
         t.push(msg(Role::Assistant, None, None, false));
         t
+    }
+
+    #[test]
+    fn row_estimate_matches_the_new_row_and_files_drawer() {
+        assert_eq!(row_estimate(0, false), CARD_ROW_HEIGHT);
+        assert_eq!(row_estimate(6, false), CARD_ROW_HEIGHT);
+        assert_eq!(
+            row_estimate(6, true),
+            CARD_ROW_HEIGHT + CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(6)
+        );
+        assert!(row_estimate(6, true) > row_estimate(1, true));
     }
 
     #[test]
@@ -894,7 +954,8 @@ mod tests {
             assert!(h.query_by_label_contains(&format!("f{i}.rs")).is_none());
         }
         let first = h.state().id;
-        h.get_by_label_contains("6 files changed").click();
+        let t = &crate::i18n::EN.chat;
+        h.get_by_label(t.result_show_files).click();
         h.run_steps(2);
         for i in 1..=5 {
             assert!(h.query_by_label_contains(&format!("f{i}.rs")).is_some());
@@ -913,12 +974,12 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_by_label_contains("f1.rs").is_some());
 
-        h.get_by_label_contains("6 files changed").click();
+        h.get_by_label(t.result_hide_files).click();
         h.run_steps(2);
         for i in 1..=6 {
             assert!(h.query_by_label_contains(&format!("f{i}.rs")).is_none());
         }
-        h.get_by_label_contains("6 files changed").click();
+        h.get_by_label(t.result_show_files).click();
         h.run_steps(2);
         assert!(h.query_by_label_contains("f1.rs").is_some());
     }
@@ -929,7 +990,8 @@ mod tests {
         let mut h = body_harness(vec![file("a.rs", 2, 1)], 500.0);
         assert!(h.query_by_label_contains("1 file changed").is_some());
         assert!(h.query_by_label_contains("a.rs").is_none());
-        h.get_by_label_contains("1 file changed").click();
+        h.get_by_label(crate::i18n::EN.chat.result_show_files)
+            .click();
         h.run_steps(2);
         assert!(h.query_by_label_contains("a.rs").is_some());
         assert_eq!(h.state().file, None, "no file row clicked yet");
@@ -956,22 +1018,26 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_totals_share_the_file_row_right_edge() {
+    fn the_file_row_totals_align_to_the_expanded_right_edge() {
         use egui_kittest::kittest::Queryable;
         let mut h = body_harness(vec![file("a.rs", 2, 1), file("b.rs", 2, 1)], 500.0);
-        h.get_by_label_contains("2 files changed").click();
+        h.get_by_label(crate::i18n::EN.chat.result_show_files)
+            .click();
         h.run_steps(2);
-        let summary_total = h.get_by_label("\u{2212}2").rect();
         let row_totals: Vec<_> = h
             .get_all_by_label("\u{2212}1")
             .map(|node| node.rect().max.x)
             .collect();
         assert!(!row_totals.is_empty());
         let row_right = row_totals.iter().copied().fold(0.0_f32, f32::max);
+        let arrow_right = h
+            .get_by_label(crate::i18n::EN.chat.result_hide_files)
+            .rect()
+            .max
+            .x;
         assert!(
-            (summary_total.max.x - row_right).abs() < 1.0,
-            "summary total right edge {} vs file row right edge {row_right}",
-            summary_total.max.x
+            (arrow_right - row_right).abs() < 1.0,
+            "expanded right edge {arrow_right} vs file row right edge {row_right}"
         );
     }
 

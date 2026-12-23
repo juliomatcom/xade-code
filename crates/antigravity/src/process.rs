@@ -34,10 +34,12 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     // The environment is left exactly as it is.
     let mut command = Command::new(binary);
     command.arg("acp");
+    let mut instructions_delivered = false;
     if let Some(text) = &cfg.instructions {
         match xade_acp::instructions::write_agents_dir(text) {
             Ok(dir) => {
                 command.arg("--add-dir").arg(dir);
+                instructions_delivered = true;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "could not write Antigravity instructions; starting without them")
@@ -82,6 +84,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 

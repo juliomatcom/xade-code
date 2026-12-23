@@ -139,17 +139,23 @@ fn entrypoint_choice(inherited: bool, host_session: bool, api_key: bool) -> Entr
     }
 }
 
-fn command(binary: &Path, cfg: &SpawnConfig) -> Command {
-    command_in(binary, cfg, |k| std::env::var_os(k))
-}
-
+#[cfg(test)]
 fn command_in(
     binary: &Path,
     cfg: &SpawnConfig,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Command {
+    command_with_args(binary, cfg, build_args(cfg), var)
+}
+
+fn command_with_args(
+    binary: &Path,
+    cfg: &SpawnConfig,
+    args: Vec<String>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Command {
     let mut cmd = Command::new(binary);
-    cmd.args(build_args(cfg)).current_dir(&cfg.cwd);
+    cmd.args(args).current_dir(&cfg.cwd);
     if let Some(spec) = &cfg.computer_use {
         cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
     }
@@ -168,7 +174,10 @@ fn command_in(
 
 /// Spawns the child and its tasks. Must be called inside a tokio runtime.
 pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
-    let mut child = command(binary, &cfg)
+    let args = build_args(&cfg);
+    let instructions_delivered =
+        cfg.instructions.is_some() && args.iter().any(|a| a == "--append-system-prompt-file");
+    let mut child = command_with_args(binary, &cfg, args, |k| std::env::var_os(k))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -218,6 +227,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 
@@ -542,36 +552,40 @@ mod tests {
 
     #[test]
     fn instructions_go_to_append_system_prompt_file_for_new_and_resumed_sessions() {
-        for resume in [None, Some("abc")] {
-            let mut with = cfg(Effort::Default, resume);
-            with.instructions = Some("[Xade Checks]\ncheck".into());
+        let root = std::env::temp_dir().join(format!("xade-claude-instr-{}", uuid::Uuid::new_v4()));
+        xade_core::instructions::with_root(&root, || {
+            for resume in [None, Some("abc")] {
+                let mut with = cfg(Effort::Default, resume);
+                with.instructions = Some("[Xade Checks]\ncheck".into());
+                let args = build_args(&with);
+                let at = args
+                    .iter()
+                    .position(|a| a == "--append-system-prompt-file")
+                    .expect("flag");
+                let path = &args[at + 1];
+                assert!(!path.contains("[Xade Checks]"), "text stays out of argv");
+                assert_eq!(
+                    std::fs::read_to_string(path).expect("instruction file"),
+                    "[Xade Checks]\ncheck"
+                );
+                assert!(!args.iter().any(|a| a == "[Xade Checks]\ncheck"));
+                assert!(!args.contains(&"--append-system-prompt".to_string()));
+            }
+            let mut with = cfg(Effort::Default, Some("abc"));
+            with.instructions = Some("[Xade Checks]".into());
+            with.computer_use = Some(ComputerMcpSpec {
+                command: "/apps/xade".into(),
+                args: vec!["--mcp-computer".into()],
+                env: Vec::new(),
+            });
             let args = build_args(&with);
+            assert_eq!(args[args.len() - 2], "--mcp-config");
             let at = args
                 .iter()
                 .position(|a| a == "--append-system-prompt-file")
                 .expect("flag");
-            let path = &args[at + 1];
-            assert!(!path.contains("[Xade Checks]"), "text stays out of argv");
-            assert_eq!(
-                std::fs::read_to_string(path).expect("instruction file"),
-                "[Xade Checks]\ncheck"
-            );
-            assert!(!args.iter().any(|a| a == "[Xade Checks]\ncheck"));
-            assert!(!args.contains(&"--append-system-prompt".to_string()));
-        }
-        let mut with = cfg(Effort::Default, Some("abc"));
-        with.instructions = Some("[Xade Checks]".into());
-        with.computer_use = Some(ComputerMcpSpec {
-            command: "/apps/xade".into(),
-            args: vec!["--mcp-computer".into()],
-            env: Vec::new(),
+            assert!(at < args.len() - 2);
         });
-        let args = build_args(&with);
-        assert_eq!(args[args.len() - 2], "--mcp-config");
-        let at = args
-            .iter()
-            .position(|a| a == "--append-system-prompt-file")
-            .expect("flag");
-        assert!(at < args.len() - 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

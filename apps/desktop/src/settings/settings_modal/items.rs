@@ -92,7 +92,6 @@ pub enum Setting {
     ShowWhitespace,
     InsertSpaces,
     TabSize,
-    RichOutputPrompt,
     ForkHandoffPrompt,
     ForkResumePrompt,
     DiffReviewPrompt,
@@ -106,7 +105,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 30] = [
+    pub const ALL: [Setting; 29] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -126,7 +125,6 @@ impl Setting {
         Setting::ShowWhitespace,
         Setting::InsertSpaces,
         Setting::TabSize,
-        Setting::RichOutputPrompt,
         Setting::ForkHandoffPrompt,
         Setting::ForkResumePrompt,
         Setting::DiffReviewPrompt,
@@ -162,7 +160,6 @@ impl Setting {
             Setting::ShowWhitespace => "show_whitespace",
             Setting::InsertSpaces => "editor.insert_spaces",
             Setting::TabSize => "editor.tab_size",
-            Setting::RichOutputPrompt => "rich_output_prompt",
             Setting::ForkHandoffPrompt => "fork_handoff_prompt",
             Setting::ForkResumePrompt => "fork_resume_prompt",
             Setting::DiffReviewPrompt => "diff_review_prompt",
@@ -197,10 +194,9 @@ impl Setting {
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
             | Setting::TabSize => Tab::Editor,
-            Setting::RichOutputPrompt
-            | Setting::ForkHandoffPrompt
-            | Setting::ForkResumePrompt
-            | Setting::DiffReviewPrompt => Tab::Prompts,
+            Setting::ForkHandoffPrompt | Setting::ForkResumePrompt | Setting::DiffReviewPrompt => {
+                Tab::Prompts
+            }
             Setting::VoiceModel | Setting::VoiceLanguage | Setting::VoiceCliPath => Tab::Voice,
             Setting::DisabledTools => Tab::LocalAi,
             Setting::UdpPort | Setting::PortMapping | Setting::WorkerUrl => Tab::Remote,
@@ -239,10 +235,6 @@ impl Setting {
             Setting::ShowWhitespace => (|t| t.sm_show_whitespace, |t| t.sm_show_whitespace_desc),
             Setting::InsertSpaces => (|t| t.sm_insert_spaces, |t| t.sm_insert_spaces_desc),
             Setting::TabSize => (|t| t.sm_tab_size, |t| t.sm_tab_size_desc),
-            Setting::RichOutputPrompt => (
-                |t| t.sm_rich_output_prompt,
-                |t| t.sm_rich_output_prompt_desc,
-            ),
             Setting::ForkHandoffPrompt => (
                 |t| t.sm_fork_handoff_prompt,
                 |t| t.sm_fork_handoff_prompt_desc,

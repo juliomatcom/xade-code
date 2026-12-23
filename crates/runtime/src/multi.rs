@@ -239,7 +239,7 @@ pub(crate) fn team_preamble(
          \n\
          Communication rules:\n\
          1. Normal text is shown ONLY to the user. Teammates never see normal text.\n\
-         2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"#handle\">...</broadcast> (several: to=\"#a, #b\").\n\
+         2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"#handle\">...</broadcast> (several: to=\"#a, #b\"). Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one.\n\
          3. Only use <broadcast> when teammates need to act on or know something (e.g. a plan hand-off, completed deliverable, API contract, blocking question, or review findings).\n\
          This holds even when the user asked you directly: when you review a teammate's work or find something they must fix, broadcast the findings, because they cannot read your reply.\n\
          4. NEVER use <broadcast> for acknowledgments (\"Got it\", \"Starting\"), status chatter, or messages meant only for the user.\n\

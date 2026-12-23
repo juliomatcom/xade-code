@@ -461,11 +461,7 @@ pub fn show(
                             } else {
                                 changes.get(turn, cwd).len()
                             };
-                            let files_open = changes_summary::is_expanded(ui.ctx(), m.id);
-                            let checks_open = crate::chat::checks::is_expanded(
-                                ui.ctx(),
-                                crate::chat::checks::card_state_id(m.id),
-                            );
+                            let card_open = changes_summary::is_expanded(ui.ctx(), m.id);
                             let result_data =
                                 matches!(kind, TurnCardKind::Full | TurnCardKind::PictureOnly)
                                     .then(|| result_cards.get(turn, cwd, provider));
@@ -473,20 +469,18 @@ pub fn show(
                                 (TurnCardKind::Full, Some(data)) => result_card::row_estimate(
                                     data,
                                     file_count,
-                                    files_open,
-                                    checks_open,
+                                    card_open,
                                     result_card::CardMode::Full,
                                 ),
                                 (TurnCardKind::PictureOnly, Some(data)) => {
                                     result_card::row_estimate(
                                         data,
                                         file_count,
-                                        files_open,
-                                        checks_open,
+                                        card_open,
                                         result_card::CardMode::PictureOnly,
                                     )
                                 }
-                                _ => 34.0,
+                                _ => changes_summary::row_estimate(file_count, card_open),
                             };
                             let spec = RowSpec {
                                 key: scroll_list::key((m.id, "changes")),

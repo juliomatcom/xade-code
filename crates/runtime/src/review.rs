@@ -569,10 +569,10 @@ pub(crate) fn edit_call_paths(tool: &str, payload: &str, cwd: &Path) -> Vec<Path
         .collect()
 }
 
-/// For each of `paths` (absolute, or relative to `cwd`): whether a successful edit tool call in
-/// `messages` names it. The same reading of tool calls the review's scope uses, so a caller can
-/// keep only what the session itself edited.
-pub fn named_by_edit_calls(messages: &[Message], cwd: &Path, paths: &[PathBuf]) -> Vec<bool> {
+/// For each of `paths` (absolute, or relative to `cwd`), files known to have changed: whether a
+/// successful edit tool call or any shell command in `messages` names it. A failed shell command
+/// counts too: it can edit a file and then fail on a later step.
+pub fn named_by_calls(messages: &[Message], cwd: &Path, paths: &[PathBuf]) -> Vec<bool> {
     let canon = |p: &Path| {
         let abs = if p.is_absolute() {
             p.to_path_buf()
@@ -585,7 +585,94 @@ pub fn named_by_edit_calls(messages: &[Message], cwd: &Path, paths: &[PathBuf]) 
         .iter()
         .map(|rel| canon(rel))
         .collect();
-    paths.iter().map(|p| edited.contains(&canon(p))).collect()
+    let commands: Vec<String> = messages
+        .iter()
+        .filter(|m| m.role == Role::ToolCall)
+        .filter(|m| m.tool_name.as_deref().is_some_and(is_shell_tool))
+        .filter_map(|m| serde_json::from_str(m.tool_payload_json.as_deref()?).ok())
+        .filter_map(|payload: serde_json::Value| {
+            let command = shell_command(&payload)?;
+            Some(if cfg!(windows) {
+                command.replace('\\', "/")
+            } else {
+                command.to_string()
+            })
+        })
+        .collect();
+    let canon_cwd = canon(Path::new(""));
+    let in_command = |path: &Path| {
+        let text = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let relative = canon(path).strip_prefix(&canon_cwd).map(text).ok();
+        commands.iter().any(|command| {
+            mentions(command, &text(path), false)
+                || relative
+                    .as_deref()
+                    .is_some_and(|p| mentions(command, p, !p.contains('/')))
+                || name.as_deref().is_some_and(|n| mentions(command, n, true))
+        })
+    };
+    paths
+        .iter()
+        .map(|p| edited.contains(&canon(p)) || in_command(p))
+        .collect()
+}
+
+/// Whether a tool runs shell commands, in any provider's naming.
+pub fn is_shell_tool(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "bash"
+            | "shell"
+            | "sh"
+            | "zsh"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "run_command"
+            | "run_shell_command"
+            | "shell_command"
+            | "execute_command"
+            | "executecommand"
+            | "terminal"
+            | "command"
+            | "exec"
+            | "execute"
+    )
+}
+
+/// The command in a shell tool call's payload.
+pub fn shell_command(payload: &serde_json::Value) -> Option<&str> {
+    ["command", "cmd", "CommandLine"]
+        .into_iter()
+        .find_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+}
+
+/// Whether `command` mentions `path` as a whole word.
+fn mentions(command: &str, path: &str, bare_name: bool) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    command.match_indices(path).any(|(at, _)| {
+        let before = &command[..at];
+        let after = &command[at + path.len()..];
+        let starts = match before.chars().next_back() {
+            // `other/a.css` is not `a.css`; `./a.css` is.
+            Some('/') if bare_name => {
+                let dir = before.trim_end_matches("./");
+                dir.len() < before.len() && !dir.ends_with(|c| part(c) || matches!(c, '.' | '/'))
+            }
+            Some(c) => !part(c) && c != '.',
+            None => true,
+        };
+        let mut rest = after.chars();
+        let ends = match rest.next() {
+            Some('.') => !rest.next().is_some_and(part),
+            Some(c) => !part(c) && c != '/',
+            None => true,
+        };
+        starts && ends
+    })
 }
 
 pub(crate) fn is_edit_tool(tool: &str) -> bool {
@@ -970,7 +1057,47 @@ mod tests {
     }
 
     #[test]
-    fn only_paths_named_by_successful_edit_calls_are_kept() {
+    fn shell_commands_name_whole_paths_only() {
+        for (command, path, bare, want) in [
+            ("cat > style.css <<'E'", "style.css", true, true),
+            ("sed -i 's/a/b/' ./style.css", "style.css", true, true),
+            ("sed -i s/a/b/ \"style.css\"; ls", "style.css", true, true),
+            ("echo x>style.css", "style.css", true, true),
+            ("Edited style.css.", "style.css", true, true),
+            ("touch my-style.css", "style.css", true, false),
+            ("touch style.css.bak", "style.css", true, false),
+            ("touch other/style.css", "style.css", true, false),
+            ("touch ../style.css", "style.css", true, false),
+            ("sed -i s/a/b/ ../src/a.rs", "src/a.rs", false, true),
+            ("sed -i s/a/b/ lib-src/a.rs", "src/a.rs", false, false),
+            ("ls src/a.rs/b", "src/a.rs", false, false),
+        ] {
+            assert_eq!(mentions(command, path, bare), want, "{command} / {path}");
+        }
+    }
+
+    #[test]
+    fn a_shell_command_names_its_files_even_when_it_fails_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut call = user("");
+        call.role = Role::ToolCall;
+        call.tool_name = Some("Bash".into());
+        call.tool_use_id = Some("1".into());
+        call.tool_payload_json =
+            Some(r#"{"command":"cd src && sed -i s/a/b/ a.rs && npm test"}"#.into());
+        let mut failed = user("");
+        failed.role = Role::ToolResult;
+        failed.tool_use_id = Some("1".into());
+        failed.is_error = true;
+        let paths = [dir.path().join("src/a.rs"), dir.path().join("src/b.rs")];
+        assert_eq!(
+            named_by_calls(&[call, failed], dir.path(), &paths),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn successful_edits_and_shell_commands_name_their_files() {
         let dir = tempfile::tempdir().unwrap();
         let call = |id: &str, name: &str, payload: &str| {
             let mut m = user("");
@@ -1000,8 +1127,8 @@ mod tests {
             PathBuf::from("mine.rs"),
         ];
         assert_eq!(
-            named_by_edit_calls(&messages, dir.path(), &paths),
-            [true, false, false, false, false, true]
+            named_by_calls(&messages, dir.path(), &paths),
+            [true, false, false, true, false, true]
         );
     }
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.55.0 - 2026-12-24
+
+### New ✨
+- **Result card**: when a model changes code, its turn ends with one card: a picture when there is one, the files changed with their added and removed lines, and the checks it ran with a green or red mark. Rows stay collapsed until you open them. A check is green only when Xade saw it pass; one it could not confirm says so.
+- **Mark what looks wrong**: open a picture or a live page, click the spot or drag a box around it, and say what to change. Xade drafts a message with the marked picture for you to review and send.
+- **Live pages in chat**: small apps and pages a model draws now show as a picture in the conversation. Click one to use it right there, with your mouse and keyboard.
+- **Preview window**: open a result's picture or page in its own tab, next to the chat.
+- **Checks switch**: the shield button next to the message box turns tests, builds and linters on or off for a chat or a whole team. New chats start with checks on; change that in **Settings > Chat**.
+
+### Improvements 🙌
+- **Models keep their instructions in long chats**: team instructions, shared memory and what Xade can show now reach Claude, Codex, OpenCode, Antigravity and Local AI as standing instructions instead of part of your first message.
+- **Rich output is built in**: every model now always knows it can draw diagrams, pages and shader views, so the **Rich output note** setting is gone. If you had edited that file, it stays on disk but is no longer used.
+- **No limit on team conversations by default**: models in a Multi-Session no longer pause after a set number of rounds. If you had saved a limit it still applies; clear it in **Settings > Chat**.
+
 ## 0.54.0 - 2026-12-23
 
 ### Improvements 🙌

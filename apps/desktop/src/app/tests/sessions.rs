@@ -676,50 +676,6 @@ fn a_turn_the_ui_did_not_send_blocks_rewinding_what_came_before_only_if_it_chang
 }
 
 #[test]
-fn a_turn_card_lists_only_the_files_this_sessions_edit_calls_name() {
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let (mut app, dir) = test_app(&rt);
-    let (mut vm, ids) = rewind_vm(&app, 1);
-    let sid = vm.session.id;
-    let cwd = vm.cwd.clone();
-    let mut call = vm.messages[0].clone();
-    call.id = uuid::Uuid::new_v4();
-    call.role = xade_core::Role::ToolCall;
-    call.tool_name = Some("Edit".into());
-    call.tool_use_id = Some("t1".into());
-    call.tool_payload_json =
-        Some(serde_json::json!({ "file_path": cwd.join("mine.rs").to_string_lossy() }).to_string());
-    let anchor = call.id;
-    vm.messages.push(call);
-    app.sessions.insert(sid, vm);
-    let file = |name: &str| crate::chat::turn_files::TurnFile {
-        path: cwd.join(name),
-        added: 1,
-        new: "x\n".into(),
-        ..Default::default()
-    };
-    app.on_msg(crate::app::msg::UiMsg::TurnFiles {
-        session: sid,
-        anchor,
-        changes: crate::chat::turn_files::TurnChanges {
-            prompt_id: Some(ids[0]),
-            // The other file changed under another session in the same folder.
-            files: vec![file("other_session.rs"), file("mine.rs")],
-            ..Default::default()
-        },
-        stored: None,
-        next_base: None,
-    });
-    let kept: Vec<_> = app.sessions[&sid].turn_files[&anchor]
-        .files
-        .iter()
-        .map(|f| f.path.clone())
-        .collect();
-    assert_eq!(kept, vec![cwd.join("mine.rs")]);
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn a_reopened_session_gets_its_saved_turns_and_a_deleted_or_orphaned_one_loses_its_folder() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
@@ -1463,6 +1419,128 @@ fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
         CheckStatus::OutOfDate,
         "the other session's edit staled this session's passing check"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn git_decides_a_turns_files_unless_another_session_shares_the_repo() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    let elsewhere = dir.join("elsewhere");
+    for d in [
+        repo.join(".git"),
+        repo.join("a"),
+        repo.join("b"),
+        elsewhere.join(".git"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let add = |app: &mut App, cwd: PathBuf| {
+        let id = SessionId::new();
+        let mut vm = crate::chat::composer::test_support::vm(String::new());
+        vm.session.id = id;
+        vm.session.multi_session_id = Some(xade_core::MultiSessionId::new());
+        vm.cwd = cwd;
+        vm.status = SessionStatus::Idle;
+        let message = |role, tool: Option<&str>, payload: Option<&str>| xade_core::Message {
+            id: uuid::Uuid::new_v4(),
+            session_id: id,
+            role,
+            content_text: String::new(),
+            thinking_text: None,
+            tool_name: tool.map(Into::into),
+            tool_use_id: tool.map(|_| "1".into()),
+            tool_payload_json: payload.map(Into::into),
+            is_error: false,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            seq: 0,
+            provider_id: None,
+            sender_handle: None,
+        };
+        vm.messages = vec![
+            message(xade_core::Role::User, None, None),
+            message(
+                xade_core::Role::ToolCall,
+                Some("Bash"),
+                Some(r#"{"command":"sed -i s/a/b/ named.rs"}"#),
+            ),
+        ];
+        app.sessions.insert(id, vm);
+        id
+    };
+    let mine = add(&mut app, repo.join("a"));
+    let sibling = add(&mut app, repo.join("b"));
+    let other_repo = add(&mut app, elsewhere);
+    let status = |app: &mut App, id, status| {
+        app.on_app_event(AppEvent {
+            session_id: Some(id),
+            kind: AppEventKind::Status(status),
+        });
+    };
+    let finish = |app: &mut App| -> Vec<String> {
+        let file = |name: &str, committed| crate::chat::turn_files::TurnFile {
+            path: repo.join("a").join(name),
+            added: 1,
+            committed,
+            ..Default::default()
+        };
+        app.on_app_event(AppEvent {
+            session_id: Some(mine),
+            kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+                files: vec![
+                    file("named.rs", false),
+                    file("generated.rs", false),
+                    file("pulled.rs", true),
+                ],
+                ..Default::default()
+            }),
+        });
+        let shown = app
+            .sessions
+            .get_mut(&mine)
+            .unwrap()
+            .turn_files
+            .drain()
+            .flat_map(|(_, c)| c.files)
+            .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        shown
+    };
+    let (run, idle) = (SessionStatus::Streaming, SessionStatus::Idle);
+
+    // Alone, or beside another repo: everything git saw, except what only commits brought.
+    status(&mut app, other_repo, run.clone());
+    status(&mut app, mine, run.clone());
+    assert_eq!(finish(&mut app), ["named.rs", "generated.rs"]);
+    status(&mut app, mine, idle.clone());
+
+    // A session in another folder of the repo that came and went mid-turn.
+    status(&mut app, mine, run.clone());
+    status(&mut app, sibling, run.clone());
+    status(&mut app, sibling, idle.clone());
+    status(&mut app, mine, SessionStatus::NeedsApproval);
+    status(&mut app, mine, run.clone());
+    assert_eq!(finish(&mut app), ["named.rs"]);
+    status(&mut app, mine, idle.clone());
+
+    // One already running when the turn starts.
+    status(&mut app, sibling, run.clone());
+    status(&mut app, mine, run.clone());
+    assert_eq!(finish(&mut app), ["named.rs"]);
+    status(&mut app, mine, idle.clone());
+    status(&mut app, sibling, idle.clone());
+
+    // The next turn, alone again.
+    status(&mut app, mine, run.clone());
+    assert_eq!(finish(&mut app), ["named.rs", "generated.rs"]);
+
+    // A scheduled run without a window works somewhere.
+    let hidden = SessionId::new();
+    status(&mut app, hidden, run);
+    assert_eq!(finish(&mut app), ["named.rs"]);
+    status(&mut app, hidden, idle);
+    assert!(app.windowless_running.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 

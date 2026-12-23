@@ -82,13 +82,17 @@ fn a_team_is_composed_started_and_copied() {
             .find(what)
             .unwrap_or_else(|| panic!("no {what} in {prompt}"))
     };
-    assert_eq!(at("[Xade Memory]"), 0);
+    assert_eq!(at("[Team Session Instructions]"), 0);
+    assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
+    assert!(
+        at("[Xade Rich Output]")
+            < at("[Team Instructions]\n#fake-model-1 leads.\n[End Team Instructions]")
+    );
     assert!(
         at("[Team Instructions]\n#fake-model-1 leads.\n[End Team Instructions]")
-            < at("[Team Session Instructions]")
+            < at("You are #fake-model-1")
     );
-    assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
-    assert!(at("[Xade Rich Output]") < at("You are #fake-model-1"));
+    assert!(at("You are #fake-model-1") < at("[Xade Memory]"));
     assert!(prompt.contains("Team:\n## Style\nBe terse.\n"), "{prompt}");
 
     x.ui.get_by_label(&crew_menu).click();

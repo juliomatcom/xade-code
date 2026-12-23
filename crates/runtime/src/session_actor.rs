@@ -12,21 +12,22 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_broadcasts, extract_memory_tags, format_team_instructions, AgentProvider,
-    ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand,
-    SessionHandle, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TokenMeter,
+    extract_broadcasts, extract_memory_tags, AgentProvider, ComputerMcpSpec, Delivery, Effort,
+    Message, ProviderEvent, Role, Session, SessionCommand, SessionHandle, SessionId, SessionStatus,
+    SpawnConfig, TokenMeter,
 };
 use xade_store::{WriteOp, WriterHandle};
 
+use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    format_broadcast_prompt, team_member_identity, MemberSignal, MemberSnapshot, PendingBroadcast,
-    PendingUserMsg, WaveSnapshot,
+    format_broadcast_prompt, MemberSignal, MemberSnapshot, PendingBroadcast, PendingUserMsg,
+    WaveSnapshot,
 };
 use crate::review::{
     edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
 };
-use crate::team::{TeamStore, TeamStoreError};
+use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
 use crate::{AppEvent, AppEventKind, TtftEvent};
 
@@ -125,19 +126,34 @@ pub(crate) struct Actor {
     /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
     /// only.
     handoff: Option<String>,
-    /// Shared team rules and roster for a team member's first prompt.
-    team_shared: Option<String>,
-    /// The rich-output note (manager preamble) for a fresh provider conversation.
-    rich_output: Option<String>,
-    /// The always-on checks report note for a fresh provider conversation.
-    checks_prompt: Option<String>,
     /// The checks state in a prompt the provider has not answered yet; it becomes
     /// `session.checks_announced` with the first output, and is dropped when none comes.
     checks_sent: Option<bool>,
-    /// Top instructions for the provider's own instruction channel, sent on every spawn.
+    /// Top instructions assembled before the last spawn.
     instructions: Option<String>,
-    /// Whether this provider conversation started fresh (not resumed or imported).
-    fresh: bool,
+    /// Fixed top-instruction inputs, for the fresh gather before the first prompt.
+    instructions_fixed: Fixed,
+    /// Whether the current spawn delivered top instructions through the provider channel.
+    instructions_delivered: bool,
+    /// Whether the current spawn resumed an existing provider conversation.
+    instructions_resumed: bool,
+    /// Top-instruction text sent with an unanswered prompt (prepended or via the channel);
+    /// becomes `session.instructed_session` on the first answer and is dropped without output.
+    instructions_sent: Option<String>,
+    /// The current spawn's required prompt instructions were confirmed by output.
+    spawn_instructions_done: bool,
+    /// After a fallback respawn, later spawns of this actor also skip the instruction channel.
+    skip_instruction_channel: bool,
+    /// Whether the current spawn has produced any provider output.
+    spawn_output_seen: bool,
+    /// Stop/Close/Shutdown or a planned respawn prevents a startup fallback for this spawn.
+    spawn_retry_blocked: bool,
+    /// Prompts sent to the current child with no output yet, in order, for a startup retry.
+    pending_prompts: VecDeque<String>,
+    /// A startup error held back until we know whether the process exits and the retry works.
+    pending_error_event: Option<(String, OffsetDateTime)>,
+    /// Top-instruction read errors already shown to the user in this actor.
+    instructions_errors: HashSet<String>,
     /// The hand-off sent and not yet seen processed (no assistant output since). Put back when
     /// the turn ends first (stopped during the handshake, errored), so it is not lost.
     handoff_sent: Option<String>,
@@ -170,8 +186,8 @@ pub(crate) struct Actor {
     /// so the finalizing `AssistantText` persists above the steer in SQLite.
     pre_steer_slots: VecDeque<(i64, OffsetDateTime)>,
     memory: Option<Memory>,
-    /// True once the first prompt's team instructions and memory have been considered.
-    first_context_added: bool,
+    /// Whether the fresh gather before a session's first prompt has run.
+    first_prompt_gathered: bool,
     teams: Option<TeamStore>,
     saved_team: Option<TeamRef>,
     /// The running turn started with the user's own prompt, not a teammate's broadcast or the
@@ -204,7 +220,8 @@ impl Actor {
         handle: SessionHandle,
         next_seq: i64,
     ) -> Self {
-        let fresh = session.provider_session_id.is_none() && session.origin == SessionOrigin::Xade;
+        let instructions_delivered = handle.instructions_delivered;
+        let instructions_resumed = session.provider_session_id.is_some();
         let meter = provider
             .token_counting(&session.model_id)
             .map(TokenMeter::new);
@@ -235,12 +252,19 @@ impl Actor {
             computer_calls: HashSet::new(),
             last_error: None,
             handoff: None,
-            team_shared: None,
-            rich_output: None,
-            checks_prompt: None,
             checks_sent: None,
             instructions: None,
-            fresh,
+            instructions_fixed: Fixed::default(),
+            instructions_delivered,
+            instructions_resumed,
+            instructions_sent: None,
+            spawn_instructions_done: false,
+            skip_instruction_channel: false,
+            spawn_output_seen: false,
+            spawn_retry_blocked: false,
+            pending_prompts: VecDeque::new(),
+            pending_error_event: None,
+            instructions_errors: HashSet::new(),
             handoff_sent: None,
             unstored: false,
             announce_stored: false,
@@ -250,7 +274,7 @@ impl Actor {
             has_live_text: false,
             pre_steer_slots: VecDeque::new(),
             memory: None,
-            first_context_added: false,
+            first_prompt_gathered: false,
             teams: None,
             saved_team: None,
             human_turn: false,
@@ -281,28 +305,32 @@ impl Actor {
         self
     }
 
-    /// Shared team rules and roster for a team member's first prompt.
-    pub(crate) fn with_team_shared(mut self, shared: Option<String>) -> Self {
-        self.team_shared = shared;
+    /// The top-instruction text, fixed inputs and how the spawn delivered them.
+    pub(crate) fn with_top_instructions(mut self, top: Top) -> Self {
+        self.instructions = top.text;
+        self.instructions_fixed = top.fixed;
+        self.instructions_delivered = top.delivered;
+        self.instructions_resumed = top.resumed;
+        self.instructions_errors.extend(top.reported_errors);
         self
     }
 
-    /// The rich-output note for a fresh provider conversation.
-    pub(crate) fn with_rich_output(mut self, preamble: Option<String>) -> Self {
-        self.rich_output = preamble;
-        self
+    fn spawn_instructions(&self) -> Option<String> {
+        if self.skip_instruction_channel {
+            return None;
+        }
+        self.provider
+            .supports_instructions()
+            .then(|| self.instructions.clone())
+            .flatten()
     }
 
-    /// The always-on checks report note for a fresh provider conversation.
-    pub(crate) fn with_checks_prompt(mut self, prompt: Option<String>) -> Self {
-        self.checks_prompt = prompt;
-        self
-    }
-
-    /// Top instructions delivered by the provider itself on every spawn.
-    pub(crate) fn with_instructions(mut self, instructions: Option<String>) -> Self {
-        self.instructions = instructions;
-        self
+    /// A failed spawn before any output can be retried once without the instruction channel.
+    fn can_retry_spawn_without_instructions(&self) -> bool {
+        self.instructions_delivered
+            && !self.spawn_output_seen
+            && !self.spawn_retry_blocked
+            && !self.skip_instruction_channel
     }
 
     /// Reviews that arrived while the session was dormant, for the first prompt.
@@ -402,83 +430,6 @@ impl Actor {
             cwd: self.cwd.clone(),
             team: self.saved_team.clone(),
         }
-    }
-
-    /// Builds the first-prompt context for a provider conversation that does not exist yet.
-    /// Team members put the byte-identical shared prefix first (memory, common instructions,
-    /// team rules and roster, rich output, checks), then the member-specific tail (identity, own
-    /// block), then history; standalone sessions keep their history, rich output, checks and
-    /// memory order. Called once, so a resumed conversation is never told anything new.
-    async fn add_first_context(&mut self) {
-        if std::mem::replace(&mut self.first_context_added, true) {
-            return;
-        }
-        if !self.fresh {
-            return;
-        }
-        let mut memory = None;
-        if let Some(store) = self.memory.as_ref().filter(|m| m.is_enabled()) {
-            match store.note(self.place()).await {
-                Ok(note) => memory = Some(note),
-                Err(e) => self.emit(AppEventKind::Error(e)),
-            }
-        }
-        let rich_output = self.rich_output.take();
-        let checks_prompt = self.checks_prompt.take();
-        if self.team_shared.is_some() {
-            let (common, member) = self.team_instructions().await;
-            let handle = self.session.agent_handle.as_deref().unwrap_or("assistant");
-            let identity = team_member_identity(handle);
-            let shared = self.team_shared.take();
-            let history = self.handoff.take();
-            self.handoff = Self::join_context([
-                memory,
-                common,
-                shared,
-                rich_output,
-                checks_prompt,
-                Some(identity),
-                member,
-                history,
-            ]);
-        } else {
-            let history = self.handoff.take();
-            self.handoff = Self::join_context([history, rich_output, checks_prompt, memory]);
-        }
-    }
-
-    /// The saved team's common `[Team Instructions]` block and this member's own block (found by
-    /// its handle), whether shared memory is on or not.
-    async fn team_instructions(&self) -> (Option<String>, Option<String>) {
-        let Some((teams, id)) = self
-            .teams
-            .clone()
-            .zip(self.saved_team.as_ref().map(|t| t.id))
-        else {
-            return (None, None);
-        };
-        let handle = self.session.agent_handle.clone();
-        let error = match tokio::task::spawn_blocking(move || teams.read_instructions(id)).await {
-            Ok(Ok((text, _))) => return format_team_instructions(&text, handle.as_deref()),
-            // Deleted since: the session is a one-off now.
-            Ok(Err(TeamStoreError::NotFound)) => return (None, None),
-            Ok(Err(e)) => e.to_string(),
-            Err(e) => e.to_string(),
-        };
-        self.emit(AppEventKind::Error(format!(
-            "Could not read the team instructions: {error}"
-        )));
-        (None, None)
-    }
-
-    fn join_context(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
-        let body = parts
-            .into_iter()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        (!body.is_empty()).then_some(body)
     }
 
     /// Writes the reply's memory tags that need no approval; the others wait in the message for
@@ -596,6 +547,7 @@ impl Actor {
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         }
@@ -644,6 +596,13 @@ impl Actor {
         if self.handle.commands.send(cmd).is_err() {
             self.emit(AppEventKind::Error("provider is not running".into()));
         }
+    }
+
+    /// Sends a prompt to the current child and remembers it until any output arrives, for the
+    /// one startup retry without the instruction channel.
+    fn send_prompt(&mut self, prompt: String) {
+        self.pending_prompts.push_back(prompt.clone());
+        self.command(SessionCommand::SendPrompt(prompt));
     }
 
     /// Returns false when the actor should end.
@@ -730,9 +689,10 @@ impl Actor {
                 self.human_turn = false;
                 self.set_status(SessionStatus::Streaming);
                 let prompt = self.build_prompt(None, prompt_text, true).await;
-                self.command(SessionCommand::SendPrompt(prompt));
+                self.send_prompt(prompt);
             }
             ActorCmd::Interrupt => {
+                self.spawn_retry_blocked = true;
                 if self.ttft_start.take().is_some() {
                     self.emit(AppEventKind::Ttft(TtftEvent::Cancelled));
                 }
@@ -822,11 +782,13 @@ impl Actor {
                 self.store_guest_reviews();
             }
             ActorCmd::Close => {
+                self.spawn_retry_blocked = true;
                 self.shutdown_child().await;
                 self.set_status(SessionStatus::Closed);
                 return false;
             }
             ActorCmd::Shutdown => {
+                self.spawn_retry_blocked = true;
                 self.shutdown_child().await;
                 self.clear_team_turn();
                 return false;
@@ -891,7 +853,31 @@ impl Actor {
             self.set_status(SessionStatus::Streaming);
         }
         let prompt = self.build_prompt(context, text, true).await;
-        self.command(SessionCommand::SendPrompt(prompt));
+        self.send_prompt(prompt);
+    }
+
+    /// The provider answered, so the current conversation has received the top instructions.
+    fn confirm_instructions(&mut self) {
+        let Some(text) = self.instructions_sent.take() else {
+            return;
+        };
+        self.spawn_instructions_done = true;
+        let Some(id) = self.session.provider_session_id.clone() else {
+            self.instructions_sent = Some(text);
+            return;
+        };
+        if self.session.instructed_session.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.session.instructed_session = Some(id.clone());
+        let mut op = self.update();
+        if let WriteOp::UpdateSession {
+            instructed_session, ..
+        } = &mut op
+        {
+            *instructed_session = Some(id);
+        }
+        self.write(op);
     }
 
     /// The provider answered, so its conversation now knows the checks state it was sent.
@@ -921,7 +907,7 @@ impl Actor {
         let prompt = self
             .build_prompt(None, RUN_CHECKS_ONCE.to_string(), false)
             .await;
-        self.command(SessionCommand::SendPrompt(prompt));
+        self.send_prompt(prompt);
     }
 
     /// Stores the waiting diff reviews, if the session is idle.
@@ -1090,6 +1076,74 @@ impl Actor {
         });
     }
 
+    /// Reports each distinct instruction read error once per actor.
+    fn emit_instruction_errors(&mut self, errors: Vec<String>) {
+        for error in errors {
+            if self.instructions_errors.insert(error.clone()) {
+                self.emit(AppEventKind::Error(error));
+            }
+        }
+    }
+
+    /// Reads the memory and team files once more before a conversation's first prompt, so a
+    /// change since creation lands. If the spawn used the channel, respawn with the new text;
+    /// otherwise the new text simply goes in the prompt.
+    async fn refresh_first_prompt_instructions(&mut self) {
+        let (gathered, errors) = instructions::gather(
+            self.instructions_fixed.clone(),
+            self.memory.clone(),
+            self.place(),
+            self.teams.clone(),
+            self.saved_team.clone(),
+            self.session.agent_handle.clone(),
+        )
+        .await;
+        self.emit_instruction_errors(errors);
+        if gathered == self.instructions {
+            return;
+        }
+        self.instructions = gathered;
+        if self.instructions_delivered {
+            self.respawn_with_instructions().await;
+        }
+    }
+
+    /// Respawns the fresh process with the current top instructions after a first-prompt
+    /// gather changed them through the channel.
+    async fn respawn_with_instructions(&mut self) {
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let instructions = self.spawn_instructions();
+        let cfg = SpawnConfig {
+            cwd: self.cwd.clone(),
+            model_id: self.session.model_id.clone(),
+            effort: self.session.effort,
+            auto_mode: self.session.auto_mode,
+            resume,
+            computer_use: self.computer_use.clone(),
+            instructions,
+        };
+        match self.provider.spawn(cfg) {
+            Ok(new) => {
+                let delivered = new.instructions_delivered;
+                let old = std::mem::replace(&mut self.handle, new);
+                self.instructions_delivered = delivered;
+                self.instructions_resumed = resumed;
+                self.spawn_instructions_done = false;
+                self.spawn_output_seen = false;
+                self.spawn_retry_blocked = false;
+                self.pending_error_event = None;
+                self.last_error = None;
+                self.computer_attached.clone_from(&self.computer_use);
+                stop_handle(old).await;
+            }
+            Err(e) => {
+                self.instructions_delivered = false;
+                self.emit(AppEventKind::Error(e.to_string()));
+            }
+        }
+    }
+
     async fn build_prompt(
         &mut self,
         context: Option<String>,
@@ -1100,7 +1154,37 @@ impl Actor {
         if context.is_none() && is_slash_command(&text) {
             return text;
         }
-        self.add_first_context().await;
+        if !self.first_prompt_gathered && self.session.provider_session_id.is_none() {
+            self.first_prompt_gathered = true;
+            self.refresh_first_prompt_instructions().await;
+        }
+        let has_receipt = self
+            .session
+            .provider_session_id
+            .as_deref()
+            .is_some_and(|id| self.session.instructed_session.as_deref() == Some(id));
+        let mut instructions_prompt = None;
+        if let Some(top) = self.instructions.clone() {
+            if self.provider.supports_instructions() {
+                if !self.instructions_delivered {
+                    // The spawn did not deliver through the channel: put the text in the first
+                    // real prompt of this spawn, receipt or not.
+                    if !self.spawn_instructions_done && self.instructions_sent.is_none() {
+                        self.instructions_sent = Some(top.clone());
+                        instructions_prompt = Some(top);
+                    }
+                } else if !has_receipt && self.instructions_sent.is_none() {
+                    self.instructions_sent = Some(top.clone());
+                    if self.instructions_resumed && !self.provider.instructions_apply_on_resume() {
+                        instructions_prompt = Some(top);
+                    }
+                }
+            } else if !has_receipt && self.instructions_sent.is_none() {
+                // First-message providers (Grok, Copilot) keep the per-conversation receipt.
+                self.instructions_sent = Some(top.clone());
+                instructions_prompt = Some(top);
+            }
+        }
         let handoff = self.handoff.take();
         if handoff.is_some() {
             self.handoff_sent.clone_from(&handoff);
@@ -1116,13 +1200,15 @@ impl Actor {
             self.checks_sent = Some(on);
             checks_notice(on)
         });
-        match (handoff, reviews, context, checks) {
-            (None, None, None, None) => text,
-            (handoff, reviews, context, checks) => [handoff, reviews, context, checks, Some(text)]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("\n"),
+        match (instructions_prompt, handoff, reviews, context, checks) {
+            (None, None, None, None, None) => text,
+            (instructions, handoff, reviews, context, checks) => {
+                [instructions, handoff, reviews, context, checks, Some(text)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
         }
     }
 
@@ -1141,8 +1227,47 @@ impl Actor {
         self.write(op);
     }
 
-    /// Returns false when the actor should end.
+    /// Returns false when the actor should end. Holds a startup error `TurnComplete` briefly
+    /// so an error-then-exit provider can take the retry path without losing the prompt.
     async fn on_event(&mut self, ev: ProviderEvent) -> bool {
+        let mut ev = ev;
+        loop {
+            let hold = matches!(&ev, ProviderEvent::TurnComplete { is_error: true, .. })
+                && self.can_retry_spawn_without_instructions();
+            if !hold {
+                return self.process_event(ev).await;
+            }
+            let next = timeout(Duration::from_millis(250), self.handle.events.recv()).await;
+            match next {
+                Ok(Some(ProviderEvent::Exited { code })) => {
+                    // Drop the held error TurnComplete; Exited takes the startup retry path.
+                    ev = ProviderEvent::Exited { code };
+                }
+                Ok(Some(next)) => {
+                    if !self.process_event(ev).await {
+                        return false;
+                    }
+                    ev = next;
+                }
+                Ok(None) => {
+                    if !self.process_event(ev).await {
+                        return false;
+                    }
+                    self.set_status(SessionStatus::Error("provider stopped".into()));
+                    return false;
+                }
+                Err(_) => return self.process_event(ev).await,
+            }
+        }
+    }
+
+    async fn process_event(&mut self, ev: ProviderEvent) -> bool {
+        // A buffered error is real if the process keeps going after it.
+        if !matches!(&ev, ProviderEvent::Error(_) | ProviderEvent::Exited { .. }) {
+            if let Some((msg, at)) = self.pending_error_event.take() {
+                self.emit(AppEventKind::Provider(ProviderEvent::Error(msg), at));
+            }
+        }
         // The CLI can start a turn on its own (a finished background task or subagent), with no
         // prompt from us: output while idle means the session is working.
         if self.status == SessionStatus::Idle
@@ -1158,9 +1283,21 @@ impl Actor {
             self.human_turn = false;
             self.set_status(SessionStatus::Streaming);
         }
+        if matches!(
+            &ev,
+            ProviderEvent::TextDelta(_)
+                | ProviderEvent::ToolInputDelta(_)
+                | ProviderEvent::ThinkingProgress { .. }
+                | ProviderEvent::AssistantText { .. }
+                | ProviderEvent::ToolUse { .. }
+                | ProviderEvent::PermissionRequest { .. }
+        ) {
+            self.spawn_output_seen = true;
+            self.pending_prompts.clear();
+        }
         // The provider answering means it processed the prompt, hand-off included.
         if matches!(
-            ev,
+            &ev,
             ProviderEvent::TextDelta(_)
                 | ProviderEvent::ToolInputDelta(_)
                 | ProviderEvent::ThinkingProgress { .. }
@@ -1169,6 +1306,7 @@ impl Actor {
         ) {
             self.handoff_sent = None;
             self.guest_reviews_sent.clear();
+            self.confirm_instructions();
             self.confirm_checks_notice();
         }
         // TTFT ends at the first output of the turn.
@@ -1342,6 +1480,10 @@ impl Actor {
                     self.pending_guest_reviews = back;
                 }
                 self.checks_sent = None;
+                self.instructions_sent = None;
+                self.pending_prompts.clear();
+                // The process answered; a later exit is its normal error, never a startup retry.
+                self.spawn_retry_blocked = true;
                 if let Some(h) = self.handoff_sent.take() {
                     // The turn ended without any output: the provider may never have seen it.
                     self.handoff = Some(h);
@@ -1367,14 +1509,33 @@ impl Actor {
                 self.reset_meter();
                 tracing::warn!(session = %self.session.id.0, %msg, "provider error");
                 self.last_error = Some(msg.clone());
+                if self.can_retry_spawn_without_instructions() {
+                    self.pending_error_event = Some((msg.clone(), event_at));
+                    return true;
+                }
             }
             ProviderEvent::Exited { code } => {
-                self.ttft_start = None;
-                self.reset_meter();
                 let msg = self
                     .last_error
                     .take()
                     .unwrap_or_else(|| format!("provider exited (code {code:?})"));
+                if self.can_retry_spawn_without_instructions() {
+                    self.pending_error_event = None;
+                    tracing::warn!(
+                        session = %self.session.id.0,
+                        error = %msg,
+                        "provider exited before any output; retrying without top instructions in the channel"
+                    );
+                    if self.retry_spawn_without_instructions().await.is_ok() {
+                        self.resend_pending_prompts();
+                        return true;
+                    }
+                }
+                self.ttft_start = None;
+                self.reset_meter();
+                if let Some((err, at)) = self.pending_error_event.take() {
+                    self.emit(AppEventKind::Provider(ProviderEvent::Error(err), at));
+                }
                 self.emit(AppEventKind::Provider(ev, event_at));
                 self.set_status(SessionStatus::Error(msg));
                 return false;
@@ -1431,6 +1592,17 @@ impl Actor {
             .unwrap_or_else(|| self.session.model_id.clone());
         let effort = self.pending_effort.take().unwrap_or(self.session.effort);
         self.background = 0;
+        let (gathered, errors) = instructions::gather(
+            self.instructions_fixed.clone(),
+            self.memory.clone(),
+            self.place(),
+            self.teams.clone(),
+            self.saved_team.clone(),
+            self.session.agent_handle.clone(),
+        )
+        .await;
+        self.emit_instruction_errors(errors);
+        self.instructions = gathered;
         self.shutdown_child().await;
         self.session.model_id = model_id.clone();
         self.session.effort = effort;
@@ -1445,18 +1617,28 @@ impl Actor {
             *e = Some(effort);
         }
         self.write(op);
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let instructions = self.spawn_instructions();
         let cfg = SpawnConfig {
             cwd: self.cwd.clone(),
             model_id,
             effort,
             auto_mode: self.session.auto_mode,
-            resume: self.session.provider_session_id.clone(),
+            resume,
             computer_use: self.computer_use.clone(),
-            instructions: self.instructions.clone(),
+            instructions,
         };
         self.computer_attached.clone_from(&self.computer_use);
         match self.provider.spawn(cfg) {
             Ok(h) => {
+                self.instructions_delivered = h.instructions_delivered;
+                self.instructions_resumed = resumed;
+                self.spawn_instructions_done = false;
+                self.spawn_output_seen = false;
+                self.spawn_retry_blocked = false;
+                self.pending_error_event = None;
+                self.last_error = None;
                 self.handle = h;
                 true
             }
@@ -1464,6 +1646,61 @@ impl Actor {
                 self.set_status(SessionStatus::Error(e.to_string()));
                 false
             }
+        }
+    }
+
+    /// Starts one replacement process without the top-instruction channel after a child died
+    /// before any output. Later spawns of this actor skip the channel too.
+    async fn retry_spawn_without_instructions(&mut self) -> Result<(), String> {
+        self.skip_instruction_channel = true;
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let cfg = SpawnConfig {
+            cwd: self.cwd.clone(),
+            model_id: self.session.model_id.clone(),
+            effort: self.session.effort,
+            auto_mode: self.session.auto_mode,
+            resume,
+            computer_use: self.computer_use.clone(),
+            instructions: None,
+        };
+        let handle = self.provider.spawn(cfg).map_err(|e| e.to_string())?;
+        self.handle = handle;
+        self.instructions_delivered = false;
+        self.instructions_resumed = resumed;
+        self.spawn_instructions_done = false;
+        self.spawn_output_seen = false;
+        self.spawn_retry_blocked = false;
+        self.pending_error_event = None;
+        self.last_error = None;
+        self.computer_attached.clone_from(&self.computer_use);
+        Ok(())
+    }
+
+    /// Replays the exact unanswered prompts to the replacement child, adding the top
+    /// instructions in front of the first real prompt when this spawn needs them and they are
+    /// not already present there.
+    fn resend_pending_prompts(&mut self) {
+        let prompts: Vec<String> = self.pending_prompts.drain(..).collect();
+        if prompts.is_empty() {
+            return;
+        }
+        let mut needs_instructions = if self.provider.supports_instructions() {
+            true
+        } else {
+            !instructions::has_receipt(&self.session)
+        };
+        for mut prompt in prompts {
+            if needs_instructions && !is_slash_command(&prompt) {
+                if let Some(top) = self.instructions.as_deref() {
+                    if !prompt.starts_with(top) {
+                        prompt = format!("{top}\n{prompt}");
+                    }
+                    self.instructions_sent = Some(top.to_string());
+                }
+                needs_instructions = false;
+            }
+            self.command(SessionCommand::SendPrompt(prompt));
         }
     }
 
@@ -1480,6 +1717,19 @@ impl Actor {
         })
         .await;
     }
+}
+
+/// Asks a replaced child to stop and waits (bounded) for its `Exited`.
+async fn stop_handle(mut handle: SessionHandle) {
+    let _ = handle.commands.send(SessionCommand::Shutdown);
+    let _ = timeout(Duration::from_secs(8), async {
+        while let Some(ev) = handle.events.recv().await {
+            if matches!(ev, ProviderEvent::Exited { .. }) {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 /// One-line checks state, sent once with the next message after a change.
@@ -1572,6 +1822,7 @@ mod tests {
             auto_mode: false,
             checks_enabled: true,
             checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1586,6 +1837,7 @@ mod tests {
         let handle = SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         };
         let mut actor = Actor::new(
             session,
@@ -1683,7 +1935,11 @@ mod tests {
                 }
             }
         });
-        SessionHandle { commands, events }
+        SessionHandle {
+            commands,
+            events,
+            instructions_delivered: false,
+        }
     }
 
     impl AgentProvider for FakeProvider {
@@ -1770,6 +2026,7 @@ mod tests {
             auto_mode: false,
             checks_enabled: true,
             checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,

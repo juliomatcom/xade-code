@@ -4,6 +4,7 @@ mod fork;
 mod fsutil;
 pub mod git;
 mod handoff;
+mod instructions;
 mod manager;
 mod memory;
 mod multi;
@@ -34,8 +35,8 @@ pub use memory::{
     MemoryUpdate, Place as MemoryPlace, TeamRef,
 };
 pub use review::{
-    named_by_edit_calls, parse_review_suggested_prompt, parse_review_usage, ReviewUsage,
-    BUNDLED_DIFF_REVIEW_PROMPT, DIFF_REVIEW_TOOL,
+    is_shell_tool, named_by_calls, parse_review_suggested_prompt, parse_review_usage,
+    shell_command, ReviewUsage, BUNDLED_DIFF_REVIEW_PROMPT, DIFF_REVIEW_TOOL,
 };
 pub use schedule::{next_after, within_grace, ScheduleStore, ScheduleStoreError, GRACE_WINDOW};
 pub use team::{TeamStore, TeamStoreError};

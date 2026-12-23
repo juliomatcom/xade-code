@@ -1,12 +1,11 @@
 # Top instructions
 How Xade gives a model its standing rules. Read before adding, moving or delivering any text a model must follow for a whole session. Wire details live in each `*-protocol.md`.
 
-Lines marked **[2c]** are the agreed contract and not in the code yet: build to them, and drop the mark in the change that lands them. Until then `add_first_context` (architecture.md) still puts team rules, rich output, team instructions and memory in the first message.
-
 ## Rules
 - Standing text goes in top instructions, never in repeated reminders: no per-turn token cost.
-- Must land: a session whose instructions are known not to have arrived gets them in its next prompt. **[2c]**
+- Must land: a session whose instructions are known not to have arrived gets them in its next prompt.
 - Never twice: one conversation gets the text through one path.
+- Rich output and checks are core text for every session: bundled with the app, no setting, no file copy. A leftover `rich_output_prompt` key or `prompts/rich-output.md` is ignored and left alone.
 - Checks is one static text covering on and off, identical for every session; toggling it is a one-time state change announced once in the next user or broadcast message (`[Xade: checks are now off]`/`[Xade: checks are now on]`), never a new instruction file or repeated reminder.
 - The user's own provider instructions (Codex `developer_instructions`, OpenCode `instructions`, project `AGENTS.md`/`CLAUDE.md`) are kept; ours are added after them, never instead of them.
 - An instructions problem never blocks a session from starting.
@@ -19,7 +18,7 @@ Lines marked **[2c]** are the agreed contract and not in the code yet: build to 
 | Broadcasts, one-time state changes (checks on/off) | The next message, once |
 | Throwaway turns, diff reviews, read-only asks | Their own prompt; `instructions: None` |
 
-## Builder **[2c]**
+## Builder
 - `crates/runtime/src/instructions.rs` is the only place that assembles the text: a pure function from typed inputs to one `String`.
 - Block order runs from stable to changing, so provider prompt caches reuse the prefix: team rules and roster, rich output, checks, common team instructions, identity and the member's own block, memory. Empty blocks are skipped.
 - It runs at every spawn (create, wake, respawn, refresh, fork, schedule), with disk reads before the spawn and off the UI thread. A block that cannot be read is reported and skipped; the rest still goes.
@@ -38,14 +37,17 @@ Lines marked **[2c]** are the agreed contract and not in the code yet: build to 
 | Grok, Copilot | first message, by decision; own channels (Grok `--rules`, Copilot `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`) are unverified | — | — |
 
 - Local shares OpenCode's path; not checked with a real local model.
+- Top instructions survive context compaction: confirmed live on Claude, assumed for Codex, OpenCode, Local and Antigravity (not tested, by decision). First-message text (Grok, Copilot) can be lost to it.
+- `AgentProvider::instructions_apply_on_resume` reports the resume behavior in the table: true for OpenCode, Local and Antigravity; false for Claude, Codex and the first-message providers.
 - Files (`xade_core::instructions`): `<temp>/xade-instructions-<uid>/<hash of text>/`, 0700 folders and 0600 files, atomic write, skipped when unchanged. One folder holds one text, because Antigravity exposes the whole folder to the model.
-- These files can hold memory: folders unused for 7 days are deleted at app start, a spawn refreshes its folder's time, and a folder in use is never deleted. Tests use their own root. **[2c]**
+- These files can hold memory: entries in the instruction root older than 30 days are deleted once at app start, off the UI thread; each spawn refreshes its text folder's age, including when the write is skipped, and cleanup never follows symlinks or fails startup.
+- Tests use their own instruction root and leave the shared folder alone.
 
-## Fallback **[2c]**
+## Fallback
 - Every spawn resolves to `Delivered` or `NotDelivered(reason)` before the first prompt is sent.
 - A receipt is stored per `provider_session_id`, only after the provider has answered. A new or replaced conversation has none.
-- Before a real prompt: no receipt and delivery not confirmed for this conversation → the full text goes in front of that prompt once. A prompt that fails before an answer leaves no receipt, so the text goes again with the next one.
-- On resume without a receipt, `Delivered` counts only for providers that apply added text (table above). This is a provider capability, never a provider match in the runtime. Chats older than receipts take this path once.
+- A channel provider whose spawn did not deliver through its channel (failed write or skipped channel after a startup retry) puts the full text in front of the first real prompt of that spawn, receipt or not: once until the first output, and again if that turn had no output; a resume without receipt still adds it when the provider ignores added text (table above), and first-message providers (Grok, Copilot) keep the receipt rule only.
+- A turn that has ended (`TurnComplete`) means the process answered, so a later exit is its normal error and there is no startup retry after it.
 - A leading slash command goes alone and the text follows with the next prompt. The user's visible message never changes.
 
 | Failure | Response |

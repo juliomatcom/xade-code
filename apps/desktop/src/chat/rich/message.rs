@@ -702,7 +702,11 @@ impl Canvas<'_> {
         displayed: Option<&(SnapshotKey, MediaState)>,
     ) {
         let t = &crate::i18n::t().chat;
-        if !media.canvases.live.show_live_picture(ui, card, self.title) {
+        if !media
+            .canvases
+            .live
+            .show_live_picture(ui, card, self.title, media.points.any_active())
+        {
             if let Some((key, state)) = displayed {
                 self.snapshot_picture(ui, media, *key, state, false);
             } else {
@@ -1116,6 +1120,13 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     let room = ctx.content_rect().size() * LIGHTBOX_SHARE - margins;
     let room = room - egui::vec2(0.0, LIGHTBOX_HEADER);
     let point_id = lightbox_point_id(&zoom.key);
+    let live_source = match (&zoom.key, zoom.owner) {
+        (MediaKey::Snapshot(key), owner) if owner != ShaderOwner::None => {
+            let card = crate::chat::canvas::live::LiveCardKey::new(owner, key.source_hash);
+            media.canvases.live.is_live(card).then_some(key.source_hash)
+        }
+        _ => None,
+    };
     let mut close = false;
     let modal = crate::ui::modal(ctx, egui::Id::unique("media_lightbox"))
         .plain()
@@ -1212,6 +1223,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                             zoom.owner,
                             &media.points,
                             point_id,
+                            live_source,
                         )
                     {
                         close = true;
@@ -1850,6 +1862,55 @@ mod tests {
     }
 
     #[test]
+    fn a_live_canvas_card_click_focuses_unless_point_pick_is_active() {
+        use crate::chat::canvas::snapshot_key;
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let text = "```canvas Demo\n<p>hi</p>\n```";
+        let hash = canvas_hash(text);
+        let media = MediaCache::default();
+        let mut h = unstepped_chat(text, owner, media);
+        let key = snapshot_key(hash, h.ctx.pixels_per_point());
+        let card = crate::chat::canvas::live::LiveCardKey::new(owner, hash);
+        let image = std::sync::Arc::new(egui::ColorImage::filled(
+            [8, 5],
+            egui::Color32::from_rgb(10, 20, 30),
+        ));
+        h.state()
+            .media
+            .canvases
+            .live
+            .simulate_live_for_test(&h.ctx, owner, key, image);
+        h.step();
+        h.run_steps(2);
+        let picture = h
+            .get_all_by_label("Demo")
+            .map(|node| node.rect())
+            .max_by(|a, b| {
+                (a.width() * a.height())
+                    .partial_cmp(&(b.width() * b.height()))
+                    .unwrap()
+            })
+            .expect("live picture");
+        let pos = picture.center();
+        click_pos(&mut h, pos);
+        assert!(
+            h.state().media.canvases.live.is_focused(card),
+            "a click focuses the live tab with no pick active"
+        );
+        h.state().media.canvases.live.release_focus();
+        h.state()
+            .media
+            .points
+            .toggle(egui::Id::unique("pick-active-test"));
+        assert!(h.state().media.points.any_active());
+        click_pos(&mut h, pos);
+        assert!(
+            !h.state().media.canvases.live.is_focused(card),
+            "an active Point & Fix pick must not focus the live tab"
+        );
+    }
+
+    #[test]
     fn a_live_canvas_card_shows_last_picture_and_show_window_while_preview_is_open() {
         use crate::chat::canvas::snapshot_key;
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
@@ -2155,6 +2216,7 @@ mod tests {
                 crop,
                 rect,
                 is_pin,
+                ..
             } => {
                 assert_eq!(*got, owner);
                 assert!(*is_pin);

@@ -1,15 +1,13 @@
-//! The fork, diff review and rich-output prompt files.
+//! The fork and diff review prompt files.
 
 use super::*;
 
 /// Creates the default prompt files from the bundled text unless they already exist (an
-/// edited or deleted-and-recreated file is never overwritten), and updates an unedited rich-output
-/// note from an earlier version. Blocking.
+/// edited or deleted-and-recreated file is never overwritten). Blocking.
 pub fn ensure_default_prompts(data_dir: &Path) {
     for (file, text) in [
         (DEFAULT_FORK_PROMPT_FILE, BUNDLED_FORK_PROMPT),
         (DEFAULT_FORK_RESUME_PROMPT_FILE, BUNDLED_FORK_RESUME_PROMPT),
-        (DEFAULT_RICH_OUTPUT_PROMPT_FILE, BUNDLED_RICH_OUTPUT_PROMPT),
         (DEFAULT_DIFF_REVIEW_PROMPT_FILE, BUNDLED_DIFF_REVIEW_PROMPT),
     ] {
         let path = data_dir.join(file);
@@ -29,28 +27,6 @@ pub fn ensure_default_prompts(data_dir: &Path) {
             Err(e) => tracing::warn!(error = %e, file, "could not create a prompt file"),
         }
     }
-    update_rich_output_prompt(&data_dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE));
-}
-
-/// Replaces the rich-output note with the bundled one when it still holds an earlier bundled text.
-fn update_rich_output_prompt(path: &Path) {
-    let current = match std::fs::read_to_string(path) {
-        Ok(text) => text.replace("\r\n", "\n"),
-        Err(e) => {
-            tracing::warn!(error = %e, "could not read the rich-output prompt file");
-            return;
-        }
-    };
-    let unedited = PREVIOUS_RICH_OUTPUT_PROMPTS
-        .iter()
-        .any(|previous| previous.replace("\r\n", "\n").trim() == current.trim());
-    if !unedited {
-        return;
-    }
-    match crate::workspace::editor::write_atomic(path, BUNDLED_RICH_OUTPUT_PROMPT) {
-        Ok(()) => tracing::info!("rich-output prompt file updated"),
-        Err(e) => tracing::warn!(error = %e, "could not update the rich-output prompt file"),
-    }
 }
 
 /// The bundled text of the prompt file named `file_name` (`fork-handoff.md`, ...), `None` for any
@@ -59,7 +35,6 @@ pub fn bundled_default(file_name: &str) -> Option<&'static str> {
     [
         (DEFAULT_FORK_PROMPT_FILE, BUNDLED_FORK_PROMPT),
         (DEFAULT_FORK_RESUME_PROMPT_FILE, BUNDLED_FORK_RESUME_PROMPT),
-        (DEFAULT_RICH_OUTPUT_PROMPT_FILE, BUNDLED_RICH_OUTPUT_PROMPT),
         (DEFAULT_DIFF_REVIEW_PROMPT_FILE, BUNDLED_DIFF_REVIEW_PROMPT),
     ]
     .into_iter()
@@ -82,24 +57,6 @@ pub fn read_fork_resume_prompt(path: Option<&Path>) -> (String, Option<String>) 
 /// Blocking.
 pub fn read_diff_review_prompt(path: Option<&Path>) -> (String, Option<String>) {
     read_prompt(path, BUNDLED_DIFF_REVIEW_PROMPT, "Diff review prompt")
-}
-
-/// The rich output note in `path`, `None` when the file is blank. A missing or unreadable one
-/// falls back like `read_fork_prompt`. Blocking.
-pub fn read_rich_output_prompt(path: &Path) -> (Option<String>, Option<String>) {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let text = text.trim();
-            ((!text.is_empty()).then(|| text.to_string()), None)
-        }
-        Err(e) => (
-            Some(BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string()),
-            Some(format!(
-                "Rich output prompt {} cannot be read ({e}); using the bundled one",
-                path.display()
-            )),
-        ),
-    }
 }
 
 pub(super) fn read_prompt(

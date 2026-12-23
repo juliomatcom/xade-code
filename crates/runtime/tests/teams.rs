@@ -73,13 +73,13 @@ async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
             .find(what)
             .unwrap_or_else(|| panic!("no {what} in {prompt}"))
     };
-    assert_eq!(at("[Xade Memory]"), 0);
-    assert!(
-        at("[Team Instructions]\n#a-1 leads.\n[End Team Instructions]")
-            < at("[Team Session Instructions]")
-    );
+    assert_eq!(at("[Team Session Instructions]"), 0);
     assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
-    assert!(at("[Xade Rich Output]") < at("You are #a-1"));
+    assert!(
+        at("[Xade Rich Output]") < at("[Team Instructions]\n#a-1 leads.\n[End Team Instructions]")
+    );
+    assert!(at("[Team Instructions]\n#a-1 leads.\n[End Team Instructions]") < at("You are #a-1"));
+    assert!(at("You are #a-1") < at("[Xade Memory]"));
     assert!(prompt.contains("Team:\n- style: be terse\n"), "{prompt}");
     assert!(prompt.contains("workspace|global|team"));
     assert!(prompt.ends_with("go"));
@@ -106,13 +106,12 @@ async fn each_member_gets_the_common_block_and_only_its_own() {
     rig.idle(ids[1]).await;
     let first = |m: &str| rig.script.prompts_for(m)[0].clone();
     assert!(
-        first("a").starts_with(
-            "[Team Instructions]\nAll: be brief.\n[End Team Instructions]\n\n\
-             [Team Session Instructions]\nTeam roster:\n"
-        ),
+        first("a").starts_with("[Team Session Instructions]\nTeam roster:\n"),
         "{}",
         first("a")
     );
+    assert!(first("a")
+        .contains("[Team Instructions]\nAll: be brief.\n[End Team Instructions]\n\nYou are #a-1"));
     assert!(first("a").contains("You are #a-1"));
     assert!(
         first("a").find("You are #a-1").unwrap()
@@ -120,10 +119,11 @@ async fn each_member_gets_the_common_block_and_only_its_own() {
     );
     // A member without a block of its own gets the common part only.
     assert!(
-        first("b").starts_with("[Team Instructions]\nAll: be brief.\n[End Team Instructions]\n\n"),
+        first("b").starts_with("[Team Session Instructions]\nTeam roster:\n"),
         "{}",
         first("b")
     );
+    assert!(first("b").contains("[Team Instructions]\nAll: be brief.\n[End Team Instructions]"));
     assert!(!first("a").contains("Nobody") && !first("b").contains("Only a"));
 }
 
@@ -175,7 +175,8 @@ async fn instructions_are_sent_with_shared_memory_off() {
     rig.send_team(multi, "go");
     rig.idle(ids[0]).await;
     let prompt = &rig.script.prompts_for("a")[0];
-    assert!(prompt.starts_with("[Team Instructions]\nbe careful"));
+    assert!(prompt.starts_with("[Team Session Instructions]"));
+    assert!(prompt.contains("[Team Instructions]\nbe careful"));
     assert!(!prompt.contains("[Xade Memory]"), "{prompt}");
 }
 
@@ -230,12 +231,13 @@ async fn a_one_off_team_has_team_memory_once_saved() {
     rig.send_team(multi, "#b-1: start");
     rig.idle(ids[1]).await;
     let first = &rig.script.prompts_for("b")[0];
-    assert!(first.starts_with("[Xade Memory]\n"), "{first}");
+    assert!(first.starts_with("[Team Session Instructions]"), "{first}");
     assert!(first.contains("Team:\n- k: v\n"));
     let instructions = first
         .find("[Team Instructions]\nrules\n[End Team Instructions]")
         .unwrap_or_else(|| panic!("{first}"));
-    assert!(first.find("[Team Session Instructions]").unwrap() > instructions);
+    assert!(first.find("[Team Session Instructions]").unwrap() < instructions);
+    assert!(instructions < first.find("[Xade Memory]").unwrap());
     xade_runtime::flush(&rig.h.writer).await;
     let stored = rig.h.reader.load_multi_session(multi).await.unwrap();
     assert_eq!(stored.multi.team_id, Some(team.id));

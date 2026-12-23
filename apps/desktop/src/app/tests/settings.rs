@@ -98,47 +98,33 @@ fn backup_results_are_reported_and_a_checked_file_waits_for_confirmation() {
 }
 
 #[test]
-fn the_checks_prompt_is_sent_once_with_rich_output_on_or_off() {
+fn rich_output_and_checks_are_always_sent_at_startup() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let (mut app, dir) = test_app(&rt);
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     app.cmd_tx = cmd_tx;
-    for rich in [
-        Some(std::path::PathBuf::from("prompts/rich-output.md")),
-        None,
-    ] {
-        app.config.rich_output_prompt = rich;
-        while cmd_rx.try_recv().is_ok() {}
-        app.send_checks_prompt();
-        let sent: Vec<ManagerCmd> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
-        assert_eq!(sent.len(), 1, "one command from startup");
-        assert!(matches!(
-            &sent[0],
-            ManagerCmd::SetChecksPrompt(Some(prompt))
-                if prompt == config::BUNDLED_CHECKS_PROMPT.trim()
-        ));
-        assert!(
-            !sent
-                .iter()
-                .any(|cmd| matches!(cmd, ManagerCmd::SetPreamble(_))),
-            "the rich-output preamble stays separate"
-        );
-    }
+    app.send_core_instructions();
+    let sent: Vec<ManagerCmd> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+    assert!(matches!(
+        &sent[..],
+        [ManagerCmd::SetPreamble(Some(rich)), ManagerCmd::SetChecksPrompt(Some(checks))]
+            if rich == config::BUNDLED_RICH_OUTPUT_PROMPT.trim()
+                && checks == config::BUNDLED_CHECKS_PROMPT.trim()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What an import changed for the running app: the manager re-reads imported schedules, the
-/// prompts and the diff review choices apply without a restart.
+/// What an import changed for the running app: the manager re-reads imported schedules and
+/// the diff review choices apply without a restart.
 #[test]
-fn an_import_updates_the_running_schedules_prompts_and_review_choices() {
+fn an_import_updates_the_running_schedules_and_review_choices() {
     use xade_core::{Effort, ProviderId};
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     app.cmd_tx = cmd_tx;
-    app.config.rich_output_prompt = None;
     app.config_watch = Some(config::Watch::new(config::path(&dir)));
     // Every command the import sent so far (the window refreshes send others too).
     let sent = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>| {
@@ -174,29 +160,6 @@ fn an_import_updates_the_running_schedules_prompts_and_review_choices() {
             .count(),
         1
     );
-
-    // New prompt files reload the preamble, unless the settings reload already does.
-    import(
-        &mut app,
-        backup::ImportOutcome {
-            prompt_files_added: 1,
-            ..backup::ImportOutcome::default()
-        },
-    );
-    assert!(sent(&mut cmd_rx)
-        .iter()
-        .any(|c| matches!(c, ManagerCmd::SetPreamble(None))));
-    import(
-        &mut app,
-        backup::ImportOutcome {
-            prompt_files_added: 1,
-            settings_replaced: true,
-            ..backup::ImportOutcome::default()
-        },
-    );
-    assert!(!sent(&mut cmd_rx)
-        .iter()
-        .any(|c| matches!(c, ManagerCmd::SetPreamble(_))));
 
     let merged =
         std::iter::once((ProviderId::Claude, ("opus".to_string(), Effort::High))).collect();

@@ -22,6 +22,7 @@ use super::snapshot::{
     self, CdnCache, CdnResponse, FetchDecision, FetchPolicy, Fetcher, CANVAS_URL,
 };
 use super::{SnapshotKey, SNAPSHOT_H, SNAPSHOT_W};
+use crate::chat::point::{self, ElementPick, ElementReply, ElementResult};
 use crate::chat::shader::ShaderOwner;
 
 pub(crate) const LIVE_CSP: &str =
@@ -35,6 +36,95 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const UI_HEARTBEAT_EVERY: Duration = Duration::from_millis(500);
 const MAX_LIVE_TABS: usize = 16;
+
+/// Runs in the tab's isolated world, where the page cannot replace `elementFromPoint`. `area` is in
+/// visible page coordinates (`DOM.getNodeForLocation` would count from the top of a scrolled page).
+/// It climbs to the useful element and returns raw role/tag/name; Rust sanitizes the fields before
+/// they reach the UI.
+const ELEMENT_JS: &str = r#"function(area) {
+  const px = area.x + area.w / 2, py = area.y + area.h / 2;
+  let el = document.elementFromPoint(px, py);
+  while (el && el.shadowRoot) {
+    const inner = el.shadowRoot.elementFromPoint(px, py);
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  if (!el) return null;
+  const tagOf = (e) => (e.tagName || '').toLowerCase();
+  const attr = (e, name) => (e.getAttribute(name) || '').trim();
+  const target = (e) => {
+    const t = tagOf(e);
+    return t === 'a' || t === 'button' || t === 'img' || t === 'input' || t === 'select' || t === 'textarea' || /^h[1-6]$/.test(t) || attr(e, 'role') !== '';
+  };
+  const skipText = (e) => {
+    const t = tagOf(e);
+    if (t === 'script' || t === 'style' || t === 'noscript' || t === 'textarea' || t === 'select') return true;
+    if (t === 'input' && attr(e, 'type').toLowerCase() === 'password') return true;
+    return e.isContentEditable === true;
+  };
+  const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+  let chosen = null;
+  if (area && !area.isPin) {
+    let cur = el;
+    for (let i = 0; cur && i < 100; i++, cur = cur.parentElement) {
+      const t = tagOf(cur);
+      if (t === 'body' || t === 'html') break;
+      const r = box(cur);
+      if (r.left <= area.x + 0.5 && r.top <= area.y + 0.5 && r.right >= area.x + area.w - 0.5 && r.bottom >= area.y + area.h - 0.5) {
+        chosen = cur;
+        break;
+      }
+    }
+    if (!chosen) return null;
+  } else {
+    let cur = el;
+    for (let i = 0; cur && i <= 5; i++, cur = cur.parentElement) {
+      if (target(cur)) { chosen = cur; break; }
+    }
+    if (!chosen) chosen = el;
+  }
+  const restricted = (e) => {
+    const t = tagOf(e);
+    if (t === 'textarea' || t === 'select') return true;
+    if (t === 'input' && attr(e, 'type').toLowerCase() === 'password') return true;
+    return e.isContentEditable === true;
+  };
+  const clip = (s) => {
+    const out = [];
+    for (const c of Array.from(String(s || ''))) {
+      out.push(c);
+      if (out.length >= 240) break;
+    }
+    return out.join('');
+  };
+  let name = '';
+  if (restricted(chosen)) {
+    name = attr(chosen, 'aria-label') || attr(chosen, 'title') || attr(chosen, 'placeholder');
+  } else {
+    name = attr(chosen, 'aria-label') || attr(chosen, 'alt') || attr(chosen, 'title') || attr(chosen, 'placeholder');
+    if (!name) {
+      const parts = [];
+      let total = 0;
+      const walk = (node) => {
+        if (total >= 240 || !node) return;
+        if (node.nodeType === 3) {
+          const parent = node.parentElement;
+          if (parent && !skipText(parent)) {
+            const text = String(node.nodeValue || '');
+            parts.push(text);
+            total += text.length;
+          }
+          return;
+        }
+        if (node.nodeType !== 1 || skipText(node)) return;
+        for (const child of node.childNodes) walk(child);
+      };
+      for (const child of chosen.childNodes) walk(child);
+      name = parts.join(' ');
+    }
+  }
+  return { role: attr(chosen, 'role').toLowerCase(), tag: tagOf(chosen), name: clip(name) };
+}"#;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LiveTimings {
@@ -217,6 +307,12 @@ enum Command {
     },
     Release {
         card: LiveCardKey,
+    },
+    Element {
+        card: LiveCardKey,
+        pick: ElementPick,
+        reply: Sender<ElementResult>,
+        wake: egui::Context,
     },
     #[cfg(test)]
     QueryTargets(Sender<Vec<Value>>),
@@ -461,6 +557,8 @@ impl Default for LiveHost {
                 memory: None,
                 next_request: 1,
                 config: LiveConfig::default(),
+                #[cfg(test)]
+                test_element: None,
             }),
         }
     }
@@ -477,6 +575,8 @@ struct HostUi {
     memory: Option<MemoryReading>,
     next_request: u64,
     config: LiveConfig,
+    #[cfg(test)]
+    test_element: Option<ElementReply>,
 }
 
 impl HostUi {
@@ -548,6 +648,38 @@ impl LiveHost {
 
     pub(crate) fn preview_open(&self, card: LiveCardKey) -> bool {
         self.inner.borrow().preview_open.contains(&card)
+    }
+
+    /// Asks the live tab for the page element under a pick. Non-blocking: the result arrives on
+    /// the returned channel; `None` when no worker is running.
+    pub(crate) fn element_at(
+        &self,
+        card: LiveCardKey,
+        pick: ElementPick,
+        wake: egui::Context,
+    ) -> Option<Receiver<ElementResult>> {
+        #[cfg(test)]
+        if let Some(reply) = self.inner.borrow_mut().test_element.take() {
+            let (reply_tx, rx) = mpsc::channel();
+            let _ = reply_tx.send(ElementResult {
+                reply,
+                at: Instant::now(),
+            });
+            return Some(rx);
+        }
+        let inner = self.inner.borrow();
+        let handle = inner.handle.as_ref()?;
+        let (reply, rx) = mpsc::channel();
+        handle
+            .tx
+            .send(Event::Ui(Command::Element {
+                card,
+                pick,
+                reply,
+                wake,
+            }))
+            .ok()?;
+        Some(rx)
     }
 
     /// Closes every live tab of `owner`; called when its chat window closes.
@@ -951,9 +1083,10 @@ impl LiveHost {
         ui: &mut egui::Ui,
         card: LiveCardKey,
         title: &str,
+        picking: bool,
     ) -> bool {
         let room = egui::vec2(ui.available_width().min(560.0), CANVAS_SNAPSHOT_HEIGHT);
-        self.show_live_picture_in(ui, card, title, room)
+        self.show_live_picture_in(ui, card, title, room, picking)
     }
 
     /// Draws the live screenshot fitted into `room`; the one place that paints and feeds input.
@@ -963,6 +1096,7 @@ impl LiveHost {
         card: LiveCardKey,
         title: &str,
         room: Vec2,
+        picking: bool,
     ) -> bool {
         let Some(texture_id) = self.texture_id(card) else {
             return false;
@@ -975,16 +1109,18 @@ impl LiveHost {
                 .sense(egui::Sense::click_and_drag()),
         );
         let rect = response.rect;
-        if response.is_pointer_button_down_on() || response.clicked() {
+        if !picking && (response.is_pointer_button_down_on() || response.clicked()) {
             self.focus(card, rect);
             ui.ctx().request_repaint();
         }
         if self.is_focused(card) {
             self.inner.borrow_mut().focus_rect = Some(rect);
-            if response.is_pointer_button_down_on() {
+            if !picking && response.is_pointer_button_down_on() {
                 ui.ctx().set_dragged_id(response.id);
             }
-            self.forward_input(ui, card, rect);
+            if !picking {
+                self.forward_input(ui, card, rect);
+            }
             ui.painter().rect_stroke(
                 rect,
                 egui::CornerRadius::same(theme_chip_radius()),
@@ -1123,6 +1259,11 @@ impl LiveHost {
     }
 
     #[cfg(test)]
+    pub(crate) fn simulate_element_reply_for_test(&self, reply: ElementReply) {
+        self.inner.borrow_mut().test_element = Some(reply);
+    }
+
+    #[cfg(test)]
     pub(crate) fn simulate_memory_for_test(&self, reading: Option<MemoryReading>) {
         self.inner.borrow_mut().memory = reading;
     }
@@ -1195,6 +1336,13 @@ struct PendingReq {
     kind: PendingKind,
 }
 
+struct ElementQuery {
+    tab_id: u64,
+    pick: ElementPick,
+    reply: Sender<ElementResult>,
+    wake: egui::Context,
+}
+
 #[derive(Clone, Copy)]
 enum PendingKind {
     Ignore,
@@ -1220,6 +1368,18 @@ enum PendingKind {
     },
     StartScreencast {
         tab_id: u64,
+    },
+    ElementFrame {
+        tab_id: u64,
+        query_id: u64,
+    },
+    ElementWorld {
+        tab_id: u64,
+        query_id: u64,
+    },
+    ElementName {
+        tab_id: u64,
+        query_id: u64,
     },
     #[cfg(test)]
     QueryTargets,
@@ -1304,6 +1464,8 @@ struct Worker {
     session_tab: HashMap<String, u64>,
     target_tab: HashMap<String, u64>,
     pending: HashMap<u64, PendingReq>,
+    element_queries: HashMap<u64, ElementQuery>,
+    next_element_query: u64,
     queued_opens: VecDeque<OpenRequest>,
     browser_ready: bool,
     browser_generation: u64,
@@ -1350,6 +1512,8 @@ fn worker_loop(
         session_tab: HashMap::new(),
         target_tab: HashMap::new(),
         pending: HashMap::new(),
+        element_queries: HashMap::new(),
+        next_element_query: 1,
         queued_opens: VecDeque::new(),
         browser_ready: false,
         browser_generation: 0,
@@ -1418,6 +1582,7 @@ impl Worker {
             return;
         }
         self.shutting_down = true;
+        self.cancel_all_element_queries();
         self.tabs.clear();
         self.owner_tab.clear();
         self.session_tab.clear();
@@ -1434,6 +1599,7 @@ impl Worker {
     }
 
     fn stop_browser(&mut self) {
+        self.cancel_all_element_queries();
         self.pending.clear();
         self.session_tab.clear();
         self.target_tab.clear();
@@ -1485,6 +1651,12 @@ impl Worker {
                     self.release_all(id);
                 }
             }
+            Command::Element {
+                card,
+                pick,
+                reply,
+                wake,
+            } => self.start_element_query(card, pick, reply, wake),
             #[cfg(test)]
             Command::QueryTargets(reply) => {
                 self.query_reply = Some(reply);
@@ -1516,6 +1688,89 @@ impl Worker {
                 }
             }
             Command::Stop => {}
+        }
+    }
+
+    fn send_element_result(
+        reply: &Sender<ElementResult>,
+        wake: &egui::Context,
+        kind: ElementReply,
+    ) {
+        let _ = reply.send(ElementResult {
+            reply: kind,
+            at: Instant::now(),
+        });
+        wake.request_repaint();
+    }
+
+    fn start_element_query(
+        &mut self,
+        card: LiveCardKey,
+        pick: ElementPick,
+        reply: Sender<ElementResult>,
+        wake: egui::Context,
+    ) {
+        let Some(tab_id) = self.tab_for_card(card) else {
+            Self::send_element_result(&reply, &wake, ElementReply::None);
+            return;
+        };
+        let Some(session) = self
+            .tabs
+            .get(&tab_id)
+            .and_then(Tab::session)
+            .map(str::to_string)
+        else {
+            Self::send_element_result(&reply, &wake, ElementReply::None);
+            return;
+        };
+        let query_id = self.next_element_query;
+        self.next_element_query = self.next_element_query.wrapping_add(1);
+        self.element_queries.insert(
+            query_id,
+            ElementQuery {
+                tab_id,
+                pick,
+                reply,
+                wake,
+            },
+        );
+        if let Err(e) = self.send_tracked(
+            "Page.getFrameTree",
+            json!({}),
+            Some(&session),
+            PendingKind::ElementFrame { tab_id, query_id },
+        ) {
+            tracing::debug!(error = %e, "canvas element frame tree failed");
+            self.fail_element_query(query_id);
+        }
+    }
+
+    fn finish_element_query(&mut self, query_id: u64, reply: ElementReply) {
+        if let Some(query) = self.element_queries.remove(&query_id) {
+            Self::send_element_result(&query.reply, &query.wake, reply);
+        }
+    }
+
+    fn fail_element_query(&mut self, query_id: u64) {
+        self.finish_element_query(query_id, ElementReply::None);
+    }
+
+    fn cancel_element_queries_for_tab(&mut self, tab_id: u64) {
+        let ids: Vec<u64> = self
+            .element_queries
+            .iter()
+            .filter(|(_, query)| query.tab_id == tab_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.finish_element_query(id, ElementReply::None);
+        }
+    }
+
+    fn cancel_all_element_queries(&mut self) {
+        let ids: Vec<u64> = self.element_queries.keys().copied().collect();
+        for id in ids {
+            self.finish_element_query(id, ElementReply::None);
         }
     }
 
@@ -1887,6 +2142,9 @@ impl Worker {
             PendingKind::Ping { tab_id } => {
                 self.fail_tab(tab_id, Some(not_responding_reason()), Instant::now());
             }
+            PendingKind::ElementFrame { query_id, .. }
+            | PendingKind::ElementWorld { query_id, .. }
+            | PendingKind::ElementName { query_id, .. } => self.fail_element_query(query_id),
             #[cfg(test)]
             PendingKind::QueryTargets => {
                 if let Some(reply) = self.query_reply.take() {
@@ -2113,6 +2371,87 @@ impl Worker {
                     tab.ping_sent = None;
                     tab.ping_due = now + self.timings.ping_every;
                 }
+            }
+            PendingKind::ElementFrame { tab_id, query_id } => {
+                let frame_id = result
+                    .pointer("/frameTree/frame/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let session = self
+                    .tabs
+                    .get(&tab_id)
+                    .and_then(Tab::session)
+                    .map(str::to_string);
+                let (Some(frame_id), Some(session)) = (frame_id, session) else {
+                    self.fail_element_query(query_id);
+                    return;
+                };
+                if !self.element_queries.contains_key(&query_id) {
+                    return;
+                }
+                if let Err(e) = self.send_tracked(
+                    "Page.createIsolatedWorld",
+                    json!({"frameId": frame_id, "worldName": "xade-point"}),
+                    Some(&session),
+                    PendingKind::ElementWorld { tab_id, query_id },
+                ) {
+                    tracing::debug!(error = %e, "canvas element isolated world failed");
+                    self.fail_element_query(query_id);
+                }
+            }
+            PendingKind::ElementWorld { tab_id, query_id } => {
+                let Some(context_id) = result.get("executionContextId").and_then(Value::as_u64)
+                else {
+                    self.fail_element_query(query_id);
+                    return;
+                };
+                let Some(pick) = self.element_queries.get(&query_id).map(|query| query.pick) else {
+                    return;
+                };
+                let Some(session) = self
+                    .tabs
+                    .get(&tab_id)
+                    .and_then(Tab::session)
+                    .map(str::to_string)
+                else {
+                    self.fail_element_query(query_id);
+                    return;
+                };
+                let (w, h) = if pick.is_pin {
+                    (0.0, 0.0)
+                } else {
+                    (pick.w, pick.h)
+                };
+                let area = json!({
+                    "x": f64::from(pick.x) * f64::from(SNAPSHOT_W),
+                    "y": f64::from(pick.y) * f64::from(SNAPSHOT_H),
+                    "w": f64::from(w) * f64::from(SNAPSHOT_W),
+                    "h": f64::from(h) * f64::from(SNAPSHOT_H),
+                    "isPin": pick.is_pin,
+                });
+                if let Err(e) = self.send_tracked(
+                    "Runtime.callFunctionOn",
+                    json!({
+                        "executionContextId": context_id,
+                        "functionDeclaration": ELEMENT_JS,
+                        "returnByValue": true,
+                        "arguments": [{"value": area}],
+                    }),
+                    Some(&session),
+                    PendingKind::ElementName { tab_id, query_id },
+                ) {
+                    tracing::debug!(error = %e, "canvas element name extraction failed");
+                    self.fail_element_query(query_id);
+                }
+            }
+            PendingKind::ElementName { query_id, .. } => {
+                let reply = result.pointer("/result/value").and_then(|value| {
+                    let role = value.get("role").and_then(Value::as_str).unwrap_or("");
+                    let tag = value.get("tag").and_then(Value::as_str).unwrap_or("");
+                    let name = value.get("name").and_then(Value::as_str).unwrap_or("");
+                    point::clean_element(role, tag, name).map(ElementReply::Found)
+                });
+                self.finish_element_query(query_id, reply.unwrap_or(ElementReply::None));
             }
             #[cfg(test)]
             PendingKind::QueryTargets => {
@@ -2795,6 +3134,7 @@ impl Worker {
         let Some(tab) = self.tabs.remove(&tab_id) else {
             return;
         };
+        self.cancel_element_queries_for_tab(tab_id);
         self.owner_tab.remove(&tab.card.owner);
         if !tab.session_id.is_empty() {
             self.session_tab.remove(&tab.session_id);
@@ -2909,7 +3249,10 @@ fn pending_mentions_tab(req: &PendingReq, tab_id: u64) -> bool {
         | PendingKind::EnableFetch { tab_id: id }
         | PendingKind::Navigate { tab_id: id }
         | PendingKind::Ping { tab_id: id }
-        | PendingKind::StartScreencast { tab_id: id } => id == tab_id,
+        | PendingKind::StartScreencast { tab_id: id }
+        | PendingKind::ElementFrame { tab_id: id, .. }
+        | PendingKind::ElementWorld { tab_id: id, .. }
+        | PendingKind::ElementName { tab_id: id, .. } => id == tab_id,
     }
 }
 
@@ -3920,6 +4263,231 @@ function draw(){if(gl){gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}req
             panic!("frame after start");
         };
         assert_eq!(kept.pixels[0].r(), 2);
+    }
+
+    fn element_reply(
+        canvases: &Canvases,
+        ctx: &egui::Context,
+        card: LiveCardKey,
+        pick: ElementPick,
+    ) -> ElementReply {
+        let rx = canvases
+            .live
+            .element_at(card, pick, ctx.clone())
+            .expect("element query started");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("element reply")
+            .reply
+    }
+
+    fn pin_px(x: f32, y: f32) -> ElementPick {
+        ElementPick {
+            x: x / SNAPSHOT_W as f32,
+            y: y / SNAPSHOT_H as f32,
+            w: 0.0,
+            h: 0.0,
+            is_pin: true,
+        }
+    }
+
+    #[test]
+    fn point_pick_suppresses_live_pointer_focus() {
+        let ctx = egui::Context::default();
+        let live = LiveHost::default();
+        let owner = owner(1);
+        let key = key(302);
+        let card = LiveCardKey::new(owner, key.source_hash);
+        let image = Arc::new(ColorImage::filled([4, 4], egui::Color32::RED));
+        live.simulate_live_for_test(&ctx, owner, key, image);
+        let pos = egui::pos2(200.0, 125.0);
+        let click = |picking| {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(400.0, 250.0),
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        live.show_live_picture_in(
+                            ui,
+                            card,
+                            "page",
+                            egui::vec2(400.0, 250.0),
+                            picking,
+                        );
+                    },
+                );
+            });
+            out.drop_without_applying_deltas();
+            live.is_focused(card)
+        };
+        assert!(!click(true), "a pick click must not focus the live tab");
+        assert!(click(false), "ordinary live clicks still focus it");
+    }
+
+    #[test]
+    fn live_elements_follow_what_a_scrolled_page_shows() {
+        let _guard = live_test_lock();
+        if !has_chromium() {
+            return;
+        }
+        use crate::chat::point::PageElement;
+
+        let canvases = Canvases::default();
+        let ctx = egui::Context::default();
+        canvases
+            .live
+            .set_config_for_test(fast_timings(), Duration::ZERO);
+        let owner = owner(1);
+        let key = key(303);
+        let card = LiveCardKey::new(owner, key.source_hash);
+        let source = r#"<!doctype html><html><body style="margin:0;background:#0000ff">
+<button style="position:absolute;left:0;top:0;width:300px;height:400px">Top</button>
+<div style="position:absolute;left:0;top:600px;width:100%;height:2000px;background:#ff0000">
+<button style="position:absolute;left:0;top:0;width:300px;height:200px">Shown</button></div>
+<script>onload = () => scrollTo(0, 600);</script></body></html>"#;
+        assert!(canvases.live.interact(&ctx, owner, key, source));
+        wait_frame(&canvases, &ctx, card, Duration::from_secs(10), |img| {
+            let [r, g, b, _] = pixel(img, 700, 450);
+            r > 180 && g < 80 && b < 80
+        })
+        .expect("scrolled page frame");
+        assert_eq!(
+            element_reply(&canvases, &ctx, card, pin_px(100.0, 100.0)),
+            ElementReply::Found(PageElement {
+                role: "button".into(),
+                name: "Shown".into()
+            })
+        );
+    }
+
+    #[test]
+    fn live_elements_climb_for_point_and_area_and_skip_field_contents() {
+        let _guard = live_test_lock();
+        if !has_chromium() {
+            return;
+        }
+        use crate::chat::point::PageElement;
+
+        let canvases = Canvases::default();
+        let ctx = egui::Context::default();
+        canvases
+            .live
+            .set_config_for_test(fast_timings(), Duration::ZERO);
+        let owner = owner(1);
+        let key = key(301);
+        let card = LiveCardKey::new(owner, key.source_hash);
+        let source = r##"<!doctype html><html><body style="margin:0;background:#ff0000">
+<script>document.elementFromPoint = () => document.body;</script>
+<a id="link" href="#x" style="position:absolute;left:20px;top:20px;width:160px;height:40px;display:block">
+  <span style="display:block;width:100%;height:100%;background:#eef">Read more</span>
+</a>
+<form id="form" aria-label="Sign up" style="position:absolute;left:20px;top:100px;width:320px;height:240px;background:#f8f8f8">
+  <button style="position:absolute;left:10px;top:10px;width:150px;height:40px"><span>Save changes</span></button>
+  <input type="text" value="TOP_SECRET_VALUE" style="position:absolute;left:10px;top:60px;width:200px;height:30px">
+  <input type="password" value="HUNTER2_SECRET" style="position:absolute;left:10px;top:100px;width:200px;height:30px">
+  <textarea style="position:absolute;left:10px;top:140px;width:200px;height:30px">TEXTAREA_SECRET</textarea>
+  <div contenteditable="true" style="position:absolute;left:10px;top:180px;width:200px;height:30px">EDITABLE_SECRET</div>
+  <select style="position:absolute;left:10px;top:220px;width:100px;height:20px"><option>SELECT_SECRET</option></select>
+</form></body></html>"##;
+        assert!(canvases.live.interact(&ctx, owner, key, source));
+        wait_frame(&canvases, &ctx, card, Duration::from_secs(10), |img| {
+            let [r, g, b, _] = pixel(img, 700, 450);
+            r > 180 && g < 80 && b < 80
+        })
+        .expect("red page frame");
+
+        assert_eq!(
+            element_reply(&canvases, &ctx, card, pin_px(100.0, 40.0)),
+            ElementReply::Found(PageElement {
+                role: "link".into(),
+                name: "Read more".into()
+            })
+        );
+        assert_eq!(
+            element_reply(&canvases, &ctx, card, pin_px(50.0, 130.0)),
+            ElementReply::Found(PageElement {
+                role: "button".into(),
+                name: "Save changes".into()
+            })
+        );
+        let area = ElementPick {
+            x: 40.0 / SNAPSHOT_W as f32,
+            y: 120.0 / SNAPSHOT_H as f32,
+            w: 200.0 / SNAPSHOT_W as f32,
+            h: 100.0 / SNAPSHOT_H as f32,
+            is_pin: false,
+        };
+        assert_eq!(
+            element_reply(&canvases, &ctx, card, area),
+            ElementReply::Found(PageElement {
+                role: "form".into(),
+                name: "Sign up".into()
+            })
+        );
+        let field = |x, y| element_reply(&canvases, &ctx, card, pin_px(x, y));
+        for (x, y, role) in [
+            (130.0, 175.0, "input"),
+            (130.0, 215.0, "input"),
+            (130.0, 255.0, "textarea"),
+            (130.0, 295.0, "div"),
+            (60.0, 330.0, "select"),
+        ] {
+            let reply = field(x, y);
+            assert_eq!(
+                reply,
+                ElementReply::Found(PageElement {
+                    role: role.into(),
+                    name: String::new()
+                }),
+                "field at ({x}, {y})"
+            );
+            if let ElementReply::Found(element) = reply {
+                for secret in [
+                    "TOP_SECRET_VALUE",
+                    "HUNTER2_SECRET",
+                    "TEXTAREA_SECRET",
+                    "EDITABLE_SECRET",
+                    "SELECT_SECRET",
+                ] {
+                    assert!(!element.name.contains(secret), "{element:?}");
+                }
+            }
+        }
+        let whole = ElementPick {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            is_pin: false,
+        };
+        assert_eq!(
+            element_reply(&canvases, &ctx, card, whole),
+            ElementReply::None,
+            "an area reaching body/html has no element"
+        );
+        canvases.live.freeze(&ctx, owner, key.source_hash);
+        assert!(wait_until(Duration::from_secs(5), || {
+            canvases.drain_live(&ctx);
+            !canvases.live.is_live(card)
+        }));
+        canvases.shutdown();
     }
 
     #[test]

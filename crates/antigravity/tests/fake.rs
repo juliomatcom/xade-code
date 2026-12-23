@@ -198,19 +198,24 @@ async fn a_prompt_queued_during_the_handshake_runs_in_order() {
 
 #[tokio::test]
 async fn instructions_add_the_agents_folder_for_new_and_resumed_sessions() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("instructions");
     for resume in [None, Some("33d6d48a-d458-40f8-9917-8bee5fc305b4")] {
         let f = fake(if resume.is_some() {
             "bad_resume"
         } else {
             "simple_turn"
         });
-        let mut h = f.spawn_with_instructions(
-            "gemini-3.8-flash",
-            Effort::Default,
-            false,
-            resume,
-            Some("[Xade Checks]"),
-        );
+        let mut h = xade_core::instructions::with_root(&root, || {
+            f.spawn_with_instructions(
+                "gemini-3.8-flash",
+                Effort::Default,
+                false,
+                resume,
+                Some("[Xade Checks]"),
+            )
+        });
+        assert!(h.instructions_delivered);
         wait_for_log(&f, "initialize").await;
         let _ = timeout(Duration::from_secs(5), shutdown(&mut h)).await;
         let runs: Vec<Value> = std::fs::read_to_string(f._dir.path().join("runs.log"))
@@ -228,6 +233,38 @@ async fn instructions_add_the_agents_folder_for_new_and_resumed_sessions() {
             "[Xade Checks]"
         );
     }
+}
+
+#[tokio::test]
+async fn an_unwritable_instruction_root_starts_without_the_add_dir_flag() {
+    let f = fake("simple_turn");
+    let sandbox = tempfile::tempdir().unwrap();
+    let blocked = sandbox.path().join("instructions-root");
+    std::fs::write(&blocked, "a file where the root folder belongs").unwrap();
+    let mut h = xade_core::instructions::with_root(&blocked, || {
+        f.spawn_with_instructions(
+            "gemini-3.8-flash",
+            Effort::Default,
+            false,
+            None,
+            Some("[Xade Checks]"),
+        )
+    });
+    assert!(
+        !h.instructions_delivered,
+        "a failed write must send the text in the prompt"
+    );
+    wait_for_log(&f, "initialize").await;
+    prompt(&h, "hello");
+    until(&mut h, is_turn).await;
+    shutdown(&mut h).await;
+    let runs: Vec<Value> = std::fs::read_to_string(f._dir.path().join("runs.log"))
+        .expect("runs")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect();
+    let argv = runs[0]["argv"].as_array().expect("argv");
+    assert!(argv.iter().all(|a| a != "--add-dir"), "{argv:?}");
 }
 
 #[tokio::test]
@@ -625,6 +662,7 @@ async fn dropping_the_handle_shuts_the_child_down() {
     let SessionHandle {
         commands,
         mut events,
+        ..
     } = h;
     drop(commands);
     let evs = timeout(WAIT, async {

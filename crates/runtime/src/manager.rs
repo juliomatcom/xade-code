@@ -25,6 +25,7 @@ mod scheduler;
 
 use crate::fork::{ForkJob, RefreshJob};
 use crate::handoff;
+use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
     team_preamble, wave_snapshot, MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch,
@@ -152,8 +153,8 @@ struct Dormant {
     /// Set while the provider has not stored a session id yet: a fork's history or a team member's
     /// history.
     handoff: Option<String>,
-    /// Shared team rules and roster for a team member's first prompt.
-    team_shared: Option<String>,
+    /// Team rules and roster for a team member's top instructions.
+    team_rules: Option<String>,
     computer_use: Option<ComputerMcpSpec>,
     /// Set for members of a multi-session so waking attaches coordinator signals + generation.
     team: Option<(UnboundedSender<MemberSignal>, u64)>,
@@ -360,6 +361,7 @@ impl SessionManager {
                         auto_mode,
                         checks_enabled: self.checks_by_default,
                         checks_announced: true,
+                        instructed_session: None,
                         usage: UsageTotals::default(),
                         created_at: now,
                         updated_at: now,
@@ -403,7 +405,8 @@ impl SessionManager {
                     self.forward(
                         session_id,
                         ActorCmd::Send(text, delivery, context, message_id),
-                    );
+                    )
+                    .await;
                 }
                 ManagerCmd::RewindSession {
                     session_id,
@@ -444,7 +447,7 @@ impl SessionManager {
                         self.emit(Some(session_id), AppEventKind::Status(SessionStatus::Idle));
                     }
                     if should_forward {
-                        self.forward(session_id, ActorCmd::Interrupt);
+                        self.forward(session_id, ActorCmd::Interrupt).await;
                     }
                 }
                 ManagerCmd::RespondPermission {
@@ -462,7 +465,8 @@ impl SessionManager {
                             enable_auto,
                             updated_input,
                         },
-                    );
+                    )
+                    .await;
                     self.emit(
                         Some(session_id),
                         AppEventKind::PermissionResolved {
@@ -472,23 +476,25 @@ impl SessionManager {
                     );
                 }
                 ManagerCmd::SetAutoMode { session_id, on } => {
-                    self.forward(session_id, ActorCmd::SetAutoMode(on));
+                    self.forward(session_id, ActorCmd::SetAutoMode(on)).await;
                 }
                 ManagerCmd::SetChecksEnabled { session_id, on } => {
-                    self.forward(session_id, ActorCmd::SetChecksEnabled(on));
+                    self.forward(session_id, ActorCmd::SetChecksEnabled(on))
+                        .await;
                 }
                 ManagerCmd::RunChecks { session_id } => {
-                    self.forward(session_id, ActorCmd::RunChecks);
+                    self.forward(session_id, ActorCmd::RunChecks).await;
                 }
                 ManagerCmd::SetComputerUse { session_id, spec } => {
-                    self.forward(session_id, ActorCmd::SetComputerUse(spec));
+                    self.forward(session_id, ActorCmd::SetComputerUse(spec))
+                        .await;
                 }
                 ManagerCmd::SetModel {
                     session_id,
                     model_id,
-                } => self.forward(session_id, ActorCmd::SetModel(model_id)),
+                } => self.forward(session_id, ActorCmd::SetModel(model_id)).await,
                 ManagerCmd::SetEffort { session_id, effort } => {
-                    self.forward(session_id, ActorCmd::SetEffort(effort));
+                    self.forward(session_id, ActorCmd::SetEffort(effort)).await;
                 }
                 ManagerCmd::Rename { session_id, title } => {
                     if self.member_to_team.contains_key(&session_id) {
@@ -496,7 +502,7 @@ impl SessionManager {
                     }
                     let title = title.trim().to_string();
                     if !title.is_empty() {
-                        self.forward(session_id, ActorCmd::Rename(title));
+                        self.forward(session_id, ActorCmd::Rename(title)).await;
                     }
                 }
                 ManagerCmd::Close { session_id } => {
@@ -638,11 +644,13 @@ impl SessionManager {
                         self.run_memory_command(None, Some(multi_id), place, cmd)
                             .await
                     }
-                    None => self.send_multi(multi_id, text, steer, context),
+                    None => self.send_multi(multi_id, text, steer, context).await,
                 },
-                ManagerCmd::InterruptMultiAll { multi_id } => self.interrupt_multi_all(multi_id),
+                ManagerCmd::InterruptMultiAll { multi_id } => {
+                    self.interrupt_multi_all(multi_id).await
+                }
                 ManagerCmd::ResumeMultiBroadcasts { multi_id } => {
-                    self.resume_multi_broadcasts(multi_id)
+                    self.resume_multi_broadcasts(multi_id).await
                 }
                 ManagerCmd::RenameMulti { multi_id, title } => self.rename_multi(multi_id, title),
                 ManagerCmd::CloseMulti { multi_id } => self.close_multi(multi_id),
@@ -699,14 +707,14 @@ impl SessionManager {
         }
     }
 
-    fn forward(&mut self, id: SessionId, cmd: ActorCmd) {
+    async fn forward(&mut self, id: SessionId, cmd: ActorCmd) {
         if self.dormant.contains_key(&id) {
             match cmd {
                 ActorCmd::Send(..)
                 | ActorCmd::SendTeamUser { .. }
                 | ActorCmd::SendBroadcast { .. }
                 | ActorCmd::RunChecks => {
-                    if !self.wake(id) {
+                    if !self.wake(id).await {
                         return;
                     }
                 }
@@ -738,33 +746,68 @@ impl SessionManager {
         }
     }
 
-    /// Where a spawn takes the checks note: as `SpawnConfig::instructions` when the provider
-    /// supports it, else as checks prompt for the first message only.
-    fn checks_delivery(&self, provider: &dyn AgentProvider) -> (Option<String>, Option<String>) {
-        if provider.supports_instructions() {
-            (self.checks_prompt.clone(), None)
-        } else {
-            (None, self.checks_prompt.clone())
+    /// Gathers every top-instruction block before a spawn, reporting read errors and skipping
+    /// only the failed block.
+    async fn gather_top_instructions(
+        &self,
+        session: &Session,
+        cwd: &std::path::Path,
+        team_rules: Option<String>,
+        saved_team: Option<TeamRef>,
+    ) -> (Option<String>, Fixed, Vec<String>) {
+        let fixed = Fixed {
+            team_rules,
+            rich_output: self.preamble.clone(),
+            checks: self.checks_prompt.clone(),
+        };
+        let place = Place {
+            workspace_id: session.workspace_id,
+            cwd: cwd.to_path_buf(),
+            team: saved_team.clone(),
+        };
+        let (text, errors) = instructions::gather(
+            fixed.clone(),
+            self.memory.clone(),
+            place,
+            self.teams_on_disk.clone(),
+            saved_team,
+            session.agent_handle.clone(),
+        )
+        .await;
+        for error in &errors {
+            self.emit(Some(session.id), AppEventKind::Error(error.clone()));
         }
+        (text, fixed, errors)
     }
 
     /// Starts the provider process of a dormant session; false (after reporting) on failure.
-    fn wake(&mut self, id: SessionId) -> bool {
+    async fn wake(&mut self, id: SessionId) -> bool {
         let Some(d) = self.dormant.remove(&id) else {
             return true;
         };
-        let (instructions, checks_prompt) = self.checks_delivery(d.provider.as_ref());
+        let saved_team = self.places.get(&id).and_then(|p| p.team.clone());
+        let (text, fixed, reported_errors) = self
+            .gather_top_instructions(&d.session, &d.cwd, d.team_rules, saved_team.clone())
+            .await;
+        let instructions = d
+            .provider
+            .supports_instructions()
+            .then(|| text.clone())
+            .flatten();
+        let resume = d.session.provider_session_id.clone();
+        let resumed = resume.is_some();
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
             effort: d.session.effort,
             auto_mode: d.session.auto_mode,
-            resume: d.session.provider_session_id.clone(),
+            resume,
             computer_use: d.computer_use.clone(),
-            instructions: instructions.clone(),
+            instructions,
         });
         match spawned {
             Ok(handle) => {
+                let delivered = handle.instructions_delivered;
                 let actor = Actor::new(
                     d.session,
                     d.cwd,
@@ -775,18 +818,18 @@ impl SessionManager {
                     d.next_seq,
                 )
                 .with_handoff(d.handoff)
-                .with_team_shared(d.team_shared)
-                .with_rich_output(self.preamble.clone())
-                .with_checks_prompt(checks_prompt)
-                .with_instructions(instructions)
+                .with_top_instructions(Top {
+                    text,
+                    delivered,
+                    resumed,
+                    fixed,
+                    reported_errors,
+                })
                 .with_computer_use(d.computer_use)
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
-                .with_saved_team(
-                    self.teams_on_disk.clone(),
-                    self.places.get(&id).and_then(|p| p.team.clone()),
-                );
+                .with_saved_team(self.teams_on_disk.clone(), saved_team);
                 self.start_actor(actor);
                 true
             }
@@ -894,6 +937,7 @@ impl SessionManager {
             auto_mode: None,
             checks_enabled: None,
             checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         };
@@ -1126,7 +1170,13 @@ impl SessionManager {
         let Some(provider) = self.provider(session.provider_id) else {
             return Err("unknown provider".into());
         };
-        let (instructions, checks_prompt) = self.checks_delivery(provider.as_ref());
+        let (text, fixed, reported_errors) = self
+            .gather_top_instructions(&session, &cwd, None, None)
+            .await;
+        let instructions = provider
+            .supports_instructions()
+            .then(|| text.clone())
+            .flatten();
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1134,9 +1184,10 @@ impl SessionManager {
             auto_mode: session.auto_mode,
             resume: None,
             computer_use: None,
-            instructions: instructions.clone(),
+            instructions,
         };
         let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
+        let delivered = handle.instructions_delivered;
         let _ = self
             .writer
             .send(WriteOp::TouchWorkspace(session.workspace_id));
@@ -1154,9 +1205,13 @@ impl SessionManager {
             1,
         )
         .unstored()
-        .with_rich_output(self.preamble.clone())
-        .with_checks_prompt(checks_prompt)
-        .with_instructions(instructions)
+        .with_top_instructions(Top {
+            text,
+            delivered,
+            resumed: false,
+            fixed,
+            reported_errors,
+        })
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
         self.settle(id, workspace_id, &place_cwd, None);
@@ -1657,7 +1712,7 @@ impl SessionManager {
                         provider,
                         next_seq,
                         handoff,
-                        team_shared: None,
+                        team_rules: None,
                         team: None,
                         computer_use: None,
                         guest_reviews: Vec::new(),
@@ -1972,7 +2027,7 @@ impl SessionManager {
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref());
 
         let mut sessions = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -1993,6 +2048,7 @@ impl SessionManager {
                 auto_mode: spec.auto_mode,
                 checks_enabled: self.checks_by_default,
                 checks_announced: true,
+                instructed_session: None,
                 usage: UsageTotals::default(),
                 created_at: now,
                 updated_at: now,
@@ -2038,7 +2094,7 @@ impl SessionManager {
                     provider,
                     next_seq: 1,
                     handoff: None,
-                    team_shared: Some(team_shared.clone()),
+                    team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2186,7 +2242,7 @@ impl SessionManager {
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref());
 
         let mut member_pairs: Vec<(Session, Vec<Message>)> = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2207,6 +2263,7 @@ impl SessionManager {
                 auto_mode: spec.auto_mode,
                 checks_enabled: source_checks,
                 checks_announced: true,
+                instructed_session: None,
                 usage: UsageTotals::default(),
                 created_at: multi_created_at,
                 updated_at: multi_created_at,
@@ -2308,7 +2365,7 @@ impl SessionManager {
                     provider,
                     next_seq: msgs.len() as i64 + 1,
                     handoff,
-                    team_shared: Some(team_shared.clone()),
+                    team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2410,7 +2467,7 @@ impl SessionManager {
             })
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref());
 
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
@@ -2477,7 +2534,7 @@ impl SessionManager {
                             provider,
                             next_seq,
                             handoff,
-                            team_shared: Some(team_shared.clone()),
+                            team_rules: Some(team_rules.clone()),
                             team: Some((self.team_tx.clone(), generation)),
                             computer_use: None,
                             guest_reviews: Vec::new(),
@@ -2523,7 +2580,7 @@ impl SessionManager {
         }
     }
 
-    fn send_multi(
+    async fn send_multi(
         &mut self,
         multi_id: MultiSessionId,
         text: String,
@@ -2716,9 +2773,12 @@ impl SessionManager {
                             epoch,
                             snapshot: wave.clone(),
                         },
-                    );
+                    )
+                    .await;
                 }
-                Some(Action::Refresh { pending }) => self.start_refresh(multi_id, *sid, pending),
+                Some(Action::Refresh { pending }) => {
+                    self.start_refresh(multi_id, *sid, pending).await
+                }
                 None => {}
             }
         }
@@ -2750,7 +2810,7 @@ impl SessionManager {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.drain_wave(multi_id, &stranded);
+            self.drain_wave(multi_id, &stranded).await;
         }
     }
 
@@ -2783,7 +2843,8 @@ impl SessionManager {
         if let Err(e) = result {
             tracing::warn!(error = %e, "context refresh failed; keeping the existing session");
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         }
         flush(&self.writer).await;
@@ -2792,24 +2853,28 @@ impl SessionManager {
             Err(e) => {
                 tracing::warn!(error = %e, "context refresh: could not reload the session");
                 self.mark_refresh_failed(multi_id, session_id);
-                self.dispatch_pending(multi_id, session_id, refresh.pending);
+                self.dispatch_pending(multi_id, session_id, refresh.pending)
+                    .await;
                 return;
             }
         };
         let Some(dir) = self.forks_dir.clone() else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         let snapshot = handoff::snapshot_path(&dir, session_id);
         let Some(provider) = self.provider(session.provider_id) else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         // Hide the old conversation from imports from the swap until its delete (in memory only:
@@ -2829,7 +2894,7 @@ impl SessionManager {
             })
             .unwrap_or_default();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref());
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
         session.checks_announced = true;
@@ -2850,7 +2915,7 @@ impl SessionManager {
                 provider,
                 next_seq,
                 handoff: Some(handoff::mention(&snapshot)),
-                team_shared: Some(team_shared),
+                team_rules: Some(team_rules),
                 computer_use,
                 team: Some((self.team_tx.clone(), generation)),
                 guest_reviews,
@@ -2871,7 +2936,8 @@ impl SessionManager {
                 session_id,
             },
         );
-        self.dispatch_pending(multi_id, session_id, refresh.pending);
+        self.dispatch_pending(multi_id, session_id, refresh.pending)
+            .await;
     }
 
     fn delete_stale_session(
@@ -2993,10 +3059,10 @@ impl SessionManager {
                     }
                 };
                 if flush_held {
-                    self.release_held(multi_id, session_id);
+                    self.release_held(multi_id, session_id).await;
                 }
                 if should_drain {
-                    self.drain_member(multi_id, session_id);
+                    self.drain_member(multi_id, session_id).await;
                 }
             }
             MemberSignal::Background {
@@ -3182,7 +3248,7 @@ impl SessionManager {
 
     /// Moves a finished member's held broadcasts to their recipients, counts one hop for the
     /// flush, and drains any idle recipients.
-    fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
+    async fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
         let mut recipients = Vec::new();
         let mut queued_any = false;
         let mut hit_cap = None;
@@ -3242,13 +3308,13 @@ impl SessionManager {
                 .get(&multi_id)
                 .is_some_and(|t| !t.broadcasts_paused)
         {
-            self.drain_wave(multi_id, &recipients);
+            self.drain_wave(multi_id, &recipients).await;
         }
     }
 
     /// Drains a wave of `Idle` recipients, marking them `Streaming` before snapshotting the team
     /// status header so teammates in the same wave see accurate statuses.
-    fn drain_wave(&mut self, multi_id: MultiSessionId, session_ids: &[SessionId]) {
+    async fn drain_wave(&mut self, multi_id: MultiSessionId, session_ids: &[SessionId]) {
         enum Next {
             User {
                 sid: SessionId,
@@ -3354,7 +3420,8 @@ impl SessionManager {
                             epoch,
                             snapshot: wave.clone(),
                         },
-                    );
+                    )
+                    .await;
                 }
                 Next::Broadcast {
                     sid,
@@ -3371,14 +3438,15 @@ impl SessionManager {
                             epoch,
                             snapshot: wave.clone(),
                         },
-                    );
+                    )
+                    .await;
                 }
-                Next::Refresh { sid, pending } => self.start_refresh(multi_id, sid, pending),
+                Next::Refresh { sid, pending } => self.start_refresh(multi_id, sid, pending).await,
             }
         }
     }
 
-    fn start_refresh(
+    async fn start_refresh(
         &mut self,
         multi_id: MultiSessionId,
         session_id: SessionId,
@@ -3397,15 +3465,15 @@ impl SessionManager {
             return;
         };
         let Some(provider) = self.provider(provider_id) else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let Some(dir) = self.forks_dir.clone() else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let run = self.next_refresh_run;
@@ -3460,7 +3528,7 @@ impl SessionManager {
         );
     }
 
-    fn dispatch_pending(
+    async fn dispatch_pending(
         &mut self,
         multi_id: MultiSessionId,
         session_id: SessionId,
@@ -3501,7 +3569,8 @@ impl SessionManager {
                         epoch,
                         snapshot: wave_snapshot(),
                     },
-                );
+                )
+                .await;
             }
             PendingDispatch::Broadcast {
                 batch,
@@ -3517,16 +3586,17 @@ impl SessionManager {
                         epoch,
                         snapshot: wave_snapshot(),
                     },
-                );
+                )
+                .await;
             }
         }
     }
 
-    fn drain_member(&mut self, multi_id: MultiSessionId, session_id: SessionId) {
-        self.drain_wave(multi_id, &[session_id]);
+    async fn drain_member(&mut self, multi_id: MultiSessionId, session_id: SessionId) {
+        self.drain_wave(multi_id, &[session_id]).await;
     }
 
-    fn interrupt_multi_all(&mut self, multi_id: MultiSessionId) {
+    async fn interrupt_multi_all(&mut self, multi_id: MultiSessionId) {
         let Some(team) = self.teams.get_mut(&multi_id) else {
             return;
         };
@@ -3570,14 +3640,14 @@ impl SessionManager {
         }
         for sid in to_interrupt {
             if self.live.get(&sid).is_some_and(|a| !a.tx.is_closed()) {
-                self.forward(sid, ActorCmd::Interrupt);
+                self.forward(sid, ActorCmd::Interrupt).await;
             } else {
                 self.live.remove(&sid);
             }
         }
     }
 
-    fn resume_multi_broadcasts(&mut self, multi_id: MultiSessionId) {
+    async fn resume_multi_broadcasts(&mut self, multi_id: MultiSessionId) {
         let (was_paused, idle_members): (bool, Vec<SessionId>) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
@@ -3602,7 +3672,7 @@ impl SessionManager {
                 },
             );
         }
-        self.drain_wave(multi_id, &idle_members);
+        self.drain_wave(multi_id, &idle_members).await;
     }
 
     fn rename_multi(&mut self, multi_id: MultiSessionId, title: String) {
@@ -3871,6 +3941,7 @@ fn imported_rows(
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: imp.usage,
         created_at: imp.created_at,
         updated_at: imp.updated_at,

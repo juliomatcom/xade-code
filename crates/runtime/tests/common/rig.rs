@@ -132,6 +132,7 @@ impl AgentProvider for Fake {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         })
     }
 }

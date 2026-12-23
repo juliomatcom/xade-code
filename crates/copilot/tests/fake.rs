@@ -558,6 +558,7 @@ async fn dropping_the_handle_shuts_the_child_down() {
     let SessionHandle {
         commands,
         mut events,
+        ..
     } = h;
     drop(commands);
     let evs = timeout(WAIT, async {

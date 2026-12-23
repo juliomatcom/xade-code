@@ -49,6 +49,8 @@ pub struct ObservedCheck {
     pub segments: Vec<Vec<String>>,
     /// The outcome of each shell segment, aligned with `segments`.
     pub segment_outcomes: Vec<CheckOutcome>,
+    /// Whether that outcome is the segment's own printed exit code, aligned with `segments`.
+    pub segment_exact: Vec<bool>,
     /// The check kind when `detect_command` recognizes the command.
     pub kind: Option<CheckKind>,
     /// Whether the command combines more than one shell segment.
@@ -194,49 +196,53 @@ pub enum CardMode {
     PictureOnly,
 }
 
-/// Row estimate for the virtualized transcript: collapsed file/check rows by default, full
-/// rows when expanded, and a smaller picture-only height.
-pub fn row_estimate(
-    data: &TurnResultData,
-    files: usize,
-    files_open: bool,
-    checks_open: bool,
-    mode: CardMode,
-) -> f32 {
-    if mode == CardMode::PictureOnly {
-        let mut height = 24.0 + 26.0 + 4.0 + PICTURE_MAX_HEIGHT;
-        if files > 0 {
-            height += 12.0 + 24.0;
-            if files_open {
-                let rows = files.min(5) as f32;
-                height += 4.0 + rows * 24.0;
-                if files > 5 {
-                    height += 28.0;
-                }
+/// Row estimate for the virtualized transcript: the new 42 px row, the picture cap and
+/// expanded checks/files under the same arrow. Closed by default; matches the drawn heights.
+pub fn row_estimate(data: &TurnResultData, files: usize, open: bool, mode: CardMode) -> f32 {
+    let row_present = mode == CardMode::Full || files > 0;
+    let mut height = if row_present {
+        changes_summary::CARD_ROW_HEIGHT
+    } else {
+        0.0
+    };
+    let has_picture = match mode {
+        CardMode::Full => data.has_picture(),
+        CardMode::PictureOnly => data.has_any_picture(),
+    };
+    if has_picture {
+        height += PICTURE_MAX_HEIGHT;
+    }
+    if open && row_present {
+        let checks_rows = match mode {
+            CardMode::Full => data.checks.len(),
+            CardMode::PictureOnly => 0,
+        };
+        let checks_cut = match mode {
+            CardMode::Full => data.checks_cut,
+            CardMode::PictureOnly => 0,
+        };
+        let has_checks = mode == CardMode::Full && (checks_rows > 0 || checks_cut > 0);
+        let has_files = files > 0;
+        if has_checks || has_files {
+            height += changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
+            if has_checks {
+                height += checks_expanded_height(checks_rows, checks_cut);
+            }
+            if has_checks && has_files {
+                height += 6.0;
+            }
+            if has_files {
+                height += changes_summary::files_expanded_height(files);
             }
         }
-        return height;
     }
-    let mut height = 16.0 + 24.0;
-    if data.checks.is_empty() {
-        height += 16.0 + 12.0;
-    } else if checks_open {
-        height += 24.0 + 4.0 + data.checks.len() as f32 * 22.0 + 12.0;
-    } else {
-        height += 24.0 + 12.0;
-    }
-    if data.checks_cut > 0 {
-        height += 18.0;
-    }
-    if data.has_picture() {
-        height += 12.0 + 260.0 + 40.0;
-    }
-    if files_open {
-        let rows = files.min(5) as f32;
-        height += 4.0 + rows * 24.0;
-        if files > 5 {
-            height += 28.0;
-        }
+    height
+}
+
+fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
+    let mut height = 4.0 + rows as f32 * 22.0;
+    if cut > 0 {
+        height += 2.0 + 16.0;
     }
     height
 }
@@ -293,7 +299,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
         let Some(tool) = call.tool_name.as_deref() else {
             continue;
         };
-        if !is_shell_tool(tool) {
+        if !xade_runtime::is_shell_tool(tool) {
             continue;
         }
         let Some(id) = call.tool_use_id.as_deref() else {
@@ -325,13 +331,31 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
             && trusted_exit(provider, result.tool_payload_json.as_deref());
         let mut segments = Vec::new();
         let mut segment_outcomes = Vec::new();
-        for raw in raw_segments {
+        let mut segment_exact = Vec::new();
+        let mut outcome = outcome;
+        let whole = outcome;
+        for (i, &raw) in raw_segments.iter().enumerate() {
             let segment = matching_tokens(raw);
             if segment.is_empty() {
                 continue;
             }
-            let segment_outcome = if outcome != CheckOutcome::Passed || trusted {
-                outcome
+            let printed = (!background)
+                .then(|| printed_exit(&command, &raw_segments, i, &result.content_text))
+                .flatten()
+                // A zero next to failure text proves nothing.
+                .filter(|code| *code != 0 || !shows_failure(&result.content_text));
+            segment_exact.push(printed.is_some());
+            if printed.is_some_and(|code| code != 0) && segment_detect(raw).is_some() {
+                outcome = CheckOutcome::Failed;
+            }
+            let segment_outcome = if let Some(code) = printed {
+                if code == 0 {
+                    CheckOutcome::Passed
+                } else {
+                    CheckOutcome::Failed
+                }
+            } else if whole != CheckOutcome::Passed || trusted {
+                whole
             } else if let Some((kind, runner)) = segment_detect(raw) {
                 if has_success_marker(kind, runner, &result.content_text) {
                     CheckOutcome::Passed
@@ -349,6 +373,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
             tokens,
             segments,
             segment_outcomes,
+            segment_exact,
             kind,
             compound,
             command,
@@ -360,15 +385,46 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
     observed
 }
 
+fn shows_failure(output: &str) -> bool {
+    has_uppercase_failed(output) || has_error_line(output) || nonzero_failed(output)
+}
+
+/// The exit code the command itself printed for segment `i`: an `echo` with `$?` right after it
+/// (`./check.sh; echo "exit $?"`) and exactly one output line saying it. After a pipe `$?`
+/// belongs to the last command, so a piped segment has none.
+fn printed_exit(command: &str, segments: &[&str], i: usize, output: &str) -> Option<i64> {
+    let (next, echo) = segments
+        .iter()
+        .enumerate()
+        .skip(i + 1)
+        .find(|(_, s)| !s.trim().is_empty())?;
+    let offset = |s: &str| s.as_ptr() as usize - command.as_ptr() as usize;
+    let between = command.get(offset(segments[i]) + segments[i].len()..offset(segments[next]))?;
+    if between.replace("||", "").contains('|') {
+        return None;
+    }
+    let words = shell_words(echo);
+    if words.first()? != "echo" || words != command_tokens(echo) {
+        return None;
+    }
+    let text = words[1..].join(" ");
+    let (before, after) = text.split_once("$?")?;
+    if [before, after].iter().any(|t| t.contains(['$', '`'])) {
+        return None;
+    }
+    let mut codes = output.lines().filter_map(|line| {
+        let code = line.trim().strip_prefix(before.trim_start())?;
+        let code = code.strip_suffix(after.trim_end())?;
+        (!code.is_empty() && code.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+    });
+    let code = codes.next()?.parse().ok()?;
+    codes.next().is_none().then_some(code)
+}
+
 /// The shell command and background flag of a tool call payload.
 fn shell_command(_tool: &str, payload_json: &str) -> Option<(String, bool)> {
     let payload: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    let command = ["command", "cmd", "CommandLine"]
-        .into_iter()
-        .find_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|c| !c.is_empty())?
-        .to_string();
+    let command = xade_runtime::shell_command(&payload)?.to_string();
     let background = payload
         .get("run_in_background")
         .and_then(serde_json::Value::as_bool)
@@ -407,10 +463,7 @@ fn observe_outcome(
     if let Some((_, outcome, _)) = classified {
         return outcome;
     }
-    if has_uppercase_failed(result_text)
-        || has_error_line(result_text)
-        || nonzero_failed(result_text)
-    {
+    if shows_failure(result_text) {
         return CheckOutcome::Failed;
     }
     if unmasked(command) && trusted_exit(provider, structured_json) {
@@ -497,15 +550,17 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
             }
         }
         Some(report) => {
-            let entries: Vec<(ReportedStatus, Vec<String>)> = report
+            let entries: Vec<(ReportedStatus, Vec<String>, String)> = report
                 .iter()
                 .filter(|check| matches!(check.status, ReportedStatus::Pass | ReportedStatus::Fail))
-                .map(|check| (check.status, matching_tokens(&check.detail)))
-                .filter(|(_, tokens)| !tokens.is_empty())
+                .map(|check| {
+                    let tokens = matching_tokens(&check.detail);
+                    (check.status, tokens, check.detail.clone())
+                })
+                .filter(|(_, tokens, _)| !tokens.is_empty())
                 .collect();
             for check in report {
-                let tokens = matching_tokens(&check.detail);
-                let latest = latest_matching(observed, &tokens);
+                let latest = latest_matching(observed, &check.detail);
                 let name = check.name;
                 let description = check.description;
                 let detail = check.detail;
@@ -521,10 +576,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                                     (CheckStatus::PassedReported, Some(matched.obs.started_at))
                                 }
                                 CheckOutcome::Failed => {
-                                    if matched.obs.compound && matched.obs.tokens != tokens {
-                                        (CheckStatus::NotConfirmed, None)
-                                    } else {
+                                    if matched.exact {
                                         (CheckStatus::Failed, Some(matched.obs.started_at))
+                                    } else {
+                                        (CheckStatus::NotConfirmed, None)
                                     }
                                 }
                             },
@@ -576,21 +631,18 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 .into_iter()
                 .filter(|o| o.outcome == CheckOutcome::Failed)
             {
-                let covered_by_fail = entries.iter().any(|(status, tokens)| {
+                let covered_by_fail = entries.iter().any(|(status, tokens, _)| {
                     *status == ReportedStatus::Fail
                         && (tokens_contain(&obs.tokens, tokens)
                             || tokens_contain(tokens, &obs.tokens))
                 });
-                let covered_by_pass = entries.iter().any(|(status, tokens)| {
-                    if *status != ReportedStatus::Pass {
-                        return false;
-                    }
-                    let Some(matched) = latest_matching(observed, tokens) else {
-                        return false;
-                    };
-                    matched.obs.command == obs.command
-                        && matched.obs.started_at == obs.started_at
-                        && !(matched.obs.compound && matched.obs.tokens != *tokens)
+                let covered_by_pass = entries.iter().any(|(status, _, detail)| {
+                    *status == ReportedStatus::Pass
+                        && latest_matching(observed, detail).is_some_and(|matched| {
+                            matched.exact
+                                && matched.obs.command == obs.command
+                                && matched.obs.started_at == obs.started_at
+                        })
                 });
                 if covered_by_fail || covered_by_pass {
                     continue;
@@ -644,25 +696,62 @@ fn matching_tokens(command: &str) -> Vec<String> {
 struct ObservedMatch<'a> {
     obs: &'a ObservedCheck,
     outcome: CheckOutcome,
+    /// Whether the outcome belongs to the reported steps and not to others in the same command:
+    /// they are all of its steps, or each has its own printed exit code.
+    exact: bool,
 }
 
-fn latest_matching<'a>(
-    observed: &'a [ObservedCheck],
-    reported_tokens: &[String],
-) -> Option<ObservedMatch<'a>> {
-    if reported_tokens.is_empty() {
+/// Steps that only move around, print or trim output, so they prove nothing about a check.
+fn is_neutral_step(segment: &[String]) -> bool {
+    matches!(
+        segment.first().map(String::as_str),
+        Some("cd" | "echo" | "printf" | "pwd" | "cat" | "head" | "tail" | "tee")
+    )
+}
+
+/// The latest command holding every step of `reported`, in order and next to each other, neutral
+/// steps aside. Green needs each of those steps proven.
+fn latest_matching<'a>(observed: &'a [ObservedCheck], reported: &str) -> Option<ObservedMatch<'a>> {
+    let mut steps: Vec<Vec<String>> = split_segments(reported)
+        .into_iter()
+        .map(matching_tokens)
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let only_neutral = steps.iter().all(|step| is_neutral_step(step));
+    if !only_neutral {
+        steps.retain(|step| !is_neutral_step(step));
+    }
+    if steps.is_empty() {
         return None;
     }
     observed
         .iter()
         .filter_map(|obs| {
-            let outcome = obs
-                .segments
-                .iter()
-                .zip(&obs.segment_outcomes)
-                .find(|(segment, _)| *segment == reported_tokens)
-                .map(|(_, outcome)| *outcome)?;
-            Some(ObservedMatch { obs, outcome })
+            let own: Vec<usize> = (0..obs.segments.len())
+                .filter(|&i| only_neutral || !is_neutral_step(&obs.segments[i]))
+                .collect();
+            let found = own.windows(steps.len()).find(|window| {
+                window
+                    .iter()
+                    .zip(&steps)
+                    .all(|(&i, step)| obs.segments[i] == *step)
+            })?;
+            let outcomes = || found.iter().filter_map(|&i| obs.segment_outcomes.get(i));
+            let outcome = if outcomes().any(|o| *o == CheckOutcome::Failed) {
+                CheckOutcome::Failed
+            } else if outcomes().all(|o| *o == CheckOutcome::Passed) {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Ran
+            };
+            Some(ObservedMatch {
+                obs,
+                outcome,
+                exact: found.len() == own.len()
+                    || found
+                        .iter()
+                        .all(|&i| obs.segment_exact.get(i).copied().unwrap_or(false)),
+            })
         })
         .max_by_key(|matched| matched.obs.started_at)
 }
@@ -799,16 +888,11 @@ fn classify_check_structured(
     is_error: bool,
     structured_json: Option<&str>,
 ) -> Option<(CheckKind, CheckOutcome, String)> {
-    if !is_shell_tool(tool_name) {
+    if !xade_runtime::is_shell_tool(tool_name) {
         return None;
     }
     let payload: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    let command = ["command", "cmd", "CommandLine"]
-        .into_iter()
-        .find_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|c| !c.is_empty())?
-        .to_string();
+    let command = xade_runtime::shell_command(&payload)?.to_string();
     let background = payload
         .get("run_in_background")
         .and_then(serde_json::Value::as_bool)
@@ -829,28 +913,6 @@ fn classify_check_structured(
         CheckOutcome::Ran
     };
     Some((kind, outcome, command))
-}
-
-fn is_shell_tool(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "bash"
-            | "shell"
-            | "sh"
-            | "zsh"
-            | "powershell"
-            | "pwsh"
-            | "cmd"
-            | "run_command"
-            | "run_shell_command"
-            | "shell_command"
-            | "execute_command"
-            | "executecommand"
-            | "terminal"
-            | "command"
-            | "exec"
-            | "execute"
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1389,6 +1451,309 @@ pub struct CardOut {
     pub review: Option<ProviderId>,
 }
 
+const PICTURE_MAX_HEIGHT: f32 = 480.0;
+const PICTURE_MIN_HEIGHT: f32 = 120.0;
+const PICTURE_CONTROL_INSET: f32 = 12.0;
+const PICTURE_CONTROL: f32 = 30.0;
+const PICTURE_TOGGLE_HEIGHT: f32 = 28.0;
+const CHECK_DOT: f32 = 7.0;
+const CHECK_DOT_GAP: f32 = 5.0;
+const CHECK_ITEM_GAP: f32 = 14.0;
+const FILES_TOTALS_GAP: f32 = 14.0;
+const NARROW_ROW: f32 = 380.0;
+
+/// Right-to-left pixel geometry of the row's right-hand controls.
+struct RowLayout {
+    arrow: egui::Rect,
+    shield: Option<egui::Rect>,
+    review: Option<egui::Rect>,
+    added: egui::Rect,
+    removed: egui::Rect,
+    files: Option<egui::Rect>,
+    left_edge: f32,
+}
+
+fn body_font(ui: &egui::Ui) -> egui::FontId {
+    egui::TextStyle::Body.resolve(ui.style())
+}
+
+fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), theme::text())
+        .size()
+        .x
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_right(
+    ui: &egui::Ui,
+    inner: egui::Rect,
+    added: usize,
+    removed: usize,
+    files_visual: Option<&str>,
+    review_width: f32,
+    has_shield: bool,
+) -> RowLayout {
+    let font = body_font(ui);
+    let cy = inner.center().y;
+    let icon = |right: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(
+                right - changes_summary::CARD_ICON,
+                cy - changes_summary::CARD_ICON / 2.0,
+            ),
+            egui::vec2(changes_summary::CARD_ICON, changes_summary::CARD_ICON),
+        )
+    };
+    let arrow = icon(inner.right());
+    let mut cursor = arrow.left();
+    let shield = if has_shield {
+        cursor -= changes_summary::CARD_GAP;
+        let rect = icon(cursor);
+        cursor = rect.left();
+        Some(rect)
+    } else {
+        None
+    };
+    let review = if review_width > 0.0 {
+        cursor -= changes_summary::CARD_GAP;
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(cursor - review_width, inner.top()),
+            egui::pos2(cursor, inner.bottom()),
+        );
+        cursor = rect.left();
+        Some(rect)
+    } else {
+        None
+    };
+    let totals_right = (cursor - changes_summary::CARD_GAP).max(inner.left());
+    let removed_text = format!("\u{2212}{removed}");
+    let removed_width = text_width(ui, &removed_text, &font);
+    let removed_rect = egui::Rect::from_min_max(
+        egui::pos2(
+            (totals_right - removed_width).max(inner.left()),
+            inner.top(),
+        ),
+        egui::pos2(totals_right, inner.bottom()),
+    );
+    let added_text = format!("+{added}");
+    let added_width = text_width(ui, &added_text, &font);
+    let added_right = (removed_rect.left() - changes_summary::CARD_COUNT_GAP).max(inner.left());
+    let added_rect = egui::Rect::from_min_max(
+        egui::pos2((added_right - added_width).max(inner.left()), inner.top()),
+        egui::pos2(added_right, inner.bottom()),
+    );
+    let files = files_visual.map(|text| {
+        let width = text_width(ui, text, &font);
+        let right = (added_rect.left() - FILES_TOTALS_GAP).max(inner.left());
+        egui::Rect::from_min_max(
+            egui::pos2((right - width).max(inner.left()), inner.top()),
+            egui::pos2(right, inner.bottom()),
+        )
+    });
+    let left_edge = files.map_or(added_rect.left(), |rect| rect.left());
+    RowLayout {
+        arrow,
+        shield,
+        review,
+        added: added_rect,
+        removed: removed_rect,
+        files,
+        left_edge,
+    }
+}
+
+fn fit_checks(widths: &[f32], cut: usize, avail: f32, plus_width: impl Fn(usize) -> f32) -> usize {
+    for k in (0..=widths.len()).rev() {
+        let shown: f32 = widths[..k].iter().sum::<f32>()
+            + if k > 0 {
+                CHECK_ITEM_GAP * (k - 1) as f32
+            } else {
+                0.0
+            };
+        let hidden = widths.len() - k + cut;
+        let plus = if hidden > 0 {
+            CHECK_ITEM_GAP + plus_width(hidden)
+        } else {
+            0.0
+        };
+        if shown + plus <= avail {
+            return k;
+        }
+    }
+    0
+}
+
+struct CheckLook {
+    dot: egui::Color32,
+    hollow: bool,
+    text: egui::Color32,
+    bold: bool,
+}
+
+fn check_look(status: CheckStatus) -> CheckLook {
+    match status {
+        CheckStatus::Failed => CheckLook {
+            dot: theme::danger(),
+            hollow: false,
+            text: theme::danger(),
+            bold: true,
+        },
+        CheckStatus::Passed => CheckLook {
+            dot: theme::ok(),
+            hollow: false,
+            text: theme::text(),
+            bold: false,
+        },
+        CheckStatus::PassedReported | CheckStatus::NotConfirmed | CheckStatus::Ran => CheckLook {
+            dot: theme::text_muted(),
+            hollow: false,
+            text: theme::text_muted(),
+            bold: false,
+        },
+        CheckStatus::NotRun => CheckLook {
+            dot: theme::text_muted(),
+            hollow: true,
+            text: theme::text_muted(),
+            bold: false,
+        },
+        CheckStatus::OutOfDate => CheckLook {
+            dot: theme::warn(),
+            hollow: false,
+            text: theme::warn(),
+            bold: false,
+        },
+    }
+}
+
+fn check_font(ui: &egui::Ui, bold: bool) -> egui::FontId {
+    let body = body_font(ui);
+    if bold {
+        egui::FontId::new(body.size, crate::settings::config::semibold_family())
+    } else {
+        body
+    }
+}
+
+fn check_item_width(ui: &egui::Ui, name: &str, status: CheckStatus) -> f32 {
+    let look = check_look(status);
+    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, name, &check_font(ui, look.bold))
+}
+
+fn hidden_has_failure(rows: &[CheckRow], statuses: &[CheckStatus], shown: usize) -> bool {
+    rows.iter()
+        .zip(statuses)
+        .skip(shown)
+        .any(|(_, status)| *status == CheckStatus::Failed)
+}
+
+fn plus_color(failed: bool) -> egui::Color32 {
+    if failed {
+        theme::danger()
+    } else {
+        theme::text_muted()
+    }
+}
+
+fn paint_check_item(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    row: &CheckRow,
+    status: CheckStatus,
+) {
+    let look = check_look(status);
+    let name = checks::badge_name(&row.name);
+    let accessible = format!("{}: {}", checks::status_line(status), row.name);
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
+    response.on_hover_text(checks::row_tooltip(row, status));
+
+    let painter = ui.painter().with_clip_rect(rect);
+    let center = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
+    if look.hollow {
+        painter.circle_stroke(
+            center,
+            (CHECK_DOT / 2.0 - 0.75).max(1.0),
+            egui::Stroke::new(1.5, look.dot),
+        );
+    } else {
+        painter.circle_filled(center, CHECK_DOT / 2.0, look.dot);
+    }
+    let galley = painter.layout_no_wrap(name, check_font(ui, look.bold), look.text);
+    let pos = egui::pos2(
+        rect.left() + CHECK_DOT + CHECK_DOT_GAP,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(pos, galley, look.text);
+}
+
+fn paint_text_cell(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    visual: &str,
+    accessible: &str,
+    color: egui::Color32,
+    align_right: bool,
+) {
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, accessible));
+    let painter = ui.painter().with_clip_rect(rect);
+    let galley = painter.layout_no_wrap(visual.to_owned(), body_font(ui), color);
+    let x = if align_right {
+        rect.right() - galley.size().x
+    } else {
+        rect.left()
+    };
+    painter.galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+}
+
+fn checks_off_item(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    off_text: &str,
+    tip: &str,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, off_text));
+    let painter = ui.painter().with_clip_rect(rect);
+    let center = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
+    painter.circle_stroke(
+        center,
+        (CHECK_DOT / 2.0 - 0.75).max(1.0),
+        egui::Stroke::new(1.5, theme::text_muted()),
+    );
+    let galley = painter.layout_no_wrap(off_text.to_owned(), body_font(ui), theme::text_muted());
+    painter.galley(
+        egui::pos2(
+            rect.left() + CHECK_DOT + CHECK_DOT_GAP,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        theme::text_muted(),
+    );
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let _ = response;
+    clicked
+}
+
 #[derive(Clone)]
 struct PictureSpec {
     key: MediaKey,
@@ -1398,146 +1763,665 @@ struct PictureSpec {
     before_after: Option<(MediaKey, MediaKey)>,
 }
 
-const PICTURE_MAX_HEIGHT: f32 = 240.0;
+#[derive(Default)]
+struct PictureOut {
+    zoom: Option<PictureSpec>,
+    point: Option<PictureSpec>,
+    open_window: Option<PictureSpec>,
+    toggle_choice: Option<usize>,
+}
 
-/// Right-to-left layout, so visual order is Zoom, Point & Fix, Open in window, flush right.
-fn picture_buttons(
-    ui: &mut egui::Ui,
-    spec: &PictureSpec,
-    zoom: &mut Option<PictureSpec>,
-    point: &mut Option<PictureSpec>,
-    open_window: &mut Option<PictureSpec>,
-) {
-    let t = &crate::i18n::t().chat;
-    if controls::labeled_icon_button(ui, icons::EXTERNAL_LINK, t.rich_canvas_open_window).clicked()
-    {
-        *open_window = Some(spec.clone());
-    }
-    if controls::labeled_icon_button(ui, icons::COMPUTER, t.point_and_fix).clicked() {
-        *point = Some(spec.clone());
-    }
-    if controls::labeled_icon_button(ui, icons::ZOOM, t.rich_zoom).clicked() {
-        *zoom = Some(spec.clone());
+fn fit_inside(size: egui::Vec2, max_width: f32, max_height: f32) -> egui::Vec2 {
+    let size = size.max(egui::vec2(1.0, 1.0));
+    let max_width = max_width.max(1.0);
+    let max_height = max_height.max(1.0);
+    let scale = (max_width / size.x).min(max_height / size.y).min(1.0);
+    (size * scale).max(egui::vec2(1.0, 1.0))
+}
+
+/// Fits `size` inside `width` with a height cap of `PICTURE_MAX_HEIGHT`, preserving proportions.
+fn fit_picture(size: egui::Vec2, width: f32) -> egui::Vec2 {
+    fit_inside(size, width, PICTURE_MAX_HEIGHT)
+}
+
+fn ready_size(media: &MediaCache, spec: &PictureSpec) -> Option<egui::Vec2> {
+    match media.state(&spec.key, false) {
+        Some(MediaState::Ready { size, .. }) => Some(size.max(egui::vec2(1.0, 1.0))),
+        _ => None,
     }
 }
 
-fn draw_picture(
-    ui: &mut egui::Ui,
-    media: &MediaCache,
-    spec: &PictureSpec,
-    zoom: &mut Option<PictureSpec>,
-) {
-    let t = &crate::i18n::t().chat;
-    media.show(ui.ctx(), &spec.key, false, spec.source.as_deref());
-    match media.state(&spec.key, false) {
-        Some(MediaState::Ready { texture, size, .. }) => {
-            let size = size.max(egui::vec2(1.0, 1.0));
-            let room = egui::vec2(ui.available_width(), PICTURE_MAX_HEIGHT);
-            let scale = (room.x / size.x).min(room.y / size.y).max(0.01);
-            let fitted = (size * scale).max(egui::vec2(1.0, 1.0));
-            let mut clicked = false;
-            ui.vertical_centered(|ui| {
-                let image = egui::Image::new((texture.id(), fitted))
-                    .fit_to_exact_size(fitted)
-                    .alt_text(spec.title.clone())
-                    .corner_radius(egui::CornerRadius::same(theme::CARD_RADIUS))
-                    .sense(egui::Sense::click());
-                let response = ui.add(image);
-                if response.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
-                    clicked = true;
-                }
-            });
-            if clicked {
-                *zoom = Some(spec.clone());
-            }
-        }
-        Some(MediaState::Failed(reason)) => {
-            ui.colored_label(theme::danger(), (t.rich_image_failed)(&reason));
-        }
-        None | Some(MediaState::Loading) => {
-            ui.label(RichText::new(t.rich_loading_image).color(theme::text_muted()));
-        }
+/// Round only the corners where the picture itself touches the card's outer corners.
+fn picture_corners(image: egui::Rect, area: egui::Rect, has_row: bool) -> egui::CornerRadius {
+    let touches = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let left = touches(image.left(), area.left());
+    let right = touches(image.right(), area.right());
+    let top = touches(image.top(), area.top());
+    let bottom = !has_row && touches(image.bottom(), area.bottom());
+    egui::CornerRadius {
+        nw: if left && top { theme::CARD_RADIUS } else { 0 },
+        ne: if right && top { theme::CARD_RADIUS } else { 0 },
+        sw: if left && bottom {
+            theme::CARD_RADIUS
+        } else {
+            0
+        },
+        se: if right && bottom {
+            theme::CARD_RADIUS
+        } else {
+            0
+        },
     }
+}
+
+fn overlay_icon_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    label: &str,
+) -> egui::Response {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
+}
+
+fn overlay_activated(ui: &mut egui::Ui, response: &egui::Response) -> bool {
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    clicked
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_picture_section(
+fn picture_controls(
+    ui: &mut egui::Ui,
+    img_rect: egui::Rect,
+    id: Uuid,
+    spec: &PictureSpec,
+    pair: Option<(&str, &str, bool)>,
+    out: &mut PictureOut,
+) -> Vec<egui::Rect> {
+    let t = &crate::i18n::t().chat;
+    let size = egui::vec2(PICTURE_CONTROL, PICTURE_CONTROL);
+    let group_w = size.x * 3.0;
+    let group_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            img_rect.right() - PICTURE_CONTROL_INSET - group_w,
+            img_rect.top() + PICTURE_CONTROL_INSET,
+        ),
+        egui::vec2(group_w, size.y),
+    );
+    let zoom_rect = egui::Rect::from_min_size(group_rect.min, size);
+    let point_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x, 0.0), size);
+    let open_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x * 2.0, 0.0), size);
+    let zoom = overlay_icon_button(
+        ui,
+        zoom_rect,
+        egui::Id::unique(("result_picture_zoom", id)),
+        t.rich_zoom,
+    );
+    let point = overlay_icon_button(
+        ui,
+        point_rect,
+        egui::Id::unique(("result_picture_point", id)),
+        t.point_and_fix,
+    );
+    let open = overlay_icon_button(
+        ui,
+        open_rect,
+        egui::Id::unique(("result_picture_open", id)),
+        t.rich_canvas_open_window,
+    );
+
+    let mut toggle_info = None;
+    if let Some((before, after, selected_before)) = pair {
+        let font = body_font(ui);
+        let pad_x = 10.0;
+        let gap = 2.0;
+        let outer = 2.0;
+        let labels = [before, after];
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|label| text_width(ui, label, &font) + 2.0 * pad_x)
+            .collect();
+        let total_w = widths[0] + widths[1] + gap + 2.0 * outer;
+        let group = egui::Rect::from_min_size(
+            egui::pos2(
+                img_rect.center().x - total_w / 2.0,
+                img_rect.bottom() - PICTURE_CONTROL_INSET - PICTURE_TOGGLE_HEIGHT,
+            ),
+            egui::vec2(total_w, PICTURE_TOGGLE_HEIGHT),
+        );
+        let seg_h = PICTURE_TOGGLE_HEIGHT - 2.0 * outer;
+        let before_rect = egui::Rect::from_min_size(
+            egui::pos2(group.left() + outer, group.top() + outer),
+            egui::vec2(widths[0], seg_h),
+        );
+        let after_rect = egui::Rect::from_min_size(
+            egui::pos2(before_rect.right() + gap, group.top() + outer),
+            egui::vec2(widths[1], seg_h),
+        );
+        let before_resp = ui.interact(
+            before_rect,
+            egui::Id::unique(("result_before", id)),
+            egui::Sense::click(),
+        );
+        let after_resp = ui.interact(
+            after_rect,
+            egui::Id::unique(("result_after", id)),
+            egui::Sense::click(),
+        );
+        before_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, selected_before, before)
+        });
+        after_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, !selected_before, after)
+        });
+        let before_click = overlay_activated(ui, &before_resp);
+        let after_click = overlay_activated(ui, &after_resp);
+        let before_focused = before_resp.has_focus();
+        let after_focused = after_resp.has_focus();
+        let _ = before_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(before);
+        let _ = after_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(after);
+        if before_click {
+            out.toggle_choice = Some(0);
+        } else if after_click {
+            out.toggle_choice = Some(1);
+        }
+        toggle_info = Some((
+            group,
+            before_rect,
+            after_rect,
+            selected_before,
+            before_focused,
+            after_focused,
+        ));
+    }
+
+    let pointer_inside = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| img_rect.contains(pos));
+    let focused = zoom.has_focus() || point.has_focus() || open.has_focus();
+    let visible = pointer_inside || focused;
+
+    let mut controls_rects = vec![group_rect];
+    if let Some((group, before_rect, after_rect, selected_before, before_focused, after_focused)) =
+        toggle_info
+    {
+        let painter = ui.painter();
+        painter.rect_filled(
+            group,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::overlay_fill(),
+        );
+        let selected_rect = if selected_before {
+            before_rect
+        } else {
+            after_rect
+        };
+        painter.rect_filled(
+            selected_rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS.saturating_sub(1)),
+            theme::overlay_selected_fill(),
+        );
+        let font = body_font(ui);
+        for (rect, label, focused) in [
+            (before_rect, pair.map_or("", |p| p.0), before_focused),
+            (after_rect, pair.map_or("", |p| p.1), after_focused),
+        ] {
+            let color = theme::overlay_text();
+            let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), color);
+            painter.galley(
+                egui::pos2(
+                    rect.center().x - galley.size().x / 2.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                color,
+            );
+            if focused {
+                painter.rect_stroke(
+                    rect.shrink(2.0),
+                    egui::CornerRadius::same(theme::BUTTON_RADIUS.saturating_sub(2)),
+                    egui::Stroke::new(1.5, theme::overlay_text()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        controls_rects.push(before_rect);
+        controls_rects.push(after_rect);
+    }
+
+    if visible {
+        let painter = ui.painter();
+        painter.rect_filled(
+            group_rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::overlay_fill(),
+        );
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        for (rect, glyph, focused) in [
+            (zoom_rect, icons::ZOOM, zoom.has_focus()),
+            (point_rect, icons::COMPUTER, point.has_focus()),
+            (open_rect, icons::EXTERNAL_LINK, open.has_focus()),
+        ] {
+            if focused {
+                painter.rect_stroke(
+                    rect.shrink(2.0),
+                    egui::CornerRadius::same(theme::BUTTON_RADIUS.saturating_sub(2)),
+                    egui::Stroke::new(1.5, theme::overlay_text()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            controls::paint_centered_glyph(ui, rect, glyph, font.size, theme::overlay_text());
+        }
+    }
+
+    if overlay_activated(ui, &zoom) {
+        out.zoom = Some(spec.clone());
+    }
+    if overlay_activated(ui, &point) {
+        out.point = Some(spec.clone());
+    }
+    if overlay_activated(ui, &open) {
+        out.open_window = Some(spec.clone());
+    }
+    controls_rects
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_picture_content(
     ui: &mut egui::Ui,
     media: &MediaCache,
-    data: &TurnResultData,
+    spec: &PictureSpec,
     id: Uuid,
-    mode: CardMode,
-    zoom_request: &mut Option<PictureSpec>,
-    point_request: &mut Option<PictureSpec>,
-    open_window_request: &mut Option<PictureSpec>,
-) -> bool {
+    card_width: f32,
+    area_height: f32,
+    has_row: bool,
+    pair: Option<(&str, &str, bool)>,
+    out: &mut PictureOut,
+) {
     let t = &crate::i18n::t().chat;
-    let pair_ba = match mode {
-        CardMode::Full => data.shown_before_after(),
-        CardMode::PictureOnly => data.before_after.as_ref(),
-    };
-    if let Some(ba) = pair_ba {
-        let state_id = egui::Id::unique(("result_card_before", id));
-        let mut show_before = ui.data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
-        let labels = [t.result_before, t.result_after];
-        let selected = if show_before { 0 } else { 1 };
-        let pair = Some((ba.before.clone(), ba.after.clone()));
-        let before_spec = PictureSpec {
-            key: ba.before.clone(),
-            title: ba.before_title.clone(),
-            source: None,
-            before_after: pair.clone(),
-        };
-        let after_spec = PictureSpec {
-            key: ba.after.clone(),
-            title: ba.after_title.clone(),
-            source: None,
-            before_after: pair,
-        };
-        let current_spec = if show_before {
-            &before_spec
-        } else {
-            &after_spec
-        };
-        let mut choice = None;
-        let row_h = ui.spacing().interact_size.y + 2.0 * ui.spacing().button_padding.y;
-        egui::Sides::new().height(row_h).show(
-            ui,
-            |ui| {
-                choice = controls::segmented(ui, &labels, selected);
-            },
-            |ui| {
-                picture_buttons(
-                    ui,
-                    current_spec,
-                    zoom_request,
-                    point_request,
-                    open_window_request,
-                );
-            },
-        );
-        if let Some(choice) = choice {
-            show_before = choice == 0;
-            ui.data_mut(|d| d.insert_temp(state_id, show_before));
+    media.show(ui.ctx(), &spec.key, false, spec.source.as_deref());
+    let (area, _) = ui.allocate_exact_size(
+        egui::vec2(card_width.max(1.0), area_height.max(1.0)),
+        egui::Sense::hover(),
+    );
+    match media.state(&spec.key, false) {
+        Some(MediaState::Ready { texture, size, .. }) => {
+            let size = size.max(egui::vec2(1.0, 1.0));
+            let fitted = fit_inside(size, area.width(), area.height());
+            let img_rect = egui::Rect::from_center_size(area.center(), fitted);
+            let corners = picture_corners(img_rect, area, has_row);
+            ui.painter()
+                .rect_filled(img_rect, corners, theme::media_bg());
+            let response = {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(img_rect).layout(
+                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                ));
+                child.add(
+                    egui::Image::new((texture.id(), fitted))
+                        .fit_to_exact_size(fitted)
+                        .alt_text(spec.title.clone())
+                        .corner_radius(corners)
+                        .sense(egui::Sense::click()),
+                )
+            };
+            let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn);
+            let controls = picture_controls(ui, area, id, spec, pair, out);
+            let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+            let over_controls =
+                pointer.is_some_and(|pos| controls.iter().any(|rect| rect.contains(pos)));
+            if response.clicked() && !over_controls {
+                out.zoom = Some(spec.clone());
+            }
         }
-        ui.add_space(4.0);
-        let picture = if show_before {
-            &before_spec
-        } else {
-            &after_spec
-        };
-        draw_picture(ui, media, picture, zoom_request);
-        return true;
+        Some(MediaState::Failed(reason)) => {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(area)
+                    .layout(egui::Layout::centered_and_justified(
+                        egui::Direction::TopDown,
+                    )),
+                |ui| {
+                    ui.colored_label(theme::danger(), (t.rich_image_failed)(&reason));
+                },
+            );
+            picture_controls(ui, area, id, spec, pair, out);
+        }
+        None | Some(MediaState::Loading) => {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(area)
+                    .layout(egui::Layout::centered_and_justified(
+                        egui::Direction::TopDown,
+                    )),
+                |ui| {
+                    ui.label(RichText::new(t.rich_loading_image).color(theme::text_muted()));
+                },
+            );
+            picture_controls(ui, area, id, spec, pair, out);
+        }
     }
-    let spec = match mode {
-        CardMode::Full => data.shown_last_visual().map(|(key, title)| PictureSpec {
-            key: key.clone(),
-            title: title.to_string(),
-            source: None,
-            before_after: None,
-        }),
+}
+
+#[derive(Default)]
+struct ContentOut {
+    action: Option<ResultCardAction>,
+    card: changes_summary::CardOut,
+}
+
+fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) -> ContentOut {
+    let t = &crate::i18n::t().chat;
+    let mut out = ContentOut::default();
+    let statuses: Vec<CheckStatus> = view
+        .data
+        .checks
+        .iter()
+        .map(|row| row.shown_status(view.workspace_last_edit, view.app_started_at))
+        .collect();
+    let off = view.data.checks_off || !view.checks_enabled;
+    let review_width = changes_summary::review_icon_width(ui, view.review, view.reviewers);
+    let has_shield = view.show_checks_switch;
+    let (added, removed) = view
+        .files
+        .iter()
+        .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+    let files_count = view.files.len();
+    let full_files = (t.result_files)(files_count);
+    let number_only = files_count.to_string();
+    let row_width = ui.available_width().max(1.0);
+    let (row_rect, _) = ui.allocate_exact_size(
+        egui::vec2(row_width, changes_summary::CARD_ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(
+            row_rect.left() + changes_summary::CARD_ROW_PAD,
+            row_rect.top(),
+        ),
+        egui::pos2(
+            row_rect.right() - changes_summary::CARD_ROW_PAD,
+            row_rect.bottom(),
+        ),
+    );
+    let mut files_visual = if row_width < NARROW_ROW {
+        number_only.clone()
+    } else {
+        full_files.clone()
+    };
+    let mut layout = layout_right(
+        ui,
+        inner,
+        added,
+        removed,
+        Some(&files_visual),
+        review_width,
+        has_shield,
+    );
+    if files_visual == full_files
+        && layout.left_edge - changes_summary::CARD_GAP < inner.left() + 24.0
+    {
+        files_visual = number_only;
+        layout = layout_right(
+            ui,
+            inner,
+            added,
+            removed,
+            Some(&files_visual),
+            review_width,
+            has_shield,
+        );
+    }
+
+    let left_rect = egui::Rect::from_min_max(
+        inner.min,
+        egui::pos2(
+            (layout.left_edge - changes_summary::CARD_GAP).max(inner.left()),
+            inner.bottom(),
+        ),
+    );
+    if view.data.checks.is_empty() {
+        if off {
+            let width = CHECK_DOT + CHECK_DOT_GAP + text_width(ui, t.checks_off, &body_font(ui));
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left_rect.left(), row_rect.center().y - 12.0),
+                egui::vec2(width.min(left_rect.width()), 24.0),
+            );
+            if checks_off_item(
+                ui,
+                rect,
+                egui::Id::unique(("result_checks_off", view.id)),
+                t.checks_off,
+                t.checks_run_once_tip,
+            ) {
+                out.action = Some(ResultCardAction::RunChecks);
+            }
+        } else {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            child.set_clip_rect(left_rect);
+            child.add(
+                egui::Label::new(RichText::new(t.checks_none).color(theme::text_muted()))
+                    .truncate(),
+            );
+        }
+    } else {
+        let widths: Vec<f32> = view
+            .data
+            .checks
+            .iter()
+            .zip(&statuses)
+            .map(|(row, status)| check_item_width(ui, &checks::badge_name(&row.name), *status))
+            .collect();
+        let plus_width = |hidden: usize| text_width(ui, &format!("+{hidden}"), &body_font(ui));
+        let shown = fit_checks(&widths, view.data.checks_cut, left_rect.width(), plus_width);
+        let mut x = left_rect.left();
+        for (i, row) in view.data.checks.iter().take(shown).enumerate() {
+            let width = widths[i];
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(x, row_rect.center().y - 10.0),
+                egui::vec2(width, 20.0),
+            );
+            paint_check_item(
+                ui,
+                rect,
+                egui::Id::unique(("result_check", view.id, i)),
+                row,
+                statuses[i],
+            );
+            x += width + CHECK_ITEM_GAP;
+        }
+        let hidden_rows = view.data.checks.len() - shown;
+        let hidden = hidden_rows + view.data.checks_cut;
+        if hidden > 0 && left_rect.width() > 0.0 {
+            let failed = hidden_has_failure(&view.data.checks, &statuses, shown);
+            let color = plus_color(failed);
+            let plus_text = format!("+{hidden}");
+            let plus_w = text_width(ui, &plus_text, &body_font(ui));
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(x, row_rect.center().y - 10.0),
+                egui::vec2(plus_w.min((left_rect.right() - x).max(0.0)), 20.0),
+            );
+            if rect.width() > 0.0 {
+                let label = if failed {
+                    format!("+{hidden} {}", t.checks_failed)
+                } else {
+                    plus_text.clone()
+                };
+                let mut lines: Vec<String> = view.data.checks[shown..]
+                    .iter()
+                    .zip(&statuses[shown..])
+                    .take(10)
+                    .map(|(row, status)| format!("{}: {}", checks::status_line(*status), row.name))
+                    .collect();
+                if view.data.checks_cut > 0 {
+                    lines.push((t.checks_cut)(view.data.checks_cut));
+                }
+                let tooltip = lines.join("\n");
+                let response = ui.interact(
+                    rect,
+                    egui::Id::unique(("result_check_plus", view.id)),
+                    egui::Sense::hover(),
+                );
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+                response.on_hover_text(tooltip);
+                let painter = ui.painter().with_clip_rect(rect);
+                let galley = painter.layout_no_wrap(plus_text, body_font(ui), color);
+                painter.galley(
+                    egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    color,
+                );
+            }
+        }
+    }
+
+    if let Some(files_rect) = layout.files {
+        paint_text_cell(
+            ui,
+            files_rect,
+            egui::Id::unique(("result_files", view.id)),
+            &files_visual,
+            &full_files,
+            theme::text(),
+            true,
+        );
+    }
+    paint_text_cell(
+        ui,
+        layout.added,
+        egui::Id::unique(("result_added", view.id)),
+        &format!("+{added}"),
+        &format!("+{added}"),
+        changes_summary::added_color(added),
+        true,
+    );
+    paint_text_cell(
+        ui,
+        layout.removed,
+        egui::Id::unique(("result_removed", view.id)),
+        &format!("\u{2212}{removed}"),
+        &format!("\u{2212}{removed}"),
+        changes_summary::removed_color(removed),
+        true,
+    );
+    if let Some(review_rect) = layout.review {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(review_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.spacing_mut().item_spacing.x = 4.0;
+        let control = changes_summary::review_icons(&mut child, view.review, view.reviewers);
+        out.card.review = control.review;
+        out.card.scroll_to = control.scroll_to;
+    }
+    if let Some(shield_rect) = layout.shield {
+        if let Some(on) = checks::shield_button(
+            ui,
+            shield_rect,
+            egui::Id::unique(("result_checks_switch", view.id)),
+            view.checks_enabled,
+        ) {
+            out.action = Some(ResultCardAction::SetChecksEnabled(on));
+        }
+    }
+    let glyph = if *open {
+        icons::EXPANDED
+    } else {
+        icons::COLLAPSED
+    };
+    let label = if *open {
+        t.result_hide_checks_files
+    } else {
+        t.result_show_checks_files
+    };
+    if controls::card_icon_button(
+        ui,
+        layout.arrow,
+        egui::Id::unique(("result_arrow", view.id)),
+        glyph,
+        label,
+        theme::text_muted(),
+    ) {
+        *open = !*open;
+        changes_summary::set_expanded(ui.ctx(), view.id, *open);
+    }
+
+    if *open {
+        let rows = &view.data.checks;
+        let has_checks = !rows.is_empty() || view.data.checks_cut > 0;
+        let has_files = !view.files.is_empty();
+        if has_checks || has_files {
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: changes_summary::CARD_ROW_PAD as i8,
+                    right: changes_summary::CARD_ROW_PAD as i8,
+                    top: changes_summary::CARD_EXPANDED_TOP as i8,
+                    bottom: changes_summary::CARD_EXPANDED_BOTTOM as i8,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if has_checks {
+                        checks::show_expanded_rows(
+                            ui,
+                            rows,
+                            view.data.checks_cut,
+                            view.workspace_last_edit,
+                            view.app_started_at,
+                        );
+                    }
+                    if has_checks && has_files {
+                        ui.add_space(6.0);
+                    }
+                    if has_files {
+                        out.card.file =
+                            changes_summary::file_rows(ui, view.id, view.cwd, view.files);
+                    }
+                });
+        }
+    }
+    out
+}
+
+/// Draws the result card: the turn's picture on top, one row below, and one arrow opening checks
+/// then files. Picture-only mode keeps the picture and its optional files row.
+pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
+    let mut out = CardOut::default();
+    let t = &crate::i18n::t().chat;
+    let pair_ba = match view.mode {
+        CardMode::Full => view.data.shown_before_after(),
+        CardMode::PictureOnly => view.data.before_after.as_ref(),
+    };
+    let single_spec = match view.mode {
+        CardMode::Full => view
+            .data
+            .shown_last_visual()
+            .map(|(key, title)| PictureSpec {
+                key: key.clone(),
+                title: title.to_string(),
+                source: None,
+                before_after: None,
+            }),
         CardMode::PictureOnly => {
-            data.last_visual
+            view.data
+                .last_visual
                 .as_ref()
                 .map(|(key, title, source)| PictureSpec {
                     key: key.clone(),
@@ -1547,113 +2431,80 @@ fn show_picture_section(
                 })
         }
     };
-    let Some(spec) = spec else {
-        return false;
+    let state_id = egui::Id::unique(("result_card_before", view.id));
+    let show_before =
+        pair_ba.is_some() && ui.data(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
+    let before_spec = pair_ba.map(|ba| PictureSpec {
+        key: ba.before.clone(),
+        title: ba.before_title.clone(),
+        source: None,
+        before_after: Some((ba.before.clone(), ba.after.clone())),
+    });
+    let after_spec = pair_ba.map(|ba| PictureSpec {
+        key: ba.after.clone(),
+        title: ba.after_title.clone(),
+        source: None,
+        before_after: Some((ba.before.clone(), ba.after.clone())),
+    });
+    let selected_spec = match (&before_spec, &after_spec) {
+        (Some(before), Some(after)) => Some(if show_before { before } else { after }),
+        _ => single_spec.as_ref(),
     };
-    draw_picture(ui, media, &spec, zoom_request);
-    ui.add_space(4.0);
-    egui::Sides::new().show(
-        ui,
-        |_| {},
-        |ui| {
-            picture_buttons(ui, &spec, zoom_request, point_request, open_window_request);
-        },
-    );
-    true
-}
+    let avail = ui.available_width().max(1.0);
+    let width_size = if let (Some(before), Some(after)) = (&before_spec, &after_spec) {
+        ready_size(media, after).or_else(|| ready_size(media, before))
+    } else {
+        selected_spec.and_then(|spec| ready_size(media, spec))
+    };
+    let (card_width, area_height) = if let Some(size) = width_size {
+        let fitted = fit_picture(size, avail);
+        let min_width = avail.min(560.0);
+        (
+            fitted.x.max(min_width).min(avail),
+            fitted.y.max(PICTURE_MIN_HEIGHT),
+        )
+    } else {
+        (avail, PICTURE_MIN_HEIGHT)
+    };
+    let has_row = view.mode == CardMode::Full || !view.files.is_empty();
+    let mut open = changes_summary::is_expanded(ui.ctx(), view.id);
 
-/// Draws the result card: checks, the turn's picture, and the files it changed with the review
-/// icon at the right end of the files row. Picture-only mode keeps only the picture and an
-/// optional files row.
-pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
-    let mut out = CardOut::default();
-    let mut action = None;
-    let mut zoom_request: Option<PictureSpec> = None;
-    let mut point_request: Option<PictureSpec> = None;
-    let mut open_window_request: Option<PictureSpec> = None;
-    egui::Frame::new()
-        .fill(theme::glass(theme::bg_terminal()))
-        .corner_radius(theme::CARD_RADIUS)
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            match view.mode {
-                CardMode::PictureOnly => {
-                    let shown = show_picture_section(
-                        ui,
-                        media,
-                        view.data,
-                        view.id,
-                        view.mode,
-                        &mut zoom_request,
-                        &mut point_request,
-                        &mut open_window_request,
-                    );
-                    if !view.files.is_empty() {
-                        if shown {
-                            ui.add_space(12.0);
-                        }
-                        let summary =
-                            changes_summary::body(ui, view.id, view.cwd, view.files, view.source);
-                        out.file = summary.file;
-                    }
-                }
-                CardMode::Full => {
-                    let checks_empty = view.data.checks.is_empty();
-                    let checks_out = checks::show_card(
-                        ui,
-                        checks::CardChecks {
-                            rows: &view.data.checks,
-                            cut: view.data.checks_cut,
-                            off: view.data.checks_off || !view.checks_enabled,
-                            checks_enabled: view.checks_enabled,
-                            show_switch: view.show_checks_switch,
-                            workspace_last_edit: view.workspace_last_edit,
-                            app_started_at: view.app_started_at,
-                            id: checks::card_state_id(view.id),
-                        },
-                    );
-                    match checks_out {
-                        checks::CardChecksOut::RunChecks => {
-                            action = Some(ResultCardAction::RunChecks);
-                        }
-                        checks::CardChecksOut::SetChecksEnabled(on) => {
-                            action = Some(ResultCardAction::SetChecksEnabled(on));
-                        }
-                        checks::CardChecksOut::None | checks::CardChecksOut::ToggleExpanded => {}
-                    }
-                    if view.data.has_picture() {
-                        ui.add_space(if checks_empty { 4.0 } else { 12.0 });
-                        show_picture_section(
-                            ui,
-                            media,
-                            view.data,
-                            view.id,
-                            view.mode,
-                            &mut zoom_request,
-                            &mut point_request,
-                            &mut open_window_request,
-                        );
-                    }
-                    ui.add_space(12.0);
-                    let summary = changes_summary::body_with_review(
-                        ui,
-                        view.id,
-                        view.cwd,
-                        view.files,
-                        view.source,
-                        view.review,
-                        view.reviewers,
-                    );
-                    out.file = summary.file;
-                    out.review = summary.review;
-                    if let Some(message) = summary.scroll_to {
-                        action = Some(ResultCardAction::ScrollReview(message));
-                    }
+    let (pic_out, content) =
+        changes_summary::card_frame(ui, card_width, theme::card_fill(), |ui| {
+            let mut pic_out = PictureOut::default();
+            let pair = pair_ba.map(|_| (t.result_before, t.result_after, show_before));
+            if let Some(spec) = selected_spec {
+                show_picture_content(
+                    ui,
+                    media,
+                    spec,
+                    view.id,
+                    card_width,
+                    area_height,
+                    has_row,
+                    pair,
+                    &mut pic_out,
+                );
+                if let Some(choice) = pic_out.toggle_choice {
+                    ui.data_mut(|d| d.insert_temp(state_id, choice == 0));
                 }
             }
+            let content = if has_row {
+                match view.mode {
+                    CardMode::Full => show_full_content(ui, &view, &mut open),
+                    CardMode::PictureOnly => {
+                        let card =
+                            changes_summary::body(ui, view.id, view.cwd, view.files, view.source);
+                        ContentOut { action: None, card }
+                    }
+                }
+            } else {
+                ContentOut::default()
+            };
+            (pic_out, content)
         });
-    if let Some(spec) = zoom_request {
+
+    if let Some(spec) = pic_out.zoom {
         media.zoom(Zoom {
             key: spec.key,
             title: spec.title,
@@ -1661,7 +2512,7 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
             owner: view.owner,
         });
     }
-    if let Some(spec) = point_request {
+    if let Some(spec) = pic_out.point {
         let key = spec.key.clone();
         media.zoom(Zoom {
             key: key.clone(),
@@ -1674,13 +2525,19 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
             media.points.toggle(point_id);
         }
     }
-    if let Some(spec) = open_window_request {
+    if let Some(spec) = pic_out.open_window {
         media.open_preview(PreviewContent::Picture {
             owner: view.owner,
             title: spec.title,
             current: spec.key,
             before_after: spec.before_after,
         });
+    }
+    out.file = content.card.file;
+    out.review = content.card.review;
+    let mut action = content.action;
+    if let Some(message) = content.card.scroll_to {
+        action = Some(ResultCardAction::ScrollReview(message));
     }
     out.action = action;
     out
@@ -2839,6 +3696,119 @@ mod tests {
     }
 
     #[test]
+    fn a_printed_exit_code_settles_a_masked_check() {
+        use CheckStatus::{Failed, Passed, PassedReported};
+        let status = |command: &str, output: &str| {
+            let turn = shell_turn(
+                &[(command, output, false)],
+                Some("pass | project | All good | ./check.sh"),
+            );
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+            assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+            data.checks[0].status
+        };
+        let echo = "sed -i s/a/b/ x.css\n./check.sh; echo \"exit $?\"; git diff";
+        for (command, output, want) in [
+            (echo, "2 ok\nexit 0\n+b", Passed),
+            (echo, "exit 1\n+b", Failed),
+            ("./check.sh 2>&1\necho $?", "fine\n0", Passed),
+            ("./check.sh; echo \"[$?]\"", "[127]", Failed),
+            // Nothing says which run, or whose code, it is.
+            (echo, "exit 0\nexit 0", PassedReported),
+            (echo, "2 ok", PassedReported),
+            (
+                "./check.sh | tail -3; echo \"exit $?\"",
+                "exit 0",
+                PassedReported,
+            ),
+            ("./check.sh; ls; echo \"exit $?\"", "exit 0", PassedReported),
+            ("./check.sh; echo \"exit $? $X\"", "exit 0", PassedReported),
+            (
+                "./check.sh; echo \"exit $?\" > log",
+                "exit 0",
+                PassedReported,
+            ),
+        ] {
+            assert_eq!(status(command, output), want, "{command} -> {output}");
+        }
+        assert_ne!(status(echo, "1 test FAILED\nexit 0"), Passed);
+
+        // A known runner that failed is one red row, not a second one beside the report's.
+        let turn = shell_turn(
+            &[("npm test; echo \"exit $?\"", "exit 1", false)],
+            Some("pass | tests | All good | npm test"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, Failed);
+    }
+
+    #[test]
+    fn a_report_naming_a_whole_command_is_matched_step_by_step() {
+        use CheckStatus::{Failed, NotConfirmed, Passed, PassedReported};
+        let ok = "test result: ok. 3 passed; 0 failed";
+        let masked = "./check.sh; echo \"exit $?\"";
+        for (ran, output, is_error, reported, want) in [
+            (masked, "2 ok\nexit 0", false, masked, Passed),
+            (masked, "exit 1", false, masked, Failed),
+            (masked, "2 ok", false, masked, PassedReported),
+            (
+                "cd app && ./check.sh",
+                "",
+                false,
+                "cd app && ./check.sh",
+                Passed,
+            ),
+            (
+                "cargo test 2>&1 | tail -3",
+                ok,
+                false,
+                "cargo test 2>&1 | tail -3",
+                Passed,
+            ),
+            (
+                "cargo test | tail -3",
+                "",
+                false,
+                "cargo test | tail -3",
+                PassedReported,
+            ),
+            // One proven step never makes the other one green.
+            (
+                "./lint.sh; cargo test",
+                ok,
+                false,
+                "./lint.sh; cargo test",
+                PassedReported,
+            ),
+            (
+                "./lint.sh || true",
+                "",
+                false,
+                "./lint.sh || true",
+                PassedReported,
+            ),
+            ("./a.sh && ./b.sh", "boom", true, "./a.sh && ./b.sh", Failed),
+            // Not the same steps.
+            (
+                "./a.sh; ./b.sh; ./c.sh",
+                "",
+                false,
+                "./a.sh; ./c.sh",
+                NotConfirmed,
+            ),
+            ("./a.sh", "", false, "./a.sh && ./b.sh", NotConfirmed),
+            ("echo ./a.sh", "./a.sh", false, "./a.sh", NotConfirmed),
+        ] {
+            let report = format!("pass | project | All good | {reported}");
+            let turn = shell_turn(&[(ran, output, is_error)], Some(&report));
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+            assert_eq!(data.checks[0].status, want, "{ran} / {reported}");
+            assert_eq!(data.checks.len(), 1, "{ran}: {:?}", data.checks);
+        }
+    }
+
+    #[test]
     fn a_fixed_failure_becomes_out_of_date_but_an_unfixed_one_stays_red() {
         let turn = shell_turn(
             &[
@@ -3090,17 +4060,123 @@ mod tests {
         assert!(matches!(data.last_visual, Some((_, _, None))));
     }
 
+    struct FitState {
+        data: TurnResultData,
+        files: Vec<FileChange>,
+        media: MediaCache,
+    }
+
+    #[test]
+    fn row_estimate_matches_the_drawn_height_closed_and_open() {
+        use egui_kittest::kittest::Queryable;
+        let data = TurnResultData {
+            checks: vec![
+                CheckRow {
+                    status: CheckStatus::Passed,
+                    name: "lint".into(),
+                    description: "Lint".into(),
+                    detail: "cargo clippy".into(),
+                    detail_is_command: true,
+                    started_at: None,
+                },
+                CheckRow {
+                    status: CheckStatus::Failed,
+                    name: "e2e".into(),
+                    description: "Runs".into(),
+                    detail: "cargo test".into(),
+                    detail_is_command: true,
+                    started_at: None,
+                },
+            ],
+            ..TurnResultData::default()
+        };
+        let files: Vec<FileChange> = (0..6)
+            .map(|i| FileChange {
+                path: PathBuf::from(format!("/tmp/f{i}.rs")),
+                added: 2,
+                removed: 1,
+                calls: Vec::new(),
+            })
+            .collect();
+        let state = FitState {
+            data,
+            files,
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut FitState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            show_checks_switch: true,
+                        },
+                    );
+                },
+                state,
+            );
+        let drawn_height = |h: &egui_kittest::Harness<'static, FitState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        h.run_steps(2);
+        let closed_est = row_estimate(
+            &h.state().data,
+            h.state().files.len(),
+            false,
+            CardMode::Full,
+        );
+        let closed_drawn = drawn_height(&h);
+        assert!(
+            (closed_drawn - closed_est).abs() < 0.5,
+            "closed drawn {closed_drawn} vs estimate {closed_est}"
+        );
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        let open_est = row_estimate(&h.state().data, h.state().files.len(), true, CardMode::Full);
+        let open_drawn = drawn_height(&h);
+        assert!(
+            (open_drawn - open_est).abs() < 0.5,
+            "open drawn {open_drawn} vs estimate {open_est}"
+        );
+    }
+
     #[test]
     fn row_estimate_uses_the_collapsed_height_and_expands_with_the_file_rows() {
         let base = TurnResultData::default();
-        let collapsed_one = row_estimate(&base, 1, false, false, CardMode::Full);
-        let collapsed_six = row_estimate(&base, 6, false, false, CardMode::Full);
+        let collapsed_one = row_estimate(&base, 1, false, CardMode::Full);
+        let collapsed_six = row_estimate(&base, 6, false, CardMode::Full);
+        assert_eq!(collapsed_one, 42.0);
         assert_eq!(
             collapsed_one, collapsed_six,
-            "the file list is collapsed by default"
+            "the list is collapsed by default"
         );
-        let open_one = row_estimate(&base, 1, true, false, CardMode::Full);
-        let open_six = row_estimate(&base, 6, true, false, CardMode::Full);
+        let open_one = row_estimate(&base, 1, true, CardMode::Full);
+        let open_six = row_estimate(&base, 6, true, CardMode::Full);
         assert!(open_one > collapsed_one, "{open_one} vs {collapsed_one}");
         assert!(open_six > open_one, "{open_six} vs {open_one}");
         assert!(
@@ -3115,7 +4191,8 @@ mod tests {
             after_title: "After".into(),
         });
         assert!(
-            row_estimate(&with_picture, 1, false, false, CardMode::Full) > collapsed_one + 240.0
+            row_estimate(&with_picture, 1, false, CardMode::Full)
+                >= collapsed_one + PICTURE_MAX_HEIGHT
         );
 
         let with_rows = |n: usize| {
@@ -3123,14 +4200,14 @@ mod tests {
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, false, false, CardMode::Full)
+            row_estimate(&data, 1, false, CardMode::Full)
         };
         let with_rows_open = |n: usize| {
             let mut data = base.clone();
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, false, true, CardMode::Full)
+            row_estimate(&data, 1, true, CardMode::Full)
         };
         assert!(
             with_rows_open(1) > with_rows(1),
@@ -3140,10 +4217,840 @@ mod tests {
             with_rows_open(5) > with_rows_open(2),
             "each expanded check row adds height"
         );
-        let picture_data = base.clone();
-        let picture_only = row_estimate(&picture_data, 0, false, false, CardMode::PictureOnly);
-        assert!(picture_only > 240.0);
-        assert!(picture_only < row_estimate(&with_picture, 2, true, true, CardMode::Full));
+        let picture_only = row_estimate(&with_picture, 1, false, CardMode::PictureOnly);
+        assert!(picture_only > PICTURE_MAX_HEIGHT);
+        assert!(picture_only < row_estimate(&with_picture, 2, true, CardMode::Full));
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ShotCard {
+        Result,
+        PictureOnly,
+        DocsOnly,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ShotPic {
+        BrightPair,
+        BrightSingle,
+        Tall,
+        None,
+        Loading,
+        Error,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ShotReview {
+        Idle,
+        Running,
+        Done,
+        Stale,
+    }
+
+    struct ShotState {
+        data: TurnResultData,
+        files: Vec<FileChange>,
+        reviewers: Vec<(ProviderId, &'static str)>,
+        review: ReviewState<'static>,
+        owner: ShaderOwner,
+        media: MediaCache,
+        card: ShotCard,
+        over_bg: bool,
+        margin: f32,
+        checks_enabled: bool,
+        show_checks_switch: bool,
+    }
+
+    struct ShotConfig {
+        name: &'static str,
+        mode: theme::Mode,
+        width: f32,
+        margin: f32,
+        card: ShotCard,
+        pic: ShotPic,
+        checks_off: bool,
+        review: ShotReview,
+        bg: Option<&'static str>,
+        load_media: bool,
+        hovered: bool,
+        opened: bool,
+    }
+
+    fn shot_fill(image: &mut image::RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 4]) {
+        for y in y0..y1.min(image.height()) {
+            for x in x0..x1.min(image.width()) {
+                image.put_pixel(x, y, image::Rgba(color));
+            }
+        }
+    }
+
+    fn shot_bright_file(dir: &Path) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("xade-card-a2-bright-{}.png", Uuid::new_v4()));
+        let reference = dir.join("design-a-clearer.png");
+        if let Ok(image) = image::open(&reference) {
+            let image = image.to_rgba8();
+            let tile = image::imageops::crop_imm(&image, 0, 0, 768, 492).to_image();
+            let crop = image::imageops::crop_imm(&tile, 200, 110, 500, 250).to_image();
+            crop.save(&path).unwrap();
+        } else {
+            let mut image =
+                image::RgbaImage::from_pixel(500, 250, image::Rgba([247, 245, 240, 255]));
+            for (i, x) in [24u32, 188, 352].into_iter().enumerate() {
+                shot_fill(&mut image, x, 20, x + 128, 108, [255, 255, 255, 255]);
+                shot_fill(
+                    &mut image,
+                    x + 12,
+                    82,
+                    x + 80 + i as u32 * 20,
+                    86,
+                    [249, 115, 22, 255],
+                );
+            }
+            for (i, x) in [36u32, 102, 168, 250, 332, 414].into_iter().enumerate() {
+                let h = 30 + (i as u32 * 17) % 64;
+                shot_fill(&mut image, x, 232 - h, x + 50, 232, [250, 190, 160, 255]);
+            }
+            image.save(&path).unwrap();
+        }
+        path
+    }
+
+    fn shot_tall_file() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("xade-card-a2-tall-{}.png", Uuid::new_v4()));
+        let mut image = image::RgbaImage::from_pixel(300, 900, image::Rgba([249, 247, 243, 255]));
+        shot_fill(&mut image, 0, 0, 300, 56, [248, 115, 62, 255]);
+        for i in 0..4 {
+            let y = 78 + i * 185;
+            shot_fill(&mut image, 18, y, 282, y + 160, [255, 255, 255, 255]);
+            shot_fill(&mut image, 34, y + 22, 180, y + 40, [50, 55, 65, 255]);
+            shot_fill(
+                &mut image,
+                34,
+                y + 62,
+                266 - i * 28,
+                y + 72,
+                [249, 115, 22, 255],
+            );
+            shot_fill(&mut image, 34, y + 92, 240, y + 100, [203, 205, 210, 255]);
+            shot_fill(&mut image, 34, y + 112, 210, y + 140, [240, 231, 223, 255]);
+        }
+        image.save(&path).unwrap();
+        path
+    }
+
+    fn shot_key(path: &Path) -> MediaKey {
+        MediaKey::image(
+            &path.to_string_lossy(),
+            path.parent().expect("picture folder"),
+        )
+    }
+
+    fn shot_checks(review: ShotReview) -> Vec<CheckRow> {
+        let row = |status: CheckStatus, name: &str, description: &str, detail: &str| CheckRow {
+            status,
+            name: name.into(),
+            description: description.into(),
+            detail: detail.into(),
+            detail_is_command: true,
+            started_at: None,
+        };
+        if review == ShotReview::Stale {
+            vec![
+                row(
+                    CheckStatus::Failed,
+                    "e2e",
+                    "Runs the browser suite",
+                    "cargo test -p xade --test e2e",
+                ),
+                row(
+                    CheckStatus::OutOfDate,
+                    "unit tests",
+                    "Unit tests",
+                    "cargo test -p xade",
+                ),
+                row(
+                    CheckStatus::NotRun,
+                    "full suite",
+                    "Full test suite",
+                    "not run yet",
+                ),
+            ]
+        } else {
+            vec![
+                row(
+                    CheckStatus::Failed,
+                    "e2e",
+                    "Runs the browser suite",
+                    "cargo test -p xade --test e2e",
+                ),
+                row(
+                    CheckStatus::Passed,
+                    "linter",
+                    "No style problems",
+                    "cargo fmt --check",
+                ),
+                row(
+                    CheckStatus::Passed,
+                    "card tests",
+                    "Result card tests",
+                    "cargo test -p xade card",
+                ),
+                row(
+                    CheckStatus::NotRun,
+                    "full suite",
+                    "Full test suite",
+                    "not run yet",
+                ),
+            ]
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shot_data(
+        pic: ShotPic,
+        checks_off: bool,
+        review: ShotReview,
+        bright: &Path,
+        tall: &Path,
+        bad: &Path,
+    ) -> TurnResultData {
+        let mut data = TurnResultData {
+            checks_off,
+            checks: if checks_off {
+                Vec::new()
+            } else {
+                shot_checks(review)
+            },
+            ..TurnResultData::default()
+        };
+        match pic {
+            ShotPic::BrightPair => {
+                let key = shot_key(bright);
+                data.before_after = Some(BeforeAfter {
+                    before: key.clone(),
+                    after: key.clone(),
+                    before_title: "Before the dashboard update".into(),
+                    after_title: "After the dashboard update".into(),
+                });
+                data.last_visual = Some((key.clone(), "Dashboard".into(), None));
+                data.last_picture = Some((key, "Dashboard".into()));
+            }
+            ShotPic::BrightSingle => {
+                let key = shot_key(bright);
+                data.last_visual = Some((key.clone(), "Dashboard".into(), None));
+                data.last_picture = Some((key, "Dashboard".into()));
+            }
+            ShotPic::Tall => {
+                let key = shot_key(tall);
+                data.last_visual = Some((key.clone(), "Phone screen".into(), None));
+                data.last_picture = Some((key, "Phone screen".into()));
+            }
+            ShotPic::Loading => {
+                let key = shot_key(bright);
+                data.last_visual = Some((key.clone(), "Dashboard".into(), None));
+                data.last_picture = Some((key, "Dashboard".into()));
+            }
+            ShotPic::Error => {
+                let key = shot_key(bad);
+                data.last_visual = Some((key.clone(), "Dashboard".into(), None));
+                data.last_picture = Some((key, "Dashboard".into()));
+            }
+            ShotPic::None => {}
+        }
+        data
+    }
+
+    fn shot_files() -> Vec<FileChange> {
+        vec![
+            FileChange {
+                path: PathBuf::from("/tmp/a.rs"),
+                added: 64,
+                removed: 12,
+                calls: Vec::new(),
+            },
+            FileChange {
+                path: PathBuf::from("/tmp/b.rs"),
+                added: 48,
+                removed: 19,
+                calls: Vec::new(),
+            },
+            FileChange {
+                path: PathBuf::from("/tmp/c.rs"),
+                added: 16,
+                removed: 0,
+                calls: Vec::new(),
+            },
+        ]
+    }
+
+    fn shot_load_media(h: &mut egui_kittest::Harness<'static, ShotState>) {
+        for _ in 0..10 {
+            let jobs = h.state().media.take_jobs();
+            if jobs.is_empty() {
+                h.run_steps(1);
+                continue;
+            }
+            let ctx = h.ctx.clone();
+            let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+            for loaded in loaded {
+                h.state().media.on_loaded(&ctx, loaded);
+            }
+            h.run_steps(1);
+        }
+    }
+
+    fn shot_outline_bottom(shape: &egui::Shape, color: egui::Color32) -> Option<f32> {
+        match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color == color => {
+                Some(rect.rect.max.y)
+            }
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .filter_map(|shape| shot_outline_bottom(shape, color))
+                .reduce(f32::max),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_64px_picture_is_not_upscaled_and_sits_in_a_120px_picture_area() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let dir = std::env::temp_dir().join(format!("xade-card-tiny-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.png");
+        image::RgbaImage::new(64, 64).save(&path).unwrap();
+        let key = shot_key(&path);
+        let data = TurnResultData {
+            last_visual: Some((key.clone(), "Tiny icon".into(), None)),
+            last_picture: Some((key, "Tiny icon".into())),
+            ..TurnResultData::default()
+        };
+        let state = ShotState {
+            data,
+            files: shot_files(),
+            reviewers: Vec::new(),
+            review: ReviewState::Idle,
+            owner: ShaderOwner::None,
+            media: MediaCache::default(),
+            card: ShotCard::Result,
+            over_bg: false,
+            margin: 24.0,
+            checks_enabled: true,
+            show_checks_switch: true,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([760.0, 500.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut ShotState| {
+                    let rect = ui
+                        .max_rect()
+                        .shrink2(egui::vec2(state.margin, state.margin));
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    );
+                    child.set_width(rect.width());
+                    let _ = show(
+                        &mut child,
+                        &state.media,
+                        CardView {
+                            id: Uuid::new_v4(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &state.reviewers,
+                            review: state.review,
+                            owner: state.owner,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            show_checks_switch: true,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(1);
+        shot_load_media(&mut h);
+        h.run_steps(2);
+        let image = h
+            .query_all_by_label("Tiny icon")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
+            .expect("tiny picture");
+        let rect = image.rect();
+        assert!(
+            (rect.width() - 64.0).abs() < 0.6 && (rect.height() - 64.0).abs() < 0.6,
+            "a 64 px picture stays 64 px, never upscaled: {rect:?}"
+        );
+        let row_top = h.get_by_label("3 files").rect().top();
+        assert!(
+            (row_top - rect.center().y - PICTURE_MIN_HEIGHT / 2.0).abs() < 0.6,
+            "the picture is centered in a 120 px picture area: row top {row_top}, picture {rect:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "writes result card screenshots when XADE_SHOT_DIR is set"]
+    fn card_a2_screenshots() {
+        let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let bright = shot_bright_file(&dir);
+        let tall = shot_tall_file();
+        let bad = temp.path().join("bad.png");
+        std::fs::write(&bad, b"not an image").unwrap();
+        let cases = [
+            ShotConfig {
+                name: "dark",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "light",
+                mode: theme::Mode::Light,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "abyss",
+                mode: theme::Mode::Abyss,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: Some(crate::settings::background::BUILTIN_ABYSS),
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "sunset",
+                mode: theme::Mode::Sunset,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: Some(crate::settings::background::BUILTIN_SUNSET),
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "hovered",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: true,
+                opened: false,
+            },
+            ShotConfig {
+                name: "opened",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: true,
+            },
+            ShotConfig {
+                name: "narrow-dark",
+                mode: theme::Mode::Dark,
+                width: 392.0,
+                margin: 16.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "narrow-light",
+                mode: theme::Mode::Light,
+                width: 392.0,
+                margin: 16.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "wide-chat",
+                mode: theme::Mode::Dark,
+                width: 1200.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "tall-phone",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::Tall,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "no-picture",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::None,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: false,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "checks-off",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: true,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "review-running",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Running,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "review-done",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Done,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "out-of-date",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::BrightPair,
+                checks_off: false,
+                review: ShotReview::Stale,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "picture-only",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::PictureOnly,
+                pic: ShotPic::BrightSingle,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "docs-only",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::DocsOnly,
+                pic: ShotPic::None,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: false,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "loading",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::Loading,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: false,
+                hovered: false,
+                opened: false,
+            },
+            ShotConfig {
+                name: "image-error",
+                mode: theme::Mode::Dark,
+                width: 760.0,
+                margin: 24.0,
+                card: ShotCard::Result,
+                pic: ShotPic::Error,
+                checks_off: false,
+                review: ShotReview::Idle,
+                bg: None,
+                load_media: true,
+                hovered: false,
+                opened: false,
+            },
+        ];
+        for cfg in cases {
+            theme::set_palette(cfg.mode, theme::Palette::preset(cfg.mode));
+            let bg_image = cfg.bg.map(|source| {
+                let request = crate::settings::background::Request {
+                    source: source.to_string(),
+                    data_dir: temp.path().to_path_buf(),
+                    window: theme::bg_window(),
+                    text: theme::text(),
+                    muted: theme::text_muted(),
+                };
+                crate::settings::background::load(&request).expect("load built-in background")
+            });
+            let mut data = shot_data(cfg.pic, cfg.checks_off, cfg.review, &bright, &tall, &bad);
+            if cfg.card == ShotCard::PictureOnly {
+                data.checks.clear();
+            }
+            let mut reviewers = vec![(ProviderId::Codex, "Codex")];
+            if cfg.card == ShotCard::DocsOnly {
+                reviewers = vec![(ProviderId::Codex, "Codex")];
+            }
+            let review = match cfg.review {
+                ShotReview::Idle => ReviewState::Idle,
+                ShotReview::Running => ReviewState::Running {
+                    provider: ProviderId::Codex,
+                    name: "Codex",
+                },
+                ShotReview::Done => ReviewState::Done {
+                    name: "Codex",
+                    message: Uuid::nil(),
+                    stale: false,
+                },
+                ShotReview::Stale => ReviewState::Done {
+                    name: "Codex",
+                    message: Uuid::nil(),
+                    stale: true,
+                },
+            };
+            let files = if cfg.card == ShotCard::PictureOnly {
+                Vec::new()
+            } else {
+                shot_files()
+            };
+            let state = ShotState {
+                data,
+                files,
+                reviewers,
+                review,
+                owner: ShaderOwner::None,
+                media: MediaCache::default(),
+                card: cfg.card,
+                over_bg: cfg.bg.is_some(),
+                margin: cfg.margin,
+                checks_enabled: !cfg.checks_off,
+                show_checks_switch: cfg.card == ShotCard::Result,
+            };
+            let mode = cfg.mode;
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([cfg.width, 1200.0])
+                .with_context_setup(move |ctx| {
+                    theme::set_palette(mode, theme::Palette::preset(mode));
+                    theme::apply(ctx);
+                })
+                .build_ui_state(
+                    |ui, state: &mut ShotState| {
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme::bg_window());
+                        if state.over_bg {
+                            crate::settings::background::paint(ui, ui.max_rect(), None);
+                        }
+                        let rect = ui
+                            .max_rect()
+                            .shrink2(egui::vec2(state.margin, state.margin));
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                        );
+                        child.set_width(rect.width());
+                        match state.card {
+                            ShotCard::Result => {
+                                let _ = show(
+                                    &mut child,
+                                    &state.media,
+                                    CardView {
+                                        id: Uuid::nil(),
+                                        data: &state.data,
+                                        cwd: Path::new("/tmp"),
+                                        workspace_last_edit: None,
+                                        app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                        files: &state.files,
+                                        source: Source::Edits,
+                                        reviewers: &state.reviewers,
+                                        review: state.review,
+                                        owner: state.owner,
+                                        mode: CardMode::Full,
+                                        checks_enabled: state.checks_enabled,
+                                        show_checks_switch: state.show_checks_switch,
+                                    },
+                                );
+                            }
+                            ShotCard::PictureOnly => {
+                                let _ = show(
+                                    &mut child,
+                                    &state.media,
+                                    CardView {
+                                        id: Uuid::nil(),
+                                        data: &state.data,
+                                        cwd: Path::new("/tmp"),
+                                        workspace_last_edit: None,
+                                        app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                        files: &state.files,
+                                        source: Source::Edits,
+                                        reviewers: &state.reviewers,
+                                        review: state.review,
+                                        owner: state.owner,
+                                        mode: CardMode::PictureOnly,
+                                        checks_enabled: true,
+                                        show_checks_switch: false,
+                                    },
+                                );
+                            }
+                            ShotCard::DocsOnly => {
+                                let _ = changes_summary::show_with_review(
+                                    &mut child,
+                                    Uuid::nil(),
+                                    Path::new("/tmp"),
+                                    &state.files,
+                                    Source::Edits,
+                                    &state.reviewers,
+                                );
+                            }
+                        }
+                    },
+                    state,
+                );
+            if let Some(image) = bg_image {
+                crate::settings::background::set_at_once(&h.ctx, image);
+            } else {
+                crate::settings::background::set(&h.ctx, None);
+            }
+            h.run_steps(1);
+            if cfg.load_media {
+                shot_load_media(&mut h);
+            }
+            h.run_steps(2);
+            if cfg.hovered {
+                h.hover_at(egui::pos2(cfg.width / 2.0, cfg.margin + 60.0));
+                h.run_steps(2);
+            }
+            if cfg.opened {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                    .click();
+                h.run_steps(2);
+            }
+            let image = h.render().expect("render card");
+            let scale = image.width() as f32 / cfg.width;
+            let outline = theme::card_outline();
+            let card_bottom = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| shot_outline_bottom(&clipped.shape, outline))
+                .reduce(f32::max)
+                .unwrap_or(cfg.width);
+            let crop_h = ((card_bottom + cfg.margin) * scale)
+                .ceil()
+                .clamp(1.0, image.height() as f32) as u32;
+            let cropped = image::imageops::crop_imm(&image, 0, 0, image.width(), crop_h).to_image();
+            cropped
+                .save(dir.join(format!("card-a2-{}.png", cfg.name)))
+                .unwrap();
+        }
+        theme::set_palette(theme::Mode::Dark, theme::Palette::preset(theme::Mode::Dark));
+        crate::settings::background::set(&egui::Context::default(), None);
+        let _ = std::fs::remove_file(bright);
+        let _ = std::fs::remove_file(tall);
     }
 
     #[test]

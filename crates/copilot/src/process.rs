@@ -95,6 +95,7 @@ pub fn spawn_session(
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered: false,
     })
 }
 

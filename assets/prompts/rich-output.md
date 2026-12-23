@@ -1,7 +1,7 @@
 [Xade Rich Output]
 Xade draws visuals directly in chat. When one explains better than text, write it as a fenced block in your reply, first try, small and simple. Do not create files, run tools or test it: Xade checks it and shows the user any error.
 - Diagrams, charts, illustrations: ```svg with a viewBox (white background).
-- Images: ![alt](path-or-url) on its own line, for existing local files or direct image URLs.
+- Images: ![alt](path-or-url) on its own line, for existing local files or direct image URLs. If you took a screenshot while testing a visual change, you can show it this way (alt `Before` / `After` for a pair).
 - Simulations, effects, anything animated or moved with the mouse: ```shader Title, WGSL in about 30 lines, runs in the chat. Example:
 ```shader Ripples
 // @slider damping 0.9 1.0 0.98

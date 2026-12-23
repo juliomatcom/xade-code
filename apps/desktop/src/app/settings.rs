@@ -63,7 +63,6 @@ impl App {
         } else {
             self.change_config(next);
         }
-        self.load_preamble(false);
         self.send_max_broadcast_hops();
     }
 
@@ -74,9 +73,8 @@ impl App {
         ));
     }
 
-    /// Reads the rich output note off the UI thread and sends it to the manager, `None` when
-    /// `rich_output_prompt` is off. `seed` first creates the missing default prompt files.
-    pub(super) fn load_preamble(&self, seed: bool) {
+    /// Creates the missing default prompt files off the UI thread.
+    pub(super) fn seed_default_prompts(&self) {
         let Some(dir) = self
             .config_watch
             .as_ref()
@@ -84,35 +82,15 @@ impl App {
         else {
             return;
         };
-        let path = self.config.rich_output_prompt.as_ref().map(|p| dir.join(p));
-        if seed {
-            // Sent at once, so a session created while the file is still being read has a note.
-            let bundled = path
-                .is_some()
-                .then(|| config::BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string());
-            let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(bundled));
-        } else if path.is_none() {
-            let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(None));
-            return;
-        }
-        let (cmd_tx, bridge) = (self.cmd_tx.clone(), self.bridge.clone());
-        self.rt.spawn_blocking(move || {
-            if seed {
-                config::ensure_default_prompts(&dir);
-            }
-            let preamble = path.and_then(|path| {
-                let (text, warning) = config::read_rich_output_prompt(&path);
-                if let Some(w) = warning {
-                    bridge.send(UiMsg::Warn(w));
-                }
-                text
-            });
-            let _ = cmd_tx.send(ManagerCmd::SetPreamble(preamble));
-        });
+        self.rt
+            .spawn_blocking(move || config::ensure_default_prompts(&dir));
     }
 
-    /// Sends the always-on checks report note to the manager once, at startup.
-    pub(super) fn send_checks_prompt(&self) {
+    /// Sends the built-in rich output and checks instructions to the manager once, at startup.
+    pub(super) fn send_core_instructions(&self) {
+        let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(Some(
+            config::BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string(),
+        )));
         let _ = self.cmd_tx.send(ManagerCmd::SetChecksPrompt(Some(
             config::BUNDLED_CHECKS_PROMPT.trim().to_string(),
         )));
@@ -280,10 +258,6 @@ impl App {
         }
         if outcome.schedules_added > 0 {
             let _ = self.cmd_tx.send(ManagerCmd::ReloadSchedules);
-        }
-        // A settings reload re-reads the rich output prompt too.
-        if outcome.prompt_files_added > 0 && !outcome.settings_replaced {
-            self.load_preamble(false);
         }
         if let Some(prefs) = outcome.updated_review_prefs {
             self.review_prefs = prefs;
@@ -539,7 +513,6 @@ impl App {
     pub fn save_settings(&mut self, next: Config) {
         self.note_disk_config(next.clone());
         self.change_config(next.clone());
-        self.load_preamble(false);
         self.send_max_broadcast_hops();
         let Some(path) = self.settings_path() else {
             return;

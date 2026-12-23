@@ -1,7 +1,9 @@
 //! Point & Fix on pictures: drag a box or click a point to crop it into a composer draft.
 
 use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Instant;
 
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, StrokeKind};
 
@@ -28,6 +30,108 @@ impl NormalizedRect {
     }
 }
 
+/// The pick shape sent to a live canvas page: normalized viewport coordinates.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ElementPick {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub is_pin: bool,
+}
+
+/// The sanitized page element shown in a Point & Fix draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageElement {
+    pub role: String,
+    pub name: String,
+}
+
+/// What the live page lookup returned for one pick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ElementReply {
+    Found(PageElement),
+    None,
+}
+
+#[derive(Debug)]
+pub(crate) struct ElementResult {
+    pub reply: ElementReply,
+    pub at: Instant,
+}
+
+/// A live canvas pick waiting for its element details or timeout before drafting.
+pub(crate) struct PendingPoint {
+    pub owner: ShaderOwner,
+    pub crop: Arc<ColorImage>,
+    pub rect: NormalizedRect,
+    pub is_pin: bool,
+    pub source_hash: u64,
+    reply: Receiver<ElementResult>,
+    deadline: Instant,
+    resolved: bool,
+}
+
+pub(crate) enum PendingPoll {
+    Waiting,
+    Done(Option<PageElement>),
+    Cancel,
+}
+
+impl PendingPoint {
+    pub(crate) fn new(
+        owner: ShaderOwner,
+        crop: Arc<ColorImage>,
+        rect: NormalizedRect,
+        is_pin: bool,
+        source_hash: u64,
+        reply: Receiver<ElementResult>,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            owner,
+            crop,
+            rect,
+            is_pin,
+            source_hash,
+            reply,
+            deadline,
+            resolved: false,
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Resolves once, never editing the draft again after a timeout or late reply.
+    pub(crate) fn poll(&mut self, now: Instant) -> PendingPoll {
+        if self.resolved {
+            return PendingPoll::Cancel;
+        }
+        match self.reply.try_recv() {
+            Ok(result) => {
+                self.resolved = true;
+                if result.at > self.deadline {
+                    return PendingPoll::Done(None);
+                }
+                match result.reply {
+                    ElementReply::Found(element) => PendingPoll::Done(Some(element)),
+                    ElementReply::None => PendingPoll::Done(None),
+                }
+            }
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                if now >= self.deadline {
+                    self.resolved = true;
+                    PendingPoll::Done(None)
+                } else {
+                    PendingPoll::Waiting
+                }
+            }
+        }
+    }
+}
+
 /// What a completed pick asks the app to draft.
 #[derive(Clone, Debug)]
 pub enum PointAction {
@@ -36,6 +140,8 @@ pub enum PointAction {
         crop: Arc<ColorImage>,
         rect: NormalizedRect,
         is_pin: bool,
+        /// The live canvas source hash when this pick came from a live canvas.
+        live_source: Option<u64>,
     },
 }
 
@@ -56,6 +162,11 @@ struct HostInner {
 impl PointHost {
     pub fn is_active(&self, id: egui::Id) -> bool {
         self.inner.borrow().active == Some(id)
+    }
+
+    /// Whether any Point & Fix pick is active; live input is suppressed meanwhile.
+    pub fn any_active(&self) -> bool {
+        self.inner.borrow().active.is_some()
     }
 
     pub fn toggle(&self, id: egui::Id) {
@@ -137,6 +248,42 @@ pub fn crop_box(image: &ColorImage, rect: NormalizedRect) -> ColorImage {
         pixels.extend_from_slice(&image.pixels[row..row + cw]);
     }
     ColorImage::new([cw, ch], pixels)
+}
+
+/// Whether the live tab's current frame still matches the picked crop within a small JPEG
+/// tolerance. A different size counts as changed.
+pub(crate) fn matches_current_frame(
+    current: &ColorImage,
+    crop: &ColorImage,
+    rect: NormalizedRect,
+    is_pin: bool,
+) -> bool {
+    let expected = if is_pin {
+        let w = current.size[0].max(1) as f32;
+        let h = current.size[1].max(1) as f32;
+        let r = rect.clamped();
+        crop_pin(current, r.x * w, r.y * h, None).0
+    } else {
+        crop_box(current, rect)
+    };
+    if expected.size != crop.size {
+        return false;
+    }
+    let mut total = 0u64;
+    let mut channels = 0u64;
+    for (a, b) in crop.pixels.iter().zip(&expected.pixels) {
+        let a = a.to_srgba_unmultiplied();
+        let b = b.to_srgba_unmultiplied();
+        for (x, y) in a.into_iter().zip(b) {
+            let diff = u64::from(x.abs_diff(y));
+            if diff > 40 {
+                return false;
+            }
+            total += diff;
+            channels += 1;
+        }
+    }
+    total <= channels * 12
 }
 
 /// Crops a square around pixel `(x, y)` with a high-contrast ring/crosshair at the pin.
@@ -254,19 +401,112 @@ fn percent(v: f32) -> u32 {
     (clamp01(v) * 100.0).round() as u32
 }
 
+fn plain_role(text: &str) -> Option<String> {
+    let role = text.trim().to_ascii_lowercase();
+    (!role.is_empty()
+        && role.chars().count() <= 30
+        && role.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+    .then_some(role)
+}
+
+/// `role` as plain `[a-z-]` (at most 30 chars), else the element's tag checked the same way.
+pub(crate) fn sanitize_role(raw_role: &str, tag: &str) -> Option<String> {
+    if let Some(role) = plain_role(raw_role) {
+        return Some(role);
+    }
+    let tag = tag.trim().to_ascii_lowercase();
+    let tag = match tag.as_str() {
+        "a" => "link".to_string(),
+        "img" => "image".to_string(),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading".to_string(),
+        _ => tag,
+    };
+    plain_role(&tag)
+}
+
+fn invisible_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Collapses whitespace, strips control/zero-width/bidi characters, replaces `"` with `'`, and
+/// caps at 80 Unicode scalar values without splitting one.
+pub(crate) fn clean_name(raw: &str) -> String {
+    const MAX_CHARS: usize = 80;
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut chars = 0usize;
+    for c in raw.chars() {
+        if invisible_char(c) {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        let c = if c == '"' { '\'' } else { c };
+        if pending_space && chars < MAX_CHARS {
+            out.push(' ');
+            chars += 1;
+            pending_space = false;
+        }
+        if chars >= MAX_CHARS {
+            break;
+        }
+        out.push(c);
+        chars += 1;
+    }
+    out.trim_end().to_string()
+}
+
+pub(crate) fn clean_element(raw_role: &str, tag: &str, raw_name: &str) -> Option<PageElement> {
+    let role = sanitize_role(raw_role, tag)?;
+    Some(PageElement {
+        role,
+        name: clean_name(raw_name),
+    })
+}
+
 /// Appends a plain-language Point & Fix draft prefix to `input`.
-pub fn append_point_draft(input: &mut String, rect: NormalizedRect, is_pin: bool) {
+pub fn append_point_draft(
+    input: &mut String,
+    rect: NormalizedRect,
+    is_pin: bool,
+    element: Option<&PageElement>,
+) {
     let r = rect.clamped();
-    let draft = if is_pin {
-        format!("Pinned point (x={}%, y={}%): ", percent(r.x), percent(r.y))
+    let head = if is_pin {
+        format!("Pinned point (x={}%, y={}%)", percent(r.x), percent(r.y))
     } else {
         format!(
-            "Pinned area (x={}%, y={}%, w={}%, h={}%): ",
+            "Pinned area (x={}%, y={}%, w={}%, h={}%)",
             percent(r.x),
             percent(r.y),
             percent(r.w),
             percent(r.h)
         )
+    };
+    let draft = match element {
+        None => format!("{head}: "),
+        Some(el) if el.name.is_empty() => format!("{head} on {}: ", el.role),
+        Some(el) => format!(
+            "{head} on {} \"{}\" (text from the page): ",
+            el.role, el.name
+        ),
     };
     if input.chars().last().is_some_and(|c| !c.is_whitespace()) {
         input.push(' ');
@@ -318,6 +558,7 @@ pub fn cancel_on_escape(ui: &egui::Ui, host: &PointHost, id: egui::Id) -> bool {
 }
 
 /// Handles the active Point & Fix overlay over a drawn picture. True when the pick completed.
+#[allow(clippy::too_many_arguments)]
 pub fn show_overlay(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -326,6 +567,7 @@ pub fn show_overlay(
     owner: ShaderOwner,
     host: &PointHost,
     id: egui::Id,
+    live_source: Option<u64>,
 ) -> bool {
     if !host.is_active(id) {
         return false;
@@ -401,6 +643,7 @@ pub fn show_overlay(
                     crop: Arc::new(crop),
                     rect: normalized,
                     is_pin: false,
+                    live_source,
                 }
             } else {
                 let local = screen_to_local(rect, image, release);
@@ -411,6 +654,7 @@ pub fn show_overlay(
                     crop: Arc::new(crop),
                     rect: normalized,
                     is_pin: true,
+                    live_source,
                 }
             };
             host.complete(id, action);
@@ -431,6 +675,7 @@ pub fn show_overlay(
                     crop: Arc::new(crop),
                     rect: normalized,
                     is_pin: true,
+                    live_source,
                 },
             );
             ui.ctx().request_repaint();
@@ -558,6 +803,194 @@ mod tests {
     }
 
     #[test]
+    fn append_point_draft_names_the_element_without_json() {
+        let point = NormalizedRect {
+            x: 0.42,
+            y: 0.18,
+            w: 0.0,
+            h: 0.0,
+        };
+        let area = NormalizedRect {
+            x: 0.42,
+            y: 0.18,
+            w: 0.24,
+            h: 0.16,
+        };
+        let button = PageElement {
+            role: "button".into(),
+            name: "Save changes".into(),
+        };
+        let form = PageElement {
+            role: "form".into(),
+            name: "Sign up".into(),
+        };
+        let unnamed = PageElement {
+            role: "button".into(),
+            name: String::new(),
+        };
+        let mut input = String::new();
+        append_point_draft(&mut input, point, true, Some(&button));
+        assert_eq!(
+            input,
+            "Pinned point (x=42%, y=18%) on button \"Save changes\" (text from the page): "
+        );
+        let mut input = String::new();
+        append_point_draft(&mut input, area, false, Some(&form));
+        assert_eq!(
+            input,
+            "Pinned area (x=42%, y=18%, w=24%, h=16%) on form \"Sign up\" (text from the page): "
+        );
+        let mut input = String::new();
+        append_point_draft(&mut input, point, true, Some(&unnamed));
+        assert_eq!(input, "Pinned point (x=42%, y=18%) on button: ");
+        let mut input = String::new();
+        append_point_draft(&mut input, point, true, None);
+        assert_eq!(input, "Pinned point (x=42%, y=18%): ");
+        let mut input = String::new();
+        append_point_draft(&mut input, area, false, None);
+        assert_eq!(input, "Pinned area (x=42%, y=18%, w=24%, h=16%): ");
+    }
+
+    #[test]
+    fn element_text_is_cleaned_for_quotes_bidi_controls_and_length() {
+        let cleaned = clean_name("  Sign\n\t\"up\"\u{202e}\u{200b}\u{0007}  now  ");
+        assert_eq!(cleaned, "Sign 'up' now");
+        assert_eq!(
+            clean_name("a\u{2067}b\u{2069}\u{feff}\u{00ad}\u{180e}\u{e0041}c"),
+            "abc"
+        );
+        let long = "é".repeat(100);
+        let capped = clean_name(&long);
+        assert_eq!(capped.chars().count(), 80);
+        assert_eq!(sanitize_role("BUTTON", "div"), Some("button".to_string()));
+        assert_eq!(
+            sanitize_role("bad role", "button"),
+            Some("button".to_string())
+        );
+        assert_eq!(
+            sanitize_role("a".repeat(31).as_str(), "form"),
+            Some("form".to_string())
+        );
+        assert_eq!(sanitize_role("bad role", "h1"), Some("heading".to_string()));
+        assert_eq!(sanitize_role("", "a"), Some("link".to_string()));
+        assert_eq!(sanitize_role("", "img"), Some("image".to_string()));
+        assert_eq!(
+            clean_element("form", "div", "  \"Join\"  "),
+            Some(PageElement {
+                role: "form".into(),
+                name: "'Join'".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_timed_out_or_late_element_reply_changes_the_draft_once() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let owner = ShaderOwner::Session(SessionId::new());
+        let crop = Arc::new(image(4, 4));
+        let rect = NormalizedRect {
+            x: 0.42,
+            y: 0.18,
+            w: 0.0,
+            h: 0.0,
+        };
+        let start = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let mut pending = PendingPoint::new(
+            owner,
+            Arc::clone(&crop),
+            rect,
+            true,
+            7,
+            rx,
+            start + Duration::from_millis(150),
+        );
+        assert!(matches!(
+            pending.poll(start + Duration::from_millis(100)),
+            PendingPoll::Waiting
+        ));
+        assert!(matches!(
+            pending.poll(start + Duration::from_millis(150)),
+            PendingPoll::Done(None)
+        ));
+        tx.send(ElementResult {
+            reply: ElementReply::Found(PageElement {
+                role: "button".into(),
+                name: "Late".into(),
+            }),
+            at: start + Duration::from_millis(200),
+        })
+        .unwrap();
+        assert!(matches!(
+            pending.poll(start + Duration::from_millis(201)),
+            PendingPoll::Cancel
+        ));
+
+        // A reply already queued after the deadline is treated as late, not applied.
+        let (tx, rx) = mpsc::channel();
+        let mut pending = PendingPoint::new(
+            ShaderOwner::Session(SessionId::new()),
+            crop,
+            rect,
+            true,
+            8,
+            rx,
+            start + Duration::from_millis(150),
+        );
+        tx.send(ElementResult {
+            reply: ElementReply::Found(PageElement {
+                role: "button".into(),
+                name: "Too late".into(),
+            }),
+            at: start + Duration::from_millis(151),
+        })
+        .unwrap();
+        assert!(matches!(
+            pending.poll(start + Duration::from_millis(151)),
+            PendingPoll::Done(None)
+        ));
+    }
+
+    #[test]
+    fn a_changed_picture_region_does_not_match_the_current_frame() {
+        let base = image(80, 50);
+        let rect = NormalizedRect {
+            x: 0.25,
+            y: 0.2,
+            w: 0.5,
+            h: 0.4,
+        };
+        let area = crop_box(&base, rect);
+        assert!(matches_current_frame(&base, &area, rect, false));
+        let mut noisy = base.clone();
+        for pixel in &mut noisy.pixels {
+            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+            *pixel = Color32::from_rgba_unmultiplied(
+                r.saturating_add(4),
+                g.saturating_sub(3),
+                b.saturating_add(2),
+                a,
+            );
+        }
+        assert!(
+            matches_current_frame(&noisy, &area, rect, false),
+            "compression noise is tolerated"
+        );
+        let mut changed = base.clone();
+        for pixel in &mut changed.pixels {
+            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+            *pixel = Color32::from_rgba_unmultiplied(r, g.saturating_add(60), b, a);
+        }
+        assert!(!matches_current_frame(&changed, &area, rect, false));
+
+        let (pin_crop, pin_rect) = crop_pin(&base, 40.0, 25.0, None);
+        assert!(matches_current_frame(&base, &pin_crop, pin_rect, true));
+        assert!(!matches_current_frame(&changed, &pin_crop, pin_rect, true));
+    }
+
+    #[test]
     fn append_point_draft_writes_plain_percentages_and_spaces() {
         let point = NormalizedRect {
             x: 0.42,
@@ -566,7 +999,7 @@ mod tests {
             h: 0.0,
         };
         let mut input = String::new();
-        append_point_draft(&mut input, point, true);
+        append_point_draft(&mut input, point, true, None);
         assert_eq!(input, "Pinned point (x=42%, y=18%): ");
 
         let area = NormalizedRect {
@@ -576,15 +1009,15 @@ mod tests {
             h: 0.16,
         };
         let mut input = String::from("Fix this");
-        append_point_draft(&mut input, area, false);
+        append_point_draft(&mut input, area, false, None);
         assert_eq!(input, "Fix this Pinned area (x=42%, y=18%, w=24%, h=16%): ");
 
         let mut input = String::from("line\n");
-        append_point_draft(&mut input, point, true);
+        append_point_draft(&mut input, point, true, None);
         assert_eq!(input, "line\nPinned point (x=42%, y=18%): ");
 
         let mut input = String::from("already ");
-        append_point_draft(&mut input, point, true);
+        append_point_draft(&mut input, point, true, None);
         assert_eq!(input, "already Pinned point (x=42%, y=18%): ");
     }
 
@@ -618,6 +1051,7 @@ mod tests {
                     h: 0.4,
                 },
                 is_pin: false,
+                live_source: None,
             },
         );
         assert!(!host.is_active(a));
@@ -660,6 +1094,7 @@ mod tests {
                 ShaderOwner::Session(SessionId::new()),
                 host,
                 egui::Id::unique("overlay-test"),
+                None,
             );
         });
         output.drop_without_applying_deltas();
@@ -871,6 +1306,7 @@ mod tests {
                 ShaderOwner::Session(SessionId::new()),
                 host,
                 egui::Id::unique("overlay-test"),
+                None,
             );
         });
         output.drop_without_applying_deltas();
@@ -894,6 +1330,7 @@ mod tests {
                 ShaderOwner::Session(SessionId::new()),
                 host,
                 egui::Id::unique("overlay-test"),
+                None,
             );
             let _ = egui::Area::new(egui::Id::unique("cover-test"))
                 .order(egui::Order::Foreground)

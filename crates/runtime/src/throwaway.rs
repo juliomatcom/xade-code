@@ -569,6 +569,7 @@ mod tests {
             Ok(SessionHandle {
                 commands: cmd_tx,
                 events: ev_rx,
+                instructions_delivered: false,
             })
         }
         fn delete_session(&self, psid: &str) -> Result<(), xade_core::ProviderError> {

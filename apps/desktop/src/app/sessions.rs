@@ -289,6 +289,7 @@ impl App {
                         auto_mode: None,
                         checks_enabled: None,
                         checks_announced: None,
+                        instructed_session: None,
                         preview_snippet: None,
                         usage: None,
                     });
@@ -814,6 +815,7 @@ impl App {
             result_cards: Default::default(),
             turn_base: None,
             turn_snapshotting: false,
+            turn_shared: false,
             rewind: Default::default(),
             checks_changed: None,
             run_checks: false,

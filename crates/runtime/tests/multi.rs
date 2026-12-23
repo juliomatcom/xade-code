@@ -398,6 +398,7 @@ impl AgentProvider for SharedProvider {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         })
     }
 
@@ -646,6 +647,9 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     assert!(at("[Team Session Instructions]") < at("[note]"));
     assert!(at("[note]") < at("[checks]"));
     assert!(at("[checks]") < at("You are #opus-1"));
+    assert!(prompt.contains(
+        "Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
+    ));
     assert!(prompt.ends_with("hello"));
 }
 
@@ -1425,6 +1429,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -1602,6 +1607,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -1833,6 +1839,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
         auto_mode: false,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: xade_core::UsageTotals::default(),
         created_at: earlier,
         updated_at: earlier,
@@ -3013,6 +3020,17 @@ async fn high_context_fill_refreshes_lazily_and_deletes_the_old_session_after_fi
         .provider_session_id
         .unwrap();
     assert_ne!(new_psid, old_psid);
+    assert_eq!(
+        h.reader
+            .load_session(sid)
+            .await
+            .unwrap()
+            .0
+            .instructed_session
+            .as_deref(),
+        Some(new_psid.as_str()),
+        "the refreshed conversation records its own instructions receipt"
+    );
     wait_for("old provider session deleted", || {
         claude.inner.deleted.lock().unwrap().contains(&old_psid)
     })

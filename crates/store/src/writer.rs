@@ -46,6 +46,7 @@ pub enum WriteOp {
         auto_mode: Option<bool>,
         checks_enabled: Option<bool>,
         checks_announced: Option<bool>,
+        instructed_session: Option<String>,
         preview_snippet: Option<String>,
         usage: Option<UsageTotals>,
     },
@@ -433,6 +434,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             auto_mode,
             checks_enabled,
             checks_announced,
+            instructed_session,
             preview_snippet,
             usage,
         } => {
@@ -455,7 +457,8 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                     cache_read_tokens = COALESCE(?13, cache_read_tokens),
                     cost_usd = COALESCE(?14, cost_usd),
                     updated_at = ?15,
-                    checks_announced = COALESCE(?16, checks_announced)
+                    checks_announced = COALESCE(?16, checks_announced),
+                    instructed_session = COALESCE(?17, instructed_session)
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -475,6 +478,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 u.map(|u| u.cost_usd),
                 now,
                 checks_announced,
+                instructed_session,
             ])?;
         }
         WriteOp::TruncateSessionMessages {
@@ -735,9 +739,9 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
             created_at, updated_at, origin, sent_model_id, sent_effort,
             multi_session_id, agent_handle, member_order, schedule_status, reported_cost_usd,
-            archived, checks_enabled, checks_announced)
+            archived, checks_enabled, checks_announced, instructed_session)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25, ?26, ?27)",
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25, ?26, ?27, ?28)",
         params![
             s.id.0.to_string(),
             s.workspace_id.0.to_string(),
@@ -766,6 +770,7 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             s.archived,
             s.checks_enabled,
             s.checks_announced,
+            s.instructed_session,
         ],
     )?;
     Ok(())
@@ -923,9 +928,10 @@ fn import_session(
                 "INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
                     preview_snippet, model_id, effort, auto_mode, context_tokens_used,
                     context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
-                    created_at, updated_at, origin, sent_model_id, sent_effort, checks_enabled)
+                    created_at, updated_at, origin, sent_model_id, sent_effort, checks_enabled,
+                    instructed_session)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16,
-                    ?7, ?8, ?17)",
+                    ?7, ?8, ?17, ?18)",
                 params![
                     id,
                     workspace_id,
@@ -944,6 +950,7 @@ fn import_session(
                     fmt_ts(s.updated_at),
                     schema::origin_str(s.origin),
                     s.checks_enabled,
+                    s.instructed_session,
                 ],
             )?;
             id
@@ -1286,6 +1293,7 @@ mod tests {
             auto_mode: false,
             checks_enabled: true,
             checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,

@@ -784,7 +784,6 @@ impl App {
             self.disk_config = saved.clone();
             self.disk_config_error = None;
             self.change_config(saved);
-            self.load_preamble(false);
             self.send_max_broadcast_hops();
         }
     }

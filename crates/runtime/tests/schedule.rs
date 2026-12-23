@@ -119,6 +119,7 @@ impl AgentProvider for Gated {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         })
     }
 }
@@ -534,6 +535,7 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         auto_mode: true,
         checks_enabled: true,
         checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,

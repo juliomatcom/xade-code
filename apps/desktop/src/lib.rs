@@ -303,6 +303,8 @@ pub fn backend_with(
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    // One cleanup per app start, off the UI thread; it logs failures and never blocks startup.
+    drop(rt.spawn_blocking(xade_core::instructions::cleanup_old));
     let (cmd_tx, event_rx) = {
         let _guard = rt.enter();
         SessionManager::start_with_memory(

@@ -40,7 +40,6 @@ pub(super) fn defaults_json() -> String {
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
-        ("rich_output_prompt", value(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
         ("fork_handoff_prompt", value(DEFAULT_FORK_PROMPT_FILE)),
         ("fork_resume_prompt", value(DEFAULT_FORK_RESUME_PROMPT_FILE)),
         ("diff_review_prompt", value(DEFAULT_DIFF_REVIEW_PROMPT_FILE)),
@@ -343,14 +342,6 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (
             "max_broadcast_hops",
             Managed::Value(cfg.max_broadcast_hops.map_or(Value::Null, Value::from)),
-        ),
-        (
-            "rich_output_prompt",
-            Managed::Value(
-                cfg.rich_output_prompt
-                    .as_deref()
-                    .map_or(Value::Null, prompt),
-            ),
         ),
         (
             "fork_handoff_prompt",

@@ -519,6 +519,19 @@ impl App {
                     }
                     return self.drop_session(id);
                 }
+                let working = matches!(
+                    status,
+                    SessionStatus::Streaming | SessionStatus::NeedsApproval
+                );
+                if working && !self.sessions.contains_key(&id) {
+                    self.windowless_running.insert(id);
+                } else {
+                    self.windowless_running.remove(&id);
+                }
+                if working {
+                    let windowless = !self.windowless_running.is_empty();
+                    crate::app::rewind::note_shared_turns(&mut self.sessions, id, windowless);
+                }
                 if let Some(vm) = self.sessions.get_mut(&id) {
                     if status != SessionStatus::NeedsApproval {
                         vm.pending_permission = None;

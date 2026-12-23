@@ -3,7 +3,7 @@
 //!
 //! `XADE_E2E_AGY=1 cargo test -p xade-antigravity --test e2e -- --ignored --test-threads=1`
 //!
-//! Every test runs in a fresh git repo under the temp dir with `gemini-3.8-flash`, and deletes the
+//! Every test runs in a fresh git repo under the temp dir with `gemini-4-neon` at Low, and deletes the
 //! conversations it created through `delete_session`, even when it fails.
 
 #![allow(clippy::expect_used)]
@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use xade_antigravity::AntigravityProvider;
 use xade_core::{AgentProvider, Effort, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig};
 
-const MODEL: &str = "gemini-3.8-flash";
+const MODEL: &str = "gemini-4-neon";
 const WAIT: Duration = Duration::from_secs(180);
 /// A command whose output (42) cannot be read off the command line.
 const RUN_42: &str =
@@ -57,9 +57,14 @@ impl Ctx {
         provider
             .preflight()
             .expect("agy is installed and signed in");
+        let model = provider
+            .models()
+            .into_iter()
+            .find(|m| m.id == MODEL)
+            .unwrap_or_else(|| panic!("{MODEL} missing from `agy models`"));
         assert!(
-            provider.models().iter().any(|m| m.id == MODEL),
-            "{MODEL} missing from `agy models`"
+            model.effort_levels.contains(&Effort::Low),
+            "{MODEL} has no low tier"
         );
         let repo = tempfile::tempdir().expect("tempdir");
         let git = Command::new("git")
@@ -81,7 +86,7 @@ impl Ctx {
             .spawn(SpawnConfig {
                 cwd: self.repo.path().to_path_buf(),
                 model_id: model.into(),
-                effort: Effort::Default,
+                effort: Effort::Low,
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,

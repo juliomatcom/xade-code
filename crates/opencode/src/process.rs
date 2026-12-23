@@ -135,6 +135,19 @@ pub fn spawn_session_with_config(
     quiet: Duration,
     extra_config: Option<Value>,
 ) -> Result<SessionHandle, ProviderError> {
+    spawn_session_with_config_and_instructions(binary, cfg, quiet, extra_config, None)
+}
+
+/// [`spawn_session_with_config`] with an instruction file already written by the caller (Local),
+/// even when `cfg.instructions` is `None`; the returned handle reports whether the merged config
+/// really kept that path.
+pub fn spawn_session_with_config_and_instructions(
+    binary: &Path,
+    cfg: SpawnConfig,
+    quiet: Duration,
+    extra_config: Option<Value>,
+    instruction_file: Option<&Path>,
+) -> Result<SessionHandle, ProviderError> {
     let existing = std::env::var_os(CONFIG_ENV)
         .map(|v| {
             v.into_string()
@@ -142,8 +155,23 @@ pub fn spawn_session_with_config(
         })
         .transpose()?;
     let extra_config = with_computer(extra_config, cfg.computer_use.as_ref());
-    let extra_config = with_instructions(extra_config, cfg.instructions.as_deref());
+    let (mut extra_config, written_instruction_path) =
+        with_instructions(extra_config, cfg.instructions.as_deref());
+    let instruction_path = written_instruction_path
+        .or_else(|| instruction_file.map(|path| path.to_string_lossy().into_owned()));
+    if let Some(path) = &instruction_path {
+        let mut extra = extra_config.unwrap_or_else(|| json!({}));
+        deep_merge(&mut extra, &json!({"instructions": [path]}));
+        extra_config = Some(extra);
+    }
     let config_env = merge_config_json(existing.as_deref(), extra_config.as_ref(), !cfg.auto_mode)?;
+    let instructions_delivered = instruction_path.as_deref().is_some_and(|path| {
+        config_env
+            .as_deref()
+            .and_then(|env| serde_json::from_str::<Value>(env).ok())
+            .and_then(|v| v.get("instructions")?.as_array().cloned())
+            .is_some_and(|list| list.iter().any(|item| item.as_str() == Some(path)))
+    });
     let spawned = spawn_child(binary, &cfg.cwd, config_env.as_deref())?;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -165,6 +193,7 @@ pub fn spawn_session_with_config(
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 
@@ -214,24 +243,22 @@ fn with_computer(extra: Option<Value>, spec: Option<&ComputerMcpSpec>) -> Option
 /// Adds the instruction file for `text` to the child's inline config, or leaves the config as
 /// it was when the file could not be written. The merge appends it to any top-level
 /// `instructions` array the user already has.
-fn with_instructions(extra: Option<Value>, text: Option<&str>) -> Option<Value> {
+fn with_instructions(extra: Option<Value>, text: Option<&str>) -> (Option<Value>, Option<String>) {
     let Some(text) = text else {
-        return extra;
+        return (extra, None);
     };
     let path = match xade_acp::instructions::write_file(xade_acp::instructions::OPENCODE_FILE, text)
     {
         Ok(path) => path,
         Err(e) => {
             tracing::warn!(error = %e, "could not write OpenCode instructions; starting without them");
-            return extra;
+            return (extra, None);
         }
     };
+    let rendered = path.to_string_lossy().into_owned();
     let mut extra = extra.unwrap_or_else(|| json!({}));
-    deep_merge(
-        &mut extra,
-        &json!({"instructions": [path.to_string_lossy()]}),
-    );
-    Some(extra)
+    deep_merge(&mut extra, &json!({"instructions": [rendered.clone()]}));
+    (Some(extra), Some(rendered))
 }
 
 /// The `OPENCODE_CONFIG_CONTENT` for a child: `existing` (the user's own) deep-merged with
