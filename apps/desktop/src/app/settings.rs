@@ -313,7 +313,10 @@ impl App {
 
     /// The background picture `config`'s theme asks for.
     fn background_request(&self, config: &Config) -> Option<background::Request> {
-        let palette = config.palette();
+        self.palette_request(config.palette())
+    }
+
+    fn palette_request(&self, palette: &theme::Palette) -> Option<background::Request> {
         Some(background::Request {
             source: palette.background_image.clone()?,
             data_dir: self.review_prefs_path.parent()?.to_path_buf(),
@@ -321,6 +324,29 @@ impl App {
             text: palette.text,
             muted: palette.text_muted,
         })
+    }
+
+    /// The small picture for `palette`'s preview in the Theme menu, once loaded. The first ask
+    /// loads it off the UI thread; until it is ready (or if it cannot be had) the preview is the
+    /// palette alone.
+    pub(crate) fn theme_preview_picture(
+        &self,
+        ctx: &egui::Context,
+        palette: &theme::Palette,
+    ) -> Option<egui::TextureHandle> {
+        let request = self.palette_request(palette)?;
+        let key = background::preview_key(&request);
+        if let Some(texture) = background::preview(ctx, key) {
+            return Some(texture);
+        }
+        if background::preview_ask(ctx, key) {
+            let bridge = self.bridge.clone();
+            self.rt.spawn_blocking(move || {
+                let result = background::load_preview(&request);
+                bridge.send(UiMsg::ThemePreviewLoaded { key, result });
+            });
+        }
+        None
     }
 
     /// Loads the theme's background picture off the UI thread when it, or the colors it must suit,

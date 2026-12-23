@@ -74,3 +74,43 @@ fn cancel_and_escape_leave_the_file_alone() {
         Some(r#"{"word_wrap": true}"#)
     );
 }
+
+/// Opens the top-left menu's Theme submenu.
+fn open_theme_menu(x: &mut Xade) {
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label_contains(&icons::with(
+        icons::THEME,
+        xade::i18n::EN.windows.menu_theme,
+    ))
+    .click();
+    x.settle();
+}
+
+#[test]
+fn theme_menu_lists_every_mode_and_a_click_applies_it() {
+    let mut x = Xade::start_with_settings([1280.0, 800.0], "{}");
+    open_theme_menu(&mut x);
+    let s = t();
+    for name in [s.theme_dark, s.theme_light, s.theme_abyss, s.theme_sunset] {
+        assert!(x.ui.query_by_label(name).is_some(), "{name} is listed");
+    }
+    assert!(
+        x.ui.query_by_label(s.theme_custom).is_none(),
+        "Custom is listed only once there is one"
+    );
+    // The preview is painted, never applied: looking at a theme changes nothing.
+    x.ui.get_by_label(s.theme_abyss).hover();
+    x.settle();
+    assert!(
+        x.read_data("settings.json")
+            .is_none_or(|text| !text.contains("\"abyss\"")),
+        "hovering a row does not switch the theme"
+    );
+    x.ui.get_by_label(s.theme_light).click();
+    x.settle();
+    x.wait_until("settings.json to hold the clicked theme", |x| {
+        x.read_data("settings.json")
+            .is_some_and(|text| text.contains("\"theme_mode\": \"light\""))
+    });
+}

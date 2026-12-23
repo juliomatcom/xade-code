@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::settings::background;
+use crate::ui::theme_swatch;
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
@@ -1457,10 +1458,22 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
                 {
                     continue;
                 }
-                if ui
-                    .radio(app.config.theme_mode == mode, mode.label())
-                    .clicked()
-                {
+                // Painted from the mode's own colors, never applied here: a switch rebuilds the
+                // font atlas behind the loading overlay, so only a click does it.
+                let palette = app.config.palette_of(mode);
+                let swatch = egui::Atom::paint(theme_swatch::SWATCH_SIZE, |ui, args| {
+                    let rect =
+                        egui::Rect::from_center_size(args.rect.center(), theme_swatch::SWATCH_SIZE);
+                    theme_swatch::paint_swatch(ui.painter(), rect, palette);
+                });
+                let row = ui.radio(app.config.theme_mode == mode, (swatch, mode.label()));
+                let row = row.on_hover_ui(|ui| {
+                    let picture = app.theme_preview_picture(ui.ctx(), palette);
+                    let (rect, _) =
+                        ui.allocate_exact_size(theme_swatch::PREVIEW_SIZE, egui::Sense::hover());
+                    theme_swatch::paint_preview(ui.painter(), rect, palette, picture.as_ref());
+                });
+                if row.clicked() {
                     app.set_theme_mode(mode);
                     ui.close();
                 }

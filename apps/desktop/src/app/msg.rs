@@ -265,6 +265,11 @@ pub enum UiMsg {
         request: Box<crate::settings::background::Request>,
         result: Result<egui::ColorImage, String>,
     },
+    /// The small picture of a theme preview (`background::preview_key`) is ready, or why not.
+    ThemePreviewLoaded {
+        key: u64,
+        result: Result<egui::ColorImage, String>,
+    },
     /// The sessions ended after a quit, or `SHUTDOWN_LIMIT` passed.
     ShutdownDone,
     /// A folder read for the file tree finished.
