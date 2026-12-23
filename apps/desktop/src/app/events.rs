@@ -46,6 +46,15 @@ impl App {
                 .auto_target()
                 .is_some_and(|id| self.sessions.contains_key(&id)),
             Action::ToggleVoice => self.voice_toggle_enabled(),
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                let zoom = match action {
+                    Action::ZoomIn => config::FontZoom::In,
+                    Action::ZoomOut => config::FontZoom::Out,
+                    _ => config::FontZoom::Reset,
+                };
+                let size = self.latest_config().font_size;
+                zoom.apply(size) != size
+            }
             _ => true,
         }
     }
@@ -204,6 +213,9 @@ impl App {
                 let _ = self.writer.send(WriteOp::Poison);
             }
             Action::OpenSettings => self.open_settings(),
+            Action::ZoomIn => self.zoom_font(config::FontZoom::In),
+            Action::ZoomOut => self.zoom_font(config::FontZoom::Out),
+            Action::ZoomReset => self.zoom_font(config::FontZoom::Reset),
             // Handled by the composer and the modals themselves.
             Action::Send | Action::SendOther | Action::CloseModal => {}
         }

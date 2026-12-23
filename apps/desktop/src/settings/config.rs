@@ -66,8 +66,31 @@ const PREVIOUS_RICH_OUTPUT_PROMPTS: &[&str] = &[include_str!(
     "../../../../assets/prompts/previous/rich-output-1.md"
 )];
 pub const DEFAULT_RICH_OUTPUT_PROMPT_FILE: &str = "prompts/rich-output.md";
-const MIN_FONT_SIZE: f32 = 9.0;
-const MAX_FONT_SIZE: f32 = 28.0;
+pub const MIN_FONT_SIZE: f32 = 9.0;
+pub const MAX_FONT_SIZE: f32 = 28.0;
+
+/// One zoom shortcut: what it does to the text size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FontZoom {
+    In,
+    Out,
+    Reset,
+}
+
+impl FontZoom {
+    /// Points one step in or out changes the size by.
+    const STEP: f32 = 1.0;
+
+    /// The size this step takes `current` to, kept within the range `font_size` accepts.
+    pub fn apply(self, current: f32) -> f32 {
+        match self {
+            FontZoom::In => current + Self::STEP,
+            FontZoom::Out => current - Self::STEP,
+            FontZoom::Reset => DEFAULT_FONT_SIZE,
+        }
+        .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+    }
+}
 /// How often the file's mtime is checked.
 pub const POLL: Duration = Duration::from_secs(2);
 

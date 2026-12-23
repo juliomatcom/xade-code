@@ -309,6 +309,7 @@ pub const PL: Strings = Strings {
         ),
         backup_imported_partial: "Kopia zapasowa zaimportowana, ale niektórych plików nie zapisano",
         theme_not_saved: |e| format!("Nie zapisano motywu: {e}"),
+        font_size_not_saved: |e| format!("Nie zapisano rozmiaru tekstu: {e}"),
         ..app::EN
     },
     chat: chat::Strings {
@@ -450,6 +451,9 @@ pub const PL: Strings = Strings {
         keymap_toggle_view: "Ekran główny / Obszar roboczy",
         keymap_shortcuts: "Skróty klawiszowe",
         keymap_open_settings: "Otwórz ustawienia",
+        keymap_zoom_in: "Powiększ tekst",
+        keymap_zoom_out: "Pomniejsz tekst",
+        keymap_zoom_reset: "Przywróć rozmiar tekstu",
         keymap_close_modal: "Zamknij okno dialogowe",
         keymap_focus_window: "Aktywuj okno 1–9",
         keymap_group_sessions: "Sesje",
@@ -868,6 +872,9 @@ pub const PL: Strings = Strings {
         menu_next_window: "Następne okno",
         menu_prev_window: "Poprzednie okno",
         menu_close_window: "Zamknij okno",
+        menu_zoom_in: "Powiększ",
+        menu_zoom_out: "Pomniejsz",
+        menu_zoom_reset: "Przywróć rozmiar",
         menu_global_memory: "Pamięć globalna",
         menu_workspace_memory: "Pamięć obszaru roboczego",
         menu_workspace_memory_tip: "Najpierw wybierz obszar roboczy na pasku bocznym.",

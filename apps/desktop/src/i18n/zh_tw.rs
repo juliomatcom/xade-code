@@ -287,6 +287,7 @@ pub const ZH_TW: Strings = Strings {
         backup_imported: |sessions, multi, skipped| format!("已匯入備份：新增 {sessions} 個工作階段與 {multi} 個多工作階段，{skipped} 個因已存在而略過"),
         backup_imported_partial: "已匯入備份，但部分檔案未寫入",
         theme_not_saved: |e| format!("無法儲存主題：{e}"),
+        font_size_not_saved: |e| format!("無法儲存文字大小：{e}"),
         ..app::EN
     },
     chat: chat::Strings {
@@ -424,6 +425,9 @@ pub const ZH_TW: Strings = Strings {
         keymap_toggle_view: "首頁／工作區",
         keymap_shortcuts: "鍵盤快捷鍵",
         keymap_open_settings: "開啟設定",
+        keymap_zoom_in: "放大文字",
+        keymap_zoom_out: "縮小文字",
+        keymap_zoom_reset: "重設文字大小",
         keymap_close_modal: "關閉對話框",
         keymap_focus_window: "聚焦視窗 1-9",
         keymap_group_sessions: "工作階段",
@@ -825,6 +829,9 @@ pub const ZH_TW: Strings = Strings {
         menu_next_window: "下一個視窗",
         menu_prev_window: "上一個視窗",
         menu_close_window: "關閉視窗",
+        menu_zoom_in: "放大",
+        menu_zoom_out: "縮小",
+        menu_zoom_reset: "重設大小",
         menu_global_memory: "全域記憶",
         menu_workspace_memory: "工作區記憶",
         menu_workspace_memory_tip: "請先在側邊欄選取工作區。",

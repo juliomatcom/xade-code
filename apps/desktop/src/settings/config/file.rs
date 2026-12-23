@@ -495,6 +495,24 @@ pub fn save_theme_mode(path: &Path, mode: Mode) -> Result<(), String> {
     save_string_key(path, "theme_mode", mode.key())
 }
 
+/// Sets `font_size`, leaving the rest of the file's text as written. A file that is not a JSON
+/// object is left alone. Blocking.
+pub fn save_font_size(path: &Path, size: f32) -> Result<(), String> {
+    // The write replaces the file, so a symlinked settings.json is followed first.
+    let path = std::fs::canonicalize(path).map_err(|e| format!("cannot read settings ({e})"))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read settings ({e})"))?;
+    let next = with_font_size(&text, size)?;
+    crate::workspace::editor::write_atomic(&path, &next)
+        .map_err(|e| format!("could not write settings ({e})"))
+}
+
+/// `text`, a JSON object, with the top-level `font_size` set to `size`.
+pub(super) fn with_font_size(text: &str, size: f32) -> Result<String, String> {
+    let object: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| format!("settings.json is invalid ({e})"))?;
+    with_raw_key(text, &object, "font_size", &f32_value(size).to_string())
+}
+
 /// Sets `language` (`None` is `"auto"`) the way `save_theme_mode` sets its key. Blocking.
 pub fn save_language(path: &Path, language: Option<Locale>) -> Result<(), String> {
     save_string_key(path, "language", language_key(language))

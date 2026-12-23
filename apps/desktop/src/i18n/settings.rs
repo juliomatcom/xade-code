@@ -61,6 +61,12 @@ pub struct Strings {
     pub keymap_shortcuts: &'static str,
     /// Shortcut description: Open settings.
     pub keymap_open_settings: &'static str,
+    /// Shortcut description: Make the text larger.
+    pub keymap_zoom_in: &'static str,
+    /// Shortcut description: Make the text smaller.
+    pub keymap_zoom_out: &'static str,
+    /// Shortcut description: Reset the text size.
+    pub keymap_zoom_reset: &'static str,
     /// Shortcut description: Close a modal.
     pub keymap_close_modal: &'static str,
     /// Shortcut description: Show tab 1-9 of the focused window.
@@ -504,6 +510,9 @@ pub const EN: Strings = Strings {
     keymap_toggle_view: "Home / Workspace",
     keymap_shortcuts: "Keyboard shortcuts",
     keymap_open_settings: "Open settings",
+    keymap_zoom_in: "Zoom in (larger text)",
+    keymap_zoom_out: "Zoom out (smaller text)",
+    keymap_zoom_reset: "Reset the text size",
     keymap_close_modal: "Close a modal",
     keymap_focus_window: "Show tab 1-9 of the focused window",
     keymap_group_sessions: "Sessions",

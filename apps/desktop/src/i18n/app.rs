@@ -364,6 +364,8 @@ pub struct Strings {
     pub backup_imported_partial: &'static str,
     /// Warning: the theme could not be saved.
     pub theme_not_saved: fn(&str) -> String,
+    /// Warning: the text size could not be saved.
+    pub font_size_not_saved: fn(&str) -> String,
     /// Title of the dialog that asks which model and effort a diff review uses; the argument is
     /// the reviewing provider's name.
     pub review_modal_title: fn(&str) -> String,
@@ -587,6 +589,7 @@ pub const EN: Strings = Strings {
     backup_imported: |sessions, multi, skipped| format!("Backup imported: {sessions} sessions and {multi} multi-sessions added, {skipped} skipped as already here"),
     backup_imported_partial: "Backup imported, but some files were not written",
     theme_not_saved: |e| format!("Theme not saved: {e}"),
+    font_size_not_saved: |e| format!("Text size not saved: {e}"),
     review_modal_title: |name| format!("Review diff with {name}"),
     review_modal_model: "Model",
     review_modal_effort: "Thinking effort",

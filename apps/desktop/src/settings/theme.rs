@@ -575,6 +575,9 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
 
 /// Applied once at startup; `refresh` then follows the configured preset.
 pub fn apply(ctx: &egui::Context) {
+    // Cmd+= and friends change the text size (`Action::ZoomIn`); egui's own page zoom would also
+    // answer Cmd++ and rescale everything.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.replace_widget_theme::<ButtonStyle>(ButtonLook);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
