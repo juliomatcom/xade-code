@@ -390,6 +390,11 @@ impl App {
                 }
             }
             (_, AppEventKind::Git { dir, state }) => {
+                if let GitState::Repo { head_oid, .. } = &state {
+                    for vm in self.editors.map.values_mut() {
+                        vm.marks.head_seen(&dir, head_oid.as_deref());
+                    }
+                }
                 let not_a_repo = state == GitState::NotARepo;
                 self.git.insert(dir.clone(), state);
                 self.rebuild_git_changed();

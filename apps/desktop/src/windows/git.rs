@@ -909,6 +909,7 @@ mod tests {
             changed: HashSet::new(),
             files: files.iter().map(|(p, c)| (PathBuf::from(p), *c)).collect(),
             files_truncated: false,
+            head_oid: None,
         }
     }
 

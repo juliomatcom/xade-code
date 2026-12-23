@@ -244,6 +244,20 @@ pub enum UiMsg {
         id: EditorId,
         done: Box<editor::Highlighted>,
     },
+    /// The text at HEAD an editor's change marks compare with, from load `gen`.
+    HeadBase {
+        id: EditorId,
+        gen: u64,
+        base: Box<editor::marks::HeadBase>,
+    },
+    /// An editor's change marks for its text at `revision` against the base of load `gen`;
+    /// `None` when the comparison ran out of time.
+    ChangeMarks {
+        id: EditorId,
+        gen: u64,
+        revision: u64,
+        marks: Option<Vec<editor::marks::LineMark>>,
+    },
     /// A poll of the open files finished; holds only the ones whose mtime changed.
     EditorsChecked(Vec<(EditorId, SystemTime, editor::DiskChange)>),
     /// A poll of `settings.json` finished; `loaded` is the parsed file (and its error) when the

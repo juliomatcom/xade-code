@@ -11,6 +11,7 @@ mod events;
 mod files;
 mod frame;
 mod git;
+mod marks;
 mod msg;
 mod providers;
 mod restore;
@@ -1194,6 +1195,21 @@ impl App {
             UiMsg::Highlighted { id, done } => {
                 if let Some(vm) = self.editors.map.get_mut(&id) {
                     vm.highlighted(*done);
+                }
+            }
+            UiMsg::HeadBase { id, gen, base } => {
+                if let Some(vm) = self.editors.map.get_mut(&id) {
+                    vm.marks.base_loaded(gen, *base);
+                }
+            }
+            UiMsg::ChangeMarks {
+                id,
+                gen,
+                revision,
+                marks,
+            } => {
+                if let Some(vm) = self.editors.map.get_mut(&id) {
+                    vm.marks.diffed(gen, revision, marks);
                 }
             }
             UiMsg::EditorsChecked(changed) => self.on_editors_checked(changed),

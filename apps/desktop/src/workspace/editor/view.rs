@@ -1,6 +1,16 @@
 //! Drawing an editor window: text, images and the close dialog.
 
+use super::marks::{LineMark, MarkKind};
 use super::*;
+
+/// The column between the line numbers and the text that holds the change marks, beside the
+/// item spacing that already parts them; kept when there is nothing to mark, so text never moves.
+const MARK_SLOT: f32 = 4.0;
+/// How wide a change bar is.
+const MARK_WIDTH: f32 = 3.0;
+/// Half the height, and the width, of a deletion's wedge.
+const WEDGE_HALF: f32 = 3.0;
+const WEDGE_WIDTH: f32 = 5.0;
 
 /// How file windows draw and edit their text, from settings.
 #[derive(Clone, Copy, Debug)]
@@ -320,6 +330,7 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
         text_galley,
         last_cursor,
         pending_line,
+        marks,
         ..
     } = vm;
     let id = *id;
@@ -347,8 +358,10 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
                     let size = egui::vec2(gutter_width, 0.0);
                     ui.allocate_exact_size(size, egui::Sense::hover()).0
                 };
+                ui.add_space(MARK_SLOT);
                 let width =
-                    (avail.x - numbers.width() - ui.spacing().item_spacing.x - 12.0).max(100.0);
+                    (avail.x - numbers.width() - MARK_SLOT - ui.spacing().item_spacing.x - 12.0)
+                        .max(100.0);
                 let rows = (avail.y / row_h).ceil() as usize;
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, width: f32| {
                     let buf = buf.as_str();
@@ -408,10 +421,24 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
                     text_galley.set_revision(*revision);
                 }
                 // The cached galley, not the output's: a selection copies that one every frame.
+                let mut wrapped_rows = None;
                 if let Some(laid) = text_galley.galley.as_ref().filter(|_| wrap) {
                     let numbers_galley = gutter.wrapped_galley(ui, laid, font, color);
                     let pos = egui::pos2(numbers.left(), output.galley_pos.y);
                     ui.painter().galley(pos, numbers_galley, color);
+                    wrapped_rows = Some(gutter.line_rows.as_slice());
+                }
+                if !marks.marks().is_empty() && (!wrap || wrapped_rows.is_some()) {
+                    let mid = (numbers.right() + output.galley_pos.x) / 2.0;
+                    let column = egui::Rangef::new(mid - MARK_WIDTH / 2.0, mid + MARK_WIDTH / 2.0);
+                    paint_marks(
+                        ui,
+                        &output.galley,
+                        output.galley_pos,
+                        column,
+                        marks.marks(),
+                        wrapped_rows,
+                    );
                 }
                 if output.response.has_focus() {
                     if let Some(range) = output.cursor_range {
@@ -460,6 +487,74 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
             });
         });
     crate::ui::selection_menu::transcript(ui, scrolled.inner_rect);
+}
+
+/// The bars (added, modified) and wedges (deleted) of `marks` in `column`, for the rows on screen
+/// only. `line_rows` is the row each line starts on when lines wrap; without it a line is a row.
+fn paint_marks(
+    ui: &egui::Ui,
+    galley: &egui::Galley,
+    pos: egui::Pos2,
+    column: egui::Rangef,
+    marks: &[LineMark],
+    line_rows: Option<&[usize]>,
+) {
+    let rows = &galley.rows;
+    let Some(last) = rows.last() else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    let row_of = |line: usize| match line_rows {
+        Some(starts) => starts.get(line).copied(),
+        None => Some(line),
+    };
+    // The top edge of `row`; past the last row, its bottom edge.
+    let top_of = |row: usize| {
+        pos.y
+            + rows
+                .get(row)
+                .map_or(last.rect().bottom(), |r| r.rect().top())
+    };
+    let painter = ui.painter();
+    for mark in marks {
+        let (Some(first), Some(end)) = (row_of(mark.start), row_of(mark.end)) else {
+            break;
+        };
+        let top = top_of(first);
+        // Marks run down the text in order.
+        if top > clip.bottom() + WEDGE_HALF {
+            break;
+        }
+        if mark.kind == MarkKind::Deleted {
+            if top + WEDGE_HALF < clip.top() {
+                continue;
+            }
+            let points = vec![
+                egui::pos2(column.min, top - WEDGE_HALF),
+                egui::pos2(column.min + WEDGE_WIDTH, top),
+                egui::pos2(column.min, top + WEDGE_HALF),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                points,
+                theme::danger(),
+                egui::Stroke::NONE,
+            ));
+            continue;
+        }
+        let bottom = rows
+            .get(end.saturating_sub(1).max(first))
+            .map_or(last.rect().bottom(), |r| r.rect().bottom())
+            + pos.y;
+        if bottom < clip.top() {
+            continue;
+        }
+        let color = match mark.kind {
+            MarkKind::Added => theme::ok(),
+            _ => theme::warn(),
+        };
+        let rect = egui::Rect::from_x_y_ranges(column, top..=bottom);
+        painter.rect_filled(rect, egui::CornerRadius::ZERO, color);
+    }
 }
 
 /// The band across the whole line (every row of it, when it wraps) that holds the char `index`,

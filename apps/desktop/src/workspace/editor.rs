@@ -24,6 +24,7 @@ use crate::windows::header;
 use crate::windows::session::ViewOut;
 
 mod disk;
+pub mod marks;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -157,6 +158,8 @@ pub struct EditorVm {
     last_cursor: Option<egui::text::CCursorRange>,
     /// Heights of top-level blocks in Markdown Preview, so only visible blocks are drawn.
     preview_heights: VirtualHeights,
+    /// Lines changed since the last commit, for the gutter.
+    pub marks: marks::ChangeMarks,
 }
 
 /// Line numbers of a text, and their laid-out galley.
@@ -181,6 +184,8 @@ struct Gutter {
     atlas: Option<Arc<egui::Galley>>,
     /// With word wrap: the text galley the numbers follow, their color, and their galley.
     wrapped: Option<(Arc<egui::Galley>, egui::Color32, Arc<egui::Galley>)>,
+    /// With word wrap: the row each line of that text galley starts on, then its row count.
+    line_rows: Vec<usize>,
 }
 
 impl Gutter {
@@ -243,6 +248,7 @@ impl Gutter {
         let digits = lines.to_string().len().max(2);
         let mut numbers = String::new();
         let (mut line, mut starts) = (0, true);
+        self.line_rows.clear();
         for (i, row) in rows.rows.iter().enumerate() {
             if i > 0 {
                 numbers.push('\n');
@@ -250,9 +256,11 @@ impl Gutter {
             if starts {
                 line += 1;
                 numbers.push_str(&format!("{line:>digits$}"));
+                self.line_rows.push(i);
             }
             starts = row.ends_with_newline;
         }
+        self.line_rows.push(rows.rows.len());
         let job = egui::text::LayoutJob::simple(numbers, font, color, f32::INFINITY);
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         self.wrapped = Some((Arc::clone(rows), color, Arc::clone(&galley)));
@@ -546,6 +554,7 @@ impl Editors {
                 text_galley: TextGalley::default(),
                 last_cursor: None,
                 preview_heights: VirtualHeights::default(),
+                marks: marks::ChangeMarks::default(),
             },
         );
         id
@@ -578,6 +587,7 @@ impl Editors {
                 text_galley: TextGalley::default(),
                 last_cursor: None,
                 preview_heights: VirtualHeights::default(),
+                marks: marks::ChangeMarks::default(),
             },
         );
         id
