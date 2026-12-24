@@ -6,6 +6,7 @@ import type {
   Launchers,
   OlderCursor,
   OlderPage,
+  RemoteCard,
   RemoteDelta,
   RemoteMessage,
   RemotePermission,
@@ -14,6 +15,18 @@ import type {
   RemoteTeamMessage,
   SessionKind,
 } from "./types.ts";
+
+/// A thread's cards by prompt id: a second card for the same prompt replaces the first.
+export function cardsById(cards: RemoteCard[] | undefined, into: Record<string, RemoteCard> = {}): Record<string, RemoteCard> {
+  const out = { ...into };
+  for (const card of cards ?? []) out[card.prompt_id] = card;
+  return out;
+}
+
+/// A thread's cards as a list, in a stable order.
+export function cardList(cards: Record<string, RemoteCard> | undefined): RemoteCard[] {
+  return Object.values(cards ?? {});
+}
 
 /// A transcript and what is in flight on it: one single session, or one member of a team.
 export interface Thread {
@@ -24,6 +37,8 @@ export interface Thread {
   permissions: RemotePermission[];
   /// Older messages are stored on the desktop than this holds: scrolling up loads them.
   hasOlder: boolean;
+  /// Result cards of finished turns, by prompt id.
+  cards?: Record<string, RemoteCard>;
 }
 
 export interface Opened {
@@ -39,6 +54,8 @@ export interface Opened {
   /// A `load_older` is in flight.
   loadingOlder: boolean;
   error: string | null;
+  /// Unix milliseconds before which passing checks are out of date.
+  staleBefore?: number | null;
 }
 
 export interface State {
@@ -66,6 +83,7 @@ const emptyThread = (status: RemoteStatus = "idle"): Thread => ({
   liveThinking: null,
   permissions: [],
   hasOlder: false,
+  cards: {},
 });
 
 function applyToThread(t: Thread, e: RemoteDelta): Thread {
@@ -91,6 +109,8 @@ function applyToThread(t: Thread, e: RemoteDelta): Thread {
       return { ...t, permissions: [...t.permissions.filter((p) => p.request_id !== e.request.request_id), e.request] };
     case "permission_resolved":
       return { ...t, permissions: t.permissions.filter((p) => p.request_id !== e.request_id) };
+    case "card":
+      return { ...t, cards: { ...(t.cards ?? {}), [e.card.prompt_id]: e.card } };
     case "turn_complete":
       return { ...t, liveText: "", liveThinking: null };
     default:
@@ -106,6 +126,8 @@ export function applyEvent(o: Opened, e: RemoteDelta): Opened {
         : { ...o, teamMessages: [...o.teamMessages, e.message] };
     case "broadcast_paused":
       return { ...o, paused: e.paused ? e.hops : null };
+    case "stale_before":
+      return { ...o, staleBefore: e.at };
     case "error":
       return e.member_id ? o : { ...o, error: e.message };
     default: {
@@ -157,6 +179,7 @@ export function reduce(state: State, msg: HostMsg): State {
             liveThinking: m.live_thinking ?? null,
             permissions: m.pending_permissions,
             hasOlder: m.has_older ?? false,
+            cards: cardsById(m.cards),
           },
         };
       }
@@ -174,6 +197,7 @@ export function reduce(state: State, msg: HostMsg): State {
             liveThinking: msg.live_thinking ?? null,
             permissions: msg.pending_permissions ?? [],
             hasOlder: msg.has_older ?? false,
+            cards: cardsById(msg.cards),
           },
           teamMessages: msg.team_messages ?? [],
           members,
@@ -181,6 +205,7 @@ export function reduce(state: State, msg: HostMsg): State {
           teamHasOlder: msg.team_has_older ?? false,
           loadingOlder: false,
           error: null,
+          staleBefore: msg.stale_before ?? null,
         },
       };
     }
@@ -221,11 +246,13 @@ export function applyOlder(o: Opened, pages: OlderPage[]): Opened {
       next = { ...next, teamMessages, teamHasOlder: added && p.has_older };
     } else if (thread === null) {
       const [messages, added] = prepend(p.messages, next.thread.messages);
-      next = { ...next, thread: { ...next.thread, messages, hasOlder: added && p.has_older } };
+      const cards = cardsById(p.cards, next.thread.cards);
+      next = { ...next, thread: { ...next.thread, messages, cards, hasOlder: added && p.has_older } };
     } else if (next.members[thread]) {
       const m = next.members[thread];
       const [messages, added] = prepend(p.messages, m.thread.messages);
-      next = { ...next, members: { ...next.members, [thread]: { ...m, thread: { ...m.thread, messages, hasOlder: added && p.has_older } } } };
+      const cards = cardsById(p.cards, m.thread.cards);
+      next = { ...next, members: { ...next.members, [thread]: { ...m, thread: { ...m.thread, messages, cards, hasOlder: added && p.has_older } } } };
     }
   }
   return next;

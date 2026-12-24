@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use xade_core::SessionId;
 
 /// How late a call may be announced after it started (the kernel's file clock also lags by a
@@ -17,13 +18,15 @@ const LATE_LIMIT: Duration = Duration::from_secs(3);
 const KEEP: Duration = Duration::from_secs(60);
 
 /// Whose change a file is, for the session asking.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Owner {
     #[default]
     Own,
     /// This session wrote it, or may have, and so did another.
     Shared,
     Other,
+    /// Changed while no session's call was open: the user, another app or a background process.
+    Unknown,
 }
 
 struct Call {
@@ -100,27 +103,46 @@ impl State {
                 if open.iter().any(|c| naming(&c)) {
                     writers.extend(open.iter().filter(naming).map(|c| c.session));
                 } else if open.is_empty() {
-                    // Written outside any call (a background process, an editor).
-                    writers.extend(
-                        self.turns
-                            .iter()
-                            .filter(|turn| turn.root == root && within(t, turn.start, turn.end))
-                            .map(|turn| turn.session),
-                    );
+                    // A call announced a little after the write it names still owns it.
+                    let late: Vec<&Call> = self
+                        .calls
+                        .iter()
+                        .filter(|c| c.root == root && !c.container && !c.waiting)
+                        .filter(|c| c.paths.iter().any(|p| p == path))
+                        .filter(|c| {
+                            t < c.start && c.start.duration_since(t).is_ok_and(|d| d < LATE_LIMIT)
+                        })
+                        .collect();
+                    if late.is_empty() {
+                        return Owner::Unknown;
+                    }
+                    writers.extend(late.into_iter().map(|c| c.session));
                 } else {
                     writers.extend(open.iter().map(|c| c.session));
                 }
             }
-            // Deleted or moved, by nobody known: any turn that ran meanwhile may have done it.
-            None if writers.is_empty() => writers.extend(
-                self.turns
+            // Deleted or moved, by nobody known: any turn that ran meanwhile may have done it,
+            // unless no call was open at all.
+            None if writers.is_empty() => {
+                let call_open = self
+                    .calls
                     .iter()
-                    .filter(|turn| turn.root == root && turn.end.is_none_or(|end| end >= since))
-                    .map(|turn| turn.session),
-            ),
+                    .any(|c| c.root == root && !c.waiting && c.end.is_none_or(|end| end >= since));
+                if !call_open {
+                    return Owner::Unknown;
+                }
+                writers.extend(
+                    self.turns
+                        .iter()
+                        .filter(|turn| turn.root == root && turn.end.is_none_or(|end| end >= since))
+                        .map(|turn| turn.session),
+                );
+            }
             None => {}
         }
-        if writers.iter().all(|w| *w == me) {
+        if writers.is_empty() {
+            Owner::Unknown
+        } else if writers.iter().all(|w| *w == me) {
             Owner::Own
         } else if writers.contains(&me) {
             Owner::Shared
@@ -382,17 +404,59 @@ mod tests {
     }
 
     #[test]
-    fn a_file_written_outside_calls_is_shared_only_while_another_turn_runs() {
-        let (l, a, b) = two();
-        assert_eq!(who(&l, a, Some(100)), Owner::Shared);
+    fn a_file_written_outside_calls_is_unknown_with_one_or_two_turns_open() {
+        let l = Ledger::default();
+        let a = SessionId::new();
+        let b = SessionId::new();
+        l.begin_turn(a, Path::new("/r"), at(0));
+        assert_eq!(who(&l, a, Some(100)), Owner::Unknown);
+        l.begin_turn(b, Path::new("/r"), at(0));
+        assert_eq!(who(&l, a, Some(100)), Owner::Unknown);
+        assert_eq!(who(&l, b, Some(100)), Owner::Unknown);
+        l.end_turn(a, false, at(200));
         l.end_turn(b, false, at(200));
-        assert_eq!(who(&l, a, Some(300)), Owner::Own);
+        assert_eq!(who(&l, a, Some(100)), Owner::Unknown);
     }
 
     #[test]
-    fn a_deleted_file_is_its_known_removers_else_anyones() {
+    fn a_write_after_the_credited_call_ended_is_unknown() {
+        let (l, a, _) = two();
+        l.state().credits.push(Credit {
+            session: a,
+            path: "/r/f".into(),
+            at: at(100),
+        });
+        assert_eq!(who(&l, a, Some(300)), Owner::Unknown);
+    }
+
+    #[test]
+    fn a_file_written_while_a_call_waits_for_approval_is_unknown() {
         let (l, a, b) = two();
-        assert_eq!(who(&l, a, None), Owner::Shared);
+        l.begin_call(
+            a,
+            Path::new("/r"),
+            "1",
+            vec![PathBuf::from("/r/f")],
+            None,
+            at(100),
+        );
+        l.hold(a, "1");
+        assert_eq!(who(&l, a, Some(150)), Owner::Unknown);
+        assert_eq!(who(&l, b, Some(150)), Owner::Unknown);
+    }
+
+    #[test]
+    fn a_call_announced_one_second_late_owns_the_file_it_named() {
+        let (l, a, b) = two();
+        call(&l, a, "1", &["/r/f"], 1000, 2000);
+        assert_eq!(who(&l, a, Some(0)), Owner::Own);
+        assert_eq!(who(&l, b, Some(0)), Owner::Other);
+    }
+
+    #[test]
+    fn a_deleted_file_is_unknown_without_calls_else_its_known_removers() {
+        let (l, a, b) = two();
+        assert_eq!(who(&l, a, None), Owner::Unknown);
         l.state().credits.push(Credit {
             session: b,
             path: "/r/f".into(),
@@ -400,6 +464,15 @@ mod tests {
         });
         assert_eq!(who(&l, a, None), Owner::Other);
         assert_eq!(who(&l, b, None), Owner::Own);
+    }
+
+    #[test]
+    fn a_deleted_file_with_an_own_shell_call_is_own() {
+        let l = Ledger::default();
+        let a = SessionId::new();
+        l.begin_turn(a, Path::new("/r"), at(0));
+        call(&l, a, "sh", &[], 100, 200);
+        assert_eq!(who(&l, a, None), Owner::Own);
     }
 
     #[test]
@@ -433,7 +506,7 @@ mod tests {
         l.end_turn(a, true, at(200));
         assert_eq!(who(&l, b, Some(300)), Owner::Other);
         l.end_turn(a, false, at(400));
-        assert_eq!(who(&l, b, Some(500)), Owner::Own);
+        assert_eq!(who(&l, b, Some(500)), Owner::Unknown);
     }
 
     #[test]
@@ -441,6 +514,7 @@ mod tests {
         let (l, a, b) = (Ledger::default(), SessionId::new(), SessionId::new());
         l.begin_turn(a, Path::new("/r"), at(0));
         l.begin_turn(b, Path::new("/other"), at(0));
+        call(&l, a, "own", &[], 50, 150);
         l.begin_call(b, Path::new("/other"), "1", Vec::new(), None, at(50));
         assert_eq!(who(&l, a, Some(100)), Owner::Own);
     }

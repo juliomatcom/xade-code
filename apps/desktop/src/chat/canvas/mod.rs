@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::Color32;
@@ -137,9 +137,14 @@ struct SnapshotEntry {
     used: u64,
 }
 
+/// Ready snapshot pixels shared with the Remote Relay, which asks only for what is already
+/// cached on the UI thread and never waits for a render.
+pub(crate) type SnapshotPixels = Arc<Mutex<HashMap<SnapshotKey, Arc<egui::ColorImage>>>>;
+
 #[derive(Default)]
 struct Snapshots {
     entries: HashMap<SnapshotKey, SnapshotEntry>,
+    shared: SnapshotPixels,
     /// Last successfully rendered key for each canvas source, so a theme or scale change keeps
     /// the previous picture visible until the new snapshot is ready.
     last_good: HashMap<u64, SnapshotKey>,
@@ -199,6 +204,10 @@ impl Snapshots {
             .is_some_and(|entry| matches!(entry.state, MediaState::Failed(_)))
         {
             self.entries.remove(key);
+            self.shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(key);
         }
     }
 
@@ -215,6 +224,10 @@ impl Snapshots {
             Arc::clone(&image),
             egui::TextureOptions::LINEAR,
         );
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, Arc::clone(&image));
         let state = MediaState::Ready {
             image,
             texture,
@@ -235,6 +248,10 @@ impl Snapshots {
 
     fn insert_failed(&mut self, key: SnapshotKey, reason: String) {
         let used = self.entries.get(&key).map_or(0, |entry| entry.used);
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
         self.entries.insert(
             key,
             SnapshotEntry {
@@ -249,6 +266,11 @@ impl Snapshots {
         self.unavailable = true;
         self.entries
             .retain(|_, entry| !matches!(entry.state, MediaState::Loading));
+        let keys: std::collections::HashSet<SnapshotKey> = self.entries.keys().copied().collect();
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| keys.contains(key));
     }
 
     fn evict(&mut self, keep: SnapshotKey, pass: u64) {
@@ -271,6 +293,10 @@ impl Snapshots {
                 break;
             };
             self.entries.remove(&victim);
+            self.shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&victim);
             self.last_good.retain(|_, key| *key != victim);
         }
     }
@@ -412,6 +438,10 @@ impl Canvases {
 
     pub(crate) fn snapshot_state(&self, key: &SnapshotKey) -> Option<MediaState> {
         self.snapshots.borrow().state(key)
+    }
+
+    pub(crate) fn snapshot_pixels(&self) -> SnapshotPixels {
+        Arc::clone(&self.snapshots.borrow().shared)
     }
 
     pub(crate) fn snapshot_fallback(

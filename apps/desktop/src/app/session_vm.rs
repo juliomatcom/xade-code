@@ -43,7 +43,7 @@ pub struct SessionVm {
     /// Per-turn result-card data, computed once per finished turn.
     pub result_cards: crate::chat::result_card::ResultCardCache,
     /// Working tree at the start of the running turn, to find what the turn changed.
-    pub turn_base: Option<crate::chat::turn_files::Snapshot>,
+    pub turn_base: Option<std::sync::Arc<crate::chat::turn_files::Snapshot>>,
     /// A snapshot was requested for the running turn.
     pub turn_snapshotting: bool,
     /// The card's shield switch asked for this checks state; window sends it.
@@ -54,7 +54,8 @@ pub struct SessionVm {
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.
     pub computer_waits: bool,
-    /// Files each finished turn changed, keyed by the turn's last message; memory only.
+    /// Files each finished turn changed, keyed by an id inside the turn; single chats reload
+    /// them from the rewind log after a restart.
     pub turn_files: std::collections::HashMap<uuid::Uuid, crate::chat::turn_files::TurnChanges>,
     /// Rewind bookkeeping: finished turns and the dialog's inputs.
     pub rewind: RewindState,

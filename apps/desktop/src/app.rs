@@ -1190,11 +1190,11 @@ impl App {
             } => {
                 if let Some(vm) = self.sessions.get_mut(&session) {
                     if before_send {
-                        vm.turn_base = base;
+                        vm.turn_base = base.map(Arc::new);
                         vm.turn_snapshotting = true;
                     } else if vm.turn_snapshotting {
                         // A turn too short to outlive its snapshot has no use for it.
-                        vm.turn_base = base;
+                        vm.turn_base = base.map(Arc::new);
                     }
                 }
             }
@@ -1216,7 +1216,11 @@ impl App {
                 message_id,
                 report,
             } => self.on_rewind_applied(session, message_id, report),
-            UiMsg::RewindLogLoaded { session, log } => self.on_rewind_log_loaded(session, log),
+            UiMsg::RewindLogLoaded {
+                session,
+                log,
+                turn_files,
+            } => self.on_rewind_log_loaded(session, log, turn_files),
             UiMsg::TurnFiles {
                 session,
                 anchor,

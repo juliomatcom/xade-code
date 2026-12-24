@@ -848,6 +848,7 @@ pub const PL: Strings = Strings {
         menu_refresh_sessions: "Odśwież sesje",
         menu_stop_turn: "Zatrzymaj turę",
         menu_toggle_auto: "Przełącz tryb Auto",
+        menu_toggle_checks: "Przełącz sprawdzanie",
         menu_toggle_voice: "Dyktuj",
         menu_fork_session: "Rozgałęź sesję",
         menu_promote_multi: "Kontynuuj jako sesję wieloagentową",

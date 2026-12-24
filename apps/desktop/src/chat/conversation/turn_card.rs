@@ -1,5 +1,6 @@
 //! The card a finished turn ends with, shared by a chat and the Team feed.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use time::OffsetDateTime;
@@ -17,7 +18,7 @@ use crate::ui::scroll_list::{self, RowSpec, Rows};
 use crate::workspace::changes_review::risk::is_docs_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TurnCardKind {
+pub(crate) enum TurnCardKind {
     /// The result card: code changed. Only a session's latest such turn.
     Full,
     PictureOnly,
@@ -25,6 +26,88 @@ enum TurnCardKind {
     Row,
     /// Just the changed files.
     Framed,
+}
+
+/// The finished turns of `messages`, as `(start, end)` message indices.
+pub(crate) fn finished_turns(messages: &[Message], busy: bool) -> Vec<(usize, usize)> {
+    let mut turns = Vec::new();
+    let mut start = 0;
+    for (i, m) in messages.iter().enumerate() {
+        if starts_turn(m) {
+            start = i;
+        }
+        if turn_ends(messages, i, busy) {
+            turns.push((start, i));
+        }
+    }
+    turns
+}
+
+/// The card one finished turn gets: `has_files` and `code_changed` come from its files (saved
+/// turn log or edit tool calls), `data` from its checks and visuals, and `picture_ready` says
+/// whether a picture it showed can be drawn (present when the caller has no media cache).
+/// Shared by the desktop transcript and the phone relay so their cards never drift apart.
+pub(crate) fn card_kind(
+    has_files: bool,
+    code_changed: bool,
+    data: &result_card::TurnResultData,
+    picture_ready: bool,
+) -> Option<TurnCardKind> {
+    let picture = data.has_any_picture();
+    let full = code_changed && !(picture && data.view && !data.saw_failure);
+    if full {
+        Some(TurnCardKind::Full)
+    } else if data.reported && has_files {
+        Some(TurnCardKind::Row)
+    } else if data.reported && picture_ready {
+        Some(TurnCardKind::PictureOnly)
+    } else if data.reported {
+        None
+    } else if picture_ready {
+        Some(TurnCardKind::PictureOnly)
+    } else if has_files {
+        Some(TurnCardKind::Framed)
+    } else {
+        None
+    }
+}
+
+/// Applies the latest-full rule: only the newest `Full` stays full; earlier ones keep a thin
+/// checks-and-files row when they reported checks, else a files-only row.
+pub(crate) fn final_card_kinds(
+    facts: &[(Option<TurnCardKind>, bool)],
+) -> Vec<Option<TurnCardKind>> {
+    let latest_full = facts
+        .iter()
+        .rposition(|(kind, _)| *kind == Some(TurnCardKind::Full));
+    facts
+        .iter()
+        .enumerate()
+        .map(|(n, (kind, reported))| match kind {
+            Some(TurnCardKind::Full) if Some(n) != latest_full => Some(if *reported {
+                TurnCardKind::Row
+            } else {
+                TurnCardKind::Framed
+            }),
+            kind => *kind,
+        })
+        .collect()
+}
+
+/// The turn's saved working-tree changes anchored at one of its messages, newest anchor wins.
+pub(crate) fn tree_in_turn<'a>(
+    turn: &[Message],
+    turn_files: &'a HashMap<Uuid, TurnChanges>,
+) -> Option<(Uuid, &'a TurnChanges)> {
+    turn_files
+        .iter()
+        .filter(|(_, changes)| !changes.files.is_empty())
+        .filter_map(|(anchor, changes)| {
+            let at = turn.iter().position(|m| m.id == *anchor)?;
+            Some((at, *anchor, changes))
+        })
+        .max_by_key(|(at, ..)| *at)
+        .map(|(_, anchor, changes)| (anchor, changes))
 }
 
 /// The card of one finished turn and what its messages leave to it.
@@ -47,17 +130,9 @@ pub(crate) struct TurnCaches<'a> {
 
 impl TurnCaches<'_> {
     /// What the working tree showed for `turn` (Bash edits included), which beats what the edit
-    /// tools reported; the latter is all a reopened session has.
+    /// tools reported; the latter is all a turn without a usable record has.
     fn tree(&self, turn: &[Message]) -> Option<(Uuid, &TurnChanges)> {
-        self.turn_files
-            .iter()
-            .filter(|(_, changes)| !changes.files.is_empty())
-            .filter_map(|(anchor, changes)| {
-                let at = turn.iter().position(|m| m.id == *anchor)?;
-                Some((at, *anchor, changes))
-            })
-            .max_by_key(|(at, ..)| *at)
-            .map(|(_, anchor, changes)| (anchor, changes))
+        tree_in_turn(turn, self.turn_files)
     }
 }
 
@@ -74,17 +149,9 @@ impl TurnPlans {
         media: &MediaCache,
         caches: &mut TurnCaches<'_>,
     ) -> Self {
-        let mut turns = Vec::new();
-        let mut latest_full = None;
-        let mut start = 0;
-        for (i, m) in messages.iter().enumerate() {
-            if starts_turn(m) {
-                start = i;
-            }
-            if !turn_ends(messages, i, busy) {
-                continue;
-            }
-            let turn = &messages[start..=i];
+        let mut facts: Vec<(usize, usize, Option<TurnCardKind>, bool)> = Vec::new();
+        for (start, end) in finished_turns(messages, busy) {
+            let turn = &messages[start..=end];
             let (has_files, code_changed) = match caches.tree(turn) {
                 Some((_, c)) => (true, c.files.iter().any(|f| !is_docs_path(&f.path))),
                 None => {
@@ -96,60 +163,43 @@ impl TurnPlans {
                 }
             };
             let data = caches.result_cards.get(turn, cwd, provider);
-            let picture = data.has_any_picture();
-            let full = code_changed && !(picture && data.view && !data.saw_failure);
-            let ready_picture = data.picture_ready(media, CardMode::PictureOnly);
-            let (kind, suppress_media) = if full {
-                latest_full = Some(turns.len());
-                (
-                    Some(TurnCardKind::Full),
-                    data.suppressed_media(media, CardMode::Full),
-                )
-            } else if data.reported && has_files {
-                (Some(TurnCardKind::Row), Vec::new())
-            } else if data.reported && ready_picture {
-                (
-                    Some(TurnCardKind::PictureOnly),
-                    data.suppressed_media(media, CardMode::PictureOnly),
-                )
-            } else if data.reported {
-                (None, Vec::new())
-            } else if ready_picture {
-                (
-                    Some(TurnCardKind::PictureOnly),
-                    data.suppressed_media(media, CardMode::PictureOnly),
-                )
-            } else if has_files {
-                (Some(TurnCardKind::Framed), Vec::new())
-            } else {
-                (None, Vec::new())
+            let reported = data.reported;
+            let kind = card_kind(
+                has_files,
+                code_changed,
+                data,
+                data.picture_ready(media, CardMode::PictureOnly),
+            );
+            facts.push((start, end, kind, reported));
+        }
+        let decisions: Vec<(Option<TurnCardKind>, bool)> = facts
+            .iter()
+            .map(|&(_, _, kind, reported)| (kind, reported))
+            .collect();
+        let kinds = final_card_kinds(&decisions);
+        let mut turns = Vec::with_capacity(facts.len());
+        for ((start, end, _, _), kind) in facts.into_iter().zip(kinds) {
+            let turn = &messages[start..=end];
+            let data = caches.result_cards.get(turn, cwd, provider);
+            let (suppress_media, hide_checks) = match kind {
+                Some(TurnCardKind::Full) => (data.suppressed_media(media, CardMode::Full), true),
+                Some(TurnCardKind::PictureOnly) => {
+                    (data.suppressed_media(media, CardMode::PictureOnly), true)
+                }
+                Some(TurnCardKind::Row) => (Vec::new(), true),
+                Some(TurnCardKind::Framed) => (Vec::new(), false),
+                None => (
+                    Vec::new(),
+                    data.reported && !result_card::reply_is_only_checks(turn),
+                ),
             };
-            let hide_checks = kind.is_some_and(|kind| kind != TurnCardKind::Framed)
-                || (kind.is_none() && data.reported && !result_card::reply_is_only_checks(turn));
             turns.push(TurnPlan {
                 start,
-                end: i,
+                end,
                 kind,
                 suppress_media,
                 hide_checks,
             });
-        }
-        // Only the latest result card is drawn in full; the earlier ones keep a row.
-        for (n, turn) in turns.iter_mut().enumerate() {
-            if turn.kind == Some(TurnCardKind::Full) && latest_full != Some(n) {
-                let turn_messages = &messages[turn.start..=turn.end];
-                let reported = caches
-                    .result_cards
-                    .get(turn_messages, cwd, provider)
-                    .reported;
-                turn.kind = Some(if reported {
-                    TurnCardKind::Row
-                } else {
-                    TurnCardKind::Framed
-                });
-                turn.suppress_media.clear();
-                turn.hide_checks = reported;
-            }
         }
         Self(turns)
     }
@@ -369,7 +419,7 @@ impl TurnView<'_> {
 /// Whether the message at `i` ends a finished turn in the transcript: the next user message
 /// follows, or it is the last one once idle. A guest's review follows its turn without ending or
 /// splitting it.
-pub(super) fn turn_ends(messages: &[Message], i: usize, busy: bool) -> bool {
+pub(crate) fn turn_ends(messages: &[Message], i: usize, busy: bool) -> bool {
     !is_diff_review(&messages[i])
         && messages[i + 1..]
             .iter()
@@ -378,6 +428,6 @@ pub(super) fn turn_ends(messages: &[Message], i: usize, busy: bool) -> bool {
 }
 
 /// Whether `m` begins a new turn: a steered user message joins the running turn instead.
-fn starts_turn(m: &Message) -> bool {
+pub(crate) fn starts_turn(m: &Message) -> bool {
     m.role == Role::User && xade_core::Delivery::of(m) != Some(xade_core::Delivery::Steered)
 }

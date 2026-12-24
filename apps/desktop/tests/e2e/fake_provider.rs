@@ -179,6 +179,8 @@ pub const BACKGROUND_DONE: &str = "The background agent finished.";
 
 /// A prompt with this makes the model edit `a.txt` (a real write plus an `Edit` call).
 pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
+/// A prompt with this makes the model edit `script.sh` through a shell tool call.
+pub const SHELL_PROMPT: &str = "SHELL_WRITE";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
@@ -344,6 +346,25 @@ impl AgentProvider for FakeProvider {
                                 structured_json: None,
                             });
                         }
+                        if text.contains(SHELL_PROMPT) {
+                            let path = cwd.join("script.sh");
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "shell-1".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({
+                                    "command": "printf 'script\\n' > script.sh",
+                                })
+                                .to_string(),
+                            });
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                            let _ = std::fs::write(&path, "script\n");
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "shell-1".into(),
+                                output: "".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                        }
                         if text.contains(TURN_DIGEST_PROMPT) {
                             let _ = ev_tx.send(ProviderEvent::AssistantText {
                                 text: format!("Working on it.\n<broadcast>{TURN_DIGEST_BROADCAST}</broadcast>"),
@@ -504,6 +525,8 @@ impl AgentProvider for FakeProvider {
                             ai_settings_reply(&text)
                         } else if text.contains(STICKY_PROMPT) {
                             "Short reply.".to_string()
+                        } else if text.contains(SHELL_PROMPT) {
+                            "Script edited.".to_string()
                         } else if let Some(said) = answered {
                             said
                         } else if let Some(allow) = verdict {

@@ -249,7 +249,7 @@ async fn committed(top: &Path, head: Option<&str>, unborn: bool, path: &Path) ->
     }
 }
 
-fn count(old: &str, new: &str) -> (usize, usize) {
+pub fn count(old: &str, new: &str) -> (usize, usize) {
     let diff = TextDiff::from_lines(old, new);
     diff.iter_all_changes()
         .fold((0, 0), |(a, r), c| match c.tag() {
@@ -978,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_others_keeps_own_and_shared_files() {
+    fn drop_others_keeps_own_shared_and_unknown_files() {
         type Owner = crate::write_ledger::Owner;
         let file = |name: &str, owner: Owner| TurnFile {
             path: PathBuf::from(name),
@@ -989,6 +989,7 @@ mod tests {
             files: vec![
                 file("own.rs", Owner::Own),
                 file("shared.rs", Owner::Shared),
+                file("unknown.rs", Owner::Unknown),
                 file("other.rs", Owner::Other),
             ],
             ..Default::default()
@@ -999,6 +1000,6 @@ mod tests {
             .iter()
             .map(|f| f.path.to_str().unwrap())
             .collect();
-        assert_eq!(kept, ["own.rs", "shared.rs"]);
+        assert_eq!(kept, ["own.rs", "shared.rs", "unknown.rs"]);
     }
 }

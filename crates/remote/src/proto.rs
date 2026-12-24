@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use xade_core::ids::ProviderId;
 use xade_core::model::SessionStatus;
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +113,13 @@ pub struct RemoteMessage {
     pub seq: i64,
     pub role: RemoteRole,
     pub text: String,
+    /// Assistant text with its checks block removed, when that differs from `text`; the page
+    /// shows `body` for a turn that has a card.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Opaque ids of the images a user message attaches (`@path` mentions).
+    #[serde(default)]
+    pub images: Vec<String>,
     #[serde(default)]
     pub thinking: Option<String>,
     #[serde(default)]
@@ -127,6 +134,76 @@ pub struct RemoteMessage {
     /// Teammate that broadcast it, for messages delivered into a member session.
     #[serde(default)]
     pub sender_handle: Option<String>,
+}
+
+/// Status of one check row on a phone card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteCheckStatus {
+    Passed,
+    PassedReported,
+    Failed,
+    NotConfirmed,
+    NotRun,
+    Ran,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCardCheck {
+    pub status: RemoteCheckStatus,
+    pub name: String,
+    pub description: String,
+    /// When Xade observed the check start, unix milliseconds; `None` when never observed.
+    #[serde(default)]
+    pub started_at: Option<i64>,
+}
+
+/// Whose change a file on a phone card is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteOwner {
+    Own,
+    Shared,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCardFile {
+    /// Relative to the session folder.
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub owner: RemoteOwner,
+}
+
+/// The result card of one finished turn, sent with a snapshot/page or live (protocol 5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCard {
+    /// The user message that started the turn.
+    pub prompt_id: String,
+    /// The highest message `seq` of the turn, to place the card when the prompt is not loaded.
+    pub end_seq: i64,
+    #[serde(default)]
+    pub checks: Vec<RemoteCardCheck>,
+    #[serde(default)]
+    pub checks_off: bool,
+    #[serde(default)]
+    pub files: Vec<RemoteCardFile>,
+    /// Files beyond the 50 carried in `files`.
+    #[serde(default)]
+    pub files_more: usize,
+    /// Total added lines over every file the turn changed, before the 50-file cut.
+    #[serde(default)]
+    pub added: usize,
+    /// Total removed lines over every file the turn changed, before the 50-file cut.
+    #[serde(default)]
+    pub removed: usize,
+    /// Image id of the card's picture (protocol 5), the After side of a Before/After pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// Image id of the Before side when `picture` is a Before/After pair (protocol 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_before: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +243,9 @@ pub struct RemoteMemberSnapshot {
     /// Older messages are stored than the snapshot carries (since protocol 3).
     #[serde(default)]
     pub has_older: bool,
+    /// Cards of the member's finished turns in this page (since protocol 5).
+    #[serde(default)]
+    pub cards: Vec<RemoteCard>,
 }
 
 /// Where to page back from in one thread of an open session: `thread` is a member's session id,
@@ -187,6 +267,9 @@ pub struct OlderPage {
     pub messages: Vec<RemoteMessage>,
     #[serde(default)]
     pub team_messages: Vec<RemoteTeamMessage>,
+    /// Cards of the finished turns ending in this page (since protocol 5).
+    #[serde(default)]
+    pub cards: Vec<RemoteCard>,
     pub has_older: bool,
 }
 
@@ -212,6 +295,17 @@ pub enum RemoteDelta {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         member_id: Option<String>,
         message: RemoteMessage,
+    },
+    /// A finished turn's card, built from the saved turn log (since protocol 5).
+    Card {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_id: Option<String>,
+        card: RemoteCard,
+    },
+    /// The time (unix milliseconds) before which passing checks are out of date: the later of
+    /// the desktop start and the workspace's last edit. Since protocol 5.
+    StaleBefore {
+        at: i64,
     },
     TeamMessageAdded {
         message: RemoteTeamMessage,
@@ -270,6 +364,11 @@ pub enum HostMsg {
         id: String,
         kind: SessionKind,
         messages: Vec<RemoteMessage>,
+        #[serde(default)]
+        cards: Vec<RemoteCard>,
+        /// Unix milliseconds before which passing checks are out of date (since protocol 5).
+        #[serde(default)]
+        stale_before: Option<i64>,
         #[serde(default)]
         live_text: Option<String>,
         #[serde(default)]
@@ -335,6 +434,23 @@ pub enum HostMsg {
     TranscribeFailed {
         job_id: String,
         error: String,
+    },
+    /// A picture for a `LoadImage`, base64 bytes and its pixel size. Since protocol 5.
+    Image {
+        image_id: String,
+        full: bool,
+        width: u32,
+        height: u32,
+        mime: String,
+        data: String,
+    },
+    /// The image id is unknown, outside what the relay may read, or could not be loaded.
+    /// Since protocol 5.
+    ImageFailed {
+        image_id: String,
+        /// Which size failed: full-screen view or inline preview.
+        #[serde(default)]
+        full: bool,
     },
 }
 
@@ -426,6 +542,13 @@ pub enum ClientMsg {
     CancelTranscribe {
         job_id: String,
     },
+    /// Loads a picture the relay named by its opaque id. `full` asks for the large view.
+    /// Since protocol 5.
+    LoadImage {
+        image_id: String,
+        #[serde(default)]
+        full: bool,
+    },
     /// The phone user explicitly ended the session: stop sharing and invalidate reconnect.
     Disconnect,
 }
@@ -441,6 +564,8 @@ mod tests {
             seq: 3,
             role: RemoteRole::ToolCall,
             text: "ls".into(),
+            body: None,
+            images: Vec::new(),
             thinking: None,
             tool_name: Some("Bash".into()),
             tool_use_id: Some("t1".into()),
@@ -497,6 +622,29 @@ mod tests {
                 id: "s".into(),
                 kind: SessionKind::Single,
                 messages: vec![msg()],
+                cards: vec![RemoteCard {
+                    prompt_id: "u1".into(),
+                    end_seq: 3,
+                    checks: vec![RemoteCardCheck {
+                        status: RemoteCheckStatus::Failed,
+                        name: "e2e".into(),
+                        description: "Opens a session".into(),
+                        started_at: Some(1_700_000_000_000),
+                    }],
+                    checks_off: false,
+                    files: vec![RemoteCardFile {
+                        path: "src/a.rs".into(),
+                        added: 4,
+                        removed: 2,
+                        owner: RemoteOwner::Shared,
+                    }],
+                    files_more: 1,
+                    added: 4,
+                    removed: 2,
+                    picture: None,
+                    picture_before: None,
+                }],
+                stale_before: Some(1_700_000_000_000),
                 live_text: Some("x".into()),
                 live_thinking: Some(4),
                 pending_permissions: vec![],
@@ -599,6 +747,10 @@ mod tests {
                 data: "UklGRg==".into(),
             },
             ClientMsg::CancelTranscribe { job_id: "j".into() },
+            ClientMsg::LoadImage {
+                image_id: "i1".into(),
+                full: true,
+            },
             ClientMsg::Disconnect,
         ] {
             let s = serde_json::to_string(&m).unwrap();
@@ -648,6 +800,164 @@ mod tests {
                 index: 0,
                 total: 1,
                 data: "AA==".into()
+            }
+        );
+    }
+
+    #[test]
+    fn card_delta_and_older_pages_carry_cards_and_old_pages_still_parse() {
+        let card = RemoteCard {
+            prompt_id: "u1".into(),
+            end_seq: 8,
+            checks: vec![],
+            checks_off: true,
+            files: vec![RemoteCardFile {
+                path: "notes.md".into(),
+                added: 1,
+                removed: 0,
+                owner: RemoteOwner::Unknown,
+            }],
+            files_more: 0,
+            added: 1,
+            removed: 0,
+            picture: Some("i1".into()),
+            picture_before: Some("i0".into()),
+        };
+        let delta = HostMsg::SessionEvent {
+            id: "s".into(),
+            kind: SessionKind::Multi,
+            event: RemoteDelta::Card {
+                member_id: Some("m".into()),
+                card: card.clone(),
+            },
+        };
+        let json = serde_json::to_value(&delta).unwrap();
+        assert_eq!(json["event"]["type"], "card");
+        assert_eq!(json["event"]["card"]["checks_off"], true);
+        assert_eq!(json["event"]["card"]["files"][0]["owner"], "unknown");
+        assert_eq!(json["event"]["card"]["added"], 1);
+        assert_eq!(json["event"]["card"]["picture"], "i1");
+        assert_eq!(json["event"]["card"]["picture_before"], "i0");
+        assert_eq!(serde_json::from_value::<HostMsg>(json).unwrap(), delta);
+
+        let stale = HostMsg::SessionEvent {
+            id: "s".into(),
+            kind: SessionKind::Multi,
+            event: RemoteDelta::StaleBefore {
+                at: 1_700_000_000_000,
+            },
+        };
+        let value = serde_json::to_value(&stale).unwrap();
+        assert_eq!(
+            value["event"],
+            json!({"type":"stale_before","at":1_700_000_000_000i64})
+        );
+        assert_eq!(serde_json::from_value::<HostMsg>(value).unwrap(), stale);
+        let page = OlderPage {
+            thread: None,
+            messages: vec![],
+            team_messages: vec![],
+            cards: vec![card],
+            has_older: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&page).unwrap()["cards"][0]["prompt_id"],
+            "u1"
+        );
+
+        // Snapshot and message JSON written for protocol 4 still parses.
+        let old: HostMsg = serde_json::from_value(json!({
+            "type":"session_snapshot","id":"s","kind":"single",
+            "messages":[{"id":"m","seq":1,"role":"assistant","text":"hi","created_at":1}],
+            "has_older":false
+        }))
+        .unwrap();
+        assert!(matches!(
+            old,
+            HostMsg::SessionSnapshot { cards, messages, stale_before: None, .. } if cards.is_empty() && messages[0].body.is_none()
+        ));
+        let old_page: OlderPage = serde_json::from_value(json!({
+            "messages":[],"team_messages":[],"has_older":false
+        }))
+        .unwrap();
+        assert!(old_page.cards.is_empty());
+        let old_member: RemoteMemberSnapshot = serde_json::from_value(json!({
+            "session_id":"m","handle":"a","status":"idle","messages":[]
+        }))
+        .unwrap();
+        assert!(old_member.cards.is_empty());
+    }
+
+    #[test]
+    fn image_messages_round_trip_and_old_snapshots_stay_plain() {
+        let msg = RemoteMessage {
+            id: "u1".into(),
+            seq: 1,
+            role: RemoteRole::User,
+            text: "see this".into(),
+            body: None,
+            images: vec!["i1".into(), "i2".into()],
+            thinking: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload: None,
+            is_error: false,
+            created_at: 1,
+            sender_handle: None,
+        };
+        let snapshot = HostMsg::SessionSnapshot {
+            id: "s".into(),
+            kind: SessionKind::Single,
+            messages: vec![msg],
+            cards: vec![],
+            stale_before: None,
+            live_text: None,
+            live_thinking: None,
+            pending_permissions: vec![],
+            team_messages: vec![],
+            member_snapshots: vec![],
+            broadcast_paused: None,
+            has_older: false,
+            team_has_older: false,
+        };
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            json["messages"][0]["images"],
+            serde_json::json!(["i1", "i2"])
+        );
+        assert_eq!(serde_json::from_value::<HostMsg>(json).unwrap(), snapshot);
+        // A protocol-4 message has no `images`; it reads as empty.
+        let old: RemoteMessage = serde_json::from_value(serde_json::json!({
+            "id":"m","seq":1,"role":"user","text":"hi","created_at":1
+        }))
+        .unwrap();
+        assert!(old.images.is_empty());
+
+        let full = HostMsg::Image {
+            image_id: "i1".into(),
+            full: true,
+            width: 4,
+            height: 2,
+            mime: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let s = serde_json::to_string(&full).unwrap();
+        assert_eq!(serde_json::from_str::<HostMsg>(&s).unwrap(), full);
+        let failed = HostMsg::ImageFailed {
+            image_id: "i9".into(),
+            full: true,
+        };
+        let s = serde_json::to_string(&failed).unwrap();
+        assert_eq!(serde_json::from_str::<HostMsg>(&s).unwrap(), failed);
+        let ask: ClientMsg = serde_json::from_value(serde_json::json!({
+            "type":"load_image","image_id":"i1","full":false
+        }))
+        .unwrap();
+        assert_eq!(
+            ask,
+            ClientMsg::LoadImage {
+                image_id: "i1".into(),
+                full: false
             }
         );
     }

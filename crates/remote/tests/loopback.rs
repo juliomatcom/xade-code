@@ -264,6 +264,8 @@ fn big_snapshot() -> HostMsg {
             seq: i,
             role: RemoteRole::Assistant,
             text: format!("{i}:{}", "x".repeat(3000)),
+            body: None,
+            images: Vec::new(),
             thinking: None,
             tool_name: None,
             tool_use_id: None,
@@ -277,6 +279,8 @@ fn big_snapshot() -> HostMsg {
         id: "s".into(),
         kind: SessionKind::Single,
         messages,
+        cards: vec![],
+        stale_before: None,
         live_text: Some("live".into()),
         live_thinking: None,
         pending_permissions: vec![],
@@ -2389,4 +2393,94 @@ async fn resumed_host_accepts_previous_token_as_well_as_current() {
         next(&mut resumed_cur).await,
         HostEvent::Disconnected(_)
     ));
+}
+#[tokio::test]
+async fn cards_and_image_messages_round_trip_over_the_loopback_link() {
+    let pending = PendingHost::start(LO, vec![LO], Duration::from_secs(30))
+        .await
+        .unwrap();
+    let sender = pending.answer_sender();
+    let qr = pending.qr_url().to_string();
+    let waiter = tokio::spawn(pending.wait_for_answer());
+    let (answer, mut phone, runner) = phone_from_qr(&qr).await;
+    sender.submit(answer).unwrap();
+    let mut host = waiter.await.unwrap().unwrap();
+    tokio::spawn(runner.run());
+    assert!(matches!(
+        next(&mut host).await,
+        HostEvent::AwaitingApproval { .. }
+    ));
+    host.approve();
+
+    let card = RemoteCard {
+        prompt_id: "u1".into(),
+        end_seq: 2,
+        checks: vec![],
+        checks_off: false,
+        files: vec![],
+        files_more: 0,
+        added: 0,
+        removed: 0,
+        picture: Some("i2".into()),
+        picture_before: Some("i1".into()),
+    };
+    let msg = RemoteMessage {
+        id: "u1".into(),
+        seq: 1,
+        role: RemoteRole::User,
+        text: "look".into(),
+        body: None,
+        images: vec!["i3".into()],
+        thinking: None,
+        tool_name: None,
+        tool_use_id: None,
+        tool_payload: None,
+        is_error: false,
+        created_at: 1,
+        sender_handle: None,
+    };
+    let snapshot = HostMsg::SessionSnapshot {
+        id: "s".into(),
+        kind: SessionKind::Single,
+        messages: vec![msg],
+        cards: vec![card],
+        stale_before: None,
+        live_text: None,
+        live_thinking: None,
+        pending_permissions: vec![],
+        team_messages: vec![],
+        member_snapshots: vec![],
+        broadcast_paused: None,
+        has_older: false,
+        team_has_older: false,
+    };
+    host.send(&snapshot).unwrap();
+    let frame = recv_frame(&mut phone).await;
+    assert_eq!(serde_json::from_slice::<HostMsg>(&frame).unwrap(), snapshot);
+
+    let ask = ClientMsg::LoadImage {
+        image_id: "i2".into(),
+        full: true,
+    };
+    phone.send(&ask);
+    assert_eq!(next(&mut host).await, HostEvent::ClientMessage(ask));
+    let image = HostMsg::Image {
+        image_id: "i2".into(),
+        full: true,
+        width: 2,
+        height: 1,
+        mime: "image/png".into(),
+        data: "AAAA".into(),
+    };
+    host.send(&image).unwrap();
+    let frame = recv_frame(&mut phone).await;
+    assert_eq!(serde_json::from_slice::<HostMsg>(&frame).unwrap(), image);
+    let failed = HostMsg::ImageFailed {
+        image_id: "nope".into(),
+        full: true,
+    };
+    host.send(&failed).unwrap();
+    let frame = recv_frame(&mut phone).await;
+    assert_eq!(serde_json::from_slice::<HostMsg>(&frame).unwrap(), failed);
+    host.shutdown();
 }

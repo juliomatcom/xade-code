@@ -338,6 +338,11 @@ fn push_markdown_str<'a>(out: &mut Vec<RichBlock<'a>>, text: &'a str) {
     }
 }
 
+/// Hash of an `svg` fence's source, naming its picture.
+pub(crate) fn source_hash(source: &str) -> u64 {
+    fnv1a(source.as_bytes())
+}
+
 /// 64-bit FNV-1a: stable across runs, unlike the std hasher.
 fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, b| {

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { CodeBlock, Markdown } from "./Markdown.tsx";
 import { rich, useT } from "./useT.ts";
 import { Dot } from "./Sidebar.tsx";
@@ -9,8 +10,11 @@ import { olderCursors } from "./store.ts";
 import { MicButton, RetryButton, useVoice, VoicePanel } from "./Voice.tsx";
 import type { VoiceApi } from "./Voice.tsx";
 import { appendTranscript } from "./voice.ts";
+import { placeCards, placeTeamCards, teamCardMessageIds } from "./cards.ts";
+import { TurnCard } from "./Card.tsx";
+import { ImageLayoutCtx, RemoteImage } from "./Image.tsx";
 import type { Opened, Thread } from "./store.ts";
-import type { ClientMsg, OlderCursor, RemoteMessage, RemotePermission, RemoteSessionSummary } from "./types.ts";
+import type { ClientMsg, OlderCursor, RemoteCard, RemoteMessage, RemotePermission, RemoteSessionSummary } from "./types.ts";
 
 function ToolCard({ call, result }: { call: RemoteMessage; result?: RemoteMessage }) {
   const t = useT();
@@ -32,23 +36,74 @@ function ToolCard({ call, result }: { call: RemoteMessage; result?: RemoteMessag
   );
 }
 
-function Transcript({ thread, showSender, provider }: { thread: Thread; showSender: boolean; provider?: string | null }) {
+function cardsAfter(list: RemoteCard[] | undefined, staleBefore: number | null | undefined) {
+  return list?.map((card) => <TurnCard key={card.prompt_id} card={card} staleBefore={staleBefore} />) ?? null;
+}
+
+function Transcript({
+  thread,
+  showSender,
+  provider,
+  staleBefore,
+}: {
+  thread: Thread;
+  showSender: boolean;
+  provider?: string | null;
+  staleBefore?: number | null;
+}) {
   const t = useT();
-  const items = useMemo(() => {
-    const results = new Map<string, RemoteMessage>();
-    for (const m of thread.messages) if (m.role === "tool_result" && m.tool_use_id) results.set(m.tool_use_id, m);
-    return thread.messages.filter((m) => m.role !== "tool_result" || !m.tool_use_id || !thread.messages.some((c) => c.role === "tool_call" && c.tool_use_id === m.tool_use_id)).map((m) => ({ m, result: m.tool_use_id ? results.get(m.tool_use_id) : undefined }));
+  const placed = useMemo(() => placeCards(thread.messages, Object.values(thread.cards ?? {})), [thread.messages, thread.cards]);
+  const results = useMemo(() => {
+    const map = new Map<string, RemoteMessage>();
+    for (const m of thread.messages) if (m.role === "tool_result" && m.tool_use_id) map.set(m.tool_use_id, m);
+    return map;
   }, [thread.messages]);
+  const pairedResults = useMemo(
+    () =>
+      new Set(
+        thread.messages
+          .filter((m) => m.role === "tool_result" && m.tool_use_id && thread.messages.some((c) => c.role === "tool_call" && c.tool_use_id === m.tool_use_id))
+          .map((m) => m.id),
+      ),
+    [thread.messages],
+  );
   return (
     <>
-      {items.map(({ m, result }) => {
-        if (m.role === "tool_call") return <ToolCard key={m.id} call={m} result={result} />;
-        if (m.role === "tool_result") return <ToolCard key={m.id} call={{ ...m, tool_name: "result" }} />;
+      {cardsAfter(placed.after.get(-1), staleBefore)}
+      {thread.messages.map((m, i) => {
+        const result = m.tool_use_id ? results.get(m.tool_use_id) : undefined;
+        let node: ReactNode = null;
+        if (m.role === "tool_call") {
+          node = <ToolCard call={m} result={result} />;
+        } else if (m.role === "tool_result") {
+          if (!pairedResults.has(m.id)) node = <ToolCard call={{ ...m, tool_name: "result" }} />;
+        } else {
+          const text = m.role === "assistant" && placed.withCard.has(i) && m.body != null ? m.body : m.text;
+          node = (
+            <div className={`msg ${m.role}`}>
+              {showSender && m.sender_handle && <div className="sender">#{m.sender_handle}</div>}
+              {m.role === "assistant" ? (
+                <Markdown text={text} />
+              ) : (
+                <>
+                  <p className="plain">{text}</p>
+                  {m.role === "user" && m.images && m.images.length > 0 && (
+                    <div className="msg-images">
+                      {m.images.map((id) => (
+                        <RemoteImage key={id} id={id} alt={t("image_attached")} />
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        }
         return (
-          <div key={m.id} className={`msg ${m.role}`}>
-            {showSender && m.sender_handle && <div className="sender">#{m.sender_handle}</div>}
-            {m.role === "assistant" ? <Markdown text={m.text} /> : <p className="plain">{m.text}</p>}
-          </div>
+          <Fragment key={m.id}>
+            {node}
+            {cardsAfter(placed.after.get(i), staleBefore)}
+          </Fragment>
         );
       })}
       {thread.liveText && (
@@ -112,7 +167,8 @@ export function ChatView(props: {
   const memberAlert = memberIds.some((id) => opened.members[id].thread.status === "needs_approval" || opened.members[id].thread.permissions.length > 0);
 
   const providerOf = (sessionId: string) => summary?.members.find((m) => m.session_id === sessionId)?.provider;
-  const feed = useMemo(() => (isMulti ? buildTeamFeed(opened) : []), [isMulti, opened]);
+  const feed = useMemo(() => (isMulti ? placeTeamCards(opened, buildTeamFeed(opened)) : []), [isMulti, opened]);
+  const teamCardIds = useMemo(() => (isMulti ? teamCardMessageIds(opened) : new Set<string>()), [isMulti, opened]);
   const live = isMulti ? liveMembers(opened) : [];
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -213,8 +269,17 @@ export function ChatView(props: {
     stick.current = true;
   };
 
+  const onImageResize = useCallback((el: HTMLElement, delta: number) => {
+    const scrollerEl = scroller.current;
+    if (!scrollerEl || stick.current) return;
+    if (el.getBoundingClientRect().top < scrollerEl.getBoundingClientRect().top) {
+      scrollerEl.scrollTop += delta;
+    }
+  }, []);
+
   return (
-    <section className="chat">
+    <ImageLayoutCtx.Provider value={onImageResize}>
+      <section className="chat">
       <header className="chat-head">
         <div className="chat-title">
           <b>{summary?.title || t("session")}</b>
@@ -277,32 +342,53 @@ export function ChatView(props: {
         )}
         {isMulti && activeTab === "team" ? (
           <>
-            {feed.map((m) =>
-              m.kind === "user" ? (
-                <div key={m.id} className="msg user">
-                  <div className="sender">
-                    {t("you")}
-                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(", ")}</span>}
+            {feed.map((m, i) => {
+              if (m.kind === "user") {
+                return (
+                  <div key={m.id} className="msg user">
+                    <div className="sender">
+                      {t("you")}
+                      {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(", ")}</span>}
+                    </div>
+                    <p className="plain">{m.text}</p>
                   </div>
-                  <p className="plain">{m.text}</p>
-                </div>
-              ) : m.kind === "broadcast" ? (
-                <div key={m.id} className="msg broadcast">
-                  <div className="sender">
-                    #{m.handle}
-                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(" ")}</span>}
+                );
+              }
+              if (m.kind === "broadcast") {
+                return (
+                  <div key={m.id} className="msg broadcast">
+                    <div className="sender">
+                      #{m.handle}
+                      {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(" ")}</span>}
+                    </div>
+                    <Markdown text={m.text} />
                   </div>
-                  <Markdown text={m.text} />
-                </div>
-              ) : (
+                );
+              }
+              if (m.kind === "card") {
+                const prev = i > 0 ? feed[i - 1] : null;
+                const direct = prev?.kind === "member" && prev.sessionId === m.sessionId;
+                return (
+                  <div key={m.id} className="feed-card">
+                    {!direct && (
+                      <div className="sender">
+                        <CliIcon provider={providerOf(m.sessionId)} size={14} /> #{m.handle}
+                      </div>
+                    )}
+                    <TurnCard card={m.card} staleBefore={opened.staleBefore ?? null} />
+                  </div>
+                );
+              }
+              const text = m.body != null && teamCardIds.has(m.id) ? m.body : m.text;
+              return (
                 <div key={m.id} className="msg assistant">
                   <div className="sender">
                     <CliIcon provider={providerOf(m.sessionId)} size={14} /> #{m.handle}
                   </div>
-                  <Markdown text={m.text} />
+                  <Markdown text={text} />
                 </div>
-              ),
-            )}
+              );
+            })}
             {live.map((m) => (
               <div key={m.sessionId} className="msg assistant">
                 <div className="sender">
@@ -313,7 +399,12 @@ export function ChatView(props: {
             ))}
           </>
         ) : (
-          <Transcript thread={thread} showSender={false} provider={isMulti ? providerOf(activeTab) : summary?.provider} />
+          <Transcript
+            thread={thread}
+            showSender={false}
+            provider={isMulti ? providerOf(activeTab) : summary?.provider}
+            staleBefore={opened.staleBefore ?? null}
+          />
         )}
       </div>
 
@@ -416,6 +507,7 @@ export function ChatView(props: {
           )}
         </form>
       </div>
-    </section>
+      </section>
+    </ImageLayoutCtx.Provider>
   );
 }

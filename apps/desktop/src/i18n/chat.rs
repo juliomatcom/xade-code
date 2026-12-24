@@ -52,6 +52,10 @@ pub struct Strings {
     pub changes_shared: &'static str,
     /// Tooltip of that tag.
     pub changes_shared_tip: &'static str,
+    /// Tag beside a changed file changed outside any session's tool calls.
+    pub changes_unknown: &'static str,
+    /// Tooltip of that tag.
+    pub changes_unknown_tip: &'static str,
     /// Background agents still running after the turn (count).
     pub chat_agents_running: fn(u32) -> String,
     /// Hover text of the provider mark when the provider is unknown.
@@ -325,17 +329,19 @@ pub struct Strings {
     pub checks_out_of_date: &'static str,
     /// Checks report: status word for an observed check whose result is unknown.
     pub checks_ran: &'static str,
-    /// Closed card row: count of passed checks.
+    /// Closed card row: a group of checks; its dot shows their status.
+    pub checks_group: fn(usize) -> String,
+    /// Accessible name of a closed-row group: count of passed checks.
     pub checks_group_passed: fn(usize) -> String,
-    /// Closed card row: count of failed checks.
+    /// Accessible name of a closed-row group: count of failed checks.
     pub checks_group_failed: fn(usize) -> String,
-    /// Closed card row: count of out-of-date checks.
+    /// Accessible name of a closed-row group: count of out-of-date checks.
     pub checks_group_out_of_date: fn(usize) -> String,
-    /// Closed card row: count of unconfirmed checks.
+    /// Accessible name of a closed-row group: count of unconfirmed checks.
     pub checks_group_not_confirmed: fn(usize) -> String,
-    /// Closed card row: count of checks that did not run.
+    /// Accessible name of a closed-row group: count of checks that did not run.
     pub checks_group_not_run: fn(usize) -> String,
-    /// Closed card row: one failed check's name with the word failed.
+    /// Accessible name of a closed-row item: one failed check's name with the word failed.
     pub checks_failed_name: fn(&str) -> String,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
@@ -422,6 +428,9 @@ pub const EN: Strings = Strings {
     changes_shared: "shared",
     changes_shared_tip:
         "Another session was working here too, so this file may include its changes",
+    changes_unknown: "unknown",
+    changes_unknown_tip:
+        "Changed outside any session's tool calls, for example by you, another app or a background process",
     chat_agents_running: |n| {
         if n == 1 {
             "1 agent running".to_string()
@@ -578,6 +587,7 @@ pub const EN: Strings = Strings {
     checks_not_run: "Not run",
     checks_out_of_date: "Out of date",
     checks_ran: "Ran",
+    checks_group: |n| format!("{n} checks"),
     checks_group_passed: |n| format!("{n} checks passed"),
     checks_group_failed: |n| format!("{n} checks failed"),
     checks_group_out_of_date: |n| format!("{n} checks out of date"),

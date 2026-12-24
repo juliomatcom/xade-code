@@ -10,6 +10,7 @@ use xade_core::{Message, ProviderId, Role};
 use crate::settings::theme;
 use crate::ui::{controls, icons};
 use crate::workspace::diff::model::{is_code_change, DiffData};
+use xade_runtime::write_ledger::Owner;
 
 /// One file edited during a turn, summed over its successful calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,8 +20,9 @@ pub struct FileChange {
     pub removed: usize,
     /// `tool_use_id`s of the edits, in order.
     pub calls: Vec<String>,
-    /// Another session may also have changed it.
-    pub shared: bool,
+    /// Whose change it is: another session may also have changed it, or it was changed
+    /// outside any session's tool calls.
+    pub owner: Owner,
 }
 
 impl From<&crate::chat::turn_files::TurnFile> for FileChange {
@@ -31,7 +33,7 @@ impl From<&crate::chat::turn_files::TurnFile> for FileChange {
             added: f.added,
             removed: f.removed,
             calls: Vec::new(),
-            shared: f.owner == xade_runtime::write_ledger::Owner::Shared,
+            owner: f.owner,
         }
     }
 }
@@ -79,7 +81,7 @@ pub fn turn_changes(turn: &[Message], cwd: &Path) -> Vec<FileChange> {
                 added: d.added,
                 removed: d.removed,
                 calls: vec![id.to_string()],
-                shared: false,
+                owner: Owner::Own,
             }),
         }
     }
@@ -579,9 +581,16 @@ fn file_row(ui: &mut egui::Ui, index: usize, cwd: &Path, file: &FileChange) -> O
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             counts(ui, file.added, file.removed);
-            if file.shared {
-                ui.weak(t.changes_shared)
-                    .on_hover_text(t.changes_shared_tip);
+            match file.owner {
+                Owner::Shared => {
+                    ui.weak(t.changes_shared)
+                        .on_hover_text(t.changes_shared_tip);
+                }
+                Owner::Unknown => {
+                    ui.weak(t.changes_unknown)
+                        .on_hover_text(t.changes_unknown_tip);
+                }
+                Owner::Own | Owner::Other => {}
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let width = ui.available_width();
@@ -865,7 +874,7 @@ mod tests {
             added: 1,
             removed: 0,
             calls: Vec::new(),
-            shared: false,
+            owner: Owner::Own,
         });
         card_texts_of(&files, source)
     }
@@ -896,7 +905,7 @@ mod tests {
             added: 1,
             removed: 0,
             calls: Vec::new(),
-            shared: false,
+            owner: Owner::Own,
         }];
         let card_width = |width: f32| -> f32 {
             let ctx = egui::Context::default();
@@ -978,7 +987,7 @@ mod tests {
             added,
             removed,
             calls: Vec::new(),
-            shared: false,
+            owner: Owner::Own,
         }
     }
 
@@ -1214,17 +1223,38 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_file_change_comes_from_a_shared_owner() {
+    fn a_file_change_keeps_its_owner() {
         use crate::chat::turn_files::TurnFile;
-        use xade_runtime::write_ledger::Owner;
 
         let file = |owner| TurnFile {
             owner,
             ..Default::default()
         };
-        assert!(!FileChange::from(&file(Owner::Own)).shared);
-        assert!(!FileChange::from(&file(Owner::Other)).shared);
-        assert!(FileChange::from(&file(Owner::Shared)).shared);
+        assert_eq!(FileChange::from(&file(Owner::Own)).owner, Owner::Own);
+        assert_eq!(FileChange::from(&file(Owner::Shared)).owner, Owner::Shared);
+        assert_eq!(
+            FileChange::from(&file(Owner::Unknown)).owner,
+            Owner::Unknown
+        );
+        assert_eq!(FileChange::from(&file(Owner::Other)).owner, Owner::Other);
+    }
+
+    #[test]
+    fn shared_and_unknown_file_tags_show_but_own_does_not() {
+        use egui_kittest::kittest::Queryable;
+        let mut files = vec![
+            file("own.rs", 1, 0),
+            file("shared.rs", 1, 0),
+            file("unknown.rs", 1, 0),
+        ];
+        files[1].owner = Owner::Shared;
+        files[2].owner = Owner::Unknown;
+        let mut h = body_harness(files, 600.0);
+        h.get_by_label(crate::i18n::EN.chat.result_show_files)
+            .click();
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_label("shared").count(), 1);
+        assert_eq!(h.query_all_by_label("unknown").count(), 1);
     }
 
     #[test]

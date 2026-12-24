@@ -1928,6 +1928,8 @@ fn closed_state_status(state: ClosedState) -> CheckStatus {
     }
 }
 
+/// One dot and its text on the closed row. The dot alone carries the status; `accessible` and
+/// `tooltip` name it in words.
 struct ClosedItem {
     status: CheckStatus,
     label: String,
@@ -1967,7 +1969,7 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
                 }
                 items.push(ClosedItem {
                     status: CheckStatus::Failed,
-                    label: full.clone(),
+                    label: (t.checks_group)(idxs.len()),
                     short_label: Some(idxs.len().to_string()),
                     accessible: full,
                     tooltip,
@@ -1977,12 +1979,12 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
             } else {
                 for i in idxs {
                     let name = checks::badge_name(&rows[i].name);
-                    let label = (t.checks_failed_name)(&name);
+                    let accessible = (t.checks_failed_name)(&name);
                     items.push(ClosedItem {
                         status: CheckStatus::Failed,
-                        label: label.clone(),
+                        label: name,
                         short_label: None,
-                        accessible: label,
+                        accessible,
                         tooltip: checks::row_tooltip(&rows[i], CheckStatus::Failed),
                         count: 1,
                         rows: vec![i],
@@ -2006,7 +2008,7 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
             }
             items.push(ClosedItem {
                 status: closed_state_status(state),
-                label: full.clone(),
+                label: (t.checks_group)(idxs.len()),
                 short_label: Some(idxs.len().to_string()),
                 accessible: full,
                 tooltip,
@@ -2031,9 +2033,8 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
     items
 }
 
-fn closed_item_width(ui: &egui::Ui, label: &str, status: CheckStatus) -> f32 {
-    let look = check_look(status);
-    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, label, &check_font(ui, look.bold))
+fn closed_item_width(ui: &egui::Ui, label: &str) -> f32 {
+    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, label, &body_font(ui))
 }
 
 fn fit_closed(
@@ -2041,7 +2042,7 @@ fn fit_closed(
     counts: &[usize],
     cut: usize,
     avail: f32,
-    plus_width: impl Fn(usize) -> f32,
+    plus_width: impl Fn(usize, usize) -> f32,
 ) -> usize {
     for k in (0..=widths.len()).rev() {
         let shown: f32 = widths[..k].iter().sum::<f32>()
@@ -2052,7 +2053,7 @@ fn fit_closed(
             };
         let hidden: usize = counts[k..].iter().sum::<usize>() + cut;
         let plus = if hidden > 0 {
-            CHECK_ITEM_GAP + plus_width(hidden)
+            CHECK_ITEM_GAP + plus_width(k, hidden)
         } else {
             0.0
         };
@@ -2063,62 +2064,42 @@ fn fit_closed(
     0
 }
 
+/// A closed-row mark: its color, and whether it is a ring instead of a dot.
 struct CheckLook {
     dot: egui::Color32,
     hollow: bool,
-    text: egui::Color32,
-    bold: bool,
 }
 
 fn check_look(status: CheckStatus) -> CheckLook {
-    match status {
-        CheckStatus::Failed => CheckLook {
-            dot: theme::danger(),
-            hollow: false,
-            text: theme::danger(),
-            bold: true,
-        },
-        CheckStatus::Passed => CheckLook {
-            dot: theme::ok(),
-            hollow: false,
-            text: theme::text(),
-            bold: false,
-        },
-        CheckStatus::PassedReported | CheckStatus::NotConfirmed | CheckStatus::Ran => CheckLook {
-            dot: theme::text_muted(),
-            hollow: false,
-            text: theme::text_muted(),
-            bold: false,
-        },
-        CheckStatus::NotRun => CheckLook {
-            dot: theme::text_muted(),
-            hollow: true,
-            text: theme::text_muted(),
-            bold: false,
-        },
-        CheckStatus::OutOfDate => CheckLook {
-            dot: theme::text_muted(),
-            hollow: false,
-            text: theme::text_muted(),
-            bold: false,
-        },
+    let dot = match status {
+        CheckStatus::Failed => theme::danger(),
+        CheckStatus::Passed => theme::ok(),
+        CheckStatus::OutOfDate => theme::warn(),
+        CheckStatus::PassedReported
+        | CheckStatus::NotConfirmed
+        | CheckStatus::Ran
+        | CheckStatus::NotRun => theme::text_muted(),
+    };
+    CheckLook {
+        dot,
+        hollow: status == CheckStatus::NotRun,
     }
 }
 
-fn check_font(ui: &egui::Ui, bold: bool) -> egui::FontId {
-    let body = body_font(ui);
-    if bold {
-        egui::FontId::new(body.size, crate::settings::config::semibold_family())
+/// The dot (or ring) at the left of `rect`, `CHECK_DOT` wide either way. Not clipped to `rect`:
+/// the smoothed edge reaches just past it. Snapped to whole pixels, so every mark looks the same.
+fn paint_check_mark(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32, hollow: bool) {
+    use egui::emath::GuiRounding as _;
+    const RING: f32 = 1.5;
+    let radius = CHECK_DOT / 2.0;
+    let center =
+        egui::pos2(rect.left() + radius, rect.center().y).round_to_pixels(ui.pixels_per_point());
+    if hollow {
+        // egui strokes a circle outside its radius.
+        ui.painter()
+            .circle_stroke(center, radius - RING, egui::Stroke::new(RING, color));
     } else {
-        body
-    }
-}
-
-fn plus_color(failed: bool) -> egui::Color32 {
-    if failed {
-        theme::danger()
-    } else {
-        theme::text_muted()
+        ui.painter().circle_filled(center, radius, color);
     }
 }
 
@@ -2135,23 +2116,14 @@ fn paint_closed_item(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
     response.on_hover_text(item.tooltip.clone());
 
+    paint_check_mark(ui, rect, look.dot, look.hollow);
     let painter = ui.painter().with_clip_rect(rect);
-    let center = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
-    if look.hollow {
-        painter.circle_stroke(
-            center,
-            (CHECK_DOT / 2.0 - 0.75).max(1.0),
-            egui::Stroke::new(1.5, look.dot),
-        );
-    } else {
-        painter.circle_filled(center, CHECK_DOT / 2.0, look.dot);
-    }
-    let galley = painter.layout_no_wrap(label.to_owned(), check_font(ui, look.bold), look.text);
+    let galley = painter.layout_no_wrap(label.to_owned(), body_font(ui), theme::text());
     let pos = egui::pos2(
         rect.left() + CHECK_DOT + CHECK_DOT_GAP,
         rect.center().y - galley.size().y / 2.0,
     );
-    painter.galley(pos, galley, look.text);
+    painter.galley(pos, galley, theme::text());
 }
 
 fn paint_text_cell(
@@ -2188,13 +2160,8 @@ fn checks_off_item(
 ) -> bool {
     let response = ui.interact(rect, id, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, off_text));
+    paint_check_mark(ui, rect, theme::text_muted(), true);
     let painter = ui.painter().with_clip_rect(rect);
-    let center = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
-    painter.circle_stroke(
-        center,
-        (CHECK_DOT / 2.0 - 0.75).max(1.0),
-        egui::Stroke::new(1.5, theme::text_muted()),
-    );
     let galley = painter.layout_no_wrap(off_text.to_owned(), body_font(ui), theme::text_muted());
     painter.galley(
         egui::pos2(
@@ -2662,12 +2629,24 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     } else {
         let items = closed_items(&view.data.checks, &statuses);
         let counts: Vec<usize> = items.iter().map(|item| item.count).collect();
-        let plus_width = |hidden: usize| text_width(ui, &format!("+{hidden}"), &body_font(ui));
+        // "+N" gets a red dot while it hides a failed check.
+        let hides_failed = |shown: usize| {
+            items[shown..]
+                .iter()
+                .any(|item| item.status == CheckStatus::Failed)
+        };
+        let plus_width = |shown: usize, hidden: usize| {
+            let text = format!("+{hidden}");
+            if hides_failed(shown) {
+                closed_item_width(ui, &text)
+            } else {
+                text_width(ui, &text, &body_font(ui))
+            }
+        };
         let mut labels: Vec<String> = items.iter().map(|item| item.label.clone()).collect();
-        let mut widths: Vec<f32> = items
+        let mut widths: Vec<f32> = labels
             .iter()
-            .zip(&labels)
-            .map(|(item, label)| closed_item_width(ui, label, item.status))
+            .map(|label| closed_item_width(ui, label))
             .collect();
         let mut shown = fit_closed(
             &widths,
@@ -2686,10 +2665,9 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 })
                 .collect();
             if short_labels != labels {
-                let short_widths: Vec<f32> = items
+                let short_widths: Vec<f32> = short_labels
                     .iter()
-                    .zip(&short_labels)
-                    .map(|(item, label)| closed_item_width(ui, label, item.status))
+                    .map(|label| closed_item_width(ui, label))
                     .collect();
                 labels = short_labels;
                 widths = short_widths;
@@ -2702,6 +2680,8 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 );
             }
         }
+        let hidden = counts[shown..].iter().sum::<usize>() + view.data.checks_cut;
+        let plus_w = plus_width(shown, hidden);
         let mut x = left_rect.left();
         for (i, item) in items.iter().take(shown).enumerate() {
             let width = widths[i];
@@ -2723,14 +2703,10 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             .flat_map(|item| item.rows.iter().copied())
             .collect();
         hidden_rows.sort_unstable();
-        let hidden = hidden_rows.len() + view.data.checks_cut;
         if hidden > 0 && left_rect.width() > 0.0 {
-            let failed = items[shown..]
-                .iter()
-                .any(|item| item.status == CheckStatus::Failed);
-            let color = plus_color(failed);
+            let failed = hides_failed(shown);
+            let color = theme::text_muted();
             let plus_text = format!("+{hidden}");
-            let plus_w = text_width(ui, &plus_text, &body_font(ui));
             let rect = egui::Rect::from_min_size(
                 egui::pos2(x, row_rect.center().y - 10.0),
                 egui::vec2(plus_w.min((left_rect.right() - x).max(0.0)), 20.0),
@@ -2765,8 +2741,13 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 response.on_hover_text(tooltip);
                 let painter = ui.painter().with_clip_rect(rect);
                 let galley = painter.layout_no_wrap(plus_text, body_font(ui), color);
+                let mut text_x = rect.left();
+                if failed {
+                    paint_check_mark(ui, rect, theme::danger(), false);
+                    text_x += CHECK_DOT + CHECK_DOT_GAP;
+                }
                 painter.galley(
-                    egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+                    egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
                     galley,
                     color,
                 );
@@ -3097,6 +3078,8 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use xade_runtime::write_ledger::Owner;
+
     use time::Duration;
 
     fn msg(role: Role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>) -> Message {
@@ -4744,7 +4727,7 @@ mod tests {
                 added: 2,
                 removed: 1,
                 calls: Vec::new(),
-                shared: false,
+                owner: Owner::Own,
             })
             .collect();
         let state = FitState {
@@ -4842,7 +4825,7 @@ mod tests {
                     added: 2,
                     removed: 1,
                     calls: Vec::new(),
-                    shared: false,
+                    owner: Owner::Own,
                 }],
                 media: MediaCache::default(),
             };
@@ -5225,12 +5208,85 @@ mod tests {
     }
 
     #[test]
-    fn out_of_date_is_grey_not_orange() {
-        let look = check_look(CheckStatus::OutOfDate);
-        assert_eq!(look.dot, theme::text_muted());
-        assert_eq!(look.text, theme::text_muted());
-        assert!(!look.hollow);
-        assert_ne!(look.dot, theme::warn());
+    fn the_closed_row_tells_status_by_its_mark_alone() {
+        for (status, dot, hollow) in [
+            (CheckStatus::Failed, theme::danger(), false),
+            (CheckStatus::Passed, theme::ok(), false),
+            (CheckStatus::OutOfDate, theme::warn(), false),
+            (CheckStatus::NotConfirmed, theme::text_muted(), false),
+            (CheckStatus::NotRun, theme::text_muted(), true),
+        ] {
+            let look = check_look(status);
+            assert_eq!((look.dot, look.hollow), (dot, hollow), "{status:?}");
+            let row = |i: usize| CheckRow {
+                status,
+                name: format!("check {i}"),
+                description: String::new(),
+                detail: String::new(),
+                detail_is_command: false,
+                started_at: None,
+            };
+            let one = closed_items(&[row(0)], &[status]);
+            assert_eq!(one[0].label, "check 0");
+            assert_ne!(one[0].accessible, one[0].label, "the words stay in the tip");
+            let rows: Vec<CheckRow> = (0..5).map(row).collect();
+            let group = closed_items(&rows, &[status; 5]);
+            assert_eq!(group.len(), 1);
+            assert_eq!(group[0].label, "5 checks");
+            assert_eq!(group[0].status, status);
+            assert_ne!(group[0].accessible, group[0].label);
+        }
+    }
+
+    #[test]
+    fn check_marks_are_whole_and_one_size_at_any_position() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            theme::apply(&ctx);
+            // The scale applies from the next frame.
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(ui.pixels_per_point(), scale);
+                for i in 0..8 {
+                    let at = egui::pos2(20.0 + i as f32 * 60.13, 20.0 + i as f32 * 30.37);
+                    let rect = egui::Rect::from_min_size(at, egui::vec2(50.0, 24.0));
+                    let item = ClosedItem {
+                        status: if i % 2 == 0 {
+                            CheckStatus::NotConfirmed
+                        } else {
+                            CheckStatus::NotRun
+                        },
+                        label: "lint".into(),
+                        short_label: None,
+                        accessible: "lint".into(),
+                        tooltip: "lint".into(),
+                        count: 1,
+                        rows: Vec::new(),
+                    };
+                    paint_closed_item(ui, rect, egui::Id::unique(("mark", i)), &item, "lint");
+                    let rect = rect.translate(egui::vec2(0.0, 300.0));
+                    checks_off_item(ui, rect, egui::Id::unique(("off", i)), "off", "tip");
+                }
+            });
+            out.textures_delta.clear();
+            let mut marks = 0;
+            for clipped in &out.shapes {
+                if let egui::Shape::Circle(c) = &clipped.shape {
+                    marks += 1;
+                    let outer = c.radius + c.stroke.width;
+                    assert_eq!(outer, CHECK_DOT / 2.0);
+                    let drawn = egui::Rect::from_center_size(
+                        c.center,
+                        egui::Vec2::splat(2.0 * outer + 1.0),
+                    );
+                    assert!(clipped.clip_rect.contains_rect(drawn), "cut at x{scale}");
+                }
+            }
+            assert_eq!(marks, 16);
+        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5478,21 +5534,21 @@ mod tests {
                 added: 64,
                 removed: 12,
                 calls: Vec::new(),
-                shared: false,
+                owner: Owner::Own,
             },
             FileChange {
                 path: PathBuf::from("/tmp/b.rs"),
                 added: 48,
                 removed: 19,
                 calls: Vec::new(),
-                shared: false,
+                owner: Owner::Own,
             },
             FileChange {
                 path: PathBuf::from("/tmp/c.rs"),
                 added: 16,
                 removed: 0,
                 calls: Vec::new(),
-                shared: false,
+                owner: Owner::Own,
             },
         ]
     }
@@ -6099,7 +6155,7 @@ mod tests {
             added: 2,
             removed: 1,
             calls: Vec::new(),
-            shared: false,
+            owner: Owner::Own,
         }];
         let state = State {
             data,

@@ -296,6 +296,26 @@ pub(crate) fn fetch_picture(url: &str) -> Result<(Vec<u8>, bool), String> {
     fetch(url, PICTURE_BYTES, PICTURE_TIMEOUT)
 }
 
+/// Fetches a chat image with chat's own size and timeout limits. Blocking.
+pub(crate) fn fetch_chat_image(url: &str) -> Result<(Vec<u8>, bool), String> {
+    fetch(url, MAX_BYTES, HTTP_TIMEOUT)
+}
+
+/// Reads a chat image file with chat's own size limit. Blocking.
+pub(crate) fn read_chat_image(path: &Path) -> Result<Vec<u8>, String> {
+    read_file(path, MAX_BYTES)
+}
+
+/// Decodes chat raster or SVG bytes to pixels at most `max_side` long, without a background.
+/// Blocking.
+pub(crate) fn decode_chat_image(
+    bytes: &[u8],
+    svg: bool,
+    max_side: u32,
+) -> Result<egui::ColorImage, String> {
+    decode_picture(bytes, svg, max_side)
+}
+
 /// The bytes of a window background's file. Blocking.
 pub(crate) fn read_picture(path: &Path) -> Result<Vec<u8>, String> {
     read_file(path, PICTURE_BYTES)
@@ -510,6 +530,11 @@ pub struct MediaCache {
 }
 
 impl MediaCache {
+    /// Ready canvas snapshot pixels, read off the UI thread only when already cached.
+    pub(crate) fn snapshot_pixels(&self) -> crate::chat::canvas::SnapshotPixels {
+        self.canvases.snapshot_pixels()
+    }
+
     /// Asks `App` to open (or focus) the preview window for `content`.
     pub fn open_preview(&self, content: crate::windows::preview::PreviewContent) {
         self.previews.borrow_mut().push(content);

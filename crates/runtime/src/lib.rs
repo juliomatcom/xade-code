@@ -18,6 +18,7 @@ pub mod turn_files;
 pub mod write_ledger;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tokio::sync::oneshot;
 use xade_core::{
@@ -361,6 +362,9 @@ pub enum AppEventKind {
     Ttft(TtftEvent),
     /// What a team member's finished turn changed in the working tree.
     TurnFiles(crate::turn_files::TurnChanges),
+    /// A team member turn's starting snapshot, so the window can record it if the app quits
+    /// mid-turn.
+    TurnBase(Arc<crate::turn_files::Snapshot>),
     SessionCreated(Session),
     /// A new session's row is now readable: its first message was stored.
     SessionStored,
@@ -482,6 +486,8 @@ pub enum AppEventKind {
     },
     MultiDeleted {
         multi_id: MultiSessionId,
+        /// The member sessions whose rows and transcripts were deleted with it.
+        members: Vec<SessionId>,
     },
     /// A user prompt or delivered broadcast written by the runtime into a multi-session member.
     MemberMessage(Message),

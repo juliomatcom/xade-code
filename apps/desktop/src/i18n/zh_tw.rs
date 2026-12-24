@@ -805,6 +805,7 @@ pub const ZH_TW: Strings = Strings {
         menu_refresh_sessions: "重新整理工作階段",
         menu_stop_turn: "停止回合",
         menu_toggle_auto: "切換自動模式",
+        menu_toggle_checks: "切換檢查",
         menu_toggle_voice: "口述",
         menu_fork_session: "分岔工作階段",
         menu_promote_multi: "以多工作階段繼續",

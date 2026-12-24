@@ -43,6 +43,8 @@ pub struct Xade {
     pub spawned_with_computer: Arc<Mutex<Vec<bool>>>,
     // The session manager runs on this; it must outlive the window.
     rt: tokio::runtime::Runtime,
+    /// Keep `dir` when this app is dropped for a restart on the same data folder.
+    keep_dir: bool,
 }
 
 /// Sets up the workspace folder before the app launches (see `Xade::start_prepared`).
@@ -138,6 +140,7 @@ impl Xade {
             local: None,
             spawned_with_computer,
             rt,
+            keep_dir: false,
         }
     }
 
@@ -204,6 +207,44 @@ impl Xade {
             true,
             theme,
         )
+    }
+
+    /// Closes this app and starts a new one over the same data folder and workspace.
+    pub fn restart(mut self, size: impl Into<Vec2>) -> Self {
+        eframe::App::on_exit(self.ui.state_mut());
+        self.keep_dir = true;
+        let dir = self.dir.clone();
+        let workspace = std::fs::canonicalize(dir.join("workspace")).expect("workspace");
+        drop(self);
+        Self::resume_existing(dir, workspace, size)
+    }
+
+    fn resume_existing(dir: PathBuf, workspace: PathBuf, size: impl Into<Vec2>) -> Self {
+        isolate();
+        let provider = FakeProvider::new(&workspace, &[]);
+        let spawned_with_computer = provider.spawned_with_computer.clone();
+        let gate = provider.gate.clone();
+        let prompts = provider.prompts.clone();
+        let providers: Vec<Arc<dyn AgentProvider>> = vec![Arc::new(provider)];
+        xade::i18n::assume_system_locale(xade::i18n::Locale::En);
+        let (rt, launch) =
+            xade::backend_with(&dir.join("data"), providers).expect("backend starts");
+        let ui = Harness::builder()
+            .with_size(size)
+            .with_theme(egui::Theme::Dark)
+            .with_max_steps(16)
+            .with_accessibility_check(false)
+            .build_eframe(|cc| launch.into_app(cc, None));
+        Xade {
+            ui,
+            dir,
+            gate,
+            prompts,
+            local: None,
+            spawned_with_computer,
+            rt,
+            keep_dir: false,
+        }
     }
 
     fn build(
@@ -303,6 +344,7 @@ impl Xade {
             local,
             spawned_with_computer,
             rt,
+            keep_dir: false,
         };
         // The workspace is added by a background task; every flow starts once its session window
         // is up and the top bar has enabled the workspace actions.
@@ -630,7 +672,9 @@ impl Xade {
 
 impl Drop for Xade {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if !self.keep_dir {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 

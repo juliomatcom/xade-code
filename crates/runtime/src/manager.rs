@@ -3790,7 +3790,13 @@ impl SessionManager {
             })
             .await;
         }
-        self.emit(None, AppEventKind::MultiDeleted { multi_id });
+        self.emit(
+            None,
+            AppEventKind::MultiDeleted {
+                multi_id,
+                members: member_ids,
+            },
+        );
     }
 }
 

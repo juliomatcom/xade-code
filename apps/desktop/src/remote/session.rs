@@ -14,7 +14,7 @@ use xade_runtime::AppEvent;
 
 use super::relay::{Deps, Relay, Seed};
 use super::sleep::SleepGuard;
-use super::{Ctl, Failure, Phase, Tee};
+use super::{Ctl, Failure, Phase, StaleTimes, Tee};
 
 pub(super) struct Args {
     pub phase: Arc<Mutex<Option<Phase>>>,
@@ -27,6 +27,7 @@ pub(super) struct Args {
     pub deps: Deps,
     pub seed: Seed,
     pub launch: tokio::sync::watch::Receiver<super::Launch>,
+    pub stale: tokio::sync::watch::Receiver<StaleTimes>,
     pub bind: Option<Ipv4Addr>,
     pub net: NetOptions,
     /// Where a first picked UDP port is saved, so it stays the same from then on.
@@ -47,11 +48,15 @@ struct Run {
     relay: Relay,
     /// Wakes the link when what the phone can start sessions with changed.
     launch: tokio::sync::watch::Receiver<super::Launch>,
+    /// Wakes the link when the start/last-edit times changed.
+    stale: tokio::sync::watch::Receiver<StaleTimes>,
     net: NetOptions,
     settings: Option<std::path::PathBuf>,
     pairing_path: Option<PathBuf>,
     /// The phone's transcriptions as they finish.
     voice_rx: UnboundedReceiver<HostMsg>,
+    /// Pictures loaded for the phone, one at a time.
+    image_rx: UnboundedReceiver<super::image::ImageDelivery>,
     /// Wakes the link when voice input became ready or stopped being.
     voice_state: tokio::sync::watch::Receiver<super::voice::VoiceState>,
 }
@@ -67,17 +72,25 @@ pub(super) async fn run(a: Args) {
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let voice_state = a.voice.state.clone();
     let dictations = super::voice::Dictations::new(a.voice, voice_tx);
+    let mut relay = Relay::new(a.deps, a.seed, a.launch.clone())
+        .with_voice(dictations)
+        .with_stale(a.stale.clone());
+    let Some(image_rx) = relay.take_image_rx() else {
+        return;
+    };
     let mut r = Run {
         phase: a.phase,
         ctx: a.ctx,
         ctl_rx: a.ctl_rx,
         tee_rx: a.tee_rx,
-        relay: Relay::new(a.deps, a.seed, a.launch.clone()).with_voice(dictations),
+        relay,
         launch: a.launch,
+        stale: a.stale,
         net: a.net,
         settings: a.settings,
         pairing_path: a.pairing_path,
         voice_rx,
+        image_rx,
         voice_state,
     };
     let end = go(&mut r, a.bind, a.resume).await;
@@ -526,8 +539,18 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: Option<&st
             Ok(()) = r.launch.changed() => {
                 if link_up && !push(host, vec![r.relay.launchers()]) { return End::Lost; }
             }
+            Ok(()) = r.stale.changed() => {
+                r.stale.borrow_and_update();
+                let out = r.relay.on_stale_changed();
+                if link_up && !push(host, out) { return End::Lost; }
+            }
             Some(done) = r.voice_rx.recv() => {
                 if link_up && !push(host, vec![done]) { return End::Lost; }
+            }
+            Some(done) = r.image_rx.recv() => {
+                if let Some(msg) = r.relay.accept_image(done) {
+                    if link_up && !push(host, vec![msg]) { return End::Lost; }
+                }
             }
             Ok(()) = r.voice_state.changed() => {
                 r.voice_state.borrow_and_update();
@@ -578,6 +601,10 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: Option<&st
                 }
             }
             c = r.ctl_rx.recv() => match c {
+                Some(Ctl::TurnRecorded { session, prompt_id }) => {
+                    let out = r.relay.on_turn_recorded(session, prompt_id).await;
+                    if link_up && !push(host, out) { return End::Lost; }
+                }
                 Some(Ctl::Stop) | Some(Ctl::Reject) => return End::UserStopped,
                 Some(Ctl::Exit) | None => return End::Exit,
                 Some(_) => {}

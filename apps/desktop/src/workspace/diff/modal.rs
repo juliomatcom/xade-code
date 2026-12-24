@@ -104,7 +104,7 @@ pub fn show(
                     {
                         action = ModalAction::AcceptAuto;
                     }
-                } else if ui.button(icons::with(icons::CLOSE, t.diff_close)).clicked() {
+                } else if controls::window_button(ui, icons::CLOSE, t.diff_close, "").clicked() {
                     action = ModalAction::Close;
                 }
             });

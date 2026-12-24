@@ -51,16 +51,18 @@ impl eframe::App for App {
             tracing::warn!(dirty, "exiting with unsaved editors");
         }
         if !self.quit.as_ref().is_some_and(|q| q.done) {
+            let quit_turns = self.take_quit_turns();
+            let store = self.rewind_store.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
-            if self.cmd_tx.send(ManagerCmd::ShutdownAll(tx)).is_ok() {
-                // The timer must be built inside the runtime; on this thread there is none.
-                let waited = self
-                    .rt
-                    .block_on(async { tokio::time::timeout(SHUTDOWN_LIMIT, rx).await });
-                if waited.is_err() {
+            let sent = self.cmd_tx.send(ManagerCmd::ShutdownAll(tx)).is_ok();
+            // The timer and the quit records must be built inside the runtime; on this thread
+            // there is none.
+            self.rt.block_on(async {
+                if sent && tokio::time::timeout(SHUTDOWN_LIMIT, rx).await.is_err() {
                     tracing::warn!("sessions did not shut down in time");
                 }
-            }
+                crate::app::rewind::save_quit_turns(quit_turns, store).await;
+            });
         }
         self.stop_local_servers();
         self.media.shaders.stop_all();

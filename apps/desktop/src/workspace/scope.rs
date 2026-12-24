@@ -7,14 +7,16 @@ use std::path::{Component, Path, PathBuf};
 /// action asking for it. Never touches the disk.
 pub fn may_read(path: &Path, cwd: &Path) -> bool {
     !path.components().any(|c| c == Component::ParentDir)
-        && (path.starts_with(cwd)
+        && ((!cwd.as_os_str().is_empty() && path.starts_with(cwd))
             || temp_roots().iter().any(|t| path.starts_with(t))
             || agent_artifact_roots().iter().any(|r| path.starts_with(r)))
 }
 
 /// Whether `path` lies inside `cwd`: never touches the disk, and rejects `..` traversal.
 pub fn in_workspace(path: &Path, cwd: &Path) -> bool {
-    !path.components().any(|c| c == Component::ParentDir) && path.starts_with(cwd)
+    !cwd.as_os_str().is_empty()
+        && !path.components().any(|c| c == Component::ParentDir)
+        && path.starts_with(cwd)
 }
 
 /// The temp folders: pasted images (`<temp>/xade-attachments`) and agents' scratch files.
@@ -58,6 +60,7 @@ mod tests {
         assert!(!in_workspace(Path::new("/w/proj-other/x.rs"), w));
         assert!(!in_workspace(Path::new("/w/other/x.rs"), w));
         assert!(!in_workspace(Path::new("/w/proj/../other/x.rs"), w));
+        assert!(!in_workspace(Path::new("/w/proj/a.rs"), Path::new("")));
     }
 
     #[test]
@@ -71,6 +74,12 @@ mod tests {
         assert!(!may_read(Path::new("/w/../Users/me/Downloads/x"), w));
         assert!(!may_read(Path::new("/Users/me/Downloads/x"), w));
         assert!(!may_read(Path::new("/Users/me/Projects/other/x"), w));
+        // An empty session folder is not the whole disk; temp and agent folders stay readable.
+        assert!(!may_read(Path::new("/w/a/b.png"), Path::new("")));
+        assert!(may_read(
+            &std::env::temp_dir().join("xade-attachments/p.png"),
+            Path::new("")
+        ));
         if let Some(home) = dirs::home_dir() {
             assert!(may_read(
                 &home.join(".gemini/antigravity-cli/brain/conv-1/scratch/shot.png"),

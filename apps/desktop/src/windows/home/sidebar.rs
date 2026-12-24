@@ -1358,6 +1358,13 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             ui.separator();
             action_item(app, ui, w.menu_stop_turn, Action::Stop);
             action_item(app, ui, w.menu_toggle_auto, Action::ToggleAuto);
+            let has_target = !app.checks_targets().is_empty();
+            if ui
+                .add_enabled(has_target, egui::Button::new(w.menu_toggle_checks))
+                .clicked()
+            {
+                app.toggle_checks();
+            }
             action_item(app, ui, w.menu_toggle_voice, Action::ToggleVoice);
             ui.separator();
             focused_session_items(app, ui);

@@ -4,6 +4,7 @@
 
 mod dialog;
 mod how;
+mod image;
 mod launch;
 mod pairing;
 mod relay;
@@ -12,12 +13,15 @@ mod sleep;
 mod upload;
 pub(crate) mod voice;
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::watch;
+use xade_core::SessionId;
 use xade_remote::AnswerPayload;
 use xade_runtime::AppEvent;
 
@@ -98,6 +102,55 @@ pub(crate) enum Ctl {
     Manual(AnswerPayload),
     /// The app is exiting: stop cleanly but keep the saved pairing.
     Exit,
+    /// A turn ended (with its prompt id, if any); the relay sends its card if subscribed.
+    TurnRecorded {
+        session: SessionId,
+        prompt_id: Option<uuid::Uuid>,
+    },
+}
+
+/// Unix milliseconds of an `OffsetDateTime`.
+pub(crate) fn millis(t: time::OffsetDateTime) -> i64 {
+    (t.unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// What makes a passing check out of date: the desktop start and each workspace's last edit,
+/// both in unix milliseconds, published by the UI thread to the relay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StaleTimes {
+    pub app_started_at: i64,
+    pub edits: HashMap<PathBuf, i64>,
+}
+
+impl StaleTimes {
+    pub(crate) fn from_app(app: &crate::app::App) -> Self {
+        StaleTimes {
+            app_started_at: millis(app.app_started_at),
+            edits: app
+                .workspace_last_edit
+                .iter()
+                .map(|(root, at)| (root.clone(), millis(*at)))
+                .collect(),
+        }
+    }
+
+    /// The later of the desktop start and the workspace folder's last edit.
+    pub(crate) fn before(&self, cwd: &Path) -> i64 {
+        self.app_started_at
+            .max(self.edits.get(cwd).copied().unwrap_or(i64::MIN))
+    }
+}
+
+/// Tells a running relay that a turn was recorded; cheap and safe to move to a background task.
+#[derive(Clone)]
+pub(crate) struct TurnRecorder(Option<UnboundedSender<Ctl>>);
+
+impl TurnRecorder {
+    pub(crate) fn send(self, session: SessionId, prompt_id: Option<uuid::Uuid>) {
+        if let Some(tx) = self.0 {
+            let _ = tx.send(Ctl::TurnRecorded { session, prompt_id });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +173,8 @@ pub struct Remote {
     regenerating: Option<(String, std::time::Instant)>,
     /// What the phone can start new sessions with, while sharing.
     launch: Option<watch::Sender<Launch>>,
+    /// Start and last-edit times that decide which checks are out of date.
+    stale: Option<watch::Sender<StaleTimes>>,
     /// The running session task, so exit can wait for it to clean up.
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -210,6 +265,8 @@ impl Remote {
         self.stop();
         let (launch_tx, launch_rx) = watch::channel(Launch::default());
         self.launch = Some(launch_tx);
+        let (stale_tx, stale_rx) = watch::channel(StaleTimes::default());
+        self.stale = Some(stale_tx);
         let (tee_tx, tee_rx) = unbounded_channel();
         let tee_self = tee_tx.clone();
         *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = Some(tee_tx);
@@ -233,6 +290,7 @@ impl Remote {
             deps,
             seed,
             launch: launch_rx,
+            stale: stale_rx,
             bind: self.bind_override,
             net,
             settings,
@@ -248,9 +306,26 @@ impl Remote {
         }
     }
 
+    /// A sender a background task can use after writing a turn's record.
+    pub(crate) fn turn_recorder(&self) -> TurnRecorder {
+        TurnRecorder(self.ctl.clone())
+    }
+
+    /// Test hook: installs a control channel and returns its receiver so tests can see turn
+    /// notifications without starting the relay task.
+    #[cfg(test)]
+    pub(crate) fn capture_turn_notifications(
+        &mut self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Ctl> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.ctl = Some(tx);
+        rx
+    }
+
     /// Publishes what the phone can start new sessions with; the relay sends it on when it
     /// changed. Cheap to call every frame.
     pub(crate) fn sync_launch(&self, app: &crate::app::App) {
+        self.sync_stale(app);
         let Some(tx) = &self.launch else {
             return;
         };
@@ -267,11 +342,30 @@ impl Remote {
         });
     }
 
+    /// Publishes the times that make checks out of date; sent only when they change.
+    pub(crate) fn sync_stale(&self, app: &crate::app::App) {
+        let Some(tx) = &self.stale else {
+            return;
+        };
+        if tx.is_closed() {
+            return;
+        }
+        let now = StaleTimes::from_app(app);
+        tx.send_if_modified(|cur| {
+            if *cur == now {
+                return false;
+            }
+            *cur = now;
+            true
+        });
+    }
+
     /// Ends sharing and releases everything it held.
     pub fn stop(&mut self) {
         self.send(Ctl::Stop);
         self.ctl = None;
         self.launch = None;
+        self.stale = None;
         *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -283,6 +377,7 @@ impl Remote {
             self.send(Ctl::Exit);
             self.ctl = None;
             self.launch = None;
+            self.stale = None;
             *self.tee.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         if let Some(handle) = self.task.take() {

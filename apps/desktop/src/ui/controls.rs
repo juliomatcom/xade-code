@@ -206,12 +206,23 @@ pub fn paint_centered_glyph(
 /// A ghost window-control button: no fill at rest, a hover fill under the pointer, the accent
 /// outline for keyboard focus. Glyphs are centered by their ink.
 pub fn window_button(ui: &mut egui::Ui, glyph: &str, tip: &str, shortcut: &str) -> egui::Response {
+    window_button_active(ui, glyph, tip, shortcut, false)
+}
+
+/// A `window_button` that keeps the active fill while its mode is on (`active`).
+pub fn window_button_active(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    tip: &str,
+    shortcut: &str,
+    active: bool,
+) -> egui::Response {
     const SIDE: f32 = 22.0;
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(SIDE), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
-        let fill = if down {
+        let fill = if down || active {
             theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
@@ -228,7 +239,7 @@ pub fn window_button(ui: &mut egui::Ui, glyph: &str, tip: &str, shortcut: &str) 
                 egui::StrokeKind::Inside,
             );
         }
-        let fg = if resp.hovered() || down || resp.has_focus() {
+        let fg = if resp.hovered() || down || active || resp.has_focus() {
             theme::text()
         } else {
             theme::text_muted()

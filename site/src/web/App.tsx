@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ChatView } from "./ChatView.tsx";
+import { ImageProvider } from "./Image.tsx";
+import { ImageLoader } from "./images.ts";
 import { unpackOffer } from "./codec.ts";
 import type { Offer } from "./codec.ts";
 import { href } from "../i18n";
@@ -141,6 +143,14 @@ export default function App() {
   });
   const t = useT();
   const link = useRef<Link | null>(null);
+  const protocolRef = useRef(0);
+  protocolRef.current = state.protocol;
+  const images = useRef<ImageLoader>(null as unknown as ImageLoader);
+  if (!images.current) {
+    images.current = new ImageLoader((m) => link.current?.send(m), {
+      canLoad: () => protocolRef.current >= 5,
+    });
+  }
   const reconnectLoopRef = useRef<ReconnectLoop | null>(null);
   const started = useRef(false);
   const certPersistedRef = useRef(false);
@@ -274,9 +284,13 @@ export default function App() {
                 }
               }
               // A resumed channel: the desktop cancelled the jobs when the link dropped, so none will answer.
-              if (m.type === "hello") voiceJobs.current.failAll("link");
+              if (m.type === "hello") {
+                voiceJobs.current.failAll("link");
+                images.current.clear();
+              }
               uploads.current.settle(m);
               voiceJobs.current.settle(m);
+              images.current.settle(m);
               onCreated.current(m);
               resubscribeAfter(m);
               dispatch(m);
@@ -286,6 +300,7 @@ export default function App() {
               loop.stop();
               uploads.current.failAll("disconnected");
               voiceJobs.current.failAll();
+              images.current.clear();
               clearSaved();
               reconnectTokenRef.current = null;
               setPhase("closed");
@@ -294,6 +309,7 @@ export default function App() {
               if (!loop.isCurrent(id)) return;
               uploads.current.failAll("the link closed");
               voiceJobs.current.failAll();
+              images.current.clear();
               // Before hello the attempt never became the session: the same loop retries it.
               if (!gotHello) {
                 loop.markClosed(id);
@@ -398,9 +414,13 @@ export default function App() {
                 lastSession: lastSessionRef.current ?? undefined,
               }, certPersistedRef.current);
             }
-            if (m.type === "hello") voiceJobs.current.failAll("link");
+            if (m.type === "hello") {
+              voiceJobs.current.failAll("link");
+              images.current.clear();
+            }
             uploads.current.settle(m);
             voiceJobs.current.settle(m);
+            images.current.settle(m);
             onCreated.current(m);
             resubscribeAfter(m);
             dispatch(m);
@@ -408,6 +428,7 @@ export default function App() {
           onHostDisconnect: () => {
             uploads.current.failAll("disconnected");
             voiceJobs.current.failAll();
+            images.current.clear();
             clearSaved();
             reconnectTokenRef.current = null;
             setPhase("closed");
@@ -415,6 +436,7 @@ export default function App() {
           onClose: () => {
             uploads.current.failAll("the link closed");
             voiceJobs.current.failAll();
+            images.current.clear();
             const saved = loadSaved();
             if (saved) startReconnect(saved);
             else setPhase("closed");
@@ -564,6 +586,7 @@ export default function App() {
     setMore(false);
     uploads.current.failAll("disconnected");
     voiceJobs.current.failAll();
+    images.current.clear();
     reconnectLoopRef.current?.stop();
     reconnectLoopRef.current = null;
     clearSaved();
@@ -583,6 +606,7 @@ export default function App() {
     packedOfferRef.current = null;
     lastSessionRef.current = null;
     pendingResubscribeRef.current = null;
+    images.current.clear();
     link.current?.close();
     link.current = null;
     setPrepared(null);
@@ -605,12 +629,13 @@ export default function App() {
     return () => clearInterval(timer);
   }, [waiting, picked]);
   const paired = phase === "preparing" || phase === "ready" || phase === "awaiting";
-  const label = connected
-    ? linkStale
-      ? t("status_reconnecting")
-      : t("status_connected")
-    : phase === "reconnect"
-      ? t("status_reconnecting")
+  // Retries that stopped (by hand, refused or given up) are not "Reconnecting".
+  const retrying = phase === "reconnect" && !["stopped", "gave_up", "refused", "tap_only"].includes(reconnectSnap.status);
+  const reconnecting = connected ? linkStale : retrying;
+  const label = reconnecting
+    ? t("status_reconnecting")
+    : connected
+      ? t("status_connected")
       : phase === "awaiting"
         ? t("status_confirm")
         : paired
@@ -646,15 +671,17 @@ export default function App() {
         )}
       </div>
     ) : opened ? (
-      <ChatView
-        summary={state.sessions.find((s) => s.id === opened.id)}
-        opened={opened}
-        send={send}
-        attach={state.protocol >= 2 ? attach : undefined}
-        close={state.protocol >= 3 ? closeChat : undefined}
-        loadOlder={state.protocol >= 3 ? loadOlder : undefined}
-        voice={voiceApi}
-      />
+      <ImageProvider api={images.current}>
+        <ChatView
+          summary={state.sessions.find((s) => s.id === opened.id)}
+          opened={opened}
+          send={send}
+          attach={state.protocol >= 2 ? attach : undefined}
+          close={state.protocol >= 3 ? closeChat : undefined}
+          loadOlder={state.protocol >= 3 ? loadOlder : undefined}
+          voice={voiceApi}
+        />
+      </ImageProvider>
     ) : (
       <div className="card plain">
         <Providers caption={t("select_session")} />
@@ -705,7 +732,7 @@ export default function App() {
           </button>
         </div>
         <span className={`conn${connected ? " on" : ""}`}>
-          <span className={`dot ${connected && !linkStale ? "running" : connected || paired || phase === "reconnect" ? "approval" : "idle"}`} /> {label}
+          <span className={`dot ${reconnecting ? "approval busy" : connected ? "running" : paired ? "approval" : "idle"}`} /> {label}
         </span>
         <div className="more">
           <button className="icon" onClick={() => setMore((v) => !v)} aria-label={t("menu_aria")} aria-haspopup="menu" aria-expanded={more}>

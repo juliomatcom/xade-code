@@ -23,6 +23,7 @@ use crate::chat::media::{self, MediaCache, MediaKey, MediaState, Zoom};
 use crate::chat::shader::{self, ShaderOwner};
 use crate::settings::theme;
 use crate::ui::controls;
+use crate::ui::icons;
 use crate::workspace::find;
 
 /// The placeholder a loading picture holds its place with.
@@ -1162,19 +1163,21 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                             });
                         },
                         |ui| {
-                            ui.horizontal(|ui| {
-                                if zoom.owner != ShaderOwner::None {
-                                    let active = media.points.is_active(point_id);
-                                    let mut button = secondary_small_button(t.point_and_fix);
-                                    if active {
-                                        button = button.fill(theme::active_fill());
-                                    }
-                                    if ui.add(button).on_hover_text(t.point_and_fix).clicked() {
-                                        media.points.toggle(point_id);
-                                    }
-                                }
-                                close = ui.button(t.rich_close).clicked();
-                            });
+                            // Right to left: the X sits at the far right.
+                            close = controls::window_button(ui, icons::CLOSE, t.rich_close, "")
+                                .clicked();
+                            if zoom.owner != ShaderOwner::None
+                                && controls::window_button_active(
+                                    ui,
+                                    icons::COMPUTER,
+                                    t.point_and_fix,
+                                    "",
+                                    media.points.is_active(point_id),
+                                )
+                                .clicked()
+                            {
+                                media.points.toggle(point_id);
+                            }
                         },
                     );
                 })
@@ -1279,24 +1282,27 @@ mod tests {
             text,
             owner,
         };
-        let mut harness = Harness::builder().with_size([800.0, 700.0]).build_ui_state(
-            |ui, chat: &mut Chat| {
-                let mut view = RichView {
-                    md_cache: &mut chat.md_cache,
-                    links: &mut chat.links,
-                    blocks: &mut chat.blocks,
-                    media: &chat.media,
-                    cwd: Path::new("/no/such/dir"),
-                    find: None,
-                    shader_owner: chat.owner,
-                    skip_media: &[],
-                    hide_checks: false,
-                };
-                view.message(ui, chat.id, chat.text);
-                lightbox(ui.ctx(), &chat.media);
-            },
-            state,
-        );
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::settings::theme::apply)
+            .with_size([800.0, 700.0])
+            .build_ui_state(
+                |ui, chat: &mut Chat| {
+                    let mut view = RichView {
+                        md_cache: &mut chat.md_cache,
+                        links: &mut chat.links,
+                        blocks: &mut chat.blocks,
+                        media: &chat.media,
+                        cwd: Path::new("/no/such/dir"),
+                        find: None,
+                        shader_owner: chat.owner,
+                        skip_media: &[],
+                        hide_checks: false,
+                    };
+                    view.message(ui, chat.id, chat.text);
+                    lightbox(ui.ctx(), &chat.media);
+                },
+                state,
+            );
         // The spinners repaint forever, so `run` would never settle.
         harness.step();
         harness
@@ -2185,6 +2191,29 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_by_label("Close").is_none(), "second Esc closes");
         assert!(h.state().media.zoomed().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lightbox_x_is_at_the_far_right_level_with_the_mark_button() {
+        let owner = ShaderOwner::Session(xade_core::SessionId::new());
+        let (dir, mut h, _) = large_picture(owner);
+        assert_eq!(load(&mut h), 1, "sharp decode");
+        h.run_steps(2);
+        let close = h.get_by_label("Close").rect();
+        let picture = lightbox_image_rect(&h);
+        // The picture's own Mark button in the chat behind has the same label.
+        let mark = h
+            .get_all_by_label(crate::i18n::EN.chat.point_and_fix)
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - close.center().y).abs() < 0.5)
+            .expect("Mark button level with the X");
+        assert_eq!(mark.size(), close.size());
+        assert!(mark.right() <= close.left(), "{mark:?} {close:?}");
+        assert!(
+            close.right() >= picture.right() - 1.0,
+            "{close:?} {picture:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

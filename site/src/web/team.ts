@@ -2,14 +2,34 @@
 // replies, in one chronological list. Pure, so the node tests can drive it.
 
 import type { Opened } from "./store.ts";
+import type { RemoteCard } from "./types.ts";
 
 export type TeamFeedItem =
   | { kind: "user"; id: string; text: string; targets: string[]; created_at: number; seq: number }
   | { kind: "broadcast"; id: string; text: string; handle: string; targets: string[]; created_at: number; seq: number }
-  | { kind: "member"; id: string; text: string; handle: string; sessionId: string; created_at: number; seq: number };
+  | {
+      kind: "member";
+      id: string;
+      text: string;
+      /// The reply without its checks block, when it differs; shown when the turn has a card.
+      body: string | null;
+      handle: string;
+      sessionId: string;
+      created_at: number;
+      seq: number;
+    }
+  | {
+      kind: "card";
+      id: string;
+      card: RemoteCard;
+      handle: string;
+      sessionId: string;
+      created_at: number;
+      seq: number;
+    };
 
-// Same second: the prompt, then the replies it caused, then the broadcasts those replies emitted.
-const RANK = { user: 0, member: 1, broadcast: 2 } as const;
+// Same second: the prompt, then the replies it caused, then their broadcasts, then the turn's card.
+export const TEAM_FEED_RANK = { user: 0, member: 1, broadcast: 2, card: 3 } as const;
 
 // Strips <broadcast>...</broadcast> blocks (already shown separately as broadcast items).
 const BROADCAST_RE = /<broadcast\b[^>]*>[\s\S]*?<\/broadcast>/gi;
@@ -23,12 +43,23 @@ export function buildTeamFeed(opened: Pick<Opened, "teamMessages" | "members">):
   for (const [sessionId, member] of Object.entries(opened.members)) {
     for (const m of member.thread.messages) {
       if (m.role !== "assistant") continue;
-      const text = m.text.replace(BROADCAST_RE, "").trim();
+      const strip = (s: string) => s.replace(BROADCAST_RE, "").trim();
+      const text = strip(m.text);
       if (!text) continue;
-      items.push({ kind: "member", id: `${sessionId}:${m.id}`, text, handle: member.handle, sessionId, created_at: m.created_at, seq: m.seq });
+      const body = m.body == null ? null : strip(m.body);
+      items.push({
+        kind: "member",
+        id: `${sessionId}:${m.id}`,
+        text,
+        body,
+        handle: member.handle,
+        sessionId,
+        created_at: m.created_at,
+        seq: m.seq,
+      });
     }
   }
-  return items.sort((a, b) => a.created_at - b.created_at || RANK[a.kind] - RANK[b.kind] || a.seq - b.seq);
+  return items.sort((a, b) => a.created_at - b.created_at || TEAM_FEED_RANK[a.kind] - TEAM_FEED_RANK[b.kind] || a.seq - b.seq);
 }
 
 /** Members with a turn in flight, with whatever they have streamed so far. */

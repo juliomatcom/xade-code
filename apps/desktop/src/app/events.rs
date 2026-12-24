@@ -61,6 +61,35 @@ impl App {
         })
     }
 
+    /// The sessions the checks switch covers: the focused one, or every member of the focused team.
+    pub(crate) fn checks_targets(&self) -> Vec<SessionId> {
+        if let Some(id) = self.focused_session() {
+            return vec![id];
+        }
+        self.focused_multi_session()
+            .and_then(|mid| self.multi_sessions.get(&mid))
+            .map(|vm| vm.member_ids.clone())
+            .unwrap_or_default()
+    }
+
+    /// Flips the checks switch of `checks_targets`; a team with any member off turns all on.
+    pub(crate) fn toggle_checks(&mut self) {
+        let targets = self.checks_targets();
+        let on = !targets.iter().all(|id| {
+            self.sessions
+                .get(id)
+                .is_some_and(|vm| vm.session.checks_enabled)
+        });
+        for session_id in targets {
+            if let Some(vm) = self.sessions.get_mut(&session_id) {
+                vm.session.checks_enabled = on;
+            }
+            let _ = self
+                .cmd_tx
+                .send(ManagerCmd::SetChecksEnabled { session_id, on });
+        }
+    }
+
     /// Runs one shortcut. Actions that need a focused session do nothing without one.
     pub fn run_action(&mut self, action: Action) {
         let focused = self.focused_session();
@@ -483,6 +512,7 @@ impl App {
                 self.refresh_workspaces();
             }
             (Some(id), AppEventKind::Status(status)) => {
+                let recorder = self.remote.turn_recorder();
                 // The turn is over: the computer is free for another session.
                 if matches!(
                     status,
@@ -503,6 +533,7 @@ impl App {
                             vm.status = SessionStatus::Closed;
                             vm.background = 0;
                             vm.computer_on = false;
+                            vm.turn_base = None;
                         }
                         self.computer.forget(id);
                         return;
@@ -553,6 +584,14 @@ impl App {
                     if matches!(vm.status, SessionStatus::Closed | SessionStatus::Error(_)) {
                         vm.background = 0;
                     }
+                    if vm.session.multi_session_id.is_some()
+                        && matches!(
+                            vm.status,
+                            SessionStatus::Idle | SessionStatus::Closed | SessionStatus::Error(_)
+                        )
+                    {
+                        vm.turn_base = None;
+                    }
                     // A turn that ends in failure, or without its `TurnComplete`, still changed
                     // files: compare them like any other. Team members get TurnFiles from the
                     // runtime actor instead.
@@ -561,7 +600,13 @@ impl App {
                             || (vm.status == SessionStatus::Idle && was_busy))
                             && vm.rewind.turn_prompt.is_some()
                         {
-                            crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                            crate::app::finish_turn(
+                                vm,
+                                &self.rt,
+                                &self.bridge,
+                                &self.rewind_store,
+                                recorder,
+                            );
                         } else if matches!(vm.status, SessionStatus::Error(_)) {
                             vm.turn_snapshotting = false;
                             vm.turn_base = None;
@@ -586,18 +631,47 @@ impl App {
                     }
                 }
             }
-            (Some(id), AppEventKind::TurnFiles(changes)) => {
+            (Some(id), AppEventKind::TurnFiles(mut changes)) => {
+                let recorder = self.remote.turn_recorder();
                 if let Some(vm) = self.sessions.get_mut(&id) {
+                    if vm.session.multi_session_id.is_some() {
+                        vm.turn_base = None;
+                    }
                     let root =
                         workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
                     spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
+                    let prompt_id = vm
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| crate::chat::conversation::starts_turn(m))
+                        .map(|m| m.id);
+                    changes.prompt_id = prompt_id;
+                    let recording =
+                        !changes.untracked && prompt_id.is_some() && !changes.files.is_empty();
+                    if recording {
+                        let files = changes.files.clone();
+                        let end_seq = vm.messages.iter().map(|m| m.seq).max().unwrap_or(0);
+                        let session_id = vm.session.id;
+                        let store = self.rewind_store.clone();
+                        self.rt.spawn_blocking(move || {
+                            store.record_turn(session_id, prompt_id, end_seq, &files);
+                            recorder.send(session_id, prompt_id);
+                        });
+                    } else {
+                        recorder.send(vm.session.id, prompt_id);
+                    }
                     if let Some(anchor) = vm.messages.last().map(|m| m.id) {
-                        let mut changes = changes;
                         changes.drop_others();
                         if !changes.files.is_empty() {
                             vm.turn_files.insert(anchor, changes);
                         }
                     }
+                }
+            }
+            (Some(id), AppEventKind::TurnBase(base)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.turn_base = Some(base);
                 }
             }
             (Some(id), AppEventKind::Provider(p, at)) => self.on_provider_event_at(id, p, at),
@@ -702,7 +776,12 @@ impl App {
                 },
             ) => {
                 self.restoring.remove(&Saved::MultiSession(multi.id));
+                let member_ids: Vec<SessionId> =
+                    members.iter().map(|(session, _)| session.id).collect();
                 self.insert_multi_vm(multi, members, team_messages);
+                for sid in member_ids {
+                    self.load_rewind_log(sid);
+                }
                 self.media.refresh_files();
                 self.refresh_workspaces();
             }
@@ -829,7 +908,15 @@ impl App {
                 self.memory.lock().on_rejected(refusal, window);
             }
             (_, AppEventKind::MultiClosed { multi_id }) => self.drop_multi_session(multi_id),
-            (_, AppEventKind::MultiDeleted { multi_id }) => {
+            (_, AppEventKind::MultiDeleted { multi_id, members }) => {
+                if !members.is_empty() {
+                    let store = self.rewind_store.clone();
+                    self.rt.spawn_blocking(move || {
+                        for member in members {
+                            store.delete(member);
+                        }
+                    });
+                }
                 self.drop_multi_session(multi_id);
                 self.refresh_cards();
                 self.refresh_workspaces();
@@ -852,6 +939,7 @@ impl App {
         let Some(vm) = self.sessions.get_mut(&id) else {
             return;
         };
+        let turn_recorder = self.remote.turn_recorder();
         let dir = vm.cwd.clone();
         let active_repo = vm.active_repo.clone();
         let workspace_id = vm.session.workspace_id;
@@ -1032,7 +1120,13 @@ impl App {
                 self.media.refresh_files();
                 quota_stale = true;
                 if vm.session.multi_session_id.is_none() {
-                    crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                    crate::app::finish_turn(
+                        vm,
+                        &self.rt,
+                        &self.bridge,
+                        &self.rewind_store,
+                        turn_recorder,
+                    );
                 }
                 vm.subagent_msgs.clear();
                 vm.view_subagents = false;

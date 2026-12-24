@@ -768,6 +768,526 @@ fn a_reopened_session_gets_its_saved_turns_and_a_deleted_or_orphaned_one_loses_i
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_reopened_single_chat_reloads_its_bash_edit_card_files() {
+    use crate::chat::turn_files::{FileState, TurnFile};
+    use xade_runtime::write_ledger::Owner;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (vm, ids) = rewind_vm(&app, 1);
+    let sid = vm.session.id;
+    app.sessions.insert(sid, vm);
+    let path = dir.join("script.sh");
+    let store = app.rewind_store.clone();
+    store.record_turn(
+        sid,
+        Some(ids[0]),
+        1,
+        &[TurnFile {
+            path: path.clone(),
+            old: "a\n".into(),
+            new: "b\n".into(),
+            old_state: FileState::Text("a\n".into()),
+            new_state: FileState::Text("b\n".into()),
+            owner: Owner::Shared,
+            committed: false,
+            ..Default::default()
+        }],
+    );
+
+    app.load_rewind_log(sid);
+    for _ in 0..200 {
+        if app.sessions[&sid].turn_files.contains_key(&ids[0]) {
+            break;
+        }
+        pump(&mut app);
+    }
+    let changes = &app.sessions[&sid].turn_files[&ids[0]];
+    assert_eq!(changes.prompt_id, Some(ids[0]));
+    assert_eq!(changes.files.len(), 1);
+    let file = &changes.files[0];
+    assert_eq!(file.path, path);
+    assert_eq!((file.added, file.removed), (1, 1));
+    assert_eq!(file.owner, Owner::Shared);
+    assert!(!file.committed);
+    assert_eq!((file.old.as_str(), file.new.as_str()), ("a\n", "b\n"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_live_turn_card_is_not_replaced_by_the_loaded_log() {
+    use crate::chat::turn_files::{FileState, TurnChanges, TurnFile};
+    use xade_runtime::write_ledger::Owner;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mut vm, ids) = rewind_vm(&app, 2);
+    let sid = vm.session.id;
+    let cwd = vm.cwd.clone();
+    let live_key = ids[1];
+    let live = TurnChanges {
+        prompt_id: Some(ids[0]),
+        files: vec![TurnFile {
+            path: cwd.join("live.rs"),
+            old_state: FileState::Missing,
+            new_state: FileState::Text("live\n".into()),
+            owner: Owner::Own,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    vm.turn_files.insert(live_key, live);
+    app.sessions.insert(sid, vm);
+    let store = app.rewind_store.clone();
+    store.record_turn(
+        sid,
+        Some(ids[0]),
+        1,
+        &[TurnFile {
+            path: cwd.join("stored.rs"),
+            old_state: FileState::Missing,
+            new_state: FileState::Text("stored\n".into()),
+            owner: Owner::Own,
+            ..Default::default()
+        }],
+    );
+
+    app.load_rewind_log(sid);
+    for _ in 0..200 {
+        if app.sessions[&sid]
+            .rewind
+            .log
+            .iter()
+            .any(|t| t.prompt_id == Some(ids[0]))
+        {
+            break;
+        }
+        pump(&mut app);
+    }
+    let vm = &app.sessions[&sid];
+    assert_eq!(vm.turn_files.len(), 1);
+    assert_eq!(vm.turn_files[&live_key].files[0].path, cwd.join("live.rs"));
+    assert!(!vm.turn_files.contains_key(&ids[0]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn team_fixture(app: &mut App, handles: &[&str]) -> (MultiSessionId, Vec<SessionId>) {
+    let ws = WorkspaceId::new();
+    let mid = MultiSessionId::new();
+    let now = OffsetDateTime::now_utc();
+    let multi = xade_core::MultiSession {
+        id: mid,
+        workspace_id: ws,
+        title: "team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let members: Vec<_> = handles
+        .iter()
+        .map(|handle| {
+            let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+            session.id = SessionId::new();
+            session.workspace_id = ws;
+            session.multi_session_id = Some(mid);
+            session.agent_handle = Some((*handle).into());
+            (session, Vec::new())
+        })
+        .collect();
+    let ids = members.iter().map(|(s, _)| s.id).collect();
+    app.insert_multi_vm(multi, members, Vec::new());
+    (mid, ids)
+}
+
+#[test]
+fn toggle_checks_flips_the_focused_chat_or_every_member_of_the_focused_team() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = cmd_tx;
+    let mut sent = move || {
+        let mut sent = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let ManagerCmd::SetChecksEnabled { session_id, on } = cmd {
+                sent.push((session_id, on));
+            }
+        }
+        sent
+    };
+    assert!(app.checks_targets().is_empty());
+    app.toggle_checks();
+    assert!(sent().is_empty(), "nothing focused");
+
+    let session = new_session_row();
+    let single = session.id;
+    app.insert_vm(session, Vec::new());
+    app.focus(WindowKind::Session(single));
+    let before = app.sessions[&single].session.checks_enabled;
+    app.toggle_checks();
+    assert_eq!(app.sessions[&single].session.checks_enabled, !before);
+    assert_eq!(sent(), [(single, !before)]);
+
+    let (mid, ids) = team_fixture(&mut app, &["neon", "opus"]);
+    app.focus(WindowKind::MultiSession(mid));
+    app.sessions
+        .get_mut(&ids[0])
+        .unwrap()
+        .session
+        .checks_enabled = true;
+    app.sessions
+        .get_mut(&ids[1])
+        .unwrap()
+        .session
+        .checks_enabled = false;
+    app.toggle_checks();
+    assert_eq!(
+        sent(),
+        [(ids[0], true), (ids[1], true)],
+        "a mixed team turns on"
+    );
+    app.toggle_checks();
+    assert_eq!(sent(), [(ids[0], false), (ids[1], false)]);
+    assert_eq!(app.sessions[&single].session.checks_enabled, !before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn wait_for_store(app: &App, ids: &[SessionId]) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !ids.iter().all(|id| app.rewind_store.ids().contains(id)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ids.iter().all(|id| app.rewind_store.ids().contains(id)));
+}
+
+#[test]
+fn a_team_members_script_edit_returns_after_reopening_the_team_on_the_right_turn() {
+    use crate::chat::turn_files::{FileState, TurnFile};
+    use xade_runtime::write_ledger::Owner;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mid, ids) = team_fixture(&mut app, &["neon"]);
+    let member = ids[0];
+    let prompt = {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        let prompt = push_user_message(vm, "edit script".into(), None);
+        let reply = crate::app::new_message(vm, Role::Assistant, "done".into(), None);
+        vm.messages.push(reply);
+        prompt
+    };
+    let path = dir.join("script.sh");
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            prompt_id: None,
+            untracked: false,
+            files: vec![TurnFile {
+                path: path.clone(),
+                old: "a\n".into(),
+                new: "b\n".into(),
+                old_state: FileState::Text("a\n".into()),
+                new_state: FileState::Text("b\n".into()),
+                owner: Owner::Shared,
+                ..Default::default()
+            }],
+        }),
+    });
+    wait_for_store(&app, &[member]);
+    let anchor = app.sessions[&member].messages.last().unwrap().id;
+    assert!(app.sessions[&member].turn_files.contains_key(&anchor));
+
+    // A second turn exists when the team is reopened; the first turn's card stays on it.
+    let second = {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        let prompt = push_user_message(vm, "second turn".into(), None);
+        let reply = crate::app::new_message(vm, Role::Assistant, "done too".into(), None);
+        vm.messages.push(reply);
+        prompt
+    };
+    let multi = app.multi_sessions[&mid].multi.clone();
+    let session = app.sessions[&member].session.clone();
+    let messages = app.sessions[&member].messages.clone();
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiOpened {
+            multi,
+            members: vec![(session, messages)],
+            team_messages: Vec::new(),
+        },
+    });
+    for _ in 0..200 {
+        if app.sessions[&member].turn_files.contains_key(&prompt) {
+            break;
+        }
+        pump(&mut app);
+    }
+    let vm = &app.sessions[&member];
+    assert_eq!(vm.turn_files.len(), 1);
+    let changes = &vm.turn_files[&prompt];
+    assert_eq!(changes.prompt_id, Some(prompt));
+    assert_eq!(changes.files[0].path, path);
+    assert_eq!((changes.files[0].added, changes.files[0].removed), (1, 1));
+    assert_eq!(changes.files[0].owner, Owner::Shared);
+    assert!(!vm.turn_files.contains_key(&second));
+    assert!(!vm.rewind.log.is_empty());
+    assert!(
+        vm.rewindable().is_empty(),
+        "rewind stays off for team members even with a loaded log"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_team_members_broadcast_turn_records_changes_on_its_prompt() {
+    use crate::chat::turn_files::{FileState, TurnFile};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mid, ids) = team_fixture(&mut app, &["neon"]);
+    let member = ids[0];
+    let msg = {
+        let vm = &app.sessions[&member];
+        let mut msg = crate::app::new_message(vm, Role::User, "broadcast edit".into(), None);
+        msg.sender_handle = Some("opus".into());
+        msg
+    };
+    let prompt = msg.id;
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::MemberMessage(msg),
+    });
+    {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        let reply = crate::app::new_message(vm, Role::Assistant, "done".into(), None);
+        vm.messages.push(reply);
+    }
+    let path = dir.join("broadcast.sh");
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            files: vec![TurnFile {
+                path: path.clone(),
+                old_state: FileState::Missing,
+                new_state: FileState::Text("x\n".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    wait_for_store(&app, &[member]);
+    let multi = app.multi_sessions[&mid].multi.clone();
+    let session = app.sessions[&member].session.clone();
+    let messages = app.sessions[&member].messages.clone();
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiOpened {
+            multi,
+            members: vec![(session, messages)],
+            team_messages: Vec::new(),
+        },
+    });
+    for _ in 0..200 {
+        if app.sessions[&member].turn_files.contains_key(&prompt) {
+            break;
+        }
+        pump(&mut app);
+    }
+    assert_eq!(
+        app.sessions[&member].turn_files[&prompt].files[0].path,
+        path
+    );
+    assert!(app.sessions[&member].rewindable().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_steered_message_does_not_move_a_team_members_card() {
+    use crate::chat::turn_files::FileState;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mid, ids) = team_fixture(&mut app, &["neon"]);
+    let member = ids[0];
+    let (prompt, steered) = {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        let prompt = push_user_message(vm, "first".into(), None);
+        let reply = crate::app::new_message(vm, Role::Assistant, "one".into(), None);
+        vm.messages.push(reply);
+        let steered = push_user_message(vm, "steer".into(), Some(Delivery::Steered));
+        let reply = crate::app::new_message(vm, Role::Assistant, "two".into(), None);
+        vm.messages.push(reply);
+        (prompt, steered)
+    };
+    let path = dir.join("steered.sh");
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            files: vec![crate::chat::turn_files::TurnFile {
+                path: path.clone(),
+                old_state: FileState::Missing,
+                new_state: FileState::Text("x\n".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    wait_for_store(&app, &[member]);
+    let multi = app.multi_sessions[&mid].multi.clone();
+    let session = app.sessions[&member].session.clone();
+    let messages = app.sessions[&member].messages.clone();
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiOpened {
+            multi,
+            members: vec![(session, messages)],
+            team_messages: Vec::new(),
+        },
+    });
+    for _ in 0..200 {
+        if app.sessions[&member].turn_files.contains_key(&prompt) {
+            break;
+        }
+        pump(&mut app);
+    }
+    let turn_files = &app.sessions[&member].turn_files;
+    assert_eq!(turn_files.len(), 1);
+    assert_eq!(turn_files[&prompt].files[0].path, path);
+    assert!(!turn_files.contains_key(&steered));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_team_members_keep_separate_reloaded_files() {
+    use crate::chat::turn_files::FileState;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mid, ids) = team_fixture(&mut app, &["a", "b"]);
+    let mut prompts = Vec::new();
+    let mut paths = Vec::new();
+    for (index, &member) in ids.iter().enumerate() {
+        let prompt = {
+            let vm = app.sessions.get_mut(&member).unwrap();
+            let prompt = push_user_message(vm, format!("edit {index}"), None);
+            let reply = crate::app::new_message(vm, Role::Assistant, "done".into(), None);
+            vm.messages.push(reply);
+            prompt
+        };
+        let path = dir.join(format!("member-{index}.sh"));
+        prompts.push(prompt);
+        paths.push(path.clone());
+        app.on_app_event(AppEvent {
+            session_id: Some(member),
+            kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+                files: vec![crate::chat::turn_files::TurnFile {
+                    path,
+                    old_state: FileState::Missing,
+                    new_state: FileState::Text("x\n".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        });
+    }
+    wait_for_store(&app, &ids);
+    let multi = app.multi_sessions[&mid].multi.clone();
+    let members: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let vm = &app.sessions[id];
+            (vm.session.clone(), vm.messages.clone())
+        })
+        .collect();
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiOpened {
+            multi,
+            members,
+            team_messages: Vec::new(),
+        },
+    });
+    for _ in 0..200 {
+        if ids
+            .iter()
+            .zip(&prompts)
+            .all(|(id, prompt)| app.sessions[id].turn_files.contains_key(prompt))
+        {
+            break;
+        }
+        pump(&mut app);
+    }
+    for (index, &member) in ids.iter().enumerate() {
+        let turn_files = &app.sessions[&member].turn_files;
+        assert_eq!(turn_files.len(), 1);
+        assert_eq!(turn_files[&prompts[index]].files.len(), 1);
+        assert_eq!(turn_files[&prompts[index]].files[0].path, paths[index]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_newest_turn_record_for_one_prompt_wins_on_load() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (vm, ids) = rewind_vm(&app, 1);
+    let sid = vm.session.id;
+    app.sessions.insert(sid, vm);
+    let store = app.rewind_store.clone();
+    for name in ["first.sh", "newest.sh"] {
+        let path = dir.join(name);
+        store.record_turn(
+            sid,
+            Some(ids[0]),
+            1,
+            &[crate::chat::turn_files::TurnFile {
+                path,
+                old_state: crate::chat::turn_files::FileState::Missing,
+                new_state: crate::chat::turn_files::FileState::Text("x\n".into()),
+                ..Default::default()
+            }],
+        );
+    }
+    app.load_rewind_log(sid);
+    for _ in 0..200 {
+        if app.sessions[&sid].turn_files.contains_key(&ids[0]) {
+            break;
+        }
+        pump(&mut app);
+    }
+    let turn_files = &app.sessions[&sid].turn_files;
+    assert_eq!(turn_files.len(), 1);
+    assert_eq!(turn_files[&ids[0]].files[0].path, dir.join("newest.sh"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn deleting_a_team_removes_every_members_turn_log() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (mid, ids) = team_fixture(&mut app, &["a", "b"]);
+    for &member in &ids {
+        app.rewind_store
+            .record_turn(member, Some(uuid::Uuid::new_v4()), 1, &[]);
+    }
+    assert!(ids.iter().all(|id| app.rewind_store.ids().contains(id)));
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiDeleted {
+            multi_id: mid,
+            members: ids.clone(),
+        },
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while ids.iter().any(|id| app.rewind_store.ids().contains(id)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ids.iter().all(|id| !app.rewind_store.ids().contains(id)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn rewind_vm(app: &App, messages: usize) -> (SessionVm, Vec<uuid::Uuid>) {
     let mut session = crate::chat::composer::test_support::vm(String::new()).session;
     session.origin = xade_core::SessionOrigin::Xade;
@@ -789,6 +1309,304 @@ fn git_in(dir: &std::path::Path, args: &[&str]) {
         .unwrap()
         .success();
     assert!(ok, "git {args:?}");
+}
+
+fn committed_repo(dir: &std::path::Path, name: &str, file: &str, text: &str) -> std::path::PathBuf {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    git_in(&repo, &["init", "-q"]);
+    std::fs::write(repo.join(file), text).unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-qm", "init"]);
+    repo
+}
+
+fn turn_log_lines(app: &App, dir: &std::path::Path, session: SessionId) -> usize {
+    let _ = app;
+    std::fs::read_to_string(
+        dir.join("rewind")
+            .join(session.0.to_string())
+            .join("log.jsonl"),
+    )
+    .map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn quitting_mid_turn_records_single_and_member_turns_for_reload() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let single_repo = committed_repo(&dir, "single-repo", "a.txt", "base\n");
+    let single_base = rt
+        .block_on(crate::chat::turn_files::snapshot(&single_repo))
+        .unwrap();
+    std::fs::write(single_repo.join("a.txt"), "edited\n").unwrap();
+    let member_repo = committed_repo(&dir, "member-repo", "b.txt", "base\n");
+    let member_base = rt
+        .block_on(crate::chat::turn_files::snapshot(&member_repo))
+        .unwrap();
+    std::fs::write(member_repo.join("b.txt"), "member\n").unwrap();
+
+    let (mut vm, ids) = rewind_vm(&app, 1);
+    let single = vm.session.id;
+    vm.cwd = single_repo.clone();
+    vm.status = SessionStatus::Streaming;
+    vm.rewind.turn_prompt = Some(ids[0]);
+    vm.turn_base = Some(std::sync::Arc::new(single_base));
+    app.sessions.insert(single, vm);
+
+    let (_mid, member_ids) = team_fixture(&mut app, &["neon"]);
+    let member = member_ids[0];
+    let member_prompt = {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        vm.cwd = member_repo.clone();
+        vm.status = SessionStatus::Streaming;
+        push_user_message(vm, "member edit".into(), None)
+    };
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::TurnBase(std::sync::Arc::new(member_base)),
+    });
+    assert!(app.sessions[&member].turn_base.is_some());
+
+    let turns = app.take_quit_turns();
+    assert_eq!(turns.len(), 2);
+    assert!(app.sessions[&single].turn_base.is_none());
+    assert_eq!(app.sessions[&single].rewind.turn_prompt, None);
+    assert!(app.sessions[&member].turn_base.is_none());
+    let store = app.rewind_store.clone();
+    rt.block_on(crate::app::rewind::save_quit_turns(turns, store));
+    assert_eq!(turn_log_lines(&app, &dir, single), 1);
+    assert_eq!(turn_log_lines(&app, &dir, member), 1);
+
+    // Late ends of the same turns write no second line.
+    app.on_provider_event(
+        single,
+        ProviderEvent::TurnComplete {
+            usage: Default::default(),
+            is_error: false,
+            interrupted: false,
+        },
+    );
+    app.on_app_event(AppEvent {
+        session_id: Some(single),
+        kind: AppEventKind::Status(SessionStatus::Idle),
+    });
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::Status(SessionStatus::Idle),
+    });
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::Status(SessionStatus::Closed),
+    });
+    assert_eq!(turn_log_lines(&app, &dir, single), 1);
+    assert_eq!(turn_log_lines(&app, &dir, member), 1);
+
+    app.sessions.get_mut(&single).unwrap().turn_files.clear();
+    app.sessions.get_mut(&member).unwrap().turn_files.clear();
+    app.load_rewind_log(single);
+    app.load_rewind_log(member);
+    for _ in 0..200 {
+        if app.sessions[&single].turn_files.contains_key(&ids[0])
+            && app.sessions[&member]
+                .turn_files
+                .contains_key(&member_prompt)
+        {
+            break;
+        }
+        pump(&mut app);
+    }
+    let sf = &app.sessions[&single].turn_files[&ids[0]];
+    assert_eq!(sf.files[0].path, single_repo.join("a.txt"));
+    assert_eq!((sf.files[0].added, sf.files[0].removed), (1, 1));
+    let mf = &app.sessions[&member].turn_files[&member_prompt];
+    assert_eq!(mf.files[0].path, member_repo.join("b.txt"));
+    assert_eq!((mf.files[0].added, mf.files[0].removed), (1, 1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_single_chat_quitting_mid_turn_with_no_changes_stays_rewindable_after_reload() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = committed_repo(&dir, "repo", "a.txt", "base\n");
+    let base = rt
+        .block_on(crate::chat::turn_files::snapshot(&repo))
+        .unwrap();
+    let (mut vm, ids) = rewind_vm(&app, 2);
+    let single = vm.session.id;
+    vm.cwd = repo;
+    vm.status = SessionStatus::Streaming;
+    vm.rewind.turn_prompt = Some(ids[1]);
+    vm.turn_base = Some(std::sync::Arc::new(base));
+    app.sessions.insert(single, vm);
+    let store = app.rewind_store.clone();
+    store.record_turn(single, Some(ids[0]), 1, &[]);
+
+    let turns = app.take_quit_turns();
+    assert_eq!(turns.len(), 1);
+    rt.block_on(crate::app::rewind::save_quit_turns(turns, store));
+    assert_eq!(turn_log_lines(&app, &dir, single), 2);
+
+    let vm = app.sessions.get_mut(&single).unwrap();
+    vm.status = SessionStatus::Idle;
+    vm.rewind.log.clear();
+    vm.turn_files.clear();
+    app.load_rewind_log(single);
+    for _ in 0..200 {
+        if app.sessions[&single].rewind.log.len() == 2 {
+            break;
+        }
+        pump(&mut app);
+    }
+    let vm = &app.sessions[&single];
+    assert_eq!(vm.rewind.log.len(), 2, "no gap for the empty turn");
+    assert_eq!(vm.rewind.log[1].prompt_id, Some(ids[1]));
+    assert!(!vm.rewind.log[1].untracked);
+    assert!(vm.rewind.log[1].files.is_empty());
+    assert!(vm.rewindable().contains(&ids[0]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_timed_out_quit_comparison_writes_a_gap_for_a_single_chat_only() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (app, dir) = test_app(&rt);
+    let repo = committed_repo(&dir, "repo", "a.txt", "base\n");
+    let base = rt
+        .block_on(crate::chat::turn_files::snapshot(&repo))
+        .unwrap();
+    let single = SessionId::new();
+    let single_prompt = uuid::Uuid::new_v4();
+    let member = SessionId::new();
+    let member_prompt = uuid::Uuid::new_v4();
+    let turns = vec![
+        crate::app::rewind::QuitTurn {
+            session: single,
+            cwd: repo.clone(),
+            prompt_id: single_prompt,
+            end_seq: 2,
+            base: std::sync::Arc::new(base.clone()),
+            single: true,
+        },
+        crate::app::rewind::QuitTurn {
+            session: member,
+            cwd: repo,
+            prompt_id: member_prompt,
+            end_seq: 2,
+            base: std::sync::Arc::new(base),
+            single: false,
+        },
+    ];
+    let store = app.rewind_store.clone();
+    let started = Instant::now();
+    rt.block_on(crate::app::rewind::save_quit_turns_within(
+        turns,
+        store.clone(),
+        Duration::from_millis(0),
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let log = store.open_session(
+        single,
+        &[crate::chat::rewind_store::MessageRef {
+            id: single_prompt,
+            seq: 1,
+            is_user: true,
+        }],
+    );
+    assert_eq!(log.len(), 1);
+    assert!(log[0].untracked);
+    assert_eq!(log[0].prompt_id, Some(single_prompt));
+    assert!(!store.ids().contains(&member));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn quitting_with_no_running_turns_adds_no_wait() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    assert!(app.take_quit_turns().is_empty());
+    let store = app.rewind_store.clone();
+    let started = Instant::now();
+    rt.block_on(crate::app::rewind::save_quit_turns(Vec::new(), store));
+    assert!(started.elapsed() < Duration::from_millis(100));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_turn_that_ends_outside_git_notifies_the_relay() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let plain = dir.join("not-a-repo");
+    std::fs::create_dir_all(&plain).unwrap();
+    let plain = plain.canonicalize().unwrap();
+    let mut rx = app.remote.capture_turn_notifications();
+    let (mut vm, ids) = rewind_vm(&app, 1);
+    let sid = vm.session.id;
+    vm.cwd = plain.clone();
+    vm.status = SessionStatus::Streaming;
+    vm.rewind.turn_prompt = Some(ids[0]);
+    vm.turn_base = None;
+    let mut call = crate::app::new_message(&vm, Role::ToolCall, String::new(), Some("c1".into()));
+    call.tool_name = Some("Edit".into());
+    call.tool_payload_json = Some(format!(
+        r#"{{"file_path":"{}","old_string":"a","new_string":"b"}}"#,
+        plain.join("a.rs").display()
+    ));
+    vm.messages.push(call);
+    let mut result = crate::app::new_message(&vm, Role::ToolResult, "ok".into(), Some("c1".into()));
+    result.tool_name = Some("Edit".into());
+    result.tool_payload_json = Some("{}".into());
+    vm.messages.push(result);
+    app.sessions.insert(sid, vm);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(SessionStatus::Idle),
+    });
+    let got = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    let crate::remote::Ctl::TurnRecorded { session, prompt_id } = got else {
+        panic!("unexpected control message");
+    };
+    assert_eq!(session, sid);
+    assert_eq!(prompt_id, Some(ids[0]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_member_turn_without_a_record_still_notifies_the_relay() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let plain = dir.join("not-a-repo");
+    std::fs::create_dir_all(&plain).unwrap();
+    let (mid, ids) = team_fixture(&mut app, &["neon"]);
+    let member = ids[0];
+    let prompt = {
+        let vm = app.sessions.get_mut(&member).unwrap();
+        vm.cwd = plain;
+        vm.session.multi_session_id = Some(mid);
+        push_user_message(vm, "edit".into(), None)
+    };
+    let mut rx = app.remote.capture_turn_notifications();
+    app.on_app_event(AppEvent {
+        session_id: Some(member),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            untracked: true,
+            ..Default::default()
+        }),
+    });
+    let got = rx.try_recv().expect("member turn notification");
+    let crate::remote::Ctl::TurnRecorded { session, prompt_id } = got else {
+        panic!("unexpected control message");
+    };
+    assert_eq!(session, member);
+    assert_eq!(prompt_id, Some(prompt));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -838,7 +1656,9 @@ fn a_failed_turn_still_records_the_files_it_changed() {
     vm.cwd = repo.clone();
     vm.status = SessionStatus::Streaming;
     vm.rewind.turn_prompt = Some(ids[0]);
-    vm.turn_base = rt.block_on(crate::chat::turn_files::snapshot(&repo));
+    vm.turn_base = rt
+        .block_on(crate::chat::turn_files::snapshot(&repo))
+        .map(std::sync::Arc::new);
     assert!(vm.turn_base.is_some());
     let sid = vm.session.id;
     app.sessions.insert(sid, vm);
@@ -884,7 +1704,9 @@ fn a_queued_message_waits_for_the_ended_turns_comparison_and_starts_from_its_sna
     vm.status = SessionStatus::Streaming;
     vm.rewind.turn_prompt = Some(ids[0]);
     vm.turn_snapshotting = true;
-    vm.turn_base = rt.block_on(crate::chat::turn_files::snapshot(&repo));
+    vm.turn_base = rt
+        .block_on(crate::chat::turn_files::snapshot(&repo))
+        .map(std::sync::Arc::new);
     vm.queued.push_back("next".into());
     let sid = vm.session.id;
     app.sessions.insert(sid, vm);

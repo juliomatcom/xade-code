@@ -3712,6 +3712,14 @@ fn cut_checks_show_in_the_plus_count_and_tooltip_even_when_all_listed_fit() {
     );
 }
 
+/// Whether a filled red check dot is painted inside `rect`.
+fn has_red_dot<T>(h: &egui_kittest::Harness<'_, T>, rect: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Circle(c)
+            if c.fill == crate::settings::theme::danger() && rect.expand(1.0).contains(c.center))
+    })
+}
+
 #[test]
 fn a_narrow_group_shows_its_dot_and_number_and_keeps_the_full_wording() {
     use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -3722,7 +3730,7 @@ fn a_narrow_group_shows_its_dot_and_number_and_keeps_the_full_wording() {
         ));
     }
     let mut h = card_harness(vm(checks_turn(&report, &[])));
-    h.set_size(egui::vec2(280.0, 900.0));
+    h.set_size(egui::vec2(240.0, 900.0));
     h.run_steps(3);
     let node = h
         .query_all_by_role(egui::accesskit::Role::Label)
@@ -3770,7 +3778,11 @@ fn a_narrow_group_shows_its_dot_and_number_and_keeps_the_full_wording() {
         .iter()
         .find(|(text, _, rect)| text == "8" && node_rect.intersects(*rect))
         .expect("the narrow group paints just its number");
-    assert_eq!(*color, crate::settings::theme::danger());
+    assert_eq!(*color, crate::settings::theme::text());
+    assert!(
+        has_red_dot(&h, node_rect),
+        "the dot alone says the group failed"
+    );
     h.hover_at(node_rect.center());
     h.run_steps(40);
     assert!(
@@ -3865,8 +3877,12 @@ fn an_overflow_that_hides_a_failure_is_red() {
         .expect("+N text is painted inside its node");
     assert_eq!(
         *color,
-        crate::settings::theme::danger(),
-        "hidden failure tints +N red"
+        crate::settings::theme::text_muted(),
+        "+N itself carries no status color"
+    );
+    assert!(
+        has_red_dot(&h, plus_rect),
+        "a hidden failure puts a red dot by +N"
     );
 }
 

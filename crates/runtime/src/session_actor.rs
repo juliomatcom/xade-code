@@ -1000,6 +1000,7 @@ impl Actor {
             })
             .await
             .clone();
+        let announced = base.clone();
         let in_repo = base.is_some() || crate::git::is_inside_repo(&self.cwd);
         let turn = if in_repo {
             TurnBase::Repo(base)
@@ -1007,6 +1008,9 @@ impl Actor {
             TurnBase::OutsideRepo
         };
         self.turn_base = Some(turn);
+        if let Some(base) = announced {
+            self.emit(AppEventKind::TurnBase(base));
+        }
         self.turn_broadcast = false;
         self.turn_used_bash = false;
         self.turn_edits.clear();
@@ -2777,7 +2781,7 @@ mod tests {
             .await;
         ledger().begin_turn(other, &root, SystemTime::now());
         std::fs::write(&file, "x").unwrap();
-        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Shared);
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Unknown);
         actor
             .on_cmd(ActorCmd::Respond {
                 request_id: "request-1".into(),
@@ -2794,8 +2798,8 @@ mod tests {
                 structured_json: None,
             })
             .await;
-        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Shared);
-        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Shared);
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Unknown);
+        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Unknown);
         drop(actor);
         let _ = std::fs::remove_dir_all(&dir);
     }

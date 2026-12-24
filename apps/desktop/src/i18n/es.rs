@@ -846,6 +846,7 @@ pub const ES: Strings = Strings {
         menu_refresh_sessions: "Actualizar sesiones",
         menu_stop_turn: "Detener turno",
         menu_toggle_auto: "Alternar modo Auto",
+        menu_toggle_checks: "Alternar comprobaciones",
         menu_toggle_voice: "Dictar",
         menu_fork_session: "Bifurcar sesión",
         menu_promote_multi: "Continuar como multisesión",

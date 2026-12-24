@@ -91,6 +91,7 @@ pub enum UiMsg {
     RewindLogLoaded {
         session: SessionId,
         log: Vec<crate::chat::rewind_store::StoredTurn>,
+        turn_files: Vec<(uuid::Uuid, crate::chat::turn_files::TurnChanges)>,
     },
     /// What rewinding would do, for the dialog.
     RewindPlanned {

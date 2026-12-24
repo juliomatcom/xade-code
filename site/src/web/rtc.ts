@@ -439,6 +439,7 @@ export class Link {
         return;
       }
       if (state === "failed" || state === "disconnected") {
+        this.setStale(true);
         // Keep the old connection: the desktop is still answering on it, and it holds the
         // phone's public port. Only if it stays silent is a new connection opened.
         this.send({ type: "ping" });
@@ -447,7 +448,8 @@ export class Link {
       }
       if (hiddenMs >= RESUME_HIDE_MS) {
         // After a long hide (e.g. past the desktop's 15 s pause), probe immediately instead of
-        // waiting a full 25 s on a dead link.
+        // waiting a full 25 s on a dead link. Until it answers, the link is not known to be up.
+        this.setStale(true);
         this.send({ type: "ping" });
         this.resuming(RESUME_PROBE_MS);
         return;

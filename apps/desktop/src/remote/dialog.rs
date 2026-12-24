@@ -16,6 +16,8 @@ fn deps(app: &App) -> Deps {
         reader: app.reader.clone(),
         writer: app.writer.clone(),
         cmd_tx: app.cmd_tx.clone(),
+        rewind: app.rewind_store.clone(),
+        snapshots: app.media.snapshot_pixels(),
     }
 }
 
@@ -86,6 +88,7 @@ fn parse_answer(text: &str) -> Option<AnswerPayload> {
 fn seed(app: &App) -> Seed {
     let one = |id, vm: &crate::app::SessionVm| SeedSession {
         id,
+        workspace_id: vm.session.workspace_id,
         status: vm.status.clone(),
         pending: vm
             .pending_permission
@@ -110,6 +113,7 @@ fn seed(app: &App) -> Seed {
         .iter()
         .map(|(mid, m)| SeedMulti {
             id: *mid,
+            workspace_id: m.multi.workspace_id,
             members: m
                 .member_ids
                 .iter()

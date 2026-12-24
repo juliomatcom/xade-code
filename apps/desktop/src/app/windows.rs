@@ -951,6 +951,8 @@ impl App {
     /// Ends the sessions off the UI thread, so the loading overlay keeps moving meanwhile.
     pub(super) fn begin_exit(&mut self, ctx: &egui::Context) {
         self.quit = Some(Quit::default());
+        let quit_turns = self.take_quit_turns();
+        let store = self.rewind_store.clone();
         xade_core::proc::signal_shutdown();
         self.terminals.close_all();
         self.shutdown_voice();
@@ -962,6 +964,7 @@ impl App {
             if tokio::time::timeout(SHUTDOWN_LIMIT, rx).await.is_err() {
                 tracing::warn!("sessions did not shut down in time");
             }
+            crate::app::rewind::save_quit_turns(quit_turns, store).await;
             bridge.send(UiMsg::ShutdownDone);
         });
         ctx.request_repaint();

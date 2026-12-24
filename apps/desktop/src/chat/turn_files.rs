@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub use xade_runtime::turn_files::{
-    read_state, since_owned, snapshot, FileState, Snapshot, TurnChanges, TurnFile,
+    count, read_state, since_owned, snapshot, FileState, Snapshot, TurnChanges, TurnFile,
 };
 
 /// What a rewind does to one file.
