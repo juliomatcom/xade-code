@@ -31,7 +31,7 @@ pub struct ViewOut {
     pub reveal_in_explorer: Option<std::path::PathBuf>,
     /// The attach button was clicked: pick files to mention.
     pub attach: bool,
-    /// The `@` popup needs the folder's file list built.
+    /// The `#` popup needs the folder's file list built.
     pub index_files: bool,
     /// A clipboard image to save and mention.
     pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,

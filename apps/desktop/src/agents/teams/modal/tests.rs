@@ -96,7 +96,7 @@ fn a_block_follows_its_member_through_a_rename_and_a_removal() {
     let doc = modal.instructions.as_ref().unwrap();
     assert_eq!(
         doc.text(&modal.handles()),
-        "All\n\n[#lead]\nOne\n\n[#m-1]\nThree\n\n[#gone]\nOld"
+        "All\n\n[@lead]\nOne\n\n[@m-1]\nThree\n\n[@gone]\nOld"
     );
     assert!(modal.instructions_dirty());
 }
@@ -271,7 +271,7 @@ fn a_member_row_reads_as_an_input_under_column_titles() {
     // One pencil per blank name, each in a row under the titles.
     assert_eq!(pencils.len(), 2, "{texts:?}");
     assert!(pencils.iter().all(|(_, r)| r.top() > title.bottom()));
-    assert!(texts.iter().filter(|(t, _)| t == "#").count() >= 2);
+    assert!(texts.iter().filter(|(t, _)| t == "@").count() >= 2);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Composite Multi-Session window: shared Team feed + per-member tabs + unified `#handle:` composer.
+//! Composite Multi-Session window: shared Team feed + per-member tabs + unified `@handle:` composer.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

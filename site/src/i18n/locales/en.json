@@ -158,7 +158,7 @@
       "pause": "Pause",
       "multi": {
         "label": "Multi-Session",
-        "alt": "Xade Code demo: a Multi-Session of #neon-1 on Antigravity, #opus-1 on Claude Code and #v4-flash-1 on OpenCode plans, codes and tests a feature in one window while a solo session fixes a slow query beside it"
+        "alt": "Xade Code demo: a Multi-Session of @neon-1 on Antigravity, @opus-1 on Claude Code and @v4-flash-1 on OpenCode plans, codes and tests a feature in one window while a solo session fixes a slow query beside it"
       },
       "terminals": {
         "label": "Terminals",
@@ -279,7 +279,7 @@
       },
       "direct": {
         "title": "Direct team messages",
-        "desc": "In a Multi-Session, models can message the whole team or just one teammate by its #handle."
+        "desc": "In a Multi-Session, models can message the whole team or just one teammate by its @handle."
       },
       "voice": {
         "title": "Voice Input",
@@ -383,7 +383,7 @@
         },
         "multi": {
           "q": "What is a Multi-Session?",
-          "a": "A Multi-Session is a team of models in one window, working in the same folder. You message all of them or one by its #handle, and they pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
+          "a": "A Multi-Session is a team of models in one window, working in the same folder. You message all of them or one by its @handle, and they pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
         },
         "broadcasts": {
           "q": "Do the models in a Multi-Session see everything each other writes?",
@@ -436,7 +436,7 @@
     "reasons": {
       "team": {
         "title": "Build a team of models",
-        "text": "Claude, Codex, Antigravity, OpenCode, Grok and GitHub Copilot work in one chat and one folder. Message them all at once, or send a task to one by its #handle. They hand plans, code and test results to each other, to the whole team or straight to one #handle, and one feed shows every reply."
+        "text": "Claude, Codex, Antigravity, OpenCode, Grok and GitHub Copilot work in one chat and one folder. Message them all at once, or send a task to one by its @handle. They hand plans, code and test results to each other, to the whole team or straight to one @handle, and one feed shows every reply."
       },
       "small": {
         "title": "A small native app",
@@ -468,7 +468,7 @@
     "rows": {
       "models": {
         "topic": "Working with several models",
-        "xade": "One chat, one folder. Message all models at once, or one by #handle",
+        "xade": "One chat, one folder. Message all models at once, or one by @handle",
         "t3": "Each agent works in its own thread"
       },
       "size": {
@@ -660,7 +660,7 @@
       },
       "talk": {
         "title": "Talk to all, or one",
-        "text": "A message goes to everyone. Start it with #handle: to brief just one, such as a lead who plans and hands off."
+        "text": "A message goes to everyone. Start it with @handle: to brief just one, such as a lead who plans and hands off."
       },
       "share": {
         "title": "They talk to each other",
@@ -871,7 +871,7 @@
       },
       "handles": {
         "title": "Handles from the models",
-        "text": "Each member gets a handle from its model and its place in the saved order, such as #opus-1 or #sonnet-1. Instructions can refer to them, for example: #opus-1 leads."
+        "text": "Each member gets a handle from its model and its place in the saved order, such as @opus-1 or @sonnet-1. Instructions can refer to them, for example: @opus-1 leads."
       },
       "instructions": {
         "title": "Instructions you write",
@@ -887,7 +887,7 @@
       },
       "direct": {
         "title": "Talk to one teammate",
-        "text": "Besides telling the whole team, a member can write <broadcast to=\"#sonnet-1\"> to reach one teammate or several (#sonnet-1, #neon-1). Only those members receive it, and the Team feed shows who sent it to whom. Handles use #, never @."
+        "text": "Besides telling the whole team, a member can write <broadcast to=\"@sonnet-1\"> to reach one teammate or several (@sonnet-1, @neon-1). Only those members receive it, and the Team feed shows who sent it to whom. Handles use @; # is for files."
       },
       "hops": {
         "title": "An optional cap on runaway chats",
@@ -1643,7 +1643,7 @@
     "resume_broadcasts": "Resume broadcasts",
     "paused_after": "Broadcasts paused after {{n}} hops.",
     "you": "You",
-    "placeholder_team": "Message the team (#handle to target)",
+    "placeholder_team": "Message the team (@handle to target)",
     "attach": "Attach a file",
     "attaching": "Attaching {{name}}…",
     "attach_failed": "Could not attach {{name}}: {{error}}",

@@ -185,7 +185,7 @@ impl TeamState {
     pub(crate) fn status_summary(&self) -> String {
         self.members
             .iter()
-            .map(|m| format!("#{} {}", m.handle, status_word(&m.status)))
+            .map(|m| format!("@{} {}", m.handle, status_word(&m.status)))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -219,7 +219,7 @@ pub(crate) fn team_preamble(
                 ProviderId::Copilot => "Copilot",
                 ProviderId::Local => "Local AI",
             };
-            format!("- #{handle} ({p}, {model})")
+            format!("- @{handle} ({p}, {model})")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -239,11 +239,11 @@ pub(crate) fn team_preamble(
          \n\
          Communication rules:\n\
          1. Normal text is shown ONLY to the user. Teammates never see normal text.\n\
-         2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"#handle\">...</broadcast> (several: to=\"#a, #b\"). Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one.\n\
+         2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one.\n\
          3. Only use <broadcast> when teammates need to act on or know something (e.g. a plan hand-off, completed deliverable, API contract, blocking question, or review findings).\n\
          This holds even when the user asked you directly: when you review a teammate's work or find something they must fix, broadcast the findings, because they cannot read your reply.\n\
          4. NEVER use <broadcast> for acknowledgments (\"Got it\", \"Starting\"), status chatter, or messages meant only for the user.\n\
-         5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work.{scratch}\n\
+         5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.{scratch}\n\
          {broadcast_rule}. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
          [End Team Session Instructions]"
     )
@@ -252,7 +252,7 @@ pub(crate) fn team_preamble(
 /// The member-specific line after the shared prefix and rich-output note.
 pub(crate) fn team_member_identity(handle: &str) -> String {
     format!(
-        "You are #{handle}, part of a multi-model team working together in the same workspace directory."
+        "You are @{handle}, part of a multi-model team working together in the same workspace directory."
     )
 }
 
@@ -280,7 +280,7 @@ pub(crate) fn format_broadcast_prompt(
     } else {
         batch
             .iter()
-            .map(|b| format!("From #{}:\n{}", b.sender_handle, b.content))
+            .map(|b| format!("From @{}:\n{}", b.sender_handle, b.content))
             .collect::<Vec<_>>()
             .join("\n\n")
     };
@@ -289,18 +289,18 @@ pub(crate) fn format_broadcast_prompt(
         .map(|b| {
             let from = &b.sender_handle;
             match b.targets.as_slice() {
-                [] => format!("Broadcast from #{from} (whole team):\n{}", b.content),
+                [] => format!("Broadcast from @{from} (whole team):\n{}", b.content),
                 [_] => format!(
-                    "Direct message from #{from} (only you see this):\n{}",
+                    "Direct message from @{from} (only you see this):\n{}",
                     b.content
                 ),
                 many => {
                     let to = many
                         .iter()
-                        .map(|h| format!("#{h}"))
+                        .map(|h| format!("@{h}"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("Direct message from #{from} (to {to}):\n{}", b.content)
+                    format!("Direct message from @{from} (to {to}):\n{}", b.content)
                 }
             }
         })
@@ -312,7 +312,7 @@ pub(crate) fn format_broadcast_prompt(
         format!("\n\n{}", digests.join("\n"))
     };
     let prompt_text = format!(
-        "[Team broadcast | status: {status_summary} | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"#handle\">...</broadcast>]\n\n{body}{changed}"
+        "[Team broadcast | status: {status_summary} | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>]\n\n{body}{changed}"
     );
     (sender_handle, display_text, prompt_text)
 }

@@ -52,7 +52,7 @@ fn saved_team(data: &Path) -> SavedTeam {
 }
 
 const SOLO_PROMPT: &str = "Product search takes 2s on big catalogs. Find out why and fix it.";
-const TEAM_TARGET: &str = "#neon-1: ";
+const TEAM_TARGET: &str = "@neon-1: ";
 const TEAM_PROMPT: &str = "Add rate limiting to checkout. Plan it, then hand the rest to the team.";
 
 const CHECKOUT_RS: &str = r#"pub async fn checkout(cart: Cart) -> Result<Order, CheckoutError> {
@@ -347,7 +347,7 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     // Then look over OpenCode's shoulder while its tests run.
     cam.run_until(tests_end - TESTS - 5);
     cam.beat("One teammate's tests run");
-    cam.tab("#v4-flash-1");
+    cam.tab("@v4-flash-1");
     cam.run_until(tests_end - 45);
     cam.still(&out.join("member.png"));
     cam.run_until(tests_end - 20);
@@ -361,9 +361,9 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     cam.done(t + 8, OPUS, 32_000);
     let summary = "Checkout is rate limited end to end:\n\n\
         | Piece | Owner |\n|---|---|\n\
-        | Sliding-window limiter and runbook | #neon-1 |\n\
-        | Countdown on the pay button | #opus-1 |\n\
-        | Checkout wiring, 4 passing tests | #v4-flash-1 |\n\n\
+        | Sliding-window limiter and runbook | @neon-1 |\n\
+        | Countdown on the pay button | @opus-1 |\n\
+        | Checkout wiring, 4 passing tests | @v4-flash-1 |\n\n\
         Review the diff whenever you're ready.";
     let t = cam.think(t, NEON, 28, 640);
     let t = cam.stream(t, NEON, summary, 4);
@@ -375,7 +375,7 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     cam.cut();
 }
 
-/// #opus-1 puts the countdown on the pay button.
+/// @opus-1 puts the countdown on the pay button.
 fn button(cam: &mut Camera, start: u32) -> u32 {
     let intro = "On it. I'll read `Retry-After` and keep the button off until it expires.";
     let t = cam.think(start, OPUS, 18, 210);
@@ -390,7 +390,7 @@ fn button(cam: &mut Camera, start: u32) -> u32 {
     cam.done(t + 2, OPUS, 31_000)
 }
 
-/// #neon-1 documents the limit while the others build.
+/// @neon-1 documents the limit while the others build.
 fn runbook(cam: &mut Camera, start: u32) -> u32 {
     let intro = "While they build, I'll write a runbook note so on-call knows what a `429` means.";
     let t = cam.think(start + 2, NEON, 44, 420);
@@ -404,7 +404,7 @@ fn runbook(cam: &mut Camera, start: u32) -> u32 {
     cam.done(t + 2, NEON, 41_000)
 }
 
-/// #v4-flash-1 wires the limiter into checkout, tests it and tells the team. Returns the frame the
+/// @v4-flash-1 wires the limiter into checkout, tests it and tells the team. Returns the frame the
 /// test run ends on.
 fn wiring(cam: &mut Camera, start: u32) -> u32 {
     let intro = "I'll wire the limiter into checkout, then prove it with tests.";
@@ -464,8 +464,8 @@ fn lead_plans(cam: &mut Camera) {
     let contract =
         "**Contract:** over the limit, `POST /checkout` answers `429` with `Retry-After`.\n\n\
         ```rust\nErr(CheckoutError::RateLimited { retry_after })\n```\n\
-        - #opus-1: show a countdown on the pay button\n\
-        - #v4-flash-1: wire it into checkout and test it";
+        - @opus-1: show a countdown on the pay button\n\
+        - @v4-flash-1: wire it into checkout and test it";
     cam.say(t, NEON, plan, Some(contract));
 }
 

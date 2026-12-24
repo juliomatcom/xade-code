@@ -106,10 +106,10 @@ pub fn lead_handle(members: &[SavedTeamMember]) -> Option<String> {
     member_handles(members).into_iter().nth(index)
 }
 
-/// `#opus-1 · #neon-1`: the handles a roster gets.
+/// `@opus-1 · @neon-1`: the handles a roster gets.
 pub fn handle_list(members: &[SavedTeamMember]) -> String {
     let handles = member_handles(members);
-    let tagged: Vec<String> = handles.iter().map(|h| format!("#{h}")).collect();
+    let tagged: Vec<String> = handles.iter().map(|h| format!("@{h}")).collect();
     tagged.join(" \u{b7} ")
 }
 
@@ -266,9 +266,9 @@ mod tests {
             lead: false,
         };
         let mut roster = [member("claude-opus-4-6"), member("claude-opus-4-6")];
-        assert_eq!(handle_list(&roster), "#opus-1 \u{b7} #opus-2");
+        assert_eq!(handle_list(&roster), "@opus-1 \u{b7} @opus-2");
         roster[0].name = "Ada".into();
-        assert_eq!(handle_list(&roster), "#Ada \u{b7} #opus-1");
+        assert_eq!(handle_list(&roster), "@Ada \u{b7} @opus-1");
     }
 
     fn live(model: &str, handle: &str) -> SessionVm {

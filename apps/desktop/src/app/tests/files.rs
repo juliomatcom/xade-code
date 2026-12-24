@@ -195,7 +195,7 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
     };
     ctx.run_pass(raw, |ctx| app.handle_drops(ctx))
         .drop_without_applying_deltas();
-    assert_eq!(app.sessions[&id].input, "@a.rs ");
+    assert_eq!(app.sessions[&id].input, "#a.rs ");
     assert!(app.warning_text().is_none());
 
     // On Home there is no session window to receive it.
@@ -206,7 +206,7 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
     };
     ctx.run_pass(raw, |ctx| app.handle_drops(ctx))
         .drop_without_applying_deltas();
-    assert_eq!(app.sessions[&id].input, "@a.rs ");
+    assert_eq!(app.sessions[&id].input, "#a.rs ");
     assert!(app.warning_text().is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }

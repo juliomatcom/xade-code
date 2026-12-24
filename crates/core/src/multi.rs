@@ -130,13 +130,13 @@ pub fn is_handle_char(c: char) -> bool {
     (c.is_alphanumeric() && !BLANK_LETTERS.contains(&c)) || c == '_' || c == '-'
 }
 
-/// A user's chosen name as a handle: letters (any script), digits, `-` and `_` only (so `#name:` and
-/// `<broadcast to="#name">` parse), whitespace as `-`, at most `MAX_HANDLE_LEN` characters.
+/// A user's chosen name as a handle: letters (any script), digits, `-` and `_` only (so `@name:` and
+/// `<broadcast to="@name">` parse), whitespace as `-`, at most `MAX_HANDLE_LEN` characters.
 /// `None` when nothing usable is left.
 pub fn sanitize_handle(raw: &str) -> Option<String> {
     let mapped: String = raw
         .trim()
-        .trim_start_matches('#')
+        .trim_start_matches(['@', '#'])
         .chars()
         .filter_map(|c| match c {
             c if c.is_whitespace() => Some('-'),
@@ -237,9 +237,9 @@ pub struct BroadcastPayload {
 
 const OPEN_TAG: &str = "<broadcast";
 
-/// Parses an opening `<broadcast>` / `<broadcast to="#a, #b">` tag at the start of `s`.
-/// Returns the tag's byte length and its lenient `to` handles (empty = everyone). The tag must
-/// close with `>` on the same line.
+/// Parses an opening `<broadcast>` / `<broadcast to="@a, @b">` tag at the start of `s`.
+/// `#` targets are still accepted on read. Returns the tag's byte length and its lenient `to`
+/// handles (empty = everyone). The tag must close with `>` on the same line.
 fn parse_open_tag(s: &str) -> Option<(usize, Vec<String>)> {
     if !starts_with_ci(s, OPEN_TAG) {
         return None;
@@ -544,16 +544,16 @@ pub fn extract_broadcasts(text: &str) -> Vec<BroadcastPayload> {
         .collect()
 }
 
-/// Parses an optional leading `#<handle>: <message>` prefix against the active team `handles`.
-/// Requires no whitespace between `#` and the handle (so Markdown `# heading:` is not hijacked).
+/// Parses an optional leading `@<handle>: <message>` prefix against the active team `handles`.
+/// Requires no whitespace between `@` and the handle (so `@ handle:` is not a target).
 /// Returns `(Some(canonical_handle), trimmed_body)` when the handle matches (even if `body` is
 /// empty, so callers ignore an empty targeted command instead of broadcasting it to everyone);
 /// otherwise `(None, trimmed_text)` (send to all).
 pub fn parse_user_target<'a>(text: &'a str, handles: &[String]) -> (Option<String>, &'a str) {
     let trimmed = text.trim();
-    if let Some(after_hash) = trimmed.strip_prefix('#') {
-        if let Some((candidate, rest)) = after_hash.split_once(':') {
-            // Disallow whitespace after `#` so `# opus-1: notes` (Markdown heading) stays untargeted.
+    if let Some(after_at) = trimmed.strip_prefix('@') {
+        if let Some((candidate, rest)) = after_at.split_once(':') {
+            // Disallow whitespace after `@` so `@ opus-1: notes` stays untargeted.
             if !candidate.starts_with(char::is_whitespace) {
                 let candidate = candidate.trim_end();
                 if let Some(matched) = handles.iter().find(|h| h.eq_ignore_ascii_case(candidate)) {
@@ -624,9 +624,14 @@ mod tests {
             sanitize_handle(" #Ada Lovelace! "),
             Some("Ada-Lovelace".into())
         );
+        assert_eq!(
+            sanitize_handle("@Ada Lovelace!"),
+            Some("Ada-Lovelace".into())
+        );
         assert_eq!(sanitize_handle("a:b"), Some("ab".into()));
         assert_eq!(sanitize_handle("José"), Some("José".into()));
         assert_eq!(sanitize_handle("  # "), None);
+        assert_eq!(sanitize_handle("  @ "), None);
         // Nothing visible, nothing taken: space, no-break space, zero-width and blank letters.
         for blank in [
             "",
@@ -698,7 +703,7 @@ mod tests {
             "```\n",
             "<broadcast>\n",
             "Plan ready:\n",
-            "- #sonnet-1: API\n",
+            "- @sonnet-1: API\n",
             "</broadcast>\n",
             "User note after.\n",
             "<BROADCAST>Second note</BROADCAST>\n",
@@ -706,7 +711,7 @@ mod tests {
         );
         let broadcasts = extract_broadcasts(text);
         let bodies: Vec<&str> = broadcasts.iter().map(|b| b.content.as_str()).collect();
-        assert_eq!(bodies, ["Plan ready:\n- #sonnet-1: API", "Second note"]);
+        assert_eq!(bodies, ["Plan ready:\n- @sonnet-1: API", "Second note"]);
         assert!(broadcasts.iter().all(|b| b.targets.is_empty()));
         let segs = split_broadcast_segments(text);
         assert!(
@@ -821,12 +826,17 @@ mod tests {
     fn parse_user_target_matches_active_handles_only() {
         let handles = vec!["opus-1".into(), "sonnet-1".into(), "neon-1".into()];
         assert_eq!(
-            parse_user_target("#opus-1: Plan Feature X", &handles),
+            parse_user_target("@opus-1: Plan Feature X", &handles),
             (Some("opus-1".into()), "Plan Feature X")
         );
         assert_eq!(
-            parse_user_target("#OPUS-1: case insensitive", &handles),
+            parse_user_target("@OPUS-1: case insensitive", &handles),
             (Some("opus-1".into()), "case insensitive")
+        );
+        // `#handle:` no longer targets a member; it is plain text.
+        assert_eq!(
+            parse_user_target("#opus-1: old prefix", &handles),
+            (None, "#opus-1: old prefix")
         );
         assert_eq!(
             parse_user_target("# Heading: not a handle", &handles),
@@ -837,12 +847,12 @@ mod tests {
             (None, "Everyone work together")
         );
         assert_eq!(
-            parse_user_target("#opus-1:   ", &handles),
+            parse_user_target("@opus-1:   ", &handles),
             (Some("opus-1".into()), "")
         );
         assert_eq!(
-            parse_user_target("# opus-1: Markdown heading", &handles),
-            (None, "# opus-1: Markdown heading")
+            parse_user_target("@ opus-1: no space after symbol", &handles),
+            (None, "@ opus-1: no space after symbol")
         );
     }
 
@@ -885,20 +895,27 @@ mod tests {
     fn broadcast_to_attribute_is_parsed_leniently() {
         let one = vec![vec!["opus-1".to_string()]];
         for tag in [
+            r##"<broadcast to="@opus-1">x</broadcast>"##,
             r#"<broadcast to="opus-1">x</broadcast>"#,
             r##"<broadcast to="#opus-1">x</broadcast>"##,
+            "<broadcast to='@opus-1'>x</broadcast>",
+            "<broadcast to=@opus-1>x</broadcast>",
             "<broadcast to='#opus-1'>x</broadcast>",
             "<broadcast to=#opus-1>x</broadcast>",
             "<broadcast to=opus-1>x</broadcast>",
+            r##"<BROADCAST TO = "@opus-1" >x</BROADCAST>"##,
             r##"<BROADCAST TO = "#opus-1" >x</BROADCAST>"##,
         ] {
             assert_eq!(targets_of(tag), one, "{tag}");
         }
         let two = vec![vec!["opus-1".to_string(), "sonnet-1".to_string()]];
         for tag in [
+            r##"<broadcast to="@opus-1, @sonnet-1">x</broadcast>"##,
             r##"<broadcast to="#opus-1, #sonnet-1">x</broadcast>"##,
+            r##"<broadcast to="@opus-1 @sonnet-1">x</broadcast>"##,
             r##"<broadcast to="#opus-1 #sonnet-1">x</broadcast>"##,
             r##"<broadcast to="opus-1,sonnet-1,OPUS-1">x</broadcast>"##,
+            "<broadcast to=@opus-1, @sonnet-1>x</broadcast>",
             "<broadcast to=#opus-1, #sonnet-1>x</broadcast>",
         ] {
             assert_eq!(targets_of(tag), two, "{tag}");

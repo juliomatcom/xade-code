@@ -1,4 +1,4 @@
-//! The `@` file-mention popup and inserting `@path` mentions into the input.
+//! The `#` file-mention popup and inserting `#path` mentions into the input.
 
 use std::path::{Path, PathBuf};
 
@@ -9,13 +9,13 @@ use crate::chat::{attach, mention};
 use crate::settings::theme;
 use egui::{Key, Modifiers, RichText};
 
-/// A mention being typed at the cursor, while the popup is showing.
+/// A `#` mention being typed at the cursor, while the popup is showing.
 pub(crate) struct Typing {
     start: usize,
     cursor: usize,
 }
 
-/// Decides whether the `@` popup is open this frame and handles its keys (Up/Down, Enter or
+/// Decides whether the `#` popup is open this frame and handles its keys (Up/Down, Enter or
 /// Tab to pick, Esc to dismiss) before the text box sees them.
 pub(super) fn mention_popup_start(
     ui: &egui::Ui,
@@ -117,7 +117,7 @@ pub(crate) fn start_for(
     Some(typing)
 }
 
-/// Replaces the typed `@query` with the `idx`-th match and puts the cursor after it.
+/// Replaces the typed `#query` with the `idx`-th match and puts the cursor after it.
 fn accept_mention_for(
     ctx: &egui::Context,
     input: &mut String,
@@ -207,8 +207,8 @@ pub(crate) fn show_for(
     }
 }
 
-/// `@path` for the CLI to expand: relative to the session folder when inside it, quoted when
-/// the path has whitespace.
+/// `#path` in the input (converted to `@path` for the provider prompt): relative to the session
+/// folder when inside it, quoted when the path has whitespace.
 fn mention(cwd: &Path, path: &Path) -> String {
     mention::token(&path.strip_prefix(cwd).unwrap_or(path).to_string_lossy())
 }
@@ -248,14 +248,14 @@ mod tests {
     #[test]
     fn mentions_are_relative_inside_the_folder_and_quoted_with_spaces() {
         let cwd = Path::new("/p");
-        assert_eq!(mention(cwd, Path::new("/p/src/a.rs")), "@src/a.rs");
+        assert_eq!(mention(cwd, Path::new("/p/src/a.rs")), "#src/a.rs");
         assert_eq!(
             mention(cwd, Path::new("/elsewhere/b.txt")),
-            "@/elsewhere/b.txt"
+            "#/elsewhere/b.txt"
         );
         assert_eq!(
             mention(cwd, Path::new("/p/my notes.txt")),
-            "@\"my notes.txt\""
+            "#\"my notes.txt\""
         );
     }
 
@@ -270,9 +270,9 @@ mod tests {
         v.cwd = dir.clone();
         insert_mentions(&mut v, &[dir.join("a.rs"), dir.join("b c.rs")]);
         assert!(v.attach_note.is_none());
-        assert_eq!(v.input, "look at @a.rs @\"b c.rs\" ");
+        assert_eq!(v.input, "look at #a.rs #\"b c.rs\" ");
         insert_mentions(&mut v, &[dir.join("d.rs")]);
-        assert_eq!(v.input, "look at @a.rs @\"b c.rs\" @d.rs ");
+        assert_eq!(v.input, "look at #a.rs #\"b c.rs\" #d.rs ");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -287,7 +287,7 @@ mod tests {
         let mut v = vm(String::new());
         v.cwd = dir.clone();
         insert_mentions(&mut v, &[dir.join("clip.mov"), dir.join("gone.txt")]);
-        assert_eq!(v.input, "@clip.mov ");
+        assert_eq!(v.input, "#clip.mov ");
         let (note, _) = v.attach_note.clone().unwrap();
         assert!(note.ends_with("gone.txt"), "{note}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -301,21 +301,21 @@ mod tests {
         v.mention
             .set_files(vec!["README.md".into(), "src/main.rs".into()]);
         frame(&ctx, &mut v, vec![], true);
-        frame(&ctx, &mut v, vec![egui::Event::Text("@ma".into())], false);
+        frame(&ctx, &mut v, vec![egui::Event::Text("#ma".into())], false);
         let out = frame(&ctx, &mut v, vec![], false);
         assert!(!out.index, "the list is already loaded");
-        assert_eq!(v.input, "@ma");
+        assert_eq!(v.input, "#ma");
         assert_eq!(v.mention.matches, ["src/main.rs"]);
         assert!(v.mention.popup_rect.is_some(), "popup drawn");
 
         // Enter picks the row and does not add a newline.
         frame(&ctx, &mut v, vec![press(egui::Key::Enter)], false);
-        assert_eq!(v.input, "@src/main.rs ");
+        assert_eq!(v.input, "#src/main.rs ");
         assert!(v.mention.popup_rect.is_none());
 
         // Typing on continues after the inserted mention.
         frame(&ctx, &mut v, vec![egui::Event::Text("ok".into())], false);
-        assert_eq!(v.input, "@src/main.rs ok");
+        assert_eq!(v.input, "#src/main.rs ok");
     }
 
     #[test]
@@ -325,24 +325,24 @@ mod tests {
         let mut v = vm(String::new());
         v.mention.set_files(vec!["src/main.rs".into()]);
         frame(&ctx, &mut v, vec![], true);
-        frame(&ctx, &mut v, vec![egui::Event::Text("@m".into())], false);
+        frame(&ctx, &mut v, vec![egui::Event::Text("#m".into())], false);
         frame(&ctx, &mut v, vec![], false);
         assert!(v.mention.popup_rect.is_some());
         frame(&ctx, &mut v, vec![press(egui::Key::Escape)], false);
         frame(&ctx, &mut v, vec![], false);
         assert!(v.mention.popup_rect.is_none());
-        assert_eq!(v.input, "@m");
+        assert_eq!(v.input, "#m");
     }
 
     #[test]
     fn moving_the_cursor_into_an_existing_mention_does_not_open_the_popup() {
         let ctx = egui::Context::default();
         crate::settings::theme::apply(&ctx);
-        let mut v = vm("see @src/main.rs ok".into());
+        let mut v = vm("see #src/main.rs ok".into());
         v.mention.set_files(vec!["src/main.rs".into()]);
         frame(&ctx, &mut v, vec![], true);
         frame(&ctx, &mut v, vec![press(egui::Key::End)], false);
-        // Move left over " ok" so the cursor sits at the end of the `@path` token.
+        // Move left over " ok" so the cursor sits at the end of the `#path` token.
         for _ in 0..3 {
             frame(&ctx, &mut v, vec![press(egui::Key::ArrowLeft)], false);
         }
@@ -352,7 +352,7 @@ mod tests {
             "cursor move opened the popup"
         );
         assert!(!out.index);
-        assert_eq!(v.input, "see @src/main.rs ok");
+        assert_eq!(v.input, "see #src/main.rs ok");
     }
 
     #[test]
@@ -362,7 +362,7 @@ mod tests {
         let mut v = vm(String::new());
         v.mention.set_files(vec!["ab.rs".into()]);
         frame(&ctx, &mut v, vec![], true);
-        frame(&ctx, &mut v, vec![egui::Event::Text("@ab".into())], false);
+        frame(&ctx, &mut v, vec![egui::Event::Text("#ab".into())], false);
         frame(&ctx, &mut v, vec![], false);
         assert!(v.mention.popup_rect.is_some());
         assert_eq!(v.mention.matches, ["ab.rs"]);
@@ -374,7 +374,7 @@ mod tests {
         crate::settings::theme::apply(&ctx);
         let mut v = vm(String::new());
         frame(&ctx, &mut v, vec![], true);
-        frame(&ctx, &mut v, vec![egui::Event::Text("@".into())], false);
+        frame(&ctx, &mut v, vec![egui::Event::Text("#".into())], false);
         let out = frame(&ctx, &mut v, vec![], false);
         assert!(out.index);
     }

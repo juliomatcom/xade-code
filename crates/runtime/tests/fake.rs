@@ -599,6 +599,43 @@ async fn context_goes_to_the_provider_but_not_into_the_transcript() {
 }
 
 #[tokio::test]
+async fn file_mentions_stay_hash_when_stored_and_reach_the_provider_as_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    let mut h = common::start(dir.path(), provider.clone()).await;
+    std::fs::write(h.cwd.join("a.rs"), "fn main() {}").unwrap();
+
+    h.create("haiku");
+    let ev = h.until_status(5, SessionStatus::Idle).await;
+    let id = ev
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::SessionCreated(s) => Some(s.id),
+            _ => None,
+        })
+        .expect("SessionCreated");
+
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "review #a.rs and #missing.rs".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until_status(5, SessionStatus::Idle).await;
+    xade_runtime::flush(&h.writer).await;
+
+    assert_eq!(
+        *provider.prompts.lock().unwrap(),
+        vec!["review @a.rs and #missing.rs".to_string()]
+    );
+    let (_, msgs) = h.reader.load_session(id).await.unwrap();
+    let user = msgs.iter().find(|m| m.role == Role::User).unwrap();
+    assert_eq!(user.content_text, "review #a.rs and #missing.rs");
+}
+
+#[tokio::test]
 async fn a_session_is_stored_only_once_a_message_is_sent() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::default());

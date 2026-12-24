@@ -111,7 +111,7 @@ fn the_tree_menu_renames_a_file_and_asks_before_deleting() {
             .any(|n| {
                 n.accesskit_node()
                     .value()
-                    .is_some_and(|v| v.contains("@old.txt"))
+                    .is_some_and(|v| v.contains("#old.txt"))
             })
     });
 

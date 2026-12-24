@@ -172,7 +172,7 @@ export default function App() {
   );
   const mode = voiceMode(state.protocol, state.voiceReady);
   const voiceApi = useMemo(() => (mode === "off" ? undefined : { mode, jobs: voiceJobs.current, link: voiceLink }), [mode, voiceLink]);
-  /// Sends a picked file to the desktop and resolves with the `@path` mention it saved it under.
+  /// Sends a picked file to the desktop and resolves with the `#path` mention it saved it under.
   const attach = useCallback(async (file: File) => {
     const l = link.current;
     if (!l) throw new Error("not connected");
@@ -675,6 +675,7 @@ export default function App() {
         <ChatView
           summary={state.sessions.find((s) => s.id === opened.id)}
           opened={opened}
+          protocol={state.protocol}
           send={send}
           attach={state.protocol >= 2 ? attach : undefined}
           close={state.protocol >= 3 ? closeChat : undefined}

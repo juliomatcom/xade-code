@@ -221,7 +221,7 @@ pub enum UiMsg {
         roots: Vec<PathBuf>,
         files: Vec<Vec<String>>,
     },
-    /// A session or multi-session folder's file list for `@` autocomplete.
+    /// A session or multi-session folder's file list for `#` autocomplete.
     Files {
         target: WindowKind,
         files: Vec<String>,

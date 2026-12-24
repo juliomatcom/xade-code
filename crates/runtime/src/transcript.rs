@@ -31,7 +31,7 @@ pub fn transcript(messages: &[Message]) -> String {
 /// Like [`transcript`], concatenating one or more `(messages, default_assistant_label)` sections
 /// into a single `<previous_conversation>` block. Each `Role::Assistant` line uses its
 /// `sender_handle` when present, otherwise the section's `default_assistant_label` (for example
-/// `#opus-1` in a promoted multi-session).
+/// `@opus-1` in a promoted multi-session).
 pub fn transcript_sections(sections: &[(&[Message], &str)]) -> String {
     let items: Vec<String> = sections
         .iter()
@@ -353,8 +353,8 @@ mod tests {
             msg(Role::User, "followup"),
             msg(Role::Assistant, "own reply"),
         ];
-        let t = transcript_sections(&[(&seeded, "#opus-1"), (&own, "#neon-1")]);
-        assert!(t.contains("[user] start\n[#opus-1] first reply\n[claude-opus-4-6] original reply\n[user] followup\n[#neon-1] own reply\n"));
+        let t = transcript_sections(&[(&seeded, "@opus-1"), (&own, "@neon-1")]);
+        assert!(t.contains("[user] start\n[@opus-1] first reply\n[claude-opus-4-6] original reply\n[user] followup\n[@neon-1] own reply\n"));
         assert!(!t.contains("[assistant]"));
     }
 
@@ -372,7 +372,7 @@ mod tests {
             Role::Assistant,
             &format!("{} LAST_MESSAGE_END", "l".repeat(500)),
         ));
-        let out = transcript_capped(&messages, "#opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
+        let out = transcript_capped(&messages, "@opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
         assert!(
             out.len() <= REFRESH_TRANSCRIPT_MAX_BYTES,
             "{} bytes",
@@ -390,7 +390,7 @@ mod tests {
                 "x".repeat(REFRESH_TRANSCRIPT_MAX_BYTES)
             ),
         );
-        let out = transcript_capped(&[first, huge], "#opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
+        let out = transcript_capped(&[first, huge], "@opus-1", REFRESH_TRANSCRIPT_MAX_BYTES);
         assert!(
             out.len() <= REFRESH_TRANSCRIPT_MAX_BYTES,
             "{} bytes",

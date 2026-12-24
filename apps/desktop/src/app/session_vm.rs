@@ -65,7 +65,7 @@ pub struct SessionVm {
     pub sent_effort: xade_core::Effort,
     /// Whether another process shares or has changed this live session's transcript.
     pub sync: running::SessionSync,
-    /// `@` file autocomplete of the composer.
+    /// `#` file autocomplete of the composer.
     pub mention: crate::chat::mention::MentionState,
     /// Why an attachment was refused, shown above the input until it expires or a send.
     pub attach_note: Option<(String, std::time::Instant)>,

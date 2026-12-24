@@ -393,7 +393,7 @@ pub enum HostMsg {
         kind: SessionKind,
         event: RemoteDelta,
     },
-    /// A finished upload: `mention` is the `@path` token that points the agent at the file.
+    /// A finished upload: `mention` is the `#path` token that points the agent at the file.
     Uploaded {
         upload_id: String,
         mention: String,
@@ -461,6 +461,9 @@ pub enum ClientMsg {
         id: String,
         kind: SessionKind,
     },
+    /// Sends a user message. In a multi-session a leading `@handle:` targets one member (for
+    /// desktops before protocol 5 the page sends `#handle:` instead); file mentions are
+    /// `#path`. Since protocol 2; `@handle:` since protocol 5.
     Send {
         id: String,
         kind: SessionKind,
@@ -730,7 +733,7 @@ mod tests {
             ClientMsg::Send {
                 id: "a".into(),
                 kind: SessionKind::Multi,
-                text: "#neon: hi".into(),
+                text: "@neon: hi".into(),
                 steer: true,
             },
             ClientMsg::Interrupt {

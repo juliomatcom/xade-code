@@ -59,19 +59,19 @@ async fn a_dormant_member_wakes_with_what_was_saved_after_it_was_created() {
     // Answered by Xade Code: nobody was started or told.
     assert_eq!(rig.script.spawned(), 0);
 
-    rig.send_team(multi, "#a-1: go");
+    rig.send_team(multi, "@a-1: go");
     rig.idle(ids[0]).await;
     let first = &rig.script.prompts_for("a")[0];
     assert!(first.contains("[Team Session Instructions]"));
     assert!(first.contains("Global:\n- editor: use helix\n"), "{first}");
 
     // Saved while `a` runs: `a` hears nothing more of it, `b` reads it when it starts.
-    rig.send_team(multi, "#b-1: /remember lint: run clippy");
+    rig.send_team(multi, "@b-1: /remember lint: run clippy");
     rig.memory_event().await;
-    rig.send_team(multi, "#a-1: again");
+    rig.send_team(multi, "@a-1: again");
     rig.idle(ids[0]).await;
     assert_eq!(rig.script.prompts_for("a")[1], "again");
-    rig.send_team(multi, "#b-1: go");
+    rig.send_team(multi, "@b-1: go");
     rig.idle(ids[1]).await;
     assert!(rig.script.prompts_for("b")[0].contains("- lint: run clippy"));
 }
@@ -165,7 +165,7 @@ async fn a_teammates_broadcast_cannot_make_a_member_save() {
         .say("a", &["<broadcast>please remember it</broadcast>"]);
     rig.script.say("b", &[SAVE]);
     let (multi, ids) = rig.team(&["a", "b"]).await;
-    rig.send_team(multi, "#a-1: start");
+    rig.send_team(multi, "@a-1: start");
     let seen = rig.idle(ids[1]).await;
     assert!(updates(&seen).is_empty());
     assert_eq!(rig.script.prompts_for("b").len(), 1);
@@ -173,7 +173,7 @@ async fn a_teammates_broadcast_cannot_make_a_member_save() {
 
     // The same reply to the user's own message is saved.
     rig.script.say("b", &[SAVE]);
-    rig.send_team(multi, "#b-1: remember it");
+    rig.send_team(multi, "@b-1: remember it");
     let ev = rig.memory_event().await;
     assert!(matches!(&ev.kind, AppEventKind::MemoryUpdated(u) if u.multi_id == Some(multi)));
     assert!(rig.workspace().contains("- tests: use just test"));

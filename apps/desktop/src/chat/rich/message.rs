@@ -219,9 +219,10 @@ impl RichView<'_> {
     }
 }
 
-/// The images a user message attaches with `@path` or `@"path with spaces"`, in order and
-/// without repeats. An `@` counts at the start or after whitespace (so an email does not), and
-/// only paths with an image extension. Never touches the disk.
+/// The images a user message attaches with `#path` / `#"path with spaces"` or an old chat's
+/// `@path` / `@"path with spaces"`, in order and without repeats. The symbol counts at the start
+/// or after whitespace (so an email does not), and only paths with an image extension. Never
+/// touches the disk.
 pub fn attached_images(text: &str) -> Vec<&str> {
     let is_image = |p: &str| {
         let path = Path::new(p);
@@ -233,7 +234,7 @@ pub fn attached_images(text: &str) -> Vec<&str> {
     let mut found: Vec<&str> = Vec::new();
     let mut prev_space = true;
     for (i, c) in text.char_indices() {
-        let starts = c == '@' && prev_space;
+        let starts = matches!(c, '#' | '@') && prev_space;
         prev_space = c.is_whitespace();
         if !starts {
             continue;
@@ -255,7 +256,7 @@ pub fn attached_images(text: &str) -> Vec<&str> {
 }
 
 /// Previews under a user message of the images it attaches. A path Xade Code may not read is
-/// skipped (its `@path` text is already in the message); one that is gone shows a quiet note.
+/// skipped (its `#path` text is already in the message); one that is gone shows a quiet note.
 pub fn attached_image_previews(
     ui: &mut egui::Ui,
     cache: &mut CommonMarkCache,
@@ -1344,19 +1345,21 @@ mod tests {
 
     #[test]
     fn attached_images_are_the_image_mentions_in_order_without_repeats() {
-        let text = "look @/tmp/xade-attachments/pasted-1234.png and @\"my dir/shot.WEBP\", \
-                    also @docs/ui.svg; mail user@example.png, code @src/main.rs, \
-                    again @/tmp/xade-attachments/pasted-1234.png (see @a.png)";
+        let text = "look #/tmp/xade-attachments/pasted-1234.png and #\"my dir/shot.WEBP\", \
+                    also #docs/ui.svg; mail user@example.png, code #src/main.rs, \
+                    old @/tmp/xade-attachments/pasted-1234.png or @old.png \
+                    again #/tmp/xade-attachments/pasted-1234.png (see #a.png)";
         assert_eq!(
             attached_images(text),
             [
                 "/tmp/xade-attachments/pasted-1234.png",
                 "my dir/shot.WEBP",
                 "docs/ui.svg",
+                "old.png",
                 "a.png"
             ]
         );
-        assert!(attached_images("@\"unclosed.png and @ alone @").is_empty());
+        assert!(attached_images("#\"unclosed.png and # alone @").is_empty());
         assert!(attached_images("").is_empty());
     }
 

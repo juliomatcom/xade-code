@@ -1,5 +1,6 @@
 //! Session manager and per-session actors between the UI and the providers.
 
+mod file_mentions;
 mod fork;
 mod fsutil;
 pub mod git;
@@ -290,7 +291,7 @@ pub enum ManagerCmd {
     OpenMulti {
         multi_id: MultiSessionId,
     },
-    /// Sends a user message to a multi-session (`#handle: msg` targets one member; otherwise all).
+    /// Sends a user message to a multi-session (`@handle: msg` targets one member; otherwise all).
     /// Only user messages can steer (`steer: true`); broadcasts always queue.
     SendMulti {
         multi_id: MultiSessionId,

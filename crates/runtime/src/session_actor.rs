@@ -875,7 +875,8 @@ impl Actor {
             self.human_turn = self.scheduled.is_none();
             self.set_status(SessionStatus::Streaming);
         }
-        let prompt = self.build_prompt(context, text, true).await;
+        let prompt_text = crate::file_mentions::expand_file_mentions(&text, &self.cwd);
+        let prompt = self.build_prompt(context, prompt_text, true).await;
         self.send_prompt(prompt);
     }
 

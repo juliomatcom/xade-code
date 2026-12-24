@@ -5,9 +5,9 @@ import { REPO } from "./Layout";
 import { href } from "./i18n";
 
 // The three team members shown in the live stage, in tones of jade.
-const opus = { ...clis.claude, handle: "#opus-1", color: "#6ee7b7" };
-const neon = { ...clis.antigravity, handle: "#neon-1", color: "#34d399" };
-const sol = { ...clis.codex, handle: "#gpt-sol-1", color: "#10b981" };
+const opus = { ...clis.claude, handle: "@opus-1", color: "#6ee7b7" };
+const neon = { ...clis.antigravity, handle: "@neon-1", color: "#34d399" };
+const sol = { ...clis.codex, handle: "@gpt-sol-1", color: "#10b981" };
 type Member = typeof opus;
 
 function Avatar({ member, className = "size-9" }: { member: Member; className?: string }) {

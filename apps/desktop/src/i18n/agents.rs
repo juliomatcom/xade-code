@@ -333,8 +333,8 @@ pub const EN: Strings = Strings {
     teams_member_unavailable: "Not available here: it is kept as saved until you replace it.",
     teams_add_model: "Add model",
     teams_save: "Save",
-    teams_handles_note: "Type in a handle to name a member (for example #leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
-    teams_member_lead: |handle| format!("Team lead #{handle}"),
+    teams_handles_note: "Type in a handle to name a member (for example @leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
+    teams_member_lead: |handle| format!("Team lead @{handle}"),
     teams_member_lead_tip: "Team lead: new prompts open on this member's To: pill. Click again to clear.",
     teams_retry: "Retry",
     teams_loading: "Loading the team",
@@ -343,11 +343,11 @@ pub const EN: Strings = Strings {
     teams_reload_hint: "Drop what is typed here and show the file",
     teams_overwrite: "Overwrite",
     teams_overwrite_hint: "Replace the file with what is typed here",
-    teams_instructions_hint: "Who does what, who leads, how to work together.\nFor example: #opus-1 leads and reviews; #sonnet-1 implements.",
+    teams_instructions_hint: "Who does what, who leads, how to work together.\nFor example: @opus-1 leads and reviews; @sonnet-1 implements.",
     teams_instructions_field: "Team instructions",
     teams_instructions_everyone: "Everyone",
     teams_instructions_member_hint: |handle| {
-        format!("Only #{handle} reads this, after the part for everyone.")
+        format!("Only @{handle} reads this, after the part for everyone.")
     },
     teams_instructions_orphan: "No member has this handle, so nobody reads this part. Name a member after it, or clear it.",
     teams_open_editor: "Open in editor",

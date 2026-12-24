@@ -158,7 +158,7 @@
       "pause": "Wstrzymaj",
       "multi": {
         "label": "Multi-Session",
-        "alt": "Demo Xade Code: Multi-Session z #neon-1 na Antigravity, #opus-1 na Claude Code i #v4-flash-1 na OpenCode planuje, koduje i testuje funkcję w jednym oknie, a obok samodzielna sesja naprawia wolne zapytanie"
+        "alt": "Demo Xade Code: Multi-Session z @neon-1 na Antigravity, @opus-1 na Claude Code i @v4-flash-1 na OpenCode planuje, koduje i testuje funkcję w jednym oknie, a obok samodzielna sesja naprawia wolne zapytanie"
       },
       "terminals": {
         "label": "Terminale",
@@ -279,7 +279,7 @@
       },
       "direct": {
         "title": "Bezpośrednie wiadomości zespołu",
-        "desc": "W Multi-Session modele mogą napisać do całego zespołu albo do jednego członka po jego #uchwycie."
+        "desc": "W Multi-Session modele mogą napisać do całego zespołu albo do jednego członka po jego @uchwycie."
       },
       "voice": {
         "title": "Wprowadzanie głosem",
@@ -379,7 +379,7 @@
         },
         "multi": {
           "q": "Czym jest Multi-Session?",
-          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących w tym samym folderze. Piszesz do wszystkich albo do jednego, wskazując go przez #uchwyt, a oni przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
+          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących w tym samym folderze. Piszesz do wszystkich albo do jednego, wskazując go przez @uchwyt, a oni przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
         },
         "broadcasts": {
           "q": "Czy modele w Multi-Session widzą wszystko, co pisze każdy z nich?",
@@ -436,7 +436,7 @@
     "reasons": {
       "team": {
         "title": "Zbuduj zespół modeli",
-        "text": "Claude, Codex, Antigravity, OpenCode, Grok i GitHub Copilot pracują w jednym czacie i jednym folderze. Pisz do wszystkich naraz albo wyślij zadanie jednemu, wskazując go przez #uchwyt. Przekazują sobie plany, kod i wyniki testów – całemu zespołowi lub prosto jednemu #uchwytowi – a jeden kanał pokazuje każdą odpowiedź."
+        "text": "Claude, Codex, Antigravity, OpenCode, Grok i GitHub Copilot pracują w jednym czacie i jednym folderze. Pisz do wszystkich naraz albo wyślij zadanie jednemu, wskazując go przez @uchwyt. Przekazują sobie plany, kod i wyniki testów – całemu zespołowi lub prosto jednemu @uchwytowi – a jeden kanał pokazuje każdą odpowiedź."
       },
       "small": {
         "title": "Mała, natywna aplikacja",
@@ -468,7 +468,7 @@
     "rows": {
       "models": {
         "topic": "Praca z kilkoma modelami",
-        "xade": "Jeden czat, jeden folder. Pisz do wszystkich modeli naraz albo do jednego przez #uchwyt",
+        "xade": "Jeden czat, jeden folder. Pisz do wszystkich modeli naraz albo do jednego przez @uchwyt",
         "t3": "Każdy agent pracuje we własnym wątku"
       },
       "size": {
@@ -660,7 +660,7 @@
       },
       "talk": {
         "title": "Rozmawiaj ze wszystkimi lub z jednym",
-        "text": "Wiadomość trafia do wszystkich. Zacznij od #uchwyt:, aby zlecić zadanie tylko jednemu, np. liderowi, który planuje i przekazuje pracę dalej."
+        "text": "Wiadomość trafia do wszystkich. Zacznij od @uchwyt:, aby zlecić zadanie tylko jednemu, np. liderowi, który planuje i przekazuje pracę dalej."
       },
       "share": {
         "title": "Rozmawiają ze sobą",
@@ -871,7 +871,7 @@
       },
       "handles": {
         "title": "Uchwyty od modeli",
-        "text": "Każdy członek dostaje uchwyt od swojego modelu i miejsca w zapisanej kolejności, np. #opus-1 lub #sonnet-1. Instrukcje mogą się do nich odwoływać, np.: #opus-1 prowadzi."
+        "text": "Każdy członek dostaje uchwyt od swojego modelu i miejsca w zapisanej kolejności, np. @opus-1 lub @sonnet-1. Instrukcje mogą się do nich odwoływać, np.: @opus-1 prowadzi."
       },
       "instructions": {
         "title": "Instrukcje, które napiszesz",
@@ -887,7 +887,7 @@
       },
       "direct": {
         "title": "Rozmowa z jednym członkiem zespołu",
-        "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"#sonnet-1\">, aby dotrzeć do jednego członka lub kilku (#sonnet-1, #neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z #, nigdy z @."
+        "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"@sonnet-1\">, aby dotrzeć do jednego członka lub kilku (@sonnet-1, @neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z @; # służy do plików."
       },
       "hops": {
         "title": "Opcjonalny limit dla niekontrolowanych czatów",
@@ -1643,7 +1643,7 @@
     "resume_broadcasts": "Wznów rozgłaszanie",
     "paused_after": "Rozgłaszanie wstrzymane po {{n}} przeskokach.",
     "you": "Ty",
-    "placeholder_team": "Napisz do zespołu (#nazwa, aby zwrócić się do kogoś)",
+    "placeholder_team": "Napisz do zespołu (@nazwa, aby zwrócić się do kogoś)",
     "attach": "Załącz plik",
     "attaching": "Załączanie {{name}}…",
     "attach_failed": "Nie udało się załączyć {{name}}: {{error}}",

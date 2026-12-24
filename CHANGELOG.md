@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.56.0 - 2026-12-24
+
+### New ✨
+- **`@` for models, `#` for files**: type `@` to message one model in a team and `#` to add a file. Saved teams and old chats keep working.
+
 ## 0.55.1 - 2026-12-24
 
 ### Improvements 🙌

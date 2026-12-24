@@ -158,7 +158,7 @@
       "pause": "Pausar",
       "multi": {
         "label": "Multisesión",
-        "alt": "Demo de Xade Code: una Multisesión de #neon-1 en Antigravity, #opus-1 en Claude Code y #v4-flash-1 en OpenCode planifica, programa y prueba una función en una sola ventana, mientras una sesión individual corrige una consulta lenta junto a ella"
+        "alt": "Demo de Xade Code: una Multisesión de @neon-1 en Antigravity, @opus-1 en Claude Code y @v4-flash-1 en OpenCode planifica, programa y prueba una función en una sola ventana, mientras una sesión individual corrige una consulta lenta junto a ella"
       },
       "terminals": {
         "label": "Terminales",
@@ -279,7 +279,7 @@
       },
       "direct": {
         "title": "Mensajes directos al equipo",
-        "desc": "En una Multisesión, los modelos pueden escribir a todo el equipo o solo a un compañero por su #handle."
+        "desc": "En una Multisesión, los modelos pueden escribir a todo el equipo o solo a un compañero por su @handle."
       },
       "voice": {
         "title": "Entrada de voz",
@@ -379,7 +379,7 @@
         },
         "multi": {
           "q": "¿Qué es una Multisesión?",
-          "a": "Una Multisesión es un equipo de modelos en una sola ventana, que trabaja en la misma carpeta. Envías mensajes a todos o a uno por su #handle, y se pasan planes y resultados mediante difusiones. Los miembros se eligen al iniciarla, y Auto está activado para cada uno salvo que lo desactives."
+          "a": "Una Multisesión es un equipo de modelos en una sola ventana, que trabaja en la misma carpeta. Envías mensajes a todos o a uno por su @handle, y se pasan planes y resultados mediante difusiones. Los miembros se eligen al iniciarla, y Auto está activado para cada uno salvo que lo desactives."
         },
         "broadcasts": {
           "q": "¿Los modelos de una Multisesión ven todo lo que escribe cada uno?",
@@ -436,7 +436,7 @@
     "reasons": {
       "team": {
         "title": "Crea un equipo de modelos",
-        "text": "Claude, Codex, Antigravity, OpenCode, Grok y GitHub Copilot trabajan en un mismo chat y una misma carpeta. Envíales mensajes a todos a la vez, o envía una tarea a uno por su #handle. Se pasan planes, código y resultados de pruebas entre sí, al equipo completo o directamente a un #handle, y un solo feed muestra cada respuesta."
+        "text": "Claude, Codex, Antigravity, OpenCode, Grok y GitHub Copilot trabajan en un mismo chat y una misma carpeta. Envíales mensajes a todos a la vez, o envía una tarea a uno por su @handle. Se pasan planes, código y resultados de pruebas entre sí, al equipo completo o directamente a un @handle, y un solo feed muestra cada respuesta."
       },
       "small": {
         "title": "Una app nativa y pequeña",
@@ -468,7 +468,7 @@
     "rows": {
       "models": {
         "topic": "Trabajar con varios modelos",
-        "xade": "Un chat, una carpeta. Envía mensajes a todos los modelos a la vez, o a uno por #handle",
+        "xade": "Un chat, una carpeta. Envía mensajes a todos los modelos a la vez, o a uno por @handle",
         "t3": "Cada agente trabaja en su propio hilo"
       },
       "size": {
@@ -656,11 +656,11 @@
     "steps": {
       "pick": {
         "title": "Elige o guarda un equipo",
-        "text": "Combina modelos y proveedores, o elige un equipo guardado que ya creaste. Cada miembro conserva su #handle y su nivel de razonamiento, además de tu instructions.md y la memoria del equipo."
+        "text": "Combina modelos y proveedores, o elige un equipo guardado que ya creaste. Cada miembro conserva su @handle y su nivel de razonamiento, además de tu instructions.md y la memoria del equipo."
       },
       "talk": {
         "title": "Habla con todos, o con uno",
-        "text": "Un mensaje llega a todos. Empieza con #handle: para informar solo a uno, por ejemplo a un líder que planifica y delega."
+        "text": "Un mensaje llega a todos. Empieza con @handle: para informar solo a uno, por ejemplo a un líder que planifica y delega."
       },
       "share": {
         "title": "Se hablan entre sí",
@@ -871,7 +871,7 @@
       },
       "handles": {
         "title": "Handles a partir de los modelos",
-        "text": "Cada miembro recibe un handle a partir de su modelo y de su lugar en el orden guardado, como #opus-1 o #sonnet-1. Las instrucciones pueden referirse a ellos, por ejemplo: #opus-1 lidera."
+        "text": "Cada miembro recibe un handle a partir de su modelo y de su lugar en el orden guardado, como @opus-1 o @sonnet-1. Las instrucciones pueden referirse a ellos, por ejemplo: @opus-1 lidera."
       },
       "instructions": {
         "title": "Instrucciones que escribes",
@@ -887,7 +887,7 @@
       },
       "direct": {
         "title": "Habla con un compañero",
-        "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"#sonnet-1\"> para llegar a un compañero o a varios (#sonnet-1, #neon-1). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Los handles usan #, nunca @."
+        "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"@sonnet-1\"> para llegar a un compañero o a varios (@sonnet-1, @neon-1). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Los handles usan @; # es para archivos."
       },
       "hops": {
         "title": "Un límite opcional para los chats descontrolados",
@@ -1643,7 +1643,7 @@
     "resume_broadcasts": "Reanudar difusiones",
     "paused_after": "Difusiones pausadas tras {{n}} saltos.",
     "you": "Tú",
-    "placeholder_team": "Escribe al equipo (#nombre para dirigirte a alguien)",
+    "placeholder_team": "Escribe al equipo (@nombre para dirigirte a alguien)",
     "attach": "Adjuntar un archivo",
     "attaching": "Adjuntando {{name}}…",
     "attach_failed": "No se pudo adjuntar {{name}}: {{error}}",

@@ -69,33 +69,48 @@ export function liveMembers(opened: Pick<Opened, "members">) {
     .map(([sessionId, m]) => ({ sessionId, handle: m.handle, text: m.thread.liveText }));
 }
 
-/** Handles matching a `#prefix` typed at the start of the message (none once `:` or a space follows). */
+/** Handles matching an `@prefix` typed at the start of the message (none once `:` or a space follows). */
 export function handleCompletions(text: string, handles: string[]): string[] {
   const t = text.trimStart();
-  if (!t.startsWith("#")) return [];
+  if (!t.startsWith("@")) return [];
   const q = t.slice(1);
   if (q.includes(":") || /\s/.test(q)) return [];
   const lower = q.toLowerCase();
   return handles.filter((h) => h.toLowerCase().startsWith(lower));
 }
 
-/** Points the message at `handle`: `#handle: ` replaces any `#prefix` or existing target. */
+/** A leading `@handle:` target after the text is trimmed. */
+const TARGET_RE = /^@([^\s:]+):\s*/;
+
+/** Points the message at `handle`: `@handle: ` replaces any `@prefix` or existing target. */
 export function setTargetPrefix(text: string, handles: string[], handle: string): string {
   const t = text.trimStart();
   let body = t;
-  const target = /^#([^\s:]+):\s*/.exec(t);
+  const target = TARGET_RE.exec(t);
   if (target && handles.some((h) => h.toLowerCase() === target[1].toLowerCase())) body = t.slice(target[0].length);
-  else if (/^#[^\s:]*$/.test(t)) body = "";
-  return `#${handle}: ${body}`;
+  else if (/^@[^\s:]*$/.test(t)) body = "";
+  return `@${handle}: ${body}`;
 }
 
-/** Whether a team input holds message text beyond an optional `#handle:` target prefix. */
+/** Whether a team input holds message text beyond an optional `@handle:` target prefix. */
 export function hasTeamBody(text: string, handles: string[]): boolean {
   const t = text.trimStart();
-  const target = /^#([^\s:]+):\s*/.exec(t);
+  const target = TARGET_RE.exec(t);
   const body =
     target && handles.some((h) => h.toLowerCase() === target[1].toLowerCase())
       ? t.slice(target[0].length)
       : t;
   return body.trim().length > 0;
+}
+
+/**
+ * Older desktops (protocol < 5) read a targeted team message as `#handle:`; send them that
+ * form when the text starts with `@<known handle>:` and leave everything else alone.
+ */
+export function wireText(text: string, handles: string[], protocol: number): string {
+  if (protocol >= 5) return text;
+  const target = /^@([^\s:]+):/.exec(text);
+  if (!target) return text;
+  const known = handles.some((h) => h.toLowerCase() === target[1].toLowerCase());
+  return known ? `#${text.slice(1)}` : text;
 }

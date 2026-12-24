@@ -21,9 +21,9 @@ export const questions = ["tokens", "edit", "change", "unavailable", "delete"] a
 export const example: { title: string; file: string } = {
   title: "instructions.md",
   file: `# Team roles
-- **#opus-1** leads: designs the architecture, splits work into phases and reviews every diff.
-- **#neon-1** builds: implements each phase cleanly and keeps tests passing.
-- **#gpt-sol-1** verifies: writes edge-case tests and checks for regressions.
+- **@opus-1** leads: designs the architecture, splits work into phases and reviews every diff.
+- **@neon-1** builds: implements each phase cleanly and keeps tests passing.
+- **@gpt-sol-1** verifies: writes edge-case tests and checks for regressions.
 
 ## Workflow
 1. Agree on a short phased plan before editing files.

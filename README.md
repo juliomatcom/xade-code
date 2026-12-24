@@ -14,7 +14,7 @@ Works with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot, a
 
 ## Why Xade Code
 
-- **Teams of models.** Put several models in one window and one folder with [Multi-Session](docs/multi-session.md), and save reusable [Teams](docs/teams.md) with their own roster, `instructions.md`, and team memory. Message everyone or one `#handle`, and they hand work to each other.
+- **Teams of models.** Put several models in one window and one folder with [Multi-Session](docs/multi-session.md), and save reusable [Teams](docs/teams.md) with their own roster, `instructions.md`, and team memory. Message everyone or one `@handle`, and they hand work to each other.
 - **Evaluation and Proof.** Agents claim; Xade proves. Every finished turn lands in one Result Card with independently verified checks, exact changed files (even when teammates share a repo), live visual previews with Point-and-Fix, and one-click cross-model review. [How it works](docs/evaluation-and-proof.md).
 - **Shared memory across models.** Plain markdown memory files (workspace, global, and per team) are injected on turn 1 across every provider. Edit them directly, use `/remember` and `/forget`, or approve/undo changes proposed by your agents, with built-in secret guards.
 - **Native Rust.** A GPU-rendered app, with no Electron and no web runtime.
@@ -28,7 +28,7 @@ Works with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot, a
 ## What else it does
 
 - Run multiple sessions, teams, and file editors in side-by-side windows.
-- Attach files and screenshots (`+`, clipboard paste, or `@` mentions) in solo and team chats.
+- Attach files and screenshots (`+`, clipboard paste, or `#` mentions) in solo and team chats.
 - Import and resume your existing Claude Code and Codex sessions.
 - Search saved sessions. Typos are fine in titles.
 - Review code changes in a side-by-side diff before they are applied, or bring in any other available agent for a one-click read-only diff review of the session's changes (with customizable review instructions, token usage, and a one-click suggested follow-up prompt).

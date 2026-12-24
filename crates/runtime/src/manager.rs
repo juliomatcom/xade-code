@@ -854,7 +854,7 @@ impl SessionManager {
         parse_memory_slash_cmd(text)
     }
 
-    /// A memory command typed in a team's message box, with or without a `#handle:` target.
+    /// A memory command typed in a team's message box, with or without an `@handle:` target.
     fn team_memory_command(
         &self,
         multi_id: MultiSessionId,
@@ -2344,7 +2344,7 @@ impl SessionManager {
         let member0_label = handles
             .first()
             .filter(|h| !h.is_empty())
-            .map(|h| format!("#{h}"))
+            .map(|h| format!("@{h}"))
             .unwrap_or_else(|| "assistant".into());
         let history = member_pairs
             .first()
@@ -2491,7 +2491,7 @@ impl SessionManager {
             .first()
             .and_then(|(s, _)| s.agent_handle.as_deref())
             .filter(|h| !h.is_empty())
-            .map(|h| format!("#{h}"))
+            .map(|h| format!("@{h}"))
             .unwrap_or_else(|| "assistant".into());
 
         let mut team_members = Vec::with_capacity(loaded.members.len());
@@ -2503,7 +2503,7 @@ impl SessionManager {
                 let own_label = if handle.is_empty() {
                     "assistant".to_string()
                 } else {
-                    format!("#{handle}")
+                    format!("@{handle}")
                 };
                 let history = if idx == 0 {
                     transcript_sections(&[(msgs.as_slice(), &own_label)])

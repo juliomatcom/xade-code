@@ -588,7 +588,7 @@ impl App {
         self.save_windows();
     }
 
-    /// Lists a session or multi-session folder's files in the background for `@` autocomplete.
+    /// Lists a session or multi-session folder's files in the background for `#` autocomplete.
     pub fn index_files_for(&mut self, target: WindowKind) {
         let root = match target {
             WindowKind::Session(id) => {

@@ -561,12 +561,12 @@ impl AgentProvider for FakeProvider {
                                 .to_string()
                         } else if text.contains(SUGGEST_PROMPT) {
                             "<memory key=\"lint\" scope=\"global\">run clippy</memory>".to_string()
-                        } else if text.contains("Direct message from #") {
+                        } else if text.contains("Direct message from @") {
                             "Received direct message!".to_string()
                         } else if text.contains("[Team broadcast |") {
                             "Received team broadcast!".to_string()
                         } else if text.contains(DIRECT_PROMPT) {
-                            "Private note to user.\n<broadcast to=\"#fake-model-2\">Direct plan for two</broadcast>"
+                            "Private note to user.\n<broadcast to=\"@fake-model-2\">Direct plan for two</broadcast>"
                                 .to_string()
                         } else if text.contains("TRIGGER_BROADCAST") {
                             "Private note to user.\n<broadcast>Plan ready from teammate</broadcast>"

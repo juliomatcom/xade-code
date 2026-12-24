@@ -1282,7 +1282,7 @@ impl App {
                             paths: vec![path],
                         });
                         // The mention lands at the end; put the cursor after it so typed text
-                        // never merges into `@path`.
+                        // never merges into `#path`.
                         match target {
                             WindowKind::Session(id) => {
                                 if let Some(vm) = self.sessions.get_mut(&id) {
