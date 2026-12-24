@@ -113,9 +113,10 @@ async fn an_unwritable_instruction_root_starts_without_the_flag_and_reports_not_
         !args.iter().any(|a| a == "--append-system-prompt-file"),
         "{args:?}"
     );
-    let handle =
-        xade_core::instructions::with_root(&blocked, || spawn_session(Path::new("/bin/true"), cfg))
-            .expect("the process still starts");
+    let handle = xade_core::instructions::with_root(&blocked, || {
+        spawn_session(Path::new("/usr/bin/true"), cfg)
+    })
+    .expect("the process still starts");
     assert!(
         !handle.instructions_delivered,
         "a failed write must send the text in the prompt"
