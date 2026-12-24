@@ -410,7 +410,7 @@ fn file_summary_row(
             .max_rect(title_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    title_ui.set_clip_rect(title_rect);
+    title_ui.shrink_clip_rect(title_rect);
     title_ui.add(
         egui::Label::new(RichText::new(title).strong())
             .truncate()
@@ -934,6 +934,34 @@ mod tests {
         assert!((card_width(1400.0) - CARD_MAX_WIDTH).abs() < 0.5);
         let narrow = card_width(400.0);
         assert!(narrow > 0.0 && narrow <= 400.0, "narrow width {narrow}");
+    }
+
+    #[test]
+    fn a_card_scrolled_out_of_its_view_paints_no_text_outside_it() {
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        let files = vec![FileChange {
+            path: PathBuf::from("/w/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        }];
+        // The view starts below the card, as when the chat scrolls it under the header.
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 300.0), egui::pos2(600.0, 600.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_clip_rect(view);
+            show_with_review(ui, Uuid::nil(), Path::new("/w"), &files, Source::Tree, &[]);
+        });
+        out.textures_delta.clear();
+        let spilled: Vec<_> = out
+            .shapes
+            .iter()
+            .filter(|c| matches!(c.shape, egui::Shape::Text(_)) && !view.contains_rect(c.clip_rect))
+            .map(|c| c.clip_rect)
+            .filter(|r| r.is_positive())
+            .collect();
+        assert!(spilled.is_empty(), "{spilled:?}");
     }
 
     #[test]

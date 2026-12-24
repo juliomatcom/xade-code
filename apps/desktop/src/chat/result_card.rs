@@ -2619,7 +2619,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     .max_rect(left_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            child.set_clip_rect(left_rect);
+            child.shrink_clip_rect(left_rect);
             child.add(
                 egui::Label::new(RichText::new(t.checks_none).color(theme::text_muted()))
                     .truncate()

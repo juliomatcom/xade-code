@@ -455,7 +455,7 @@ pub(crate) fn review_menu_button(
 ) -> Option<ProviderId> {
     let t = &crate::i18n::t().windows;
     let mut chosen = None;
-    let button = egui::Button::new(icons::with(icons::DIFF_REVIEW, t.menu_review_changes));
+    let button = egui::Button::new(icons::with(icons::CHANGES_REVIEW, t.menu_review_changes));
     let resp = egui::containers::menu::MenuButton::from_button(button)
         .ui(ui, |ui| {
             chosen = review_targets_menu(ui, targets.iter().copied());
@@ -476,7 +476,7 @@ fn review_button(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) -> Option<Provide
     let mut chosen = None;
     let resp = ui
         .add_enabled_ui(why_not.is_none(), |ui| {
-            let button = controls::icon_button(ui, icons::DIFF_REVIEW);
+            let button = controls::icon_button(ui, icons::CHANGES_REVIEW);
             let resp = egui::containers::menu::MenuButton::from_button(button)
                 .ui(ui, |ui| {
                     let names = env.fork_targets.iter().map(|id| {
@@ -489,7 +489,7 @@ fn review_button(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) -> Option<Provide
                     chosen = review_targets_menu(ui, names);
                 })
                 .0;
-            controls::paint_button_glyph(ui, &resp, icons::DIFF_REVIEW);
+            controls::paint_button_glyph(ui, &resp, icons::CHANGES_REVIEW);
             resp
         })
         .inner;
@@ -533,7 +533,7 @@ fn review_menu_item(
     let resp = ui
         .add_enabled_ui(why_not.is_none(), |ui| {
             ui.menu_button(
-                icons::with(icons::DIFF_REVIEW, t.menu_review_changes),
+                icons::with(icons::CHANGES_REVIEW, t.menu_review_changes),
                 |ui| {
                     let names = env.fork_targets.iter().map(|id| {
                         let found = env.providers.iter().find(|p| p.id() == *id);

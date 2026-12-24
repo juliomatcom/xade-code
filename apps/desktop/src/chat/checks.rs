@@ -514,7 +514,7 @@ fn badge_row(
             .max_rect(content)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.set_clip_rect(row_rect);
+    child.shrink_clip_rect(row_rect);
     child.spacing_mut().item_spacing.x = gap;
     for (i, row) in rows.iter().take(shown).enumerate() {
         let status = row.shown_status(workspace_last_edit, app_started_at);
@@ -670,7 +670,7 @@ fn expanded_row(
             .max_rect(rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.set_clip_rect(rect);
+    child.shrink_clip_rect(rect);
     child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let left = child.add(egui::Label::new(job).sense(Sense::hover()));
     let left = if detail.is_empty() {
