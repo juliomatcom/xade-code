@@ -1,10 +1,13 @@
 //! Off-thread low-memory readings for live canvas tabs.
 
+#[cfg(any(target_os = "linux", test))]
 use std::collections::{HashMap, VecDeque};
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 
 /// Below this much available memory, live canvas cards show the amber warning.
 pub(crate) const LOW_MEMORY_MB: u64 = 1536;
+#[cfg(target_os = "linux")]
 const PROC: &str = "/proc";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +46,7 @@ pub(crate) fn read(browser_pid: Option<u32>) -> Option<MemoryReading> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_meminfo_available_mb(text: &str) -> Option<u64> {
     let line = text
         .lines()
@@ -51,12 +55,14 @@ pub(crate) fn parse_meminfo_available_mb(text: &str) -> Option<u64> {
     Some(kb / 1024)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_kb_field(line: &str) -> Option<u64> {
     let rest = line.split_once(':')?.1.trim();
     let value = rest.split_whitespace().next()?;
     value.parse::<u64>().ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_smaps_rollup_pss_kb(text: &str) -> Option<u64> {
     let line = text.lines().find(|line| line.starts_with("Pss:"))?;
     parse_kb_field(line)
@@ -64,6 +70,7 @@ pub(crate) fn parse_smaps_rollup_pss_kb(text: &str) -> Option<u64> {
 
 /// Sum of PSS over the process tree rooted at `root`; `None` if any tree member's
 /// `smaps_rollup` is unreadable or malformed.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn process_tree_pss_mb(root: u32, proc_root: &Path) -> Option<u64> {
     let tree = process_tree(root, proc_root)?;
     let mut kb = 0u64;
@@ -75,6 +82,7 @@ pub(crate) fn process_tree_pss_mb(root: u32, proc_root: &Path) -> Option<u64> {
     Some(kb / 1024)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn process_tree(root: u32, proc_root: &Path) -> Option<Vec<u32>> {
     let entries = std::fs::read_dir(proc_root).ok()?;
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -110,6 +118,7 @@ fn process_tree(root: u32, proc_root: &Path) -> Option<Vec<u32>> {
     Some(out)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_ppid(stat: &str) -> Option<u32> {
     let close = stat.rfind(')')?;
     let mut fields = stat[close + 1..].split_whitespace();

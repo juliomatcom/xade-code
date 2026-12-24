@@ -1,6 +1,7 @@
 //! Direct Chromium binary discovery, private profiles and their lock-file sweep.
 
 use std::fs::{File, OpenOptions, TryLockError};
+#[cfg(any(target_os = "linux", test))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -57,6 +58,7 @@ fn candidate_ok(path: &Path) -> bool {
 }
 
 /// Whether `path` is a regular file beginning with the ELF magic.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_elf_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
