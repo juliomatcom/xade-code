@@ -1692,6 +1692,8 @@
     "tool_running": "執行中",
     "tool_done": "完成",
     "tool_failed": "失敗",
+    "tool_group_count": "{{n}} 次工具呼叫",
+    "tool_group_failed": "{{n}} 次失敗",
     "card_checks_off": "檢查已關閉",
     "card_checks_more": "更多檢查：{{n}}",
     "card_checks_more_failed": "更多檢查：{{n}}，其中包含失敗項目",

@@ -13,6 +13,7 @@ import { appendTranscript } from "./voice.ts";
 import { placeCards, placeTeamCards, teamCardMessageIds } from "./cards.ts";
 import { TurnCard } from "./Card.tsx";
 import { ImageLayoutCtx, RemoteImage } from "./Image.tsx";
+import { toolGroup, toolRuns, toolStatus } from "./tools.ts";
 import type { Opened, Thread } from "./store.ts";
 import type { ClientMsg, OlderCursor, RemoteCard, RemoteMessage, RemotePermission, RemoteSessionSummary } from "./types.ts";
 
@@ -24,12 +25,38 @@ function ToolCard({ call, result }: { call: RemoteMessage; result?: RemoteMessag
       <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span className="chev">{open ? "▾" : "▸"}</span>
         <span className="tool-name">{call.tool_name ?? t("tool")}</span>
-        <span className="muted small">{result ? (result.is_error ? t("tool_failed") : t("tool_done")) : t("tool_running")}</span>
+        <span className="muted small">{t(`tool_${toolStatus(result)}`)}</span>
       </button>
       {open && (
         <div className="tool-body">
           {call.tool_payload && <CodeBlock lang="json" text={call.tool_payload} />}
           {result?.text && <CodeBlock lang="" text={result.text} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/// Consecutive tool calls as one row that opens into their cards; failures show while closed.
+function ToolGroup({ calls, results }: { calls: RemoteMessage[]; results: Map<string, RemoteMessage> }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const info = toolGroup(calls, results);
+  return (
+    <div className={`tool${info.failed > 0 ? " tool-error" : ""}`}>
+      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="chev">{open ? "▾" : "▸"}</span>
+        <span className="tool-name">
+          {t("tool_group_count", { n: info.total })} <span className="muted">· {info.names}</span>
+          {info.failed > 0 && <span className="tool-failed"> · {t("tool_group_failed", { n: info.failed })}</span>}
+        </span>
+        <span className="muted small">{t(`tool_${info.status}`)}</span>
+      </button>
+      {open && (
+        <div className="tool-group-body">
+          {calls.map((c) => (
+            <ToolCard key={c.id} call={c} result={c.tool_use_id ? results.get(c.tool_use_id) : undefined} />
+          ))}
         </div>
       )}
     </div>
@@ -67,10 +94,24 @@ function Transcript({
       ),
     [thread.messages],
   );
+  const runEnd = useMemo(() => new Map(toolRuns(thread.messages)), [thread.messages]);
+  let insideRun = -1;
   return (
     <>
       {cardsAfter(placed.after.get(-1), staleBefore)}
       {thread.messages.map((m, i) => {
+        if (i <= insideRun) return <Fragment key={m.id}>{cardsAfter(placed.after.get(i), staleBefore)}</Fragment>;
+        const end = runEnd.get(i);
+        if (end !== undefined) {
+          insideRun = end;
+          const calls = thread.messages.slice(i, end + 1).filter((c) => c.role === "tool_call");
+          return (
+            <Fragment key={m.id}>
+              <ToolGroup calls={calls} results={results} />
+              {cardsAfter(placed.after.get(i), staleBefore)}
+            </Fragment>
+          );
+        }
         const result = m.tool_use_id ? results.get(m.tool_use_id) : undefined;
         let node: ReactNode = null;
         if (m.role === "tool_call") {

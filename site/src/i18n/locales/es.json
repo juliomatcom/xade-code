@@ -1692,6 +1692,8 @@
     "tool_running": "ejecutando",
     "tool_done": "hecho",
     "tool_failed": "fallido",
+    "tool_group_count": "{{n}} llamadas a herramientas",
+    "tool_group_failed": "{{n}} fallidas",
     "card_checks_off": "Comprobaciones desactivadas",
     "card_checks_more": "Más comprobaciones: {{n}}",
     "card_checks_more_failed": "Más comprobaciones: {{n}}, incluida una fallida",

@@ -1692,6 +1692,8 @@
     "tool_running": "running",
     "tool_done": "done",
     "tool_failed": "failed",
+    "tool_group_count": "{{n}} tool calls",
+    "tool_group_failed": "{{n}} failed",
     "card_checks_off": "Checks off",
     "card_checks_more": "More checks: {{n}}",
     "card_checks_more_failed": "More checks: {{n}}, including a failed one",

@@ -1692,6 +1692,8 @@
     "tool_running": "uruchomione",
     "tool_done": "gotowe",
     "tool_failed": "niepowodzenie",
+    "tool_group_count": "Wywołania narzędzi: {{n}}",
+    "tool_group_failed": "nieudane: {{n}}",
     "card_checks_off": "Sprawdzanie wyłączone",
     "card_checks_more": "Więcej sprawdzeń: {{n}}",
     "card_checks_more_failed": "Więcej sprawdzeń: {{n}}, w tym nieudane",

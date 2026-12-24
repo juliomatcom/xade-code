@@ -232,6 +232,8 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .tool-name { font-family: var(--font-mono); font-size: 13px; flex: 1; }
 .tool-error { border-color: var(--bad); }
 .tool-body { padding: 0 12px 10px; }
+.tool-failed { color: var(--bad); }
+.tool-group-body { display: flex; flex-direction: column; gap: 6px; padding: 0 10px 10px 22px; }
 /* Result card of a finished turn (protocol 6) */
 .rcard { flex: none; max-width: 760px; min-width: 0; background: var(--glass-card); border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden; }
 .rhead { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 0; border-radius: 0; background: transparent; color: var(--fg); text-align: left; }
