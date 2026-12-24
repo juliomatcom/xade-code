@@ -97,6 +97,9 @@ pub(crate) fn args(profile_dir: &Path) -> Vec<String> {
     .collect();
     #[cfg(target_os = "linux")]
     args.push("--use-angle=gl".into());
+    // `--password-store=basic` is Linux only: without this, macOS asks for a keychain.
+    #[cfg(target_os = "macos")]
+    args.push("--use-mock-keychain".into());
     args.push(format!("--user-data-dir={}", profile_dir.display()));
     args.push("about:blank".into());
     args
