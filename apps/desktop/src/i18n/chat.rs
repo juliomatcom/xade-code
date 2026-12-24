@@ -48,6 +48,10 @@ pub struct Strings {
     pub suggested_prompt_use: &'static str,
     /// Title of the changed-files card from the working tree (file count).
     pub changes_tree: fn(usize) -> String,
+    /// Tag beside a changed file another session may also have changed.
+    pub changes_shared: &'static str,
+    /// Tooltip of that tag.
+    pub changes_shared_tip: &'static str,
     /// Background agents still running after the turn (count).
     pub chat_agents_running: fn(u32) -> String,
     /// Hover text of the provider mark when the provider is unknown.
@@ -403,6 +407,9 @@ pub const EN: Strings = Strings {
             if n == 1 { "file" } else { "files" }
         )
     },
+    changes_shared: "shared",
+    changes_shared_tip:
+        "Another session was working here too, so this file may include its changes",
     chat_agents_running: |n| {
         if n == 1 {
             "1 agent running".to_string()

@@ -69,6 +69,8 @@ pub(crate) struct Case {
     pub antigravity: bool,
     /// This case starts with an older code turn and ends with a newer one.
     pub older: bool,
+    /// Its file is shared by another session; its card is opened for the screenshot.
+    pub shared_file: bool,
 }
 
 pub(crate) const CASES: &[Case] = &[
@@ -84,6 +86,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-no-report-none",
@@ -97,6 +100,21 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
+    },
+    Case {
+        name: "code-report-shared",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: true,
     },
     Case {
         name: "code-report-ready",
@@ -110,6 +128,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-report-loading",
@@ -123,6 +142,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-report-failed",
@@ -136,6 +156,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-off-none",
@@ -149,6 +170,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-off-ready",
@@ -162,6 +184,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "docs-report-none",
@@ -171,6 +194,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::DocsRow,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "docs-no-report-none",
@@ -180,6 +204,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::FilesRow,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-report-none",
@@ -189,6 +214,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-report-ready",
@@ -198,6 +224,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::PictureOnly,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-view-ready",
@@ -207,6 +234,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::PictureOnly,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "code-report-tiny",
@@ -220,6 +248,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-view-tiny",
@@ -229,6 +258,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-view-loading",
@@ -238,6 +268,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-view-failed",
@@ -247,6 +278,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-only-block",
@@ -256,6 +288,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::ChipsOnly,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-report-loading",
@@ -265,6 +298,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "unknown-report-failed",
@@ -274,6 +308,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::Nothing,
         antigravity: false,
         older: false,
+        shared_file: false,
     },
     Case {
         name: "older-report-picture",
@@ -283,6 +318,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::OlderReported,
         antigravity: false,
         older: true,
+        shared_file: false,
     },
     Case {
         name: "older-no-report-picture",
@@ -292,6 +328,7 @@ pub(crate) const CASES: &[Case] = &[
         expect: Expect::OlderFiles,
         antigravity: false,
         older: true,
+        shared_file: false,
     },
     Case {
         name: "antigravity-reopened",
@@ -305,6 +342,7 @@ pub(crate) const CASES: &[Case] = &[
         },
         antigravity: true,
         older: false,
+        shared_file: false,
     },
 ];
 
@@ -529,6 +567,37 @@ pub(crate) fn messages(case: &Case, pictures: &Pictures) -> Vec<Message> {
             0,
         )
     }
+}
+
+/// Gives the case a shared file owned by this session, as another session may also change it.
+pub(crate) fn apply_shared(case: &Case, vm: &mut crate::app::SessionVm) {
+    if !case.shared_file {
+        return;
+    }
+    let Some(anchor) = vm
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .map(|m| m.id)
+    else {
+        return;
+    };
+    vm.turn_files.insert(
+        anchor,
+        crate::chat::turn_files::TurnChanges {
+            files: vec![crate::chat::turn_files::TurnFile {
+                path: "/tmp/a.rs".into(),
+                added: 2,
+                removed: 1,
+                old: "a\n".into(),
+                new: "b\nc\n".into(),
+                owner: xade_runtime::write_ledger::Owner::Shared,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
 }
 
 /// Whether a case's media jobs must run before assertions.

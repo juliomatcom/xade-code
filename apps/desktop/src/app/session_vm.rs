@@ -46,9 +46,6 @@ pub struct SessionVm {
     pub turn_base: Option<crate::chat::turn_files::Snapshot>,
     /// A snapshot was requested for the running turn.
     pub turn_snapshotting: bool,
-    /// Another session worked in the same repo during this turn, so git alone cannot say whose
-    /// a changed file is.
-    pub turn_shared: bool,
     /// The card's shield switch asked for this checks state; window sends it.
     pub checks_changed: Option<bool>,
     /// The card's off badge asked for one hidden check-only turn.

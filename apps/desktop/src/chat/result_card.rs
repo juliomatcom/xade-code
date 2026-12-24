@@ -4208,6 +4208,7 @@ mod tests {
                 added: 2,
                 removed: 1,
                 calls: Vec::new(),
+                shared: false,
             })
             .collect();
         let state = FitState {
@@ -4744,18 +4745,21 @@ mod tests {
                 added: 64,
                 removed: 12,
                 calls: Vec::new(),
+                shared: false,
             },
             FileChange {
                 path: PathBuf::from("/tmp/b.rs"),
                 added: 48,
                 removed: 19,
                 calls: Vec::new(),
+                shared: false,
             },
             FileChange {
                 path: PathBuf::from("/tmp/c.rs"),
                 added: 16,
                 removed: 0,
                 calls: Vec::new(),
+                shared: false,
             },
         ]
     }

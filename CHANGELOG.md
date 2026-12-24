@@ -13,6 +13,7 @@
 - **Models keep their instructions in long chats**: team instructions, shared memory and what Xade can show now reach Claude, Codex, OpenCode, Antigravity and Local AI as standing instructions instead of part of your first message.
 - **Rich output is built in**: every model now always knows it can draw diagrams, pages and shader views, so the **Rich output note** setting is gone. If you had edited that file, it stays on disk but is no longer used.
 - **No limit on team conversations by default**: models in a Multi-Session no longer pause after a set number of rounds. If you had saved a limit it still applies; clear it in **Settings > Chat**.
+- **Changed-files cards include shell edits and shared files**: the card now includes files written by shell commands, and marks files another session may also have changed as shared.
 
 ### Bug Fixes 🐛
 - **Replies no longer break in the middle of a sentence**: with Antigravity, Grok, Copilot and OpenCode, a command finishing while the model was writing could split its text, or a link, into two messages.

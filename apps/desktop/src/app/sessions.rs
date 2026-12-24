@@ -815,7 +815,6 @@ impl App {
             result_cards: Default::default(),
             turn_base: None,
             turn_snapshotting: false,
-            turn_shared: false,
             rewind: Default::default(),
             checks_changed: None,
             run_checks: false,

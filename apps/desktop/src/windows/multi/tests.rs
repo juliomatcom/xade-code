@@ -1054,9 +1054,16 @@ fn no_ghost_card_screenshots_in_team_tab() {
         }
         member.messages = card_cases::messages(case, &pictures);
         member.status = SessionStatus::Idle;
+        card_cases::apply_shared(case, &mut member);
         let mut h = team_case_harness(member);
         if card_cases::loads_media(case) {
             load_team_media(&mut h);
+        }
+        if case.shared_file {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(2);
         }
         card_cases::save_png(&mut h, &dir.join(format!("team-{}.png", case.name)));
     }
@@ -1076,6 +1083,7 @@ fn no_ghost_cards_case_table_in_team_tab() {
         }
         member.messages = card_cases::messages(case, &pictures);
         member.status = SessionStatus::Idle;
+        card_cases::apply_shared(case, &mut member);
         let mut h = team_case_harness(member);
         if card_cases::loads_media(case) {
             load_team_media(&mut h);
@@ -1226,6 +1234,18 @@ fn no_ghost_cards_case_table_in_team_tab() {
                     "{context}: older picture back in message"
                 );
             }
+        }
+        if case.shared_file {
+            h.get_by_label(t.result_show_checks_files).click();
+            h.run_steps(2);
+            assert!(
+                h.query_all_by_label("shared").count() > 0,
+                "{context}: shared tag in the file row"
+            );
+            assert!(
+                h.query_all_by_label("a.rs").count() > 0,
+                "{context}: shared file row shown"
+            );
         }
     }
 }

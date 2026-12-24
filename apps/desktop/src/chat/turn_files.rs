@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub use xade_runtime::turn_files::{
-    read_state, since, snapshot, FileState, Snapshot, TurnChanges, TurnFile,
+    read_state, since_owned, snapshot, FileState, Snapshot, TurnChanges, TurnFile,
 };
 
 /// What a rewind does to one file.
@@ -83,6 +83,7 @@ pub fn apply_rewind(plan: &RewindPlan) -> RewindReport {
 mod tests {
     use super::*;
     use std::process::Stdio;
+    use xade_runtime::turn_files::since;
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")

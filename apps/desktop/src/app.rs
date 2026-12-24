@@ -201,8 +201,6 @@ pub struct App {
     deferred_restore_has_saved: bool,
     /// True while an initial `xade <path>` workspace is still being registered on startup.
     opening_initial_workspace: bool,
-    /// Scheduled runs working without a window: which folder they change is not known here.
-    windowless_running: HashSet<SessionId>,
     /// When the app started; caps `startup_loading` so Home can never stay hidden if a task dies.
     started_at: Instant,
     /// When this process started; checks from earlier runs read as stale.
@@ -609,7 +607,6 @@ impl App {
             deferred_restore: None,
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
-            windowless_running: HashSet::new(),
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
@@ -805,7 +802,6 @@ impl App {
             deferred_restore: None,
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
-            windowless_running: HashSet::new(),
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
@@ -1236,7 +1232,7 @@ impl App {
                     vm.rewind.settling = false;
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
-                    rewind::keep_own_files(vm, anchor, &mut changes);
+                    changes.drop_others();
                     if !changes.files.is_empty() {
                         vm.turn_files.insert(anchor, changes);
                     }

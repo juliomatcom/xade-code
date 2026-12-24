@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -18,6 +18,7 @@ use xade_core::{
 };
 use xade_store::{WriteOp, WriterHandle};
 
+use crate::git;
 use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
@@ -25,10 +26,11 @@ use crate::multi::{
     WaveSnapshot,
 };
 use crate::review::{
-    edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
+    call_paths, edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
 };
 use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
+use crate::write_ledger::ledger;
 use crate::{AppEvent, AppEventKind, TtftEvent};
 
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
@@ -100,6 +102,8 @@ enum TurnBase {
 pub(crate) struct Actor {
     session: Session,
     cwd: PathBuf,
+    /// The repo root around `cwd`, once a turn has started.
+    repo: Option<PathBuf>,
     provider: Arc<dyn AgentProvider>,
     meter: Option<TokenMeter>,
     meter_epoch: tokio::time::Instant,
@@ -229,6 +233,7 @@ impl Actor {
         Self {
             session,
             cwd,
+            repo: None,
             provider,
             meter,
             meter_epoch,
@@ -408,6 +413,7 @@ impl Actor {
                 break;
             }
         }
+        ledger().end_turn(self.session.id, false, SystemTime::now());
         // Whatever ended the session (close, the provider exiting or failing to restart): a
         // review still waiting for the turn to end has nowhere to go.
         self.fail_guest_reviews("The session ended before the review could be added.");
@@ -484,10 +490,23 @@ impl Actor {
     }
 
     fn set_status(&mut self, status: SessionStatus) {
+        let now = SystemTime::now();
         if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
             self.clear_team_turn();
         }
         self.status = status.clone();
+        match &status {
+            SessionStatus::Streaming => {
+                self.repo = git::repo_root(&self.cwd);
+                if let Some(root) = self.repo.as_deref() {
+                    ledger().begin_turn(self.session.id, root, now);
+                }
+            }
+            SessionStatus::Idle => {
+                ledger().end_turn(self.session.id, self.background > 0, now);
+            }
+            _ => {}
+        }
         if let Some(tx) = &self.status_tx {
             tx.send_replace(status.clone());
         }
@@ -706,6 +725,10 @@ impl Actor {
                 enable_auto,
                 updated_input,
             } => {
+                let now = SystemTime::now();
+                if allow {
+                    ledger().release(self.session.id, now);
+                }
                 if allow && enable_auto {
                     self.set_auto(true);
                 }
@@ -1007,7 +1030,12 @@ impl Actor {
             .unwrap_or_else(|| "agent".to_string());
         let changes = match turn {
             TurnBase::Repo(Some(base)) => {
-                match timeout(Duration::from_secs(1), turn_files::since(&base, &self.cwd)).await {
+                match timeout(
+                    Duration::from_secs(1),
+                    turn_files::since_owned(&base, &self.cwd, self.session.id),
+                )
+                .await
+                {
                     Ok(diff) => {
                         let digest = if had_broadcast && !diff.commit_range_skipped {
                             let entries: Vec<(char, String)> = diff
@@ -1213,6 +1241,9 @@ impl Actor {
     }
 
     fn set_auto(&mut self, on: bool) {
+        if on {
+            ledger().release(self.session.id, SystemTime::now());
+        }
         let built_for_one = self.provider.respawn_on_auto_change()
             || self.computer_attached.is_some() && self.provider.computer_use_follows_auto();
         if self.session.auto_mode != on && built_for_one {
@@ -1405,6 +1436,17 @@ impl Actor {
                 name,
                 input_json,
             } => {
+                let now = SystemTime::now();
+                if let Some(root) = self.repo.as_deref() {
+                    ledger().begin_call(
+                        self.session.id,
+                        root,
+                        tool_use_id,
+                        call_paths(input_json, &self.cwd),
+                        None,
+                        now,
+                    );
+                }
                 self.reset_meter();
                 if self.team.is_some() {
                     if name.eq_ignore_ascii_case("bash") {
@@ -1434,6 +1476,8 @@ impl Actor {
                 is_error,
                 structured_json,
             } => {
+                let now = SystemTime::now();
+                ledger().end_call(self.session.id, tool_use_id, !is_error, now);
                 self.reset_meter();
                 if self.team.is_some() {
                     if let Some((tool, payload)) = self.turn_edit_calls.remove(tool_use_id) {
@@ -1462,7 +1506,8 @@ impl Actor {
                 m.is_error = *is_error;
                 self.store_message(m);
             }
-            ProviderEvent::PermissionRequest { .. } => {
+            ProviderEvent::PermissionRequest { tool_use_id, .. } => {
+                ledger().hold(self.session.id, tool_use_id);
                 self.reset_meter();
                 self.emit(AppEventKind::Provider(ev, event_at));
                 self.set_status(SessionStatus::NeedsApproval);
@@ -1551,10 +1596,14 @@ impl Actor {
                 return true;
             }
             ProviderEvent::BackgroundAgents { running } => {
+                let now = SystemTime::now();
                 if *running == self.background {
                     return true;
                 }
                 self.background = *running;
+                if self.background == 0 && self.status == SessionStatus::Idle {
+                    ledger().end_turn(self.session.id, false, now);
+                }
                 if let (Some((tx, generation)), Some(multi_id)) =
                     (&self.team, self.session.multi_session_id)
                 {
@@ -1567,7 +1616,37 @@ impl Actor {
                 }
             }
             ProviderEvent::ThinkingProgress { .. } => self.reset_meter(),
-            ProviderEvent::Status(_) | ProviderEvent::Subagent { .. } => {}
+            ProviderEvent::Subagent {
+                parent_tool_use_id,
+                event,
+            } => {
+                let now = SystemTime::now();
+                match event.as_ref() {
+                    ProviderEvent::ToolUse {
+                        tool_use_id,
+                        input_json,
+                        ..
+                    } => {
+                        if let Some(root) = self.repo.as_deref() {
+                            ledger().begin_call(
+                                self.session.id,
+                                root,
+                                tool_use_id,
+                                call_paths(input_json, &self.cwd),
+                                Some(parent_tool_use_id.as_str()),
+                                now,
+                            );
+                        }
+                    }
+                    ProviderEvent::ToolResult {
+                        tool_use_id,
+                        is_error,
+                        ..
+                    } => ledger().end_call(self.session.id, tool_use_id, !is_error, now),
+                    _ => {}
+                }
+            }
+            ProviderEvent::Status(_) => {}
         }
         self.emit(AppEventKind::Provider(ev, event_at));
         true
@@ -2637,5 +2716,87 @@ mod tests {
             drop(actor);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[tokio::test]
+    async fn a_tools_call_owns_the_file_it_writes() {
+        use crate::write_ledger::Owner;
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let root = crate::git::repo_root(&dir).unwrap();
+        let file = root.join("edited.txt");
+        let me = actor.session.id;
+        let other = SessionId::new();
+        let since = SystemTime::now();
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "call-1".into(),
+                name: "Edit".into(),
+                input_json: serde_json::json!({ "file_path": file }).to_string(),
+            })
+            .await;
+        std::fs::write(&file, "new").unwrap();
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "call-1".into(),
+                output: "ok".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Own);
+        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Other);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_denied_permission_leaves_no_window() {
+        use crate::write_ledger::Owner;
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let root = crate::git::repo_root(&dir).unwrap();
+        let file = root.join("denied.txt");
+        let me = actor.session.id;
+        let other = SessionId::new();
+        let since = SystemTime::now();
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "call-1".into(),
+                name: "Edit".into(),
+                input_json: serde_json::json!({ "file_path": file }).to_string(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::PermissionRequest {
+                request_id: "request-1".into(),
+                tool_use_id: "call-1".into(),
+                tool_name: "Edit".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        ledger().begin_turn(other, &root, SystemTime::now());
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Shared);
+        actor
+            .on_cmd(ActorCmd::Respond {
+                request_id: "request-1".into(),
+                allow: false,
+                enable_auto: false,
+                updated_input: None,
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "call-1".into(),
+                output: "denied".into(),
+                is_error: true,
+                structured_json: None,
+            })
+            .await;
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Shared);
+        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Shared);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

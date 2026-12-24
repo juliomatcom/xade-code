@@ -121,7 +121,6 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         result_cards: Default::default(),
         turn_base: None,
         turn_snapshotting: false,
-        turn_shared: false,
         rewind: Default::default(),
         checks_changed: None,
         run_checks: false,
@@ -1282,9 +1281,16 @@ fn no_ghost_card_screenshots_in_chat() {
         if case.antigravity {
             v.session.provider_id = ProviderId::Antigravity;
         }
+        card_cases::apply_shared(case, &mut v);
         let mut h = card_harness(v);
         if card_cases::loads_media(case) {
             load_card_media(&mut h);
+        }
+        if case.shared_file {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(2);
         }
         card_cases::save_png(&mut h, &dir.join(format!("chat-{}.png", case.name)));
     }
@@ -2284,6 +2290,7 @@ fn no_ghost_cards_case_table_in_chat() {
         if case.antigravity {
             v.session.provider_id = ProviderId::Antigravity;
         }
+        card_cases::apply_shared(case, &mut v);
         let mut h = card_harness(v);
         if card_cases::loads_media(case) {
             load_card_media(&mut h);
@@ -2441,6 +2448,18 @@ fn no_ghost_cards_case_table_in_chat() {
                     "{context}: older picture back in message"
                 );
             }
+        }
+        if case.shared_file {
+            h.get_by_label(t.result_show_checks_files).click();
+            h.run_steps(2);
+            assert!(
+                h.query_all_by_label("shared").count() > 0,
+                "{context}: shared tag in the file row"
+            );
+            assert!(
+                h.query_all_by_label("a.rs").count() > 0,
+                "{context}: shared file row shown"
+            );
         }
     }
 }
