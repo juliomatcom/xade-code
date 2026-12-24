@@ -444,6 +444,7 @@ fn a_review_shows_while_it_runs_lands_in_the_chat_and_never_touches_the_draft() 
         created_at: OffsetDateTime::now_utc(),
         provider_id: Some(ProviderId::Codex),
         sender_handle: None,
+        starts_turn: false,
     };
 
     app.on_app_event(event(AppEventKind::DiffReviewStarted {
@@ -2353,6 +2354,204 @@ fn turn_files_events_update_workspace_last_edit() {
         app.workspace_last_edit_for(ws, &dir)
             .is_some_and(|at| at > earlier),
         "an untracked TurnFiles event must not leave the workspace unedited"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_steered_prompt_during_an_autonomous_turn_keeps_the_marker() {
+    use crate::chat::conversation::finished_turns;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.workspace_id = ws;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    let first = crate::app::new_message(&vm, Role::User, "first".into(), None);
+    let reply = crate::app::new_message(&vm, Role::Assistant, "done".into(), None);
+    vm.messages.extend([first, reply]);
+    app.sessions.insert(sid, vm);
+
+    let now = OffsetDateTime::now_utc();
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::AutonomousTurn,
+    });
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(SessionStatus::Streaming),
+    });
+    app.on_provider_event_at(sid, ProviderEvent::TextDelta("streaming".into()), now);
+    let mut steered =
+        crate::app::new_message(&app.sessions[&sid], Role::User, "steer".into(), None);
+    steered.tool_name = Some(Delivery::Steered.tag().to_string());
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::UserMessage { message: steered },
+    });
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::AssistantText {
+            text: "final".into(),
+        },
+        now + time::Duration::seconds(1),
+    );
+
+    let vm = &app.sessions[&sid];
+    assert_eq!(vm.messages.len(), 4);
+    assert_eq!(vm.messages[2].role, Role::Assistant);
+    assert_eq!(vm.messages[2].content_text, "final");
+    assert!(
+        vm.messages[2].starts_turn,
+        "the flushed assistant message starts the autonomous turn"
+    );
+    assert_eq!(vm.messages[3].role, Role::User);
+    assert!(
+        !vm.messages[3].starts_turn,
+        "the steered user message does not start a turn"
+    );
+    assert!(
+        finished_turns(&vm.messages, true).contains(&(0, 1)),
+        "Turn 1 stays finished while the autonomous turn is running"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn deleting_a_file_before_a_background_check_does_not_stale_it() {
+    use crate::chat::checks::CheckStatus;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    app.app_started_at = OffsetDateTime::UNIX_EPOCH;
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.workspace_id = ws;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    app.sessions.insert(sid, vm);
+
+    // The turn deleted `old.rs` before starting a background check at `check_at`.
+    let old_parent = dir.join("src");
+    std::fs::create_dir_all(&old_parent).unwrap();
+    let old_path = old_parent.join("old.rs");
+    std::fs::write(&old_path, "fn old() {}\n").unwrap();
+    std::fs::remove_file(&old_path).unwrap();
+    let parent_mtime =
+        OffsetDateTime::from(std::fs::metadata(&old_parent).unwrap().modified().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let check_at = OffsetDateTime::now_utc();
+    assert!(check_at > parent_mtime);
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "bg-1".into(),
+            name: "Bash".into(),
+            input_json: r#"{"command":"cargo test"}"#.into(),
+        },
+        check_at,
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "bg-1".into(),
+            output: "running in background".into(),
+            is_error: false,
+            structured_json: Some(r#"{"backgroundTaskId":"bg-1"}"#.into()),
+        },
+        check_at + time::Duration::seconds(1),
+    );
+
+    // Turn ends and its TurnFiles scan reports the deleted file; the scan arrives after the
+    // check started.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let anchor = app.sessions[&sid].messages.last().unwrap().id;
+    app.on_msg(crate::app::msg::UiMsg::TurnFiles {
+        session: sid,
+        anchor,
+        changes: crate::chat::turn_files::TurnChanges {
+            files: vec![crate::chat::turn_files::TurnFile {
+                path: old_path,
+                added: 0,
+                removed: 1,
+                old: "fn old() {}\n".into(),
+                new: String::new(),
+                old_state: crate::chat::turn_files::FileState::Text("fn old() {}\n".into()),
+                new_state: crate::chat::turn_files::FileState::Missing,
+                committed: false,
+                owner: Default::default(),
+            }],
+            ..Default::default()
+        },
+        stored: None,
+        next_base: None,
+    });
+    for _ in 0..100 {
+        if app.workspace_last_edit_for(ws, &dir).is_some() {
+            break;
+        }
+        pump(&mut app);
+    }
+    let recorded = app
+        .workspace_last_edit_for(ws, &dir)
+        .expect("the deleted file's scan landed");
+
+    // Background check completes successfully; no edit happened after `check_at`.
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::TaskEnded {
+            tool_use_id: "bg-1".into(),
+            end: xade_core::TaskEnd::Completed,
+        },
+        OffsetDateTime::now_utc(),
+    );
+    let read_check = |app: &mut App| {
+        let vm = app.sessions.get_mut(&sid).unwrap();
+        let messages = vm.messages.clone();
+        let running = vm.running_checks.clone();
+        vm.result_cards
+            .get(&messages, &dir, ProviderId::Claude, &running)
+            .checks
+            .clone()
+    };
+    let checks = read_check(&mut app);
+    assert_eq!(checks.len(), 1);
+    assert_eq!(
+        checks[0].shown_status(app.workspace_last_edit_for(ws, &dir), app.app_started_at),
+        CheckStatus::Passed,
+        "a deletion earlier in the same turn must not stale a check started after it"
+    );
+
+    // Control: a real edit after `check_at` and the recorded edit still stales the check.
+    let edit_at = OffsetDateTime::now_utc() + time::Duration::seconds(1);
+    assert!(edit_at > check_at && edit_at > recorded);
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "edit-later".into(),
+            name: "Edit".into(),
+            input_json: r#"{"file_path":"a.rs"}"#.into(),
+        },
+        edit_at,
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "edit-later".into(),
+            output: "ok".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        edit_at,
+    );
+    assert_eq!(
+        checks[0].shown_status(app.workspace_last_edit_for(ws, &dir), app.app_started_at),
+        CheckStatus::OutOfDate,
+        "a real edit after the check started must still mark it out of date"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

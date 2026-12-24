@@ -688,6 +688,14 @@ fn color_desc(key: &str) -> &'static str {
         "warn" => "Warning text and marks.",
         "warn_bg" => "The muted fill behind warning text.",
         "danger" => "Errors and destructive actions.",
+        "indicator_ok" => {
+            "The checks shield, and dots, rings and bars: ready, passed or plenty left."
+        }
+        "indicator_active" => "Loading spinners and the dots of what is at work or unsaved.",
+        "indicator_warn" => "Dots, spinners and bars: waiting on you, or getting full.",
+        "indicator_danger" => "Dots and bars: failed, full or recording.",
+        "indicator_idle" => "Dots with nothing going on.",
+        "indicator_track" => "The unfilled part of a ring.",
         "cache_fresh" => "The \"minutes left\" text of the prompt cache.",
         "find_match" => "Every match of Find in a file.",
         "find_current" => "The current match of Find in a file.",

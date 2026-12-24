@@ -62,6 +62,21 @@ test("a steered prompt does not start a turn", () => {
   assert.ok(!placed.withCard.has(4));
 });
 
+test("an autonomous turn boundary splits cards", () => {
+  assert.equal(startsTurn(msg("a", "assistant", 2, { starts_turn: true })), true);
+  assert.equal(startsTurn(msg("a", "assistant", 2)), false);
+  const messages = [
+    msg("u1", "user", 1),
+    msg("a1", "assistant", 2),
+    msg("t2", "assistant", 3, { starts_turn: true }),
+    msg("a3", "assistant", 4),
+  ];
+  const placed = placeCards(messages, [card("u1", 2), card("t2", 4)]);
+  assert.deepEqual(placed.after.get(1).map((c) => c.prompt_id), ["u1"]);
+  assert.deepEqual(placed.after.get(3).map((c) => c.prompt_id), ["t2"]);
+  assert.deepEqual([...placed.withCard], [0, 1, 2, 3]);
+});
+
 test("an old card stays put when later live messages have seq 0", () => {
   // The old turn ends at seq 10; a later turn and its live echo have seq 0, which must not
   // catch the old card the way `seq <= end_seq` would.

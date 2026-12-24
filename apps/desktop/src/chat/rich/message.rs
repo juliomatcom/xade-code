@@ -1185,21 +1185,19 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                 .response
                 .rect;
             if upgrading {
-                // At the top center, so the Close button never moves. egui's own spinner repaints
-                // every frame, so it turns smoothly.
+                // At the top center, so the Close button never moves. It asks for every frame, so it
+                // turns smoothly here.
                 // A backing keeps it clear of a long title running under it.
                 ui.painter().rect_filled(
                     egui::Rect::from_center_size(header.center(), egui::vec2(22.0, 18.0)),
                     egui::CornerRadius::ZERO,
                     theme::bg_raised(),
                 );
-                egui::Spinner::new()
-                    .size(14.0)
-                    .color(theme::accent())
-                    .paint_at(
-                        ui,
-                        egui::Rect::from_center_size(header.center(), egui::vec2(14.0, 14.0)),
-                    );
+                crate::ui::paint_spinner(
+                    ui.painter(),
+                    egui::Rect::from_center_size(header.center(), egui::vec2(14.0, 14.0)),
+                );
+                ui.ctx().request_repaint();
             }
             ui.vertical_centered(|ui| match &shown {
                 Some(MediaState::Ready {

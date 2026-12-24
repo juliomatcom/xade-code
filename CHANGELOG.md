@@ -1,14 +1,22 @@
 # Changelog
 
+## 0.58.2 - 2026-12-24
+
+### Bug Fixes 🐛
+- **Result cards stay put**: a finished turn's card no longer disappears when Claude carries on by itself after a background check. If that follow-up changes files, it gets its own card, on your computer and your phone.
+- **Checks no longer go out of date by mistake**: deleting or renaming a file before a check starts no longer marks its result as out of date.
+
 ## 0.58.1 - 2026-12-24
 
 ### Improvements 🙌
-- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. The shield has the same black outline as the logos. Turn checks on or off with the shield next to the message box; the one in the chat is no longer a button.
+- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. The shield has the same black outline as the logos and follows your theme's indicator colors. Turn checks on or off with the shield next to the message box; the one in the chat is no longer a button.
 - **Commands easier to read**: in an open result card, each check's command is highlighted on its own background.
 - **Bigger checks switch**: the shield next to the message box is larger.
 
 ### Bug Fixes 🐛
 - **Opening a session keeps your windows**: its tab, or new window, appears at once with a loading spinner, instead of the windows giving way to "Opening session…". A session that cannot be opened closes its tab and says why, and one you close while it loads stays closed.
+- **Dots, spinners and rings on light themes**: status dots, loading spinners, the context ring and the usage bars are no longer nearly black or dark gray. Their colors are now theme settings of their own, the `indicator_*` keys under **Settings > Colors**; dark themes look as before.
+- **See-through cards on light themes**: over a background picture the result card now lets it through, like the replies around it, instead of looking solid white.
 - **One loading ring**: checks still running show a single ring before their count on the result card, on your computer and your phone.
 
 ## 0.58.0 - 2026-12-24

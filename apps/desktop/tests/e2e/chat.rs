@@ -209,6 +209,91 @@ fn background_checks_stop_with_their_session() {
     assert!(x.ui.query_by_label(&running).is_none());
 }
 
+/// A finished turn's card never disappears when the model later wakes up autonomously and runs a
+/// Bash command; if the autonomous follow-up edits files, it gets its own next card that stays
+/// separate across restart.
+#[test]
+fn background_checks_card_stays_visible_during_autonomous_followup() {
+    use crate::fake_provider::{
+        FOLLOW_UP_BASH_CHECKS_PROMPT, FOLLOW_UP_BASH_REPLY, FOLLOW_UP_STREAMING,
+    };
+    let t = &xade::i18n::EN.chat;
+    let running = (t.checks_count_running)(2);
+    let passed = (t.checks_count_passed)(1);
+    let failed = (t.checks_count_failed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(FOLLOW_UP_BASH_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    x.wait_for("both checks running on Turn 1's card", |ui| {
+        ui.query_by_label(&running).is_some()
+    });
+
+    // Background checks finish and Claude wakes up autonomously, streaming its first text
+    // before any new message is stored.
+    x.advance();
+    x.wait_for("the autonomous follow-up streaming", |ui| {
+        ui.query_by_label_contains(FOLLOW_UP_STREAMING).is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_some() && x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's checks card must stay visible while the autonomous follow-up streams text"
+    );
+
+    // Claude then starts its Bash command (paused).
+    x.advance();
+    x.wait_for("the autonomous Bash call", |ui| {
+        ui.query_by_label_contains("echo inspect-bg").is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_some() && x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's checks card must stay visible while the autonomous follow-up Bash runs"
+    );
+
+    // Let the follow-up Bash and its file edit finish.
+    x.advance();
+    x.wait_for("the follow-up reply", |ui| {
+        ui.query_by_label(FOLLOW_UP_BASH_REPLY).is_some()
+    });
+    x.settle();
+    assert!(
+        x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's card keeps its failed check"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "Turn 1's card stays put and the follow-up edit gets a second full card"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_files).count(),
+        0,
+        "the follow-up edit's own card is not a files-only row"
+    );
+
+    // Across restart, the two turns must stay separate rather than merging into one card.
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(FOLLOW_UP_BASH_REPLY).is_some()
+    });
+    x.ui.get_by_label_contains(FOLLOW_UP_BASH_REPLY).click();
+    x.settle();
+    assert!(
+        x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's card keeps its failed check after restart"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "both cards stay separate after restart"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_files).count(),
+        0,
+        "both cards stay full result cards after restart"
+    );
+}
+
 /// Selecting text opens nothing by itself. A right click offers Copy of exactly the selection,
 /// right after sending too, and leaves the clipboard alone until Copy is chosen.
 #[test]

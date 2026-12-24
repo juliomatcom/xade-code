@@ -270,6 +270,14 @@ pub(super) fn suggested_prompt_card(ui: &mut egui::Ui, m: &Message) -> Option<St
 /// Side of the CLI mark beside a message.
 pub(crate) const AVATAR: f32 = 20.0;
 
+/// The column a mark takes beside a reply or a turn card, `height` tall: the mark's width, and a
+/// pixel more before what it signs.
+pub(crate) fn mark_column(ui: &mut egui::Ui, height: f32) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(AVATAR, height), egui::Sense::hover());
+    ui.add_space(1.0);
+    rect
+}
+
 /// The assistant avatar beside `body`, which draws the text.
 pub(super) fn assistant(
     ui: &mut egui::Ui,
@@ -277,7 +285,7 @@ pub(super) fn assistant(
     body: impl FnOnce(&mut egui::Ui) -> Option<ChatLink>,
 ) -> Option<ChatLink> {
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(AVATAR), egui::Sense::hover());
+        let rect = mark_column(ui, AVATAR);
         if let Some(tex) = cli_symbol(ui.ctx(), provider) {
             egui::Image::new(&tex).paint_at(ui, rect);
         }

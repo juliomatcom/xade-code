@@ -52,6 +52,7 @@ fn msg(role: Role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>
         created_at: OffsetDateTime::now_utc(),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -102,6 +103,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         cwd: "/tmp".into(),
         active_repo: None,
         status: SessionStatus::Idle,
+        pending_turn_start: false,
         background: 0,
         queued: Default::default(),
         messages,
@@ -498,6 +500,24 @@ fn edit_turn() -> Vec<Message> {
     }
     t.push(msg(Role::Assistant, "done", None, None));
     t
+}
+
+#[test]
+fn finished_turns_splits_an_autonomous_message_into_its_own_turn() {
+    let mut autonomous = msg(Role::Assistant, "working", None, None);
+    autonomous.starts_turn = true;
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(Role::Assistant, "first reply", None, None),
+        autonomous,
+        msg(Role::Assistant, "follow-up reply", None, None),
+    ];
+    assert_eq!(finished_turns(&messages, false), vec![(0, 1), (2, 3)]);
+    assert_eq!(
+        finished_turns(&messages, true),
+        vec![(0, 1)],
+        "the autonomous turn is unfinished while busy"
+    );
 }
 
 #[test]

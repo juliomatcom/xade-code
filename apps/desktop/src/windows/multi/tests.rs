@@ -377,6 +377,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             is_error: false,
             provider_id: Some(ProviderId::Claude),
             sender_handle: None,
+            starts_turn: false,
             created_at: now + time::Duration::seconds(33),
         });
     step(&mut vm, &mut members, vec![], "zzindiv_reply");
@@ -546,6 +547,7 @@ fn bench_team_feed_3_members_150_messages() {
                 is_error: false,
                 provider_id: Some(ProviderId::Claude),
                 sender_handle: None,
+                starts_turn: false,
                 created_at: now + time::Duration::seconds(i as i64),
             });
         }
@@ -834,6 +836,7 @@ fn team_cache_warning_lists_only_expired_idle_members() {
             created_at: at,
             provider_id: Some(ProviderId::Claude),
             sender_handle: None,
+            starts_turn: false,
         });
         m
     };

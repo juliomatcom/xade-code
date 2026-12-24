@@ -423,7 +423,7 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
 }
 
 const MESSAGE_COLS: &str = "id, session_id, seq, role, content_text, thinking_text, tool_name,
-    tool_use_id, tool_payload_json, is_error, created_at, provider_id, sender_handle";
+    tool_use_id, tool_payload_json, is_error, created_at, provider_id, sender_handle, starts_turn";
 
 fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -443,6 +443,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
             .map(|p| schema::parse_provider(11, &p))
             .transpose()?,
         sender_handle: r.get(12)?,
+        starts_turn: r.get(13)?,
     })
 }
 

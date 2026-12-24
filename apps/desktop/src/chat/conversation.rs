@@ -101,6 +101,7 @@ pub fn show(
         thinking_tokens,
         status_text,
         status,
+        pending_turn_start,
         background,
         pending_permission,
         error,
@@ -121,9 +122,10 @@ pub fn show(
         status,
         SessionStatus::Streaming | SessionStatus::NeedsApproval
     );
+    let plan_busy = busy && !*pending_turn_start;
     let plans = TurnPlans::new(
         messages,
-        busy,
+        plan_busy,
         cwd,
         provider,
         media,
@@ -440,7 +442,7 @@ pub fn show(
                     let width = spinner + ui.spacing().item_spacing.x + galley.size().x;
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                        ui.add(egui::Spinner::new().size(spinner).color(theme::warn()));
+                        crate::ui::spinner_in(ui, spinner, theme::indicator_warn());
                         ui.label(text);
                     });
                 }

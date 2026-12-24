@@ -37,10 +37,10 @@ fn state_of(app: &App, id: ProviderId) -> State {
 fn describe(state: &State) -> (String, egui::Color32, bool) {
     let t = &crate::i18n::t().app;
     match state {
-        State::Ok(None) => (t.status_ok.into(), theme::ok(), false),
-        State::Ok(Some(label)) => ((t.status_ok_account)(label), theme::ok(), false),
-        State::Checking => (t.status_checking.into(), theme::text_muted(), false),
-        State::Failed(text) => (text.clone(), theme::danger(), true),
+        State::Ok(None) => (t.status_ok.into(), theme::indicator_ok(), false),
+        State::Ok(Some(label)) => ((t.status_ok_account)(label), theme::indicator_ok(), false),
+        State::Checking => (t.status_checking.into(), theme::indicator_idle(), false),
+        State::Failed(text) => (text.clone(), theme::indicator_danger(), true),
     }
 }
 
@@ -49,7 +49,7 @@ fn describe_local(state: &State) -> (String, egui::Color32, bool) {
     let t = &crate::i18n::t().app;
     match state {
         State::Failed(text) if text == t.status_not_installed => {
-            (t.status_not_set_up.into(), theme::text_muted(), false)
+            (t.status_not_set_up.into(), theme::indicator_idle(), false)
         }
         other => describe(other),
     }
@@ -257,15 +257,21 @@ mod tests {
     #[test]
     fn rows_cover_each_state() {
         let ok = describe(&State::Ok(None));
-        assert_eq!((ok.0.as_str(), ok.1, ok.2), ("OK", theme::ok(), false));
+        assert_eq!(
+            (ok.0.as_str(), ok.1, ok.2),
+            ("OK", theme::indicator_ok(), false)
+        );
         let labelled = describe(&State::Ok(Some("me@x".into())));
         assert_eq!(labelled.0, "OK (me@x)");
         let checking = describe(&State::Checking);
         assert_eq!(checking.0, "Checking\u{2026}");
-        assert_eq!((checking.1, checking.2), (theme::text_muted(), false));
+        assert_eq!((checking.1, checking.2), (theme::indicator_idle(), false));
         for text in ["Not installed", "boom"] {
             let d = describe(&State::Failed(text.into()));
-            assert_eq!((d.0.as_str(), d.1, d.2), (text, theme::danger(), true));
+            assert_eq!(
+                (d.0.as_str(), d.1, d.2),
+                (text, theme::indicator_danger(), true)
+            );
         }
     }
 
@@ -273,7 +279,7 @@ mod tests {
     fn local_is_not_set_up_rather_than_failed_and_always_offers_its_models() {
         assert_eq!(
             describe_local(&State::Failed("Not installed".into())),
-            ("Not set up".to_string(), theme::text_muted(), false)
+            ("Not set up".to_string(), theme::indicator_idle(), false)
         );
         assert_eq!(describe_local(&State::Ok(None)), describe(&State::Ok(None)));
 

@@ -648,17 +648,24 @@ fn fork_strips(ui: &mut egui::Ui, vm: &SessionVm) -> bool {
 pub(crate) fn status_dot(ui: &mut egui::Ui, status: &SessionStatus) {
     let t = &crate::i18n::t().windows;
     let (color, tip) = match status {
-        SessionStatus::Idle => (theme::text_muted(), t.session_status_idle.to_string()),
-        SessionStatus::Streaming => (theme::accent(), t.session_status_streaming.to_string()),
-        SessionStatus::NeedsApproval => {
-            (theme::warn(), t.session_status_needs_approval.to_string())
-        }
+        SessionStatus::Idle => (theme::indicator_idle(), t.session_status_idle.to_string()),
+        SessionStatus::Streaming => (
+            theme::indicator_active(),
+            t.session_status_streaming.to_string(),
+        ),
+        SessionStatus::NeedsApproval => (
+            theme::indicator_warn(),
+            t.session_status_needs_approval.to_string(),
+        ),
         SessionStatus::Error(e) => (
-            theme::danger(),
+            theme::indicator_danger(),
             (t.session_status_error)(&conversation::error_summary(e)),
         ),
-        SessionStatus::Starting => (theme::text_muted(), t.session_status_starting.to_string()),
-        SessionStatus::Closed => (theme::text_muted(), t.session_status_closed.to_string()),
+        SessionStatus::Starting => (
+            theme::indicator_idle(),
+            t.session_status_starting.to_string(),
+        ),
+        SessionStatus::Closed => (theme::indicator_idle(), t.session_status_closed.to_string()),
     };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
     if ui.is_rect_visible(rect) {

@@ -180,11 +180,18 @@ pub const BACKGROUND_DONE: &str = "The background agent finished.";
 /// A prompt with this edits `lib.rs`, starts `cargo test` and `cargo build` in the background and
 /// ends the turn; at the gate the build fails, then the tests pass.
 pub const BACKGROUND_CHECKS_PROMPT: &str = "RUN_BACKGROUND_CHECKS";
+/// Like `BACKGROUND_CHECKS_PROMPT`, but after `TaskEnded` Claude wakes up with a gated Bash call
+/// and edits a second file before finishing.
+pub const FOLLOW_UP_BASH_CHECKS_PROMPT: &str = "RUN_BACKGROUND_CHECKS_THEN_BASH";
 /// Like `BACKGROUND_CHECKS_PROMPT`, but at the gate the process exits with both still running.
 pub const DROPPED_CHECKS_PROMPT: &str = "DROP_BACKGROUND_CHECKS";
 pub const CHECKS_STARTED: &str = "Checks started.";
 /// The reply the model writes on its own once the background checks have ended.
 pub const CHECKS_FOLLOW_UP: &str = "Both checks have finished.";
+/// The text the model streams before its autonomous follow-up Bash call.
+pub const FOLLOW_UP_STREAMING: &str = "Inspecting the background results...";
+/// The reply the model writes after its autonomous follow-up Bash and edit finish.
+pub const FOLLOW_UP_BASH_REPLY: &str = "Follow-up edit done.";
 
 /// A prompt with this makes the model edit `a.txt` (a real write plus an `Edit` call).
 pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
@@ -438,7 +445,8 @@ impl AgentProvider for FakeProvider {
                             continue;
                         }
                         let dropped = text.contains(DROPPED_CHECKS_PROMPT);
-                        if dropped || text.contains(BACKGROUND_CHECKS_PROMPT) {
+                        let follow_up_bash = text.contains(FOLLOW_UP_BASH_CHECKS_PROMPT);
+                        if dropped || follow_up_bash || text.contains(BACKGROUND_CHECKS_PROMPT) {
                             let path = cwd.join("lib.rs");
                             let _ = std::fs::write(&path, "fn main() {}\n");
                             let call = |id: &str, name: &str, input: serde_json::Value| {
@@ -480,7 +488,7 @@ impl AgentProvider for FakeProvider {
                                 is_error: false,
                                 interrupted: false,
                             });
-                            let (gate, ev_tx) = (gate.clone(), ev_tx.clone());
+                            let (gate, ev_tx, cwd) = (gate.clone(), ev_tx.clone(), cwd.clone());
                             tokio::spawn(async move {
                                 gate.notified().await;
                                 if dropped {
@@ -502,6 +510,49 @@ impl AgentProvider for FakeProvider {
                                     interrupted: false,
                                 };
                                 let _ = ev_tx.send(turn.clone());
+                                if follow_up_bash {
+                                    let _ = ev_tx
+                                        .send(ProviderEvent::TextDelta(FOLLOW_UP_STREAMING.into()));
+                                    gate.notified().await;
+                                    let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                        tool_use_id: "follow-up-bash".into(),
+                                        name: "Bash".into(),
+                                        input_json: serde_json::json!({
+                                            "command": "echo inspect-bg"
+                                        })
+                                        .to_string(),
+                                    });
+                                    gate.notified().await;
+                                    let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                        tool_use_id: "follow-up-bash".into(),
+                                        output: "inspect-bg\n".into(),
+                                        is_error: false,
+                                        structured_json: None,
+                                    });
+                                    let next_path = cwd.join("follow_up.rs");
+                                    let _ = std::fs::write(&next_path, "pub fn next() {}\n");
+                                    let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                        tool_use_id: "edit-next".into(),
+                                        name: "Edit".into(),
+                                        input_json: serde_json::json!({
+                                            "file_path": next_path,
+                                            "old_string": "",
+                                            "new_string": "pub fn next() {}\n",
+                                        })
+                                        .to_string(),
+                                    });
+                                    let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                        tool_use_id: "edit-next".into(),
+                                        output: "ok".into(),
+                                        is_error: false,
+                                        structured_json: None,
+                                    });
+                                    let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                        text: FOLLOW_UP_BASH_REPLY.into(),
+                                    });
+                                    let _ = ev_tx.send(turn);
+                                    return;
+                                }
                                 let _ = ev_tx.send(ProviderEvent::AssistantText {
                                     text: CHECKS_FOLLOW_UP.into(),
                                 });

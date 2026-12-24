@@ -183,6 +183,11 @@ jobs:
     # where apt and passwordless sudo exist.
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
+    env:
+      # Keep peak RAM low on the 1 vCPU / 1 GB RAM runner (overrides Cargo.toml's thin LTO + 1 CGU).
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing
@@ -231,6 +236,11 @@ jobs:
     # Cross-compiled on Linux (mingw-w64), so it runs on the self-hosted runner too.
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
+    env:
+      # Keep peak RAM low on the 1 vCPU / 1 GB RAM runner (overrides Cargo.toml's thin LTO + 1 CGU).
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing

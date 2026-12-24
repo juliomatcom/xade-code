@@ -48,6 +48,8 @@ export interface RemoteMessage {
   is_error?: boolean;
   created_at: number;
   sender_handle?: string | null;
+  /// Whether this message begins an autonomous turn (provider-started).
+  starts_turn?: boolean;
 }
 
 export type RemoteCheckStatus =
@@ -80,7 +82,8 @@ export interface RemoteCardFile {
 
 /// A finished turn's result card (protocol 6).
 export interface RemoteCard {
-  /// The user message that started the turn.
+  /// The message that started the turn: a user message, or an assistant/tool message for an
+  /// autonomous turn.
   prompt_id: string;
   /// Highest message seq of the turn, for placement when the prompt is not loaded.
   end_seq: number;

@@ -16,10 +16,15 @@ use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// Whether a message starts an autonomous turn (started by the provider without a user prompt).
+const V16: &str = "
+ALTER TABLE messages ADD COLUMN starts_turn INTEGER NOT NULL DEFAULT 0;
+";
 
 /// The provider conversation that has received the session's top instructions.
 const V15: &str = "

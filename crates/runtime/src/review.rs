@@ -454,6 +454,7 @@ pub(crate) fn guest_message(
         created_at: OffsetDateTime::now_utc(),
         provider_id: Some(reviewer),
         sender_handle: None,
+        starts_turn: false,
     }
 }
 

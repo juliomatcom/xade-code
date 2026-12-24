@@ -307,7 +307,7 @@ pub fn panel(ui: &mut egui::Ui, size: egui::Vec2, slot: &Slot) {
             painter.circle_filled(
                 egui::pos2(left + DOT_RADIUS, mid),
                 DOT_RADIUS,
-                theme::danger(),
+                theme::indicator_danger(),
             );
             let text = painter.text(
                 egui::pos2(left + 2.0 * DOT_RADIUS + SIDE_MARGIN, mid),

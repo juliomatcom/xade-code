@@ -273,6 +273,7 @@ fn big_snapshot() -> HostMsg {
             is_error: false,
             created_at: 1,
             sender_handle: None,
+            starts_turn: false,
         })
         .collect();
     HostMsg::SessionSnapshot {
@@ -2438,6 +2439,7 @@ async fn cards_and_image_messages_round_trip_over_the_loopback_link() {
         is_error: false,
         created_at: 1,
         sender_handle: None,
+        starts_turn: false,
     };
     let snapshot = HostMsg::SessionSnapshot {
         id: "s".into(),

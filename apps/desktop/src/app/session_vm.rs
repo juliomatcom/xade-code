@@ -10,6 +10,9 @@ pub struct SessionVm {
     /// changes follow it.
     pub active_repo: Option<PathBuf>,
     pub status: SessionStatus,
+    /// The provider started a turn on its own; its first assistant/tool message starts a card
+    /// turn.
+    pub pending_turn_start: bool,
     /// Background agents still running after the turn; Claude only.
     pub background: u32,
     /// Tool calls whose background command has not ended; their card rows spin.
@@ -350,6 +353,7 @@ pub(crate) fn new_message_at(
         created_at,
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -368,7 +372,8 @@ pub(super) fn flush_live_before_steer(vm: &mut SessionVm) {
     let text = std::mem::take(&mut vm.live_text);
     vm.thinking_tokens = None;
     vm.status_text = None;
-    let m = new_message(vm, Role::Assistant, text, None);
+    let mut m = new_message(vm, Role::Assistant, text, None);
+    m.starts_turn = std::mem::take(&mut vm.pending_turn_start);
     vm.pre_steer_assistant.push_back(m.id);
     vm.messages.push(m);
 }
@@ -379,6 +384,9 @@ pub fn push_user_message(
     text: String,
     delivery: Option<Delivery>,
 ) -> uuid::Uuid {
+    if delivery != Some(Delivery::Steered) {
+        vm.pending_turn_start = false;
+    }
     // The runtime titles the stored row the same way; this keeps the window in step.
     if vm.session.title.is_empty() {
         vm.session.title = xade_core::Session::derive_title(&text);

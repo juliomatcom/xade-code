@@ -803,6 +803,7 @@ impl App {
             active_repo: None,
             session,
             status,
+            pending_turn_start: false,
             background: 0,
             queued: Default::default(),
             messages,

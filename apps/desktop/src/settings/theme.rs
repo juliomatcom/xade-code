@@ -21,6 +21,9 @@ static PICTURE: AtomicBool = AtomicBool::new(false);
 const GLASS: f32 = 0.6;
 /// The same for the result card, nearly opaque over a background picture.
 const CARD_GLASS: f32 = 0.94;
+/// The result card on a light theme, where nearly opaque reads as a plain white box: close to
+/// the bubbles beside it, and as see-through as its status colors stay readable.
+const LIGHT_CARD_GLASS: f32 = 0.65;
 /// The same for a selected segment, which often lies on a see-through button group.
 const ACTIVE_GLASS: f32 = 0.4;
 
@@ -29,7 +32,8 @@ pub(crate) fn set_picture(shown: bool) {
 }
 
 /// The result card's fill, one surface for the picture's underside, row and expanded lists:
-/// `bg_card` nearly opaque while a window background picture shows, otherwise solid `bg_card`.
+/// `bg_card` see-through while a window background picture shows (barely on a dark theme),
+/// otherwise solid `bg_card`.
 pub fn card_fill() -> Color32 {
     let picture = PICTURE.load(Ordering::Relaxed);
     let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).1.clone();
@@ -38,7 +42,12 @@ pub fn card_fill() -> Color32 {
 
 fn card_fill_for(palette: &Palette, picture: bool) -> Color32 {
     if picture {
-        palette.bg_card.gamma_multiply(CARD_GLASS)
+        let keep = if is_light(palette.bg_card) {
+            LIGHT_CARD_GLASS
+        } else {
+            CARD_GLASS
+        };
+        palette.bg_card.gamma_multiply(keep)
     } else {
         palette.bg_card
     }
@@ -244,6 +253,10 @@ const ABYSS: &[(&str, &str)] = &[
     ("accent_hover", "#22c7bd"),
     ("ok", "#4fd8c0"),
     ("ok_bg", "#0d3a3a"),
+    ("indicator_ok", "#4fd8c0"),
+    ("indicator_active", "#14a3a0"),
+    ("indicator_idle", "#8ba6b0"),
+    ("indicator_track", "#2b5260"),
     ("cache_fresh", "#5cc0b4"),
     ("whitespace", "#1f3640"),
     ("broadcast_bg", "#1b1830"),
@@ -361,6 +374,39 @@ macro_rules! palette {
                     palette.bg_card =
                         palette.bg_window.blend(Color32::from_rgba_unmultiplied(r, g, b, 20));
                 }
+                // On dark themes an indicator the block leaves out is its base color, so a block
+                // that recolors `ok` or `accent` recolors the shapes too. Light themes keep the
+                // light preset's, as their base colors are the dark ones text needs.
+                let light = matches!(mode, Mode::Light | Mode::Sunset)
+                    || (mode == Mode::Custom && is_light(palette.bg_window));
+                if !light {
+                    for (key, base) in [
+                        ("indicator_ok", palette.ok),
+                        ("indicator_active", palette.accent),
+                        ("indicator_warn", palette.warn),
+                        ("indicator_danger", palette.danger),
+                        ("indicator_idle", palette.text_muted),
+                        ("indicator_track", palette.border_strong),
+                    ] {
+                        if !map.contains_key(key) {
+                            palette.set_color(key, base);
+                        }
+                    }
+                } else if mode == Mode::Custom {
+                    let light = Palette::preset(Mode::Light);
+                    for key in [
+                        "indicator_ok",
+                        "indicator_active",
+                        "indicator_warn",
+                        "indicator_danger",
+                        "indicator_idle",
+                        "indicator_track",
+                    ] {
+                        if !map.contains_key(key) {
+                            palette.set_color(key, light.color(key).unwrap_or(Color32::MAGENTA));
+                        }
+                    }
+                }
                 if !map.contains_key("border_card") && palette.text != preset.text {
                     let [r, g, b, _] = palette.text.to_srgba_unmultiplied();
                     palette.border_card = Color32::from_rgba_unmultiplied(r, g, b, 0x47);
@@ -452,6 +498,19 @@ palette! {
     /// Muted fill behind warning-colored text (the Computer Use pill while on).
     warn_bg = "#3a2d0e", "#f5e6bf";
     danger = "#f85149", "#b81e28";
+    /// Status dots, spinners, rings, usage bars and the checks shield: a small shape needs a lighter color than
+    /// text does, or it reads as black on a light theme. Ready, passed or plenty left.
+    indicator_ok = "#34d399", "#059669";
+    /// At work: loading spinners, the dot of a streaming session and of an unsaved file.
+    indicator_active = "#059669", "#059669";
+    /// Waiting on you, or getting full.
+    indicator_warn = "#d29922", "#b7791f";
+    /// Failed, full or recording.
+    indicator_danger = "#f85149", "#d1383d";
+    /// Nothing going on.
+    indicator_idle = "#8a93a1", "#8a93a1";
+    /// The unfilled part of a ring.
+    indicator_track = "#3a3b41", "#c0c5cd";
     /// Prompt-cache "N min left" text: a muted jade readable on card fills.
     cache_fresh = "#4fae8e", "#196b4e";
     /// Find (Cmd+F) in files: every match (a faint tint), then the current word (jade, black text).
@@ -752,7 +811,8 @@ fn visuals(mode: Mode) -> Visuals {
     v
 }
 
-/// Usage bar color: green (`ok`) at 0%, amber (`warn`) at 50%, red (`danger`) at 100%.
+/// Usage ring and bar color: `indicator_ok` at 0%, `indicator_warn` at 50%, `indicator_danger`
+/// at 100%.
 pub fn usage_color(fraction: f32) -> Color32 {
     fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
         let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -760,9 +820,9 @@ pub fn usage_color(fraction: f32) -> Color32 {
     }
     let f = fraction.clamp(0.0, 1.0);
     if f < 0.5 {
-        lerp(ok(), warn(), f * 2.0)
+        lerp(indicator_ok(), indicator_warn(), f * 2.0)
     } else {
-        lerp(warn(), danger(), (f - 0.5) * 2.0)
+        lerp(indicator_warn(), indicator_danger(), (f - 0.5) * 2.0)
     }
 }
 
@@ -1047,6 +1107,37 @@ mod palette_tests {
             assert_eq!(parse_hex(bad), None, "{bad}");
         }
         assert_eq!(to_hex(Color32::from_rgb(0x1a, 0x19, 0x19)), "#1a1919");
+    }
+
+    #[test]
+    fn dark_indicators_are_their_base_colors_and_light_ones_are_lighter() {
+        for mode in [Mode::Dark, Mode::Abyss] {
+            let p = Palette::preset(mode);
+            assert_eq!(
+                [p.indicator_ok, p.indicator_active, p.indicator_warn],
+                [p.ok, p.accent, p.warn]
+            );
+            assert_eq!(
+                [p.indicator_danger, p.indicator_idle, p.indicator_track],
+                [p.danger, p.text_muted, p.border_strong]
+            );
+        }
+        for mode in [Mode::Light, Mode::Sunset] {
+            let p = Palette::preset(mode);
+            assert!(luminance(p.indicator_ok) > luminance(p.ok));
+            assert!(luminance(p.indicator_active) > luminance(p.accent));
+        }
+
+        let custom = |json: serde_json::Value| {
+            Palette::parse(Mode::Custom, json.as_object().unwrap()).unwrap()
+        };
+        let dark = custom(serde_json::json!({ "accent": "#112233" }));
+        assert_eq!(dark.indicator_active, dark.accent);
+        let light = custom(serde_json::json!({ "bg_window": "#ffffff", "accent": "#112233" }));
+        assert_eq!(
+            light.indicator_active,
+            Palette::preset(Mode::Light).indicator_active
+        );
     }
 
     #[test]

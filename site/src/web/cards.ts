@@ -20,9 +20,10 @@ export function shownCheckStatus(
   return check.started_at < staleBefore ? "out_of_date" : check.status;
 }
 
-/// Whether `m` starts a turn: a user prompt other than a steer that joined the running turn.
+/// Whether `m` starts a turn: a user prompt other than a steer that joined the running turn, or the
+/// first message of an autonomous provider-started turn.
 export function startsTurn(m: RemoteMessage): boolean {
-  return m.role === "user" && m.tool_name !== "steered";
+  return (m.role === "user" && m.tool_name !== "steered") || m.starts_turn === true;
 }
 
 function dedupe(cards: RemoteCard[]): RemoteCard[] {

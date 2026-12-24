@@ -117,6 +117,8 @@ struct Live {
     computer_calls: HashSet<String>,
     /// Tool calls whose background command has not ended.
     running_checks: HashSet<String>,
+    /// The provider started a turn on its own; its first assistant/tool message starts a card turn.
+    pending_turn_start: bool,
 }
 
 impl Live {
@@ -130,7 +132,18 @@ impl Live {
             member_of: None,
             computer_calls: HashSet::new(),
             running_checks: HashSet::new(),
+            pending_turn_start: false,
         }
+    }
+
+    /// Whether the last stored turn is still running for card planning: once a provider-started
+    /// turn is pending its first message, the previous turn is already finished.
+    fn planning_busy(&self) -> bool {
+        !self.pending_turn_start
+            && matches!(
+                self.status,
+                SessionStatus::Streaming | SessionStatus::NeedsApproval
+            )
     }
 }
 
@@ -363,6 +376,7 @@ pub fn remote_message(m: &Message, cwd: &Path, images: &mut ImageMap) -> RemoteM
         is_error: m.is_error,
         created_at: m.created_at.unix_timestamp(),
         sender_handle: m.sender_handle.clone(),
+        starts_turn: m.starts_turn,
     }
 }
 
@@ -435,6 +449,7 @@ fn live_message(role: RemoteRole, text: String, at: time::OffsetDateTime) -> Rem
         is_error: false,
         created_at: at.unix_timestamp(),
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -459,6 +474,7 @@ fn live_assistant_message(
         is_error: false,
         created_at: at.unix_timestamp(),
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -1369,12 +1385,7 @@ impl Relay {
                 };
                 skip.extend(tail.into_iter().map(|k| (id, k)));
                 let live = self.live.get(&sid);
-                let busy = live.is_some_and(|l| {
-                    matches!(
-                        l.status,
-                        SessionStatus::Streaming | SessionStatus::NeedsApproval
-                    )
-                });
+                let busy = live.is_some_and(Live::planning_busy);
                 let page_cards = match session {
                     Some(session) => {
                         self.thread_cards(session, stored, &roots, busy, Some(page_seqs))
@@ -1455,12 +1466,7 @@ impl Relay {
                     skip.extend(tail.into_iter().map(|k| (session_id.0, k)));
                     let live = self.live.get(&session_id);
                     let status = status_of(live);
-                    let busy = live.is_some_and(|l| {
-                        matches!(
-                            l.status,
-                            SessionStatus::Streaming | SessionStatus::NeedsApproval
-                        )
-                    });
+                    let busy = live.is_some_and(Live::planning_busy);
                     let live_text = live.map(|l| l.live_text.clone()).filter(|t| !t.is_empty());
                     let live_thinking = live.and_then(|l| l.live_thinking);
                     let pending = live.map(|l| l.pending.clone()).unwrap_or_default();
@@ -1618,12 +1624,7 @@ impl Relay {
                         .map(|m| remote_message(m, cwd, &mut images))
                         .collect()
                 };
-                let busy = self.live.get(&session.id).is_some_and(|l| {
-                    matches!(
-                        l.status,
-                        SessionStatus::Streaming | SessionStatus::NeedsApproval
-                    )
-                });
+                let busy = self.live.get(&session.id).is_some_and(Live::planning_busy);
                 let cards = self
                     .thread_cards(
                         session.clone(),
@@ -1774,12 +1775,7 @@ impl Relay {
             let Ok((session, stored)) = self.deps.reader.load_session(sid).await else {
                 continue;
             };
-            let busy = self.live.get(&sid).is_some_and(|l| {
-                matches!(
-                    l.status,
-                    SessionStatus::Streaming | SessionStatus::NeedsApproval
-                )
-            });
+            let busy = self.live.get(&sid).is_some_and(Live::planning_busy);
             let ends: HashSet<i64> = finished_turns(&stored, busy)
                 .into_iter()
                 .map(|(start, end)| &stored[start..=end])
@@ -2117,11 +2113,22 @@ impl Relay {
                 }));
                 out
             }
+            (Some(sid), AppEventKind::AutonomousTurn) => {
+                if let Some(l) = self.live.get_mut(&sid) {
+                    l.pending_turn_start = true;
+                }
+                Vec::new()
+            }
             (Some(sid), AppEventKind::Provider(p, at)) => self.on_provider(sid, p, at),
             (Some(_), AppEventKind::TokenRate(_)) => Vec::new(),
             (Some(_), AppEventKind::Ttft(_)) => Vec::new(),
             (Some(_), AppEventKind::TurnBase(_)) => Vec::new(),
             (Some(sid), AppEventKind::UserMessage { message }) => {
+                if message.role == Role::User && Delivery::of(&message) != Some(Delivery::Steered) {
+                    if let Some(l) = self.live.get_mut(&sid) {
+                        l.pending_turn_start = false;
+                    }
+                }
                 if !self.subscribed_to(sid) {
                     self.skip.retain(|(s, _)| *s != sid.0);
                     return Vec::new();
@@ -2134,6 +2141,11 @@ impl Relay {
                 self.message_event(sid, m)
             }
             (Some(sid), AppEventKind::MemberMessage(message)) => {
+                if message.role == Role::User && Delivery::of(&message) != Some(Delivery::Steered) {
+                    if let Some(l) = self.live.get_mut(&sid) {
+                        l.pending_turn_start = false;
+                    }
+                }
                 if !self.subscribed_to(sid) {
                     return Vec::new();
                 }
@@ -2288,13 +2300,15 @@ impl Relay {
             ProviderEvent::AssistantText { text } => {
                 l.live_text.clear();
                 l.live_thinking = None;
+                let starts_turn = std::mem::take(&mut l.pending_turn_start);
                 if !subscribed {
                     return Vec::new();
                 }
-                let m = {
+                let mut m = {
                     let mut images = self.lock_images();
                     live_assistant_message(&text, at, &cwd, &mut images)
                 };
+                m.starts_turn = starts_turn;
                 self.message_event(sid, m)
             }
             ProviderEvent::ToolUse {
@@ -2303,7 +2317,9 @@ impl Relay {
                 input_json,
             } => {
                 l.live_text.clear();
+                let starts_turn = std::mem::take(&mut l.pending_turn_start);
                 let mut m = live_message(RemoteRole::ToolCall, String::new(), at);
+                m.starts_turn = starts_turn;
                 // Typed text may be a password: the live frame carries what is stored.
                 m.tool_payload = Some(if is_computer_call(&name, &input_json, true) {
                     l.computer_calls.insert(tool_use_id.clone());
@@ -2364,6 +2380,7 @@ impl Relay {
                 })
             }
             ProviderEvent::TurnComplete { .. } => {
+                l.pending_turn_start = false;
                 l.live_text.clear();
                 l.live_thinking = None;
                 l.computer_calls.clear();
@@ -2383,6 +2400,7 @@ impl Relay {
                 Vec::new()
             }
             ProviderEvent::Exited { .. } => {
+                l.pending_turn_start = false;
                 self.stop_checks(sid);
                 Vec::new()
             }
@@ -2434,6 +2452,7 @@ mod tests {
             is_error: false,
             created_at: 1,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -3117,6 +3136,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         };
         let mut images = ImageMap::default();
         let wire = remote_message(&m, Path::new("/w"), &mut images);
@@ -3159,6 +3179,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -3247,6 +3268,167 @@ mod tests {
             && c.description == "Opens a session"));
         assert!(!card.checks_off);
         assert_eq!(card.picture, None);
+    }
+
+    #[test]
+    fn phone_cards_stay_split_across_an_autonomous_turn() {
+        let cwd = Path::new("/w");
+        let sid = SessionId::new();
+        let session = created_session(WorkspaceId::new(), ProviderId::Claude);
+        let prompt = Uuid::new_v4();
+        let autonomous = Uuid::new_v4();
+        let messages = vec![
+            Message {
+                id: prompt,
+                ..card_message(sid, 1, Role::User, "run checks")
+            },
+            card_message(
+                sid,
+                2,
+                Role::Assistant,
+                "Started.\n\n```checks\nfail | e2e | Opens a session | npm run e2e\n```",
+            ),
+            Message {
+                id: autonomous,
+                starts_turn: true,
+                ..card_message(sid, 3, Role::ToolCall, "")
+            },
+            card_message(sid, 4, Role::Assistant, "Follow-up edit done."),
+        ];
+        let mut changes = HashMap::new();
+        changes.insert(
+            prompt,
+            TurnChanges {
+                prompt_id: Some(prompt),
+                files: vec![card_file(cwd, "lib.rs", 1, 0, Owner::Own)],
+                ..Default::default()
+            },
+        );
+        changes.insert(
+            autonomous,
+            TurnChanges {
+                prompt_id: Some(autonomous),
+                files: vec![card_file(cwd, "follow_up.rs", 1, 0, Owner::Own)],
+                ..Default::default()
+            },
+        );
+        let cards = cards_for_thread(
+            &session,
+            &messages,
+            cwd,
+            &changes,
+            false,
+            &mut ImageMap::default(),
+            None,
+            &HashSet::new(),
+        );
+        assert_eq!(cards.len(), 2, "autonomous turn starts a second card");
+        assert_eq!(cards[0].prompt_id, prompt.to_string());
+        assert_eq!(cards[0].end_seq, 2);
+        assert_eq!(cards[0].files[0].path, "lib.rs");
+        assert_eq!(cards[0].checks[0].name, "e2e");
+        assert_eq!(cards[1].prompt_id, autonomous.to_string());
+        assert_eq!(cards[1].end_seq, 4);
+        assert_eq!(cards[1].files[0].path, "follow_up.rs");
+    }
+
+    #[test]
+    fn an_autonomous_turn_marks_the_first_live_message_and_resets() {
+        let (mut r, sid, _dir) = relay();
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::AssistantText {
+                text: "first reply".into(),
+            },
+        );
+        assert!(!sent[0].starts_turn);
+
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutonomousTurn,
+        });
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::ToolUse {
+                tool_use_id: "follow".into(),
+                name: "Bash".into(),
+                input_json: r#"{"command":"echo inspect-bg"}"#.into(),
+            },
+        );
+        assert!(sent[0].starts_turn, "first live message starts the turn");
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::AssistantText {
+                text: "follow-up".into(),
+            },
+        );
+        assert!(!sent[0].starts_turn, "later live messages do not start it");
+
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutonomousTurn,
+        });
+        let mut steered = card_message(sid, 20, Role::User, "steer");
+        steered.tool_name = Some(Delivery::Steered.tag().to_string());
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::UserMessage { message: steered },
+        });
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::AssistantText {
+                text: "steered follow-up".into(),
+            },
+        );
+        assert!(
+            sent[0].starts_turn,
+            "a steered prompt does not clear the autonomous flag"
+        );
+
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutonomousTurn,
+        });
+        let _ = provider(
+            &mut r,
+            sid,
+            ProviderEvent::TurnComplete {
+                usage: Default::default(),
+                is_error: false,
+                interrupted: false,
+            },
+        );
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::AssistantText {
+                text: "after turn".into(),
+            },
+        );
+        assert!(!sent[0].starts_turn, "TurnComplete clears the flag");
+
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutonomousTurn,
+        });
+        let _ = r.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::UserMessage {
+                message: card_message(sid, 10, Role::User, "next"),
+            },
+        });
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::AssistantText {
+                text: "after prompt".into(),
+            },
+        );
+        assert!(!sent[0].starts_turn, "a user message clears the flag");
     }
 
     #[test]
@@ -3680,6 +3862,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refresh_checks_while_an_autonomous_turn_is_pending_keeps_turn_ones_card() {
+        let (mut relay, _sid, dir) = relay();
+        let ws = WorkspaceId::new();
+        let session = created_session(ws, ProviderId::Claude);
+        let sid = session.id;
+        let tool = |seq, role, payload: &str| Message {
+            tool_name: Some("Bash".into()),
+            tool_use_id: Some("call-1".into()),
+            tool_payload_json: Some(payload.into()),
+            ..card_message(sid, seq, role, "")
+        };
+        let prompt = Uuid::new_v4();
+        let messages = vec![
+            Message {
+                id: prompt,
+                ..card_message(sid, 1, Role::User, "run it")
+            },
+            tool(2, Role::ToolCall, r#"{"command":"cargo test"}"#),
+            tool(3, Role::ToolResult, r#"{"backgroundTaskId":"b1"}"#),
+            card_message(
+                sid,
+                4,
+                Role::Assistant,
+                "Started.\n\n```checks\npass | tests | All | cargo test\n```",
+            ),
+        ];
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: ws,
+                root_path: dir.path().to_path_buf(),
+                display_name: "repo".into(),
+                last_opened_at: time::OffsetDateTime::now_utc(),
+                is_open: true,
+            }))
+            .unwrap();
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::InsertSessionWithMessages { session, messages })
+            .unwrap();
+        let files = [card_file(dir.path(), "src/a.rs", 1, 0, Owner::Own)];
+        relay.deps.rewind.record_turn(sid, Some(prompt), 4, &files);
+        let mut live = Live::new(SessionStatus::Streaming);
+        live.pending_turn_start = true;
+        relay.live.insert(sid, live);
+        relay.subscribed = Some((sid.0, SessionKind::Single));
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::SetBackgroundEnd {
+                session_id: sid,
+                tool_use_id: "call-1".into(),
+                end: xade_core::TaskEnd::Completed,
+            })
+            .unwrap();
+        relay.on_provider(
+            sid,
+            ProviderEvent::TaskEnded {
+                tool_use_id: "call-1".into(),
+                end: xade_core::TaskEnd::Completed,
+            },
+            time::OffsetDateTime::now_utc(),
+        );
+        let out = relay.refresh_checks().await;
+        let [HostMsg::SessionEvent {
+            event: RemoteDelta::Card { card, .. },
+            ..
+        }] = out.as_slice()
+        else {
+            panic!("Turn 1's card must still be sent: {out:?}");
+        };
+        assert_eq!(card.prompt_id, prompt.to_string());
+        assert_eq!(card.end_seq, 4);
+        assert_eq!(card.files[0].path, "src/a.rs");
+        assert_eq!(card.checks.len(), 1);
+        assert_eq!(card.checks[0].name, "tests");
+    }
+
+    #[tokio::test]
     async fn a_members_recorded_turn_sends_a_member_card() {
         let (mut relay, _sid, dir) = relay();
         let ws = WorkspaceId::new();
@@ -4004,6 +4267,7 @@ mod tests {
                 is_error: false,
                 created_at: 1,
                 sender_handle: None,
+                starts_turn: false,
             })
             .collect();
         let card = RemoteCard {
@@ -4084,6 +4348,7 @@ mod tests {
                 created_at: time::OffsetDateTime::now_utc(),
                 provider_id: None,
                 sender_handle: None,
+                starts_turn: false,
             })
             .collect();
         let writer = l.relay.deps.writer.clone();
@@ -4289,6 +4554,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         };
         let user_wire = remote_message(&user, cwd, &mut images);
         assert_eq!(user_wire.images.len(), 1);
@@ -4309,6 +4575,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         };
         let wire = remote_message(&assistant, cwd, &mut images);
         assert!(wire.text.contains("![Before](xade-image:"), "{}", wire.text);

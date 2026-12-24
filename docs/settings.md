@@ -150,7 +150,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 
 ## Theme
 
-`theme_mode` picks the `dark`, `light`, `abyss`, `sunset` or `custom` theme; choose it from the menu's Theme item or here. The `theme` object overrides dark colors, `theme_light` light ones, `theme_abyss` those of Abyss (deep-sea colors with a picture behind the windows; what it does not change is the dark preset's) and `theme_sunset` those of Sunset Light (the light colors with darker text and a soft sunset glow fading into blue sky behind the windows), as `#rrggbb` (or `#rrggbbaa`) hex by key. Every key is optional.
+`theme_mode` picks the `dark`, `light`, `abyss`, `sunset` or `custom` theme; choose it from the menu's Theme item or here. The `theme` object overrides dark colors, `theme_light` light ones, `theme_abyss` those of Abyss (deep-sea colors with a picture behind the windows; what it does not change is the dark preset's) and `theme_sunset` those of Sunset Light (the light colors with darker text and a soft sunset glow fading into blue sky behind the windows), as `#rrggbb` (or `#rrggbbaa`) hex by key. Every key is optional. In a dark theme, an `indicator_*` key you leave out follows `ok`, `accent`, `warn`, `danger`, `text_muted` or `border_strong`; light themes keep the values above.
 
 `theme_custom` is your own theme, shown as **Custom** (what it leaves out is the dark preset's). Colors and backgrounds you ask **Configure with AI** for go there, starting from the theme on screen, and switch to it; Dark, Light, Abyss and Sunset Light stay as they are. There is one custom theme, so asking for a new one while another theme is on replaces it. You can also edit it in **Settings > Colors**.
 
@@ -194,6 +194,12 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `warn` | `#d29922` | `#805000` | Needs approval, steering and files with uncommitted changes. |
 | `warn_bg` | `#3a2d0e` | `#f5e6bf` | Muted fill behind warning-colored text (the Computer Use pill while on). |
 | `danger` | `#f85149` | `#b81e28` | Errors, failed tool calls, destructive buttons and the Stop tint. |
+| `indicator_ok` | `#34d399` | `#059669` | The checks shield, and status dots, rings and usage bars: ready, passed or plenty left. |
+| `indicator_active` | `#059669` | `#059669` | Loading spinners, and the dot of a streaming session or unsaved file. |
+| `indicator_warn` | `#d29922` | `#b7791f` | The same shapes when waiting on you or getting full. |
+| `indicator_danger` | `#f85149` | `#d1383d` | The same shapes when failed, full or recording. |
+| `indicator_idle` | `#8a93a1` | `#8a93a1` | Dots with nothing going on, and the shield while checks are off. |
+| `indicator_track` | `#3a3b41` | `#c0c5cd` | The unfilled part of a ring. |
 | `cache_fresh` | `#4fae8e` | `#196b4e` | Prompt-cache "N min left" text: a muted jade readable on card fills. |
 | `find_match` | `#cdf3e035` | `#05966938` | Words matched by Cmd+F other than the current one (in a file, or inside the current chat message). Translucent, drawn over the text. |
 | `find_current` | `#34d399` | `#34d399` | The current Cmd+F word, in files and chats: a jade fill with its text redrawn in black. |

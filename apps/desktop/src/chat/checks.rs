@@ -406,13 +406,12 @@ fn show_cut_and_rows(
 }
 
 /// The checks shield, outlined in black like a CLI's mark; struck through while off.
-pub(crate) fn paint_shield(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    size: f32,
-    color: egui::Color32,
-    on: bool,
-) {
+pub(crate) fn paint_shield(ui: &egui::Ui, rect: egui::Rect, size: f32, on: bool) {
+    let color = if on {
+        theme::indicator_ok()
+    } else {
+        theme::indicator_idle()
+    };
     controls::paint_outlined_glyph(ui, rect, icons::SECURE, size, color);
     if !on {
         let scale = size / 13.0;
@@ -443,7 +442,6 @@ pub(crate) fn shield_button(
     };
     let response = ui.interact(rect, id.with("checks_switch"), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    let color = if on { theme::ok() } else { theme::text_muted() };
     let inner = rect.shrink(2.0);
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
     if response.is_pointer_button_down_on() {
@@ -461,7 +459,7 @@ pub(crate) fn shield_button(
             egui::StrokeKind::Inside,
         );
     }
-    paint_shield(ui, rect, icon_size, color, on);
+    paint_shield(ui, rect, icon_size, on);
     let keyboard = response.has_focus()
         && ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)

@@ -255,7 +255,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
                                     ui.add_space(96.0);
-                                    ui.add(egui::Spinner::new().size(24.0));
+                                    crate::ui::spinner(ui, 24.0);
                                     ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(t.remote_regenerating)

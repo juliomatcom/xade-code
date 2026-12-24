@@ -232,6 +232,10 @@ pub struct Message {
     /// Team handle of the teammate that broadcast this message, when delivered into a member
     /// session; `None` for normal user/assistant/tool messages.
     pub sender_handle: Option<String>,
+    /// Whether this message begins an autonomous turn (started by the provider without a user
+    /// prompt); `false` for normal messages.
+    #[serde(default)]
+    pub starts_turn: bool,
 }
 
 /// A message read from a provider's own history; the runtime assigns ids and `seq`.

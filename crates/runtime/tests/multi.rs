@@ -1452,6 +1452,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
         created_at: earlier + time::Duration::seconds(seq),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     };
     h.writer
         .send(xade_store::WriteOp::InsertSessionWithMessages {
@@ -1630,6 +1631,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         created_at: earlier + time::Duration::seconds(seq),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     };
     h.writer
         .send(xade_store::WriteOp::InsertSessionWithMessages {
@@ -1685,6 +1687,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }))
         .unwrap();
     h.writer.flush().unwrap();
@@ -1862,6 +1865,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
         created_at: earlier + time::Duration::seconds(seq),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     };
     h.writer
         .send(xade_store::WriteOp::InsertSessionWithMessages {
@@ -3083,6 +3087,7 @@ async fn expired_cache_with_large_context_refreshes_after_reopen() {
             created_at: old,
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }))
         .unwrap();
     h.writer.flush().unwrap();

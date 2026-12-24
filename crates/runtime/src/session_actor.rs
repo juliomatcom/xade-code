@@ -214,6 +214,9 @@ pub(crate) struct Actor {
     scheduled: Option<UnboundedSender<ScheduledSignal>>,
     /// The scheduled run's prompt was sent, so the next idle or error is its turn ending.
     scheduled_sent: bool,
+    /// A provider-started turn is in flight and its first persisted message has not been marked
+    /// as starting that turn yet.
+    pending_turn_start: bool,
 }
 
 impl Actor {
@@ -292,6 +295,7 @@ impl Actor {
             guest_reviews_sent: Vec::new(),
             scheduled: None,
             scheduled_sent: false,
+            pending_turn_start: false,
         }
     }
 
@@ -602,6 +606,7 @@ impl Actor {
             created_at,
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -709,6 +714,7 @@ impl Actor {
                 self.store_message(msg);
                 self.mark_sent_if_changed();
                 self.human_turn = false;
+                self.pending_turn_start = false;
                 self.set_status(SessionStatus::Streaming);
                 let prompt = self.build_prompt(None, prompt_text, true).await;
                 self.send_prompt(prompt);
@@ -876,6 +882,7 @@ impl Actor {
         }
         if self.status != SessionStatus::Streaming {
             self.human_turn = self.scheduled.is_none();
+            self.pending_turn_start = false;
             self.set_status(SessionStatus::Streaming);
         }
         let prompt_text = crate::file_mentions::expand_file_mentions(&text, &self.cwd);
@@ -929,6 +936,7 @@ impl Actor {
         self.ttft_start = Some(tokio::time::Instant::now());
         self.emit(AppEventKind::Ttft(TtftEvent::Started));
         self.human_turn = false;
+        self.pending_turn_start = false;
         self.set_status(SessionStatus::Streaming);
         self.mark_sent_if_changed();
         let prompt = self
@@ -1320,6 +1328,8 @@ impl Actor {
             )
         {
             self.human_turn = false;
+            self.pending_turn_start = true;
+            self.emit(AppEventKind::AutonomousTurn);
             self.set_status(SessionStatus::Streaming);
         }
         if matches!(
@@ -1408,12 +1418,13 @@ impl Actor {
             }
             ProviderEvent::AssistantText { text } => {
                 self.has_live_text = false;
-                let m = match self.pre_steer_slots.pop_front() {
+                let mut m = match self.pre_steer_slots.pop_front() {
                     Some((seq, created_at)) => {
                         self.message_at(Role::Assistant, text.clone(), seq, created_at)
                     }
                     None => self.insert_message(Role::Assistant, text.clone()),
                 };
+                m.starts_turn = std::mem::take(&mut self.pending_turn_start);
                 event_at = m.created_at;
                 self.store_message(m);
                 if self.team.is_some() && !extract_broadcasts(text).is_empty() {
@@ -1466,6 +1477,7 @@ impl Actor {
                     }
                 }
                 let mut m = self.insert_message(Role::ToolCall, String::new());
+                m.starts_turn = std::mem::take(&mut self.pending_turn_start);
                 event_at = m.created_at;
                 m.tool_name = Some(name.clone());
                 m.tool_use_id = Some(tool_use_id.clone());
@@ -1526,6 +1538,7 @@ impl Actor {
             }
             ProviderEvent::TurnComplete { usage, .. } => {
                 self.ttft_start = None;
+                self.pending_turn_start = false;
                 self.reset_meter();
                 self.has_live_text = false;
                 self.pre_steer_slots.clear();
@@ -1571,6 +1584,7 @@ impl Actor {
                 }
             }
             ProviderEvent::Exited { code } => {
+                self.pending_turn_start = false;
                 let msg = self
                     .last_error
                     .take()
@@ -2459,6 +2473,46 @@ mod tests {
             drop(actor);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_marks_first_persisted_message_after_text_delta() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor
+            .on_event(ProviderEvent::TextDelta("streaming".into()))
+            .await;
+        let mut order = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            match e.kind {
+                AppEventKind::AutonomousTurn => order.push("autonomous"),
+                AppEventKind::Status(SessionStatus::Streaming) => order.push("streaming"),
+                AppEventKind::Provider(ProviderEvent::TextDelta(_), _) => order.push("delta"),
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["autonomous", "streaming", "delta"]);
+
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "done".into(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "more".into(),
+            })
+            .await;
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(sid).await.unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].starts_turn, "the first message starts the turn");
+        assert!(
+            !messages[1].starts_turn,
+            "later messages in the same turn do not start it"
+        );
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn ttft_events(out_rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Vec<TtftEvent> {

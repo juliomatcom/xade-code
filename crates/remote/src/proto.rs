@@ -135,6 +135,10 @@ pub struct RemoteMessage {
     /// Teammate that broadcast it, for messages delivered into a member session.
     #[serde(default)]
     pub sender_handle: Option<String>,
+    /// Whether this message begins an autonomous turn (started by the provider without a user
+    /// prompt).
+    #[serde(default)]
+    pub starts_turn: bool,
 }
 
 /// Status of one check row on a phone card.
@@ -184,7 +188,8 @@ pub struct RemoteCardFile {
 /// The result card of one finished turn, sent with a snapshot/page or live (protocol 6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteCard {
-    /// The user message that started the turn.
+    /// The message that started the turn: a user message, or an assistant/tool message for an
+    /// autonomous turn.
     pub prompt_id: String,
     /// The highest message `seq` of the turn, to place the card when the prompt is not loaded.
     pub end_seq: i64,
@@ -581,6 +586,7 @@ mod tests {
             is_error: false,
             created_at: 1_700_000_000,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -912,6 +918,7 @@ mod tests {
             is_error: false,
             created_at: 1,
             sender_handle: None,
+            starts_turn: false,
         };
         let snapshot = HostMsg::SessionSnapshot {
             id: "s".into(),

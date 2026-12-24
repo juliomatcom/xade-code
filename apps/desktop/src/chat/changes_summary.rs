@@ -761,6 +761,7 @@ mod tests {
             created_at: OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 

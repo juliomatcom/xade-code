@@ -352,6 +352,9 @@ pub enum TtftEvent {
 #[derive(Debug, Clone)]
 pub enum AppEventKind {
     Status(SessionStatus),
+    /// The provider started a turn on its own while idle (e.g. a finished background task or
+    /// subagent); the next assistant/tool message begins a new card turn.
+    AutonomousTurn,
     /// Every provider event except `Quota`, with the actor's persisted timestamp when the event
     /// created a stored message (`AssistantText`, `ToolUse`, `ToolResult`); deltas are never
     /// persisted.

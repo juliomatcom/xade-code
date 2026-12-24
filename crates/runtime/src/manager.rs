@@ -2293,6 +2293,7 @@ impl SessionManager {
                         sender_handle: (m.role == Role::Assistant)
                             .then(|| seeded_assistant_sender.clone())
                             .flatten(),
+                        starts_turn: m.starts_turn,
                     })
                     .collect()
             } else {
@@ -3916,6 +3917,7 @@ fn imported_rows(
             created_at: m.created_at,
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         })
         .collect();
     let origin = match provider_id {

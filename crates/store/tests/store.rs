@@ -137,6 +137,7 @@ fn message(session: SessionId, seq: i64, role: Role, text: &str) -> Message {
         created_at: OffsetDateTime::now_utc(),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -211,6 +212,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
+         ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE messages DROP COLUMN sender_handle;
          ALTER TABLE messages DROP COLUMN provider_id;
          CREATE TRIGGER sessions_search_ai AFTER INSERT ON sessions
@@ -694,6 +696,7 @@ fn load_session_roundtrip_and_max_seq() {
     m.thinking_text = Some("hmm".into());
     m.is_error = true;
     m.provider_id = Some(ProviderId::Antigravity);
+    m.starts_turn = true;
     f.writer.send(WriteOp::InsertMessage(m.clone())).unwrap();
     f.add_message(id, 2, Role::User, "second");
     f.writer.flush().unwrap();
@@ -2333,6 +2336,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE sessions DROP COLUMN checks_announced;
          ALTER TABLE sessions DROP COLUMN instructed_session;
          ALTER TABLE sessions DROP COLUMN checks_enabled;
+         ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          PRAGMA user_version = 9;",
@@ -2356,6 +2360,43 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
     assert_eq!(
         block_on(reader.load_session(id)).unwrap().0.schedule_status,
         Some(ScheduleStatus::Success)
+    );
+}
+
+#[test]
+fn starts_turn_survives_insert_fork_and_backup_restore() {
+    let f = Fixture::new();
+    let id = f.add_session("Autonomous", 1);
+    let mut m = message(id, 1, Role::Assistant, "follow-up");
+    m.starts_turn = true;
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+
+    let forked = session(f.ws, "Fork", f.base);
+    let fork_id = forked.id;
+    let mut forked_msg = message(fork_id, 1, Role::ToolCall, "");
+    forked_msg.starts_turn = true;
+    f.writer
+        .send(WriteOp::InsertSessionWithMessages {
+            session: forked,
+            messages: vec![forked_msg],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, got) = block_on(f.reader.load_session(id)).unwrap();
+    assert!(got[0].starts_turn, "inserted message keeps starts_turn");
+    let (_, fork_got) = block_on(f.reader.load_session(fork_id)).unwrap();
+    assert!(fork_got[0].starts_turn, "fork keeps starts_turn");
+
+    let backup = block_on(f.reader.export_backup()).unwrap();
+    let dest = Fixture::new();
+    import_backup(&dest, &backup).unwrap();
+    dest.writer.flush().unwrap();
+    let (_, restored) = block_on(dest.reader.load_session(id)).unwrap();
+    assert!(restored[0].starts_turn, "restore keeps starts_turn");
+    let (_, restored_fork) = block_on(dest.reader.load_session(fork_id)).unwrap();
+    assert!(
+        restored_fork[0].starts_turn,
+        "restored fork keeps starts_turn"
     );
 }
 

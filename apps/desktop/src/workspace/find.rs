@@ -918,6 +918,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         };
         let reply = "A needle.\n\n```svg\n<svg><!-- needle --></svg>\n```\n\n\
                      ```canvas needle\n<p>needle</p>\n```\n\n![needle](needle.png)\n\n\
@@ -969,6 +970,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         };
         let mut rich = RichBlocksCache::default();
         let mut cache = markdown::new_cache();

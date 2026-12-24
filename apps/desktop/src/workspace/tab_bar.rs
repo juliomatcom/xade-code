@@ -404,10 +404,10 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
     };
     let dot = |ui: &egui::Ui, status: &SessionStatus| {
         let color = match status {
-            SessionStatus::Streaming => theme::accent(),
-            SessionStatus::NeedsApproval => theme::warn(),
-            SessionStatus::Error(_) => theme::danger(),
-            _ => theme::text_muted(),
+            SessionStatus::Streaming => theme::indicator_active(),
+            SessionStatus::NeedsApproval => theme::indicator_warn(),
+            SessionStatus::Error(_) => theme::indicator_danger(),
+            _ => theme::indicator_idle(),
         };
         if *status == SessionStatus::Streaming {
             ui.ctx()
@@ -428,10 +428,10 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
                         .circle_filled(corner.center(), 3.0, theme::bg_app());
                     let small = Rect::from_center_size(corner.center(), vec2(5.0, 5.0));
                     let color = match status {
-                        SessionStatus::Streaming => theme::accent(),
-                        SessionStatus::NeedsApproval => theme::warn(),
-                        SessionStatus::Error(_) => theme::danger(),
-                        _ => theme::text_muted(),
+                        SessionStatus::Streaming => theme::indicator_active(),
+                        SessionStatus::NeedsApproval => theme::indicator_warn(),
+                        SessionStatus::Error(_) => theme::indicator_danger(),
+                        _ => theme::indicator_idle(),
                     };
                     ui.painter().circle_filled(small.center(), 2.5, color);
                 }
@@ -442,7 +442,7 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
         TabIcon::Editor { dirty } => {
             if *dirty {
                 ui.painter()
-                    .circle_filled(rect.center(), 3.5, theme::accent());
+                    .circle_filled(rect.center(), 3.5, theme::indicator_active());
             } else {
                 controls::paint_centered_glyph(ui, rect, icons::FILE, ICON, muted);
             }

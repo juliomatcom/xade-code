@@ -26,6 +26,7 @@ fn msg(role: Role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>
         created_at: OffsetDateTime::now_utc(),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -62,6 +63,7 @@ fn vm() -> SessionVm {
         cwd: "/tmp/nope".into(),
         active_repo: None,
         status: SessionStatus::NeedsApproval,
+        pending_turn_start: false,
         background: 0,
         queued: Default::default(),
         messages: vec![

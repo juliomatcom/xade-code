@@ -687,12 +687,20 @@ impl App {
                     vm.turn_base = Some(base);
                 }
             }
+            (Some(id), AppEventKind::AutonomousTurn) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.pending_turn_start = true;
+                }
+            }
             (Some(id), AppEventKind::Provider(p, at)) => self.on_provider_event_at(id, p, at),
             (Some(id), AppEventKind::MemberMessage(msg)) => {
                 if let Some(vm) = self.sessions.get_mut(&id) {
                     // Only a new user prompt jumps to the end; broadcasts and replies follow `stick_to_bottom`.
                     vm.scroll_to_end |= msg.role == Role::User && msg.sender_handle.is_none();
                     if msg.role == Role::User {
+                        if xade_core::Delivery::of(&msg) != Some(xade_core::Delivery::Steered) {
+                            vm.pending_turn_start = false;
+                        }
                         flush_live_before_steer(vm);
                         mark_sent(vm);
                     }
@@ -718,11 +726,17 @@ impl App {
                         created_at: time::OffsetDateTime::now_utc(),
                         provider_id: None,
                         sender_handle: None,
+                        starts_turn: false,
                     });
                 }
             }
             (Some(id), AppEventKind::UserMessage { message }) => {
                 if let Some(vm) = self.sessions.get_mut(&id) {
+                    if message.role == Role::User
+                        && xade_core::Delivery::of(&message) != Some(xade_core::Delivery::Steered)
+                    {
+                        vm.pending_turn_start = false;
+                    }
                     // A prompt typed in this window is already shown under the same id.
                     if vm.messages.iter().any(|m| m.id == message.id) {
                         return;
@@ -983,6 +997,7 @@ impl App {
                 vm.live_text.clear();
                 vm.thinking_tokens = None;
                 vm.status_text = None;
+                let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let updated = vm.pre_steer_assistant.pop_front().is_some_and(|target| {
                     let Some(m) = vm.messages.iter_mut().find(|m| m.id == target) else {
                         return false;
@@ -993,10 +1008,13 @@ impl App {
                         m.created_at = at;
                         invalidate_multi = vm.session.multi_session_id;
                     }
+                    m.starts_turn |= starts_turn;
                     true
                 });
                 if !updated {
-                    let m = super::session_vm::new_message_at(vm, Role::Assistant, text, None, at);
+                    let mut m =
+                        super::session_vm::new_message_at(vm, Role::Assistant, text, None, at);
+                    m.starts_turn = starts_turn;
                     vm.messages.push(m);
                 }
             }
@@ -1008,6 +1026,7 @@ impl App {
                 vm.live_text.clear();
                 vm.thinking_tokens = None;
                 vm.status_text = None;
+                let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let mut m = super::session_vm::new_message_at(
                     vm,
                     Role::ToolCall,
@@ -1015,6 +1034,7 @@ impl App {
                     Some(tool_use_id),
                     at,
                 );
+                m.starts_turn = starts_turn;
                 m.tool_name = Some(name);
                 m.tool_payload_json = Some(input_json);
                 vm.messages.push(m);
@@ -1136,6 +1156,7 @@ impl App {
                 }
             }
             ProviderEvent::TurnComplete { usage, .. } => {
+                vm.pending_turn_start = false;
                 // The turn may have redrawn a picture the chat shows.
                 self.media.refresh_files();
                 quota_stale = true;
@@ -1166,6 +1187,7 @@ impl App {
                 vm.error = Some(e);
             }
             ProviderEvent::Exited { .. } => {
+                vm.pending_turn_start = false;
                 vm.status_text = None;
                 vm.hold_metrics_at_turn_end();
                 vm.stop_background();

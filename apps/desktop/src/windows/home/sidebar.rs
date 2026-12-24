@@ -213,26 +213,6 @@ fn paint_workspace_cube(painter: &egui::Painter, rect: egui::Rect, color: egui::
     }
 }
 
-/// A crisp rotating jade arc spinner; asks for the next frame while spinning.
-fn paint_arc_spinner(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let stroke_w = (rect.height() * 0.16).clamp(1.5, 2.0);
-    let radius = ((rect.height() - stroke_w) * 0.5).max(1.0);
-    let time = painter.ctx().input(|i| i.time);
-    let start = (time * std::f64::consts::TAU) as f32;
-    let span = 250f32.to_radians();
-    let points: Vec<egui::Pos2> = (0..=24)
-        .map(|i| {
-            let angle = start + span * i as f32 / 24.0;
-            rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(stroke_w, color),
-    ));
-    painter.ctx().request_repaint();
-}
-
 fn truncated_galley(
     painter: &egui::Painter,
     text: &str,
@@ -342,7 +322,7 @@ fn project_header(
                 egui::pos2(x + 4.5, rect.center().y),
                 egui::vec2(9.0, 9.0),
             );
-            paint_arc_spinner(&painter, spinner_rect, theme::ok());
+            crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_ok());
             x += 9.0 + 6.0;
         } else {
             let cube_rect = egui::Rect::from_center_size(
@@ -864,7 +844,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
             egui::pos2(inner_left + 4.5, line1_y),
             egui::vec2(9.0, 9.0),
         );
-        paint_arc_spinner(&painter, spinner_rect, theme::ok());
+        crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_ok());
         title_x += 14.0;
     }
 
@@ -992,7 +972,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         }
     } else if card_needs_approval(app, card) && available > 8.0 {
         let color = theme::warn();
-        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, color);
+        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, theme::indicator_warn());
         x += 8.0;
         let width = (content_right - x).max(0.0);
         if width > 8.0 {

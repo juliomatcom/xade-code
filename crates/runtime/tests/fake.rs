@@ -2928,6 +2928,7 @@ async fn an_imported_session_forks_into_an_xade_session() {
         created_at: now,
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     };
     h.writer
         .send(xade_store::WriteOp::ImportSession {

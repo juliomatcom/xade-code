@@ -218,7 +218,7 @@ impl FeedCards {
             );
             let found = conversation::TurnPlans::new(
                 &m.messages,
-                busy,
+                busy && !m.pending_turn_start,
                 &m.cwd,
                 m.session.provider_id,
                 media,

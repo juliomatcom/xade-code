@@ -542,6 +542,7 @@ fn msg(
         created_at: OffsetDateTime::now_utc() + time::Duration::seconds(at),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 

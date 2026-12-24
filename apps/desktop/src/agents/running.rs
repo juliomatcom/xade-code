@@ -63,8 +63,8 @@ pub fn tooltip(r: &RunningSession) -> String {
 /// The running-elsewhere dot: steady yellow while idle, pulsing yellow (`t` in seconds) while busy.
 pub fn dot_color(state: RunState, t: f32) -> egui::Color32 {
     match state {
-        RunState::Idle => theme::warn(),
-        RunState::Busy => theme::warn().gamma_multiply(0.55 + 0.45 * (t * 4.0).sin()),
+        RunState::Idle => theme::indicator_warn(),
+        RunState::Busy => theme::indicator_warn().gamma_multiply(0.55 + 0.45 * (t * 4.0).sin()),
     }
 }
 

@@ -543,8 +543,8 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             tx.prepare_cached(
                 "INSERT INTO messages (id, session_id, seq, role, content_text, thinking_text,
                     tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-                    sender_handle)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    sender_handle, starts_turn)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?
             .execute(params![
                 m.id.to_string(),
@@ -560,6 +560,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 fmt_ts(m.created_at),
                 m.provider_id.map(schema::provider_str),
                 m.sender_handle,
+                m.starts_turn,
             ])?;
             // Tool rows do not change the session preview or its order.
             if matches!(m.role, Role::User | Role::Assistant) {
@@ -809,8 +810,8 @@ fn insert_messages(
     let mut insert = tx.prepare(
         "INSERT INTO messages (id, session_id, seq, role, content_text, thinking_text,
             tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-            sender_handle)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            sender_handle, starts_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for m in messages {
         insert.execute(params![
@@ -827,6 +828,7 @@ fn insert_messages(
             fmt_ts(m.created_at),
             m.provider_id.map(schema::provider_str),
             m.sender_handle,
+            m.starts_turn,
         ])?;
     }
     Ok(())
@@ -1113,8 +1115,8 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
     let mut insert = tx.prepare(
         "INSERT OR IGNORE INTO messages (id, session_id, seq, role, content_text, thinking_text,
             tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-            sender_handle)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            sender_handle, starts_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for m in backup
         .messages
@@ -1135,6 +1137,7 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             fmt_ts(m.created_at),
             m.provider_id.map(schema::provider_str),
             m.sender_handle,
+            m.starts_turn,
         ])?;
     }
     drop(insert);
@@ -1344,6 +1347,7 @@ mod tests {
             created_at: OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 

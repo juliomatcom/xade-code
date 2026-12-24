@@ -187,22 +187,7 @@ fn paint_session_loading(ui: &mut egui::Ui, rect: egui::Rect) {
         egui::pos2(rect.center().x - spinner_side * 0.5, top),
         egui::vec2(spinner_side, spinner_side),
     );
-    let stroke_w = (spinner_side * 0.16).clamp(1.8, 2.5);
-    let radius = (spinner_side - stroke_w) * 0.5;
-    let time = painter.ctx().input(|i| i.time);
-    let start = (time * std::f64::consts::TAU) as f32;
-    let span = 250_f32.to_radians();
-    let points: Vec<egui::Pos2> = (0..=24)
-        .map(|i| {
-            let angle = start + span * i as f32 / 24.0;
-            spinner_rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(stroke_w, theme::ok()),
-    ));
-    painter.ctx().request_repaint();
+    crate::ui::paint_spinner_in(painter, spinner_rect, theme::indicator_ok());
     painter.galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,

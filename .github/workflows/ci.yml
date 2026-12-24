@@ -44,6 +44,10 @@ jobs:
     # included, on the self-hosted runner. The jobs below use GitHub's runners and wait for the
     # push to main; a skipped job counts as passed for a required check.
     runs-on: [self-hosted, linux, x64]
+    env:
+      # Cap build and test parallelism to keep peak RAM low on the 1 vCPU / 1 GB RAM runner.
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing

@@ -13,7 +13,7 @@ use crate::chat::changes_summary::{self, FileChange, ReviewState, Source};
 use crate::chat::checks::{
     self, CheckRow, CheckStatus, ChecksBlock, ReportedCheck, ReportedStatus,
 };
-use crate::chat::conversation::AVATAR;
+use crate::chat::conversation::{mark_column, AVATAR};
 use crate::chat::media::{MediaCache, MediaKey, MediaState, Zoom};
 use crate::chat::rich::blocks::{RichBlock, RichBlocksCache};
 use crate::chat::shader::ShaderOwner;
@@ -1877,20 +1877,36 @@ fn unmasked(command: &str) -> bool {
     true
 }
 
+/// The nearest existing ancestor directory's mtime, clamped to `arrival`; `arrival` when no
+/// ancestor can be stat'd. Deleting a file or directory updates its parent's mtime.
+fn ancestor_edit_time(path: &Path, arrival: OffsetDateTime) -> OffsetDateTime {
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if let Ok(m) = std::fs::metadata(dir) {
+            if let Ok(modified) = m.modified() {
+                return OffsetDateTime::from(modified).min(arrival);
+            }
+        }
+        ancestor = dir.parent();
+    }
+    arrival
+}
+
 /// `(path, deleted)` pairs of a finished turn's files. Non-deleted files use their newest mtime;
-/// a deleted file has none, so its edit counts as when the turn's comparison arrived.
+/// a deleted file or one removed since uses its nearest existing ancestor's mtime, clamped to
+/// `arrival` (falling back to `arrival` when no ancestor can be stat'd).
 pub fn newest_edit_time(files: &[(PathBuf, bool)], arrival: OffsetDateTime) -> OffsetDateTime {
     files
         .iter()
         .filter_map(|(path, deleted)| {
             if *deleted {
-                Some(arrival)
+                Some(ancestor_edit_time(path, arrival))
             } else {
                 std::fs::metadata(path)
                     .and_then(|m| m.modified())
                     .ok()
                     .map(OffsetDateTime::from)
-                    .or(Some(arrival))
+                    .or_else(|| Some(ancestor_edit_time(path, arrival)))
             }
         })
         .max()
@@ -2128,15 +2144,15 @@ struct CheckLook {
 
 fn check_look(status: CheckStatus) -> CheckLook {
     let dot = match status {
-        CheckStatus::Failed => theme::danger(),
-        CheckStatus::Passed => theme::ok(),
-        CheckStatus::OutOfDate => theme::warn(),
+        CheckStatus::Failed => theme::indicator_danger(),
+        CheckStatus::Passed => theme::indicator_ok(),
+        CheckStatus::OutOfDate => theme::indicator_warn(),
         CheckStatus::PassedReported
         | CheckStatus::NotConfirmed
         | CheckStatus::Ran
         | CheckStatus::NotRun
         | CheckStatus::Running
-        | CheckStatus::Stopped => theme::text_muted(),
+        | CheckStatus::Stopped => theme::indicator_idle(),
     };
     CheckLook {
         dot,
@@ -2905,7 +2921,7 @@ pub(crate) fn unmarked<R>(ui: &mut egui::Ui, card: impl FnOnce(&mut egui::Ui) ->
 }
 
 fn no_mark(ui: &mut egui::Ui) {
-    ui.allocate_exact_size(egui::vec2(AVATAR, 0.0), egui::Sense::hover());
+    mark_column(ui, 0.0);
 }
 
 /// Draws `card` after a mark, its edge exactly where a reply's backing starts.
@@ -2917,14 +2933,10 @@ fn beside_mark<R>(ui: &mut egui::Ui, card: impl FnOnce(&mut egui::Ui) -> R) -> R
 /// The checker's mark beside its card, where a CLI's mark sits beside a reply.
 fn checker_avatar(ui: &mut egui::Ui, view: &CardView<'_>) {
     // As tall as the closed row, so the mark is level with it.
-    let (slot, _) = ui.allocate_exact_size(
-        egui::vec2(AVATAR, changes_summary::CARD_ROW_HEIGHT),
-        egui::Sense::hover(),
-    );
+    let slot = mark_column(ui, changes_summary::CARD_ROW_HEIGHT);
     let rect = egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(AVATAR));
     let on = view.checks_enabled || !view.current;
-    let color = if on { theme::ok() } else { theme::text_muted() };
-    checks::paint_shield(ui, rect, CHECKER_GLYPH, color, on);
+    checks::paint_shield(ui, rect, CHECKER_GLYPH, on);
 }
 
 fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
@@ -3135,6 +3147,7 @@ mod tests {
             created_at: OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -4837,7 +4850,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_file_edit_time_uses_mtime_and_arrival_for_deleted_files() {
+    fn newest_edit_time_uses_mtime_and_parent_for_deleted_files() {
         let dir = std::env::temp_dir().join(format!("xade-result-card-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.rs");
@@ -4848,11 +4861,6 @@ mod tests {
             newest_edit_time(&[(path.clone(), false)], arrival),
             mtime,
             "a surviving file's edit time is its mtime, not the comparison arrival"
-        );
-        assert_eq!(
-            newest_edit_time(&[(path.clone(), true)], arrival),
-            arrival,
-            "a deleted file has no mtime"
         );
         // With another session having edited after a passing check, the check is stale.
         let c = checks_row(CheckStatus::Passed, Some(mtime - Duration::seconds(1)));
@@ -4867,11 +4875,40 @@ mod tests {
         let checked_after = checks_row(CheckStatus::Passed, Some(mtime + Duration::seconds(1)));
         assert_eq!(
             checked_after.shown_status(
-                Some(newest_edit_time(&[(path, false)], arrival)),
+                Some(newest_edit_time(&[(path.clone(), false)], arrival)),
                 OffsetDateTime::UNIX_EPOCH
             ),
             CheckStatus::Passed,
             "an edit before the check leaves it fresh"
+        );
+        // Deleting the file for real leaves the parent directory's mtime as its edit time.
+        std::fs::remove_file(&path).unwrap();
+        let parent_mtime =
+            OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
+        let deleted_arrival = parent_mtime + Duration::seconds(30);
+        assert_eq!(
+            newest_edit_time(&[(path.clone(), true)], deleted_arrival),
+            parent_mtime,
+            "a deleted file uses its parent directory's mtime, not the comparison arrival"
+        );
+        assert_eq!(
+            newest_edit_time(&[(path, false)], deleted_arrival),
+            parent_mtime,
+            "a file removed before it could be stat'd falls back to its parent's mtime"
+        );
+
+        // Removing a directory tree uses the nearest surviving ancestor's mtime.
+        let gone = dir.join("gone");
+        let nested = gone.join("nested").join("b.rs");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "y\n").unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let dir_mtime = OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
+        let gone_arrival = dir_mtime + Duration::seconds(30);
+        assert_eq!(
+            newest_edit_time(&[(nested, true)], gone_arrival),
+            dir_mtime,
+            "a removed directory's file walks up to the nearest existing ancestor"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5367,7 +5404,7 @@ mod tests {
                 .build_ui_state(
                     |ui, state: &mut (FitState, f32)| {
                         // What the checker's avatar leaves the card.
-                        state.1 = ui.available_width() - AVATAR - ui.spacing().item_spacing.x;
+                        state.1 = ui.available_width() - AVATAR - ui.spacing().item_spacing.x - 1.0;
                         let _ = show(
                             ui,
                             &state.0.media,
@@ -5757,11 +5794,11 @@ mod tests {
     #[test]
     fn the_closed_row_tells_status_by_its_mark_alone() {
         for (status, dot, hollow) in [
-            (CheckStatus::Failed, theme::danger(), false),
-            (CheckStatus::Passed, theme::ok(), false),
-            (CheckStatus::OutOfDate, theme::warn(), false),
-            (CheckStatus::NotConfirmed, theme::text_muted(), false),
-            (CheckStatus::NotRun, theme::text_muted(), true),
+            (CheckStatus::Failed, theme::indicator_danger(), false),
+            (CheckStatus::Passed, theme::indicator_ok(), false),
+            (CheckStatus::OutOfDate, theme::indicator_warn(), false),
+            (CheckStatus::NotConfirmed, theme::indicator_idle(), false),
+            (CheckStatus::NotRun, theme::indicator_idle(), true),
         ] {
             let look = check_look(status);
             assert_eq!((look.dot, look.hollow), (dot, hollow), "{status:?}");
