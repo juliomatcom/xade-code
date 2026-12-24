@@ -3,7 +3,7 @@
 ## 0.58.1 - 2026-12-24
 
 ### Improvements 🙌
-- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. On the current card, click the shield to turn checks on or off. The shield has the same black outline as the logos, wherever it appears.
+- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. The shield has the same black outline as the logos. Turn checks on or off with the shield next to the message box; the one in the chat is no longer a button.
 - **Commands easier to read**: in an open result card, each check's command is highlighted on its own background.
 - **Bigger checks switch**: the shield next to the message box is larger.
 

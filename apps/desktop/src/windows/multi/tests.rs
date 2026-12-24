@@ -1117,7 +1117,7 @@ fn no_ghost_cards_case_table_in_team_tab() {
                 assert_eq!(show_checks, 1, "{context}: full card arrow");
                 assert_eq!(show_files, 0, "{context}: no files-only arrow");
                 assert_eq!(count("1 file"), 1, "{context}: files row");
-                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
                 assert_eq!(card_picture, picture, "{context}: card picture={picture}");
                 if case.picture == Picture::Tiny {
                     assert!(has("tiny shot"), "{context}: tiny picture stays in message");
@@ -1236,7 +1236,7 @@ fn no_ghost_cards_case_table_in_team_tab() {
                     1,
                     "{context}: older row keeps its check"
                 );
-                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
                 assert!(has("No checks reported"), "{context}: newer full card");
                 assert!(!card_picture, "{context}: no card picture");
                 assert!(
@@ -1254,7 +1254,7 @@ fn no_ghost_cards_case_table_in_team_tab() {
                 assert_eq!(count("1 file"), 1, "{context}: newer full card files");
                 assert_eq!(count("1 file changed"), 1, "{context}: older files row");
                 assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
-                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
                 assert!(has("No checks reported"), "{context}: newer full card");
                 assert!(!card_picture, "{context}: no card picture");
                 assert!(

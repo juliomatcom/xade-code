@@ -256,8 +256,6 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
-    /// Turn session checks on or off from the card's shield switch.
-    SetChecksEnabled(bool),
 }
 
 /// Per-turn result data, keyed by `(last message id, turn len)`.
@@ -1915,8 +1913,8 @@ pub struct CardView<'a> {
     pub mode: CardMode,
     /// The session's checks switch state.
     pub checks_enabled: bool,
-    /// Whether this card is the current one, whose checker avatar is the checks switch.
-    pub show_checks_switch: bool,
+    /// Whether this is the current card, whose checker avatar shows the session's checks as off.
+    pub current: bool,
 }
 
 /// What the card asked for.
@@ -1934,8 +1932,8 @@ const PICTURE_MIN_HEIGHT: f32 = 120.0;
 const PICTURE_CONTROL_INSET: f32 = 12.0;
 const PICTURE_CONTROL: f32 = 30.0;
 const PICTURE_TOGGLE_HEIGHT: f32 = 28.0;
-/// The checker's shield, as large as a CLI's mark.
-const CHECKER_GLYPH: f32 = AVATAR;
+/// The checker's shield, drawn as wide as a CLI's mark once outlined.
+const CHECKER_GLYPH: f32 = 18.0;
 const CHECK_DOT: f32 = 7.0;
 const CHECK_DOT_GAP: f32 = 7.0;
 const CHECK_ITEM_GAP: f32 = 14.0;
@@ -2887,17 +2885,12 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
 pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
     ui.horizontal_top(|ui| {
         // A card with checks reads as the checker's turn in the conversation.
-        let switched = if view.mode.has_checks() {
-            checker_avatar(ui, &view)
+        if view.mode.has_checks() {
+            checker_avatar(ui, &view);
         } else {
             no_mark(ui);
-            None
-        };
-        let mut out = beside_mark(ui, |ui| show_card(ui, media, view));
-        if let Some(on) = switched {
-            out.action = Some(ResultCardAction::SetChecksEnabled(on));
         }
-        out
+        beside_mark(ui, |ui| show_card(ui, media, view))
     })
     .inner
 }
@@ -2921,26 +2914,17 @@ fn beside_mark<R>(ui: &mut egui::Ui, card: impl FnOnce(&mut egui::Ui) -> R) -> R
     ui.vertical(card).inner
 }
 
-/// The checker's mark beside its card, where a CLI's mark sits beside a reply. On the current card
-/// it is also the checks switch; returns the state it asks for when clicked.
-fn checker_avatar(ui: &mut egui::Ui, view: &CardView<'_>) -> Option<bool> {
+/// The checker's mark beside its card, where a CLI's mark sits beside a reply.
+fn checker_avatar(ui: &mut egui::Ui, view: &CardView<'_>) {
     // As tall as the closed row, so the mark is level with it.
     let (slot, _) = ui.allocate_exact_size(
         egui::vec2(AVATAR, changes_summary::CARD_ROW_HEIGHT),
         egui::Sense::hover(),
     );
     let rect = egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(AVATAR));
-    if !view.show_checks_switch {
-        checks::paint_shield(ui, rect, CHECKER_GLYPH, theme::ok(), true);
-        return None;
-    }
-    checks::shield_button_sized(
-        ui,
-        rect.expand(2.0),
-        egui::Id::unique(("result_checks_switch", view.id)),
-        view.checks_enabled,
-        CHECKER_GLYPH,
-    )
+    let on = view.checks_enabled || !view.current;
+    let color = if on { theme::ok() } else { theme::text_muted() };
+    checks::paint_shield(ui, rect, CHECKER_GLYPH, color, on);
 }
 
 fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
@@ -5071,7 +5055,7 @@ mod tests {
                             owner: ShaderOwner::None,
                             mode: CardMode::Full,
                             checks_enabled: true,
-                            show_checks_switch: true,
+                            current: true,
                         },
                     );
                 },
@@ -5165,7 +5149,7 @@ mod tests {
                                 owner: ShaderOwner::None,
                                 mode: CardMode::Full,
                                 checks_enabled: true,
-                                show_checks_switch: true,
+                                current: true,
                             },
                         );
                     },
@@ -5282,7 +5266,7 @@ mod tests {
                                 owner: ShaderOwner::None,
                                 mode: CardMode::Full,
                                 checks_enabled: true,
-                                show_checks_switch: true,
+                                current: true,
                             },
                         );
                     },
@@ -5400,7 +5384,7 @@ mod tests {
                                 owner: ShaderOwner::None,
                                 mode: CardMode::Full,
                                 checks_enabled: true,
-                                show_checks_switch: true,
+                                current: true,
                             },
                         );
                     },
@@ -5571,7 +5555,7 @@ mod tests {
                                 owner: ShaderOwner::None,
                                 mode: CardMode::PictureOnly,
                                 checks_enabled: true,
-                                show_checks_switch: false,
+                                current: false,
                             },
                         );
                     },
@@ -5883,7 +5867,7 @@ mod tests {
         over_bg: bool,
         margin: f32,
         checks_enabled: bool,
-        show_checks_switch: bool,
+        current: bool,
     }
 
     struct ShotConfig {
@@ -6167,7 +6151,7 @@ mod tests {
                 over_bg: false,
                 margin: 24.0,
                 checks_enabled: true,
-                show_checks_switch: true,
+                current: true,
             };
             let mut h = egui_kittest::Harness::builder()
                 .with_size([760.0, 500.0])
@@ -6199,7 +6183,7 @@ mod tests {
                                 owner: state.owner,
                                 mode: CardMode::Full,
                                 checks_enabled: true,
-                                show_checks_switch: true,
+                                current: true,
                             },
                         );
                     },
@@ -6561,7 +6545,7 @@ mod tests {
                 over_bg: cfg.bg.is_some(),
                 margin: cfg.margin,
                 checks_enabled: !cfg.checks_off,
-                show_checks_switch: cfg.card == ShotCard::Result,
+                current: cfg.card == ShotCard::Result,
             };
             let mode = cfg.mode;
             let mut h = egui_kittest::Harness::builder()
@@ -6604,7 +6588,7 @@ mod tests {
                                         owner: state.owner,
                                         mode: CardMode::Full,
                                         checks_enabled: state.checks_enabled,
-                                        show_checks_switch: state.show_checks_switch,
+                                        current: state.current,
                                     },
                                 );
                             }
@@ -6625,7 +6609,7 @@ mod tests {
                                         owner: state.owner,
                                         mode: CardMode::PictureOnly,
                                         checks_enabled: true,
-                                        show_checks_switch: false,
+                                        current: false,
                                     },
                                 );
                             }
@@ -6743,13 +6727,10 @@ mod tests {
                             reviewers: &[],
                             owner: ShaderOwner::None,
                             checks_enabled: state.checks_enabled,
-                            show_checks_switch: true,
+                            current: true,
                         },
                     );
                     if let Some(action) = out.action {
-                        if let ResultCardAction::SetChecksEnabled(on) = action {
-                            state.checks_enabled = on;
-                        }
                         state.last_action = Some(action);
                     }
                 },
@@ -6766,16 +6747,6 @@ mod tests {
         // Clicking the file count closes the card.
         h.get_by_label("1 file").click();
         h.run_steps(2);
-        assert!(h.query_by_label_contains("a.rs").is_none());
-
-        // Clicking the shield toggle runs its own action without opening the card.
-        h.get_by_label(crate::i18n::EN.chat.checks_switch_on_tip)
-            .click();
-        h.run_steps(2);
-        assert_eq!(
-            h.state().last_action,
-            Some(ResultCardAction::SetChecksEnabled(false))
-        );
         assert!(h.query_by_label_contains("a.rs").is_none());
     }
 

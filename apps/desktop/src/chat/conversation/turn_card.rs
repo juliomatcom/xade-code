@@ -267,10 +267,6 @@ impl CardClick {
         match self.action {
             Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
             Some(ResultCardAction::RunChecks) => vm.run_checks = true,
-            Some(ResultCardAction::SetChecksEnabled(on)) => {
-                vm.session.checks_enabled = on;
-                vm.checks_changed = Some(on);
-            }
             None => {}
         }
         if let Some((anchor, n)) = self.tree_file {
@@ -398,7 +394,7 @@ impl TurnView<'_> {
                                 owner: self.owner,
                                 mode,
                                 checks_enabled: self.checks_enabled,
-                                show_checks_switch: mode == CardMode::Full,
+                                current: mode == CardMode::Full,
                             },
                         );
                         click.action = card.action;

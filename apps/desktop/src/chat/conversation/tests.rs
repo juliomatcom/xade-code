@@ -1909,7 +1909,7 @@ fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
 }
 
 #[test]
-fn checks_off_shows_a_clickable_grey_badge_and_the_shield_switch_on_the_current_card() {
+fn checks_off_shows_a_clickable_grey_badge_and_no_switch_in_the_chat() {
     use egui_kittest::kittest::Queryable;
     let t = &crate::i18n::EN.chat;
     let make = || {
@@ -1926,12 +1926,9 @@ fn checks_off_shows_a_clickable_grey_badge_and_the_shield_switch_on_the_current_
     assert!(h.state().vm.run_checks, "clicking asks for a one-shot run");
     assert!(!h.state().vm.session.checks_enabled, "still off afterwards");
 
-    // Shield switch turns checks on and asks the window to persist it.
-    let mut h = card_harness(make());
-    h.get_by_label(t.checks_switch_off_tip).click();
-    h.run_steps(2);
-    assert!(h.state().vm.session.checks_enabled);
-    assert_eq!(h.state().vm.checks_changed, Some(true));
+    // The checker's shield only shows the state: the composer holds the switch.
+    let h = card_harness(make());
+    assert!(h.query_by_label(t.checks_switch_off_tip).is_none());
 
     // Observed failures stay on the card red while checks are off; the off badge is hidden.
     let mut v = vm(checks_turn(
@@ -2418,7 +2415,7 @@ fn a_reported_turn_keeps_its_checks_in_a_row_without_known_files_or_once_older()
     let h = card_harness(vm(messages));
     assert_eq!(h.query_all_by_label("1 not confirmed").count(), 1);
     assert_eq!(h.get_all_by_label("1 file").count(), 2);
-    assert_eq!(h.get_all_by_label(t.checks_switch_on_tip).count(), 1);
+    assert!(h.query_by_label(t.checks_switch_on_tip).is_none());
 }
 
 /// The no-ghost-card table in a chat: every case has its card exactly when files or a ready
@@ -2449,7 +2446,8 @@ fn no_ghost_cards_case_table_in_chat() {
         assert!(!has("0 files changed"), "{context}: no 0 files changed");
         let show_checks = count(t.result_show_checks_files);
         let show_files = count(t.result_show_files);
-        let shield = count(t.checks_switch_on_tip) + count(t.checks_switch_off_tip) > 0;
+        let switches = count(t.checks_switch_on_tip) + count(t.checks_switch_off_tip);
+        assert_eq!(switches, 0, "{context}: no checks switch in the chat");
         let card_picture = has(t.rich_canvas_open_window);
         let error = count_has("Could not load image") > 0;
         let loading = has(t.rich_loading_image);
@@ -2462,7 +2460,6 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert_eq!(show_checks, 1, "{context}: full card arrow");
                 assert_eq!(show_files, 0, "{context}: no files-only arrow");
                 assert_eq!(count("1 file"), 1, "{context}: files row");
-                assert!(shield, "{context}: shield switch");
                 assert_eq!(card_picture, picture, "{context}: card picture={picture}");
                 if case.picture == Picture::Tiny {
                     assert!(has("tiny shot"), "{context}: tiny picture stays in message");
@@ -2518,7 +2515,6 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert_eq!(show_files, 0, "{context}: no files-only arrow");
                 assert_eq!(count("1 file"), 1, "{context}: thin row files count");
                 assert_eq!(count_has(CHECK_LABEL), 1, "{context}: thin row check");
-                assert!(!shield, "{context}: docs row has no shield");
                 assert!(!card_picture, "{context}: no picture");
                 assert!(!has("No checks reported"), "{context}: report present");
             }
@@ -2527,7 +2523,6 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert_eq!(show_checks, 0, "{context}: files row is not a checks row");
                 assert!(has("1 file changed"), "{context}: files row title");
                 assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
-                assert!(!shield, "{context}: files row has no shield");
                 assert!(!card_picture, "{context}: no picture");
                 assert!(!has("No checks reported"), "{context}: no checks row");
             }
@@ -2537,7 +2532,6 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert!(!has("1 file changed"), "{context}: no files title");
                 assert!(!has("2 files"), "{context}: no files title");
                 assert!(!has("No checks reported"), "{context}: no card row");
-                assert!(!shield, "{context}: no shield");
                 assert!(!card_picture, "{context}: no picture");
                 assert_eq!(count_has(CHECK_NAME), 0, "{context}: no loose chips");
                 assert_eq!(
@@ -2558,13 +2552,11 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert_eq!(show_checks + show_files, 0, "{context}: no row");
                 assert!(!has("1 file"), "{context}: no files label");
                 assert!(!has("No checks reported"), "{context}: no checks row");
-                assert!(!shield, "{context}: no shield");
                 assert!(!has("Checks off"), "{context}: no off item");
                 assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks hidden");
             }
             Expect::ChipsOnly => {
                 assert_eq!(show_checks + show_files, 0, "{context}: no card");
-                assert!(!shield, "{context}: no shield");
                 assert!(!has("No checks reported"), "{context}: no card row");
                 assert_eq!(count_has(CHECK_LABEL), 0, "{context}: chips not in a card");
                 assert!(
@@ -2580,11 +2572,6 @@ fn no_ghost_cards_case_table_in_chat() {
                     count_has(CHECK_LABEL),
                     1,
                     "{context}: older row keeps its check"
-                );
-                assert_eq!(
-                    count_has(t.checks_switch_on_tip),
-                    1,
-                    "{context}: one shield"
                 );
                 assert!(has("No checks reported"), "{context}: newer full card");
                 assert!(!card_picture, "{context}: no card picture");
@@ -2603,11 +2590,6 @@ fn no_ghost_cards_case_table_in_chat() {
                 assert_eq!(count("1 file"), 1, "{context}: newer full card files");
                 assert_eq!(count("1 file changed"), 1, "{context}: older files row");
                 assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
-                assert_eq!(
-                    count_has(t.checks_switch_on_tip),
-                    1,
-                    "{context}: one shield"
-                );
                 assert!(has("No checks reported"), "{context}: newer full card");
                 assert!(!card_picture, "{context}: no card picture");
                 assert!(

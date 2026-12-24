@@ -182,7 +182,6 @@ fn set_expanded(ctx: &egui::Context, id: egui::Id, open: bool) {
 }
 
 const ROW_HEIGHT: f32 = 24.0;
-const SHIELD_W: f32 = 26.0;
 const EXPANDED_ROW_HEIGHT: f32 = 22.0;
 const ROW_SPINNER: f32 = 11.0;
 const ROW_SPINNER_GAP: f32 = 5.0;
@@ -362,15 +361,7 @@ pub fn show_rows_with_cut(
         return;
     }
     let mut open = is_expanded(ui.ctx(), id);
-    let (toggled, _) = badge_row(
-        ui,
-        rows,
-        workspace_last_edit,
-        app_started_at,
-        open,
-        id,
-        None,
-    );
+    let toggled = badge_row(ui, rows, workspace_last_edit, app_started_at, open, id);
     if toggled {
         open = !open;
         set_expanded(ui.ctx(), id, open);
@@ -436,18 +427,8 @@ pub(crate) fn paint_shield(
     }
 }
 
-/// The shield switch of the card's checks row and the composers; returns the state it asks for when clicked.
+/// The checks switch of the composers; returns the state it asks for when clicked.
 pub(crate) fn shield_button(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    id: egui::Id,
-    on: bool,
-) -> Option<bool> {
-    shield_button_sized(ui, rect, id, on, 13.0)
-}
-
-/// [`shield_button`] with a custom glyph size, scaling the off-state slash to match.
-pub(crate) fn shield_button_sized(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     id: egui::Id,
@@ -504,16 +485,11 @@ fn badge_row(
     app_started_at: OffsetDateTime,
     open: bool,
     id: egui::Id,
-    switch: Option<bool>,
-) -> (bool, Option<bool>) {
+) -> bool {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::hover());
     let radius = egui::CornerRadius::same(theme::CHIP_RADIUS);
-    let switch_w = if switch.is_some() { SHIELD_W } else { 0.0 };
-    let row_rect = egui::Rect::from_min_max(
-        rect.min,
-        egui::pos2((rect.right() - switch_w).max(rect.left()), rect.bottom()),
-    );
+    let row_rect = rect;
     let hovered = ui.rect_contains_pointer(row_rect);
     let pressed = hovered && ui.input(|i| i.pointer.primary_down());
     if hovered {
@@ -612,14 +588,7 @@ fn badge_row(
     if let Some(tip) = tip {
         response.on_hover_text(tip);
     }
-    let switch_clicked = switch.and_then(|on| {
-        let shield_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.right() - switch_w, rect.top()),
-            rect.right_bottom(),
-        );
-        shield_button(ui, shield_rect, id, on)
-    });
-    (activated, switch_clicked)
+    activated
 }
 
 fn expanded_row(
