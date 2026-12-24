@@ -396,7 +396,17 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
         .filter_map(|m| Some((m.tool_use_id.as_deref()?, m)))
         .collect();
     let mut observed: Vec<ObservedCheck> = Vec::new();
+    // Claude writes a whole batch of calls before running them one by one, so a call starts
+    // no earlier than the results of the calls before it.
+    let mut ran_after: Option<OffsetDateTime> = None;
     for call in turn.iter().filter(|m| m.role == Role::ToolCall) {
+        let started_at = match ran_after {
+            Some(at) if provider == ProviderId::Claude => call.created_at.max(at),
+            _ => call.created_at,
+        };
+        if let Some(done) = call.tool_use_id.as_deref().and_then(|id| results.get(id)) {
+            ran_after = Some(ran_after.map_or(done.created_at, |at| at.max(done.created_at)));
+        }
         let Some(tool) = call.tool_name.as_deref() else {
             continue;
         };
@@ -479,7 +489,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
             compound,
             command,
             outcome,
-            started_at: call.created_at,
+            started_at,
         };
         observed.push(check);
     }
@@ -1600,8 +1610,11 @@ fn nonzero_failed_in_line(line: &str) -> bool {
             i = after;
             continue;
         }
-        // If `failed` is followed by a number, that number belongs to it.
+        // If `failed` is followed by a number (`failed 2`, `failed=0`), that number belongs to it.
         let mut j = after_spaces;
+        if bytes.get(j) == Some(&b'=') {
+            j += 1;
+        }
         if j < bytes.len() && bytes[j].is_ascii_digit() {
             let start = j;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
@@ -3134,6 +3147,92 @@ mod tests {
         assistant.created_at = base + Duration::seconds(50);
         turn.push(assistant);
         turn
+    }
+
+    /// A real turn: a failing test reproduced, fixed in one compound command that prints its own
+    /// summary, then a batch of three calls where the first one reformats the file.
+    #[test]
+    fn a_reproduced_failure_fixed_in_the_same_turn_ends_without_false_alarms() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+        let mut turn = vec![msg(Role::User, "reproduce and fix", None, None)];
+        let add = |id: &str, command: &str, output: &str, called: i64, done: i64| {
+            let payload = serde_json::json!({"command": command}).to_string();
+            let mut call = msg(Role::ToolCall, "", Some(("Bash", id)), Some(&payload));
+            call.created_at = base + Duration::seconds(called);
+            let mut res = msg(Role::ToolResult, output, Some(("Bash", id)), None);
+            res.created_at = base + Duration::seconds(done);
+            (call, res)
+        };
+        let (call, res) = add(
+            "c0",
+            "cargo test --locked -p xade-claude --test fake an_unwritable 2>&1 | grep -E \"^test |panicked\"; git grep -n '\"/bin/true\"'",
+            "test an_unwritable ... FAILED\nthread 'an_unwritable' panicked at crates/claude/tests/fake.rs:118:14:\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\ncrates/claude/tests/fake.rs:117: /bin/true",
+            0,
+            5,
+        );
+        turn.extend([call, res]);
+        let (call, res) = add(
+            "c1",
+            "cd /w && L=/tmp/s\nsed -i '' '117s|/bin/true|/usr/bin/true|' crates/claude/tests/fake.rs\ncargo fmt --all --check; echo \"fmt=$?\"\ncargo clippy --locked --workspace --all-targets -- -D warnings > $L/clippy.log 2>&1; echo \"clippy=$?\"\ncargo test --locked --workspace --no-fail-fast > $L/test.log 2>&1; echo \"test=$?\"\nawk '/^test result:/{p+=$4} END{print \"passed=\"p\" failed=\"f}' $L/test.log\ngit status --short",
+            "Diff in /w/crates/claude/tests/fake.rs:113:\n-    let handle =\n+    let handle = xade_core::instructions::with_root(&blocked, || {\nfmt=1\nclippy=0\ntest=0\npassed=2997 failed=0\n M crates/claude/tests/fake.rs",
+            10,
+            100,
+        );
+        turn.extend([call, res]);
+        // One batch: every call is written before the first one runs.
+        let batch = [
+            ("c2", "cargo fmt --all", "", 102),
+            ("c3", "cargo fmt --all --check", "", 103),
+            (
+                "c4",
+                "cargo test --locked -p xade-claude --test fake",
+                "running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored",
+                110,
+            ),
+        ];
+        let mut results = Vec::new();
+        for (id, command, output, done) in batch {
+            let (call, res) = add(id, command, output, 101, done);
+            turn.push(call);
+            results.push(res);
+        }
+        turn.extend(results);
+        let report = "pass | format | Code formatted | cargo fmt --all --check\npass | clippy | No warnings | cargo clippy --locked --workspace --all-targets -- -D warnings\npass | workspace tests | 2997 passed | cargo test --locked --workspace --no-fail-fast";
+        let mut reply = msg(
+            Role::Assistant,
+            &format!("Fixed.\n\n```checks\n{report}\n```"),
+            None,
+            None,
+        );
+        reply.created_at = base + Duration::seconds(120);
+        turn.push(reply);
+
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        // `cargo fmt --all` rewrote the file while the batch ran.
+        let edited = Some(base + Duration::seconds(102));
+        let shown =
+            |name: &str| row_named(&data, name).shown_status(edited, OffsetDateTime::UNIX_EPOCH);
+        let failed: Vec<_> = data
+            .checks
+            .iter()
+            .filter(|row| row.status == CheckStatus::Failed)
+            .map(|row| row.name.clone())
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "the reproduced failure was fixed: {failed:?}"
+        );
+        assert_eq!(
+            shown("format"),
+            CheckStatus::Passed,
+            "it ran after the reformat"
+        );
+        assert_eq!(
+            shown("clippy"),
+            CheckStatus::OutOfDate,
+            "passed, then the reformat changed the file"
+        );
+        assert_eq!(shown("workspace tests"), CheckStatus::OutOfDate);
     }
 
     fn row_named<'a>(data: &'a TurnResultData, name: &str) -> &'a CheckRow {
