@@ -1,9 +1,10 @@
 name: Release
 
 # Manual only: Actions > Release > Run workflow, on main after CI is green. Builds the chosen
-# targets and attaches them to the GitHub release v<version>, creating it if it does not exist
-# yet, so a later run can add or replace one platform. scripts/release.sh (macOS, Linux) and
-# scripts/release.ps1 (Windows) are the local alternatives.
+# targets and publishes each one to GitHub release v<version> as soon as it finishes, creating
+# the release if it does not exist yet. A failed or timed-out platform never blocks or loses the
+# others, so a later run can add or replace just the missing platform. scripts/release.sh
+# (macOS, Linux) and scripts/release.ps1 (Windows) are the local alternatives.
 on:
   workflow_dispatch:
     inputs:
@@ -37,11 +38,9 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    outputs:
-      linux: ${{ steps.plan.outputs.linux }}
+    timeout-minutes: 5
     steps:
-      - id: plan
-        env:
+      - env:
           MACOS: ${{ inputs.macos }}
           MACOS_INTEL: ${{ inputs.macos_intel }}
           X86_64: ${{ inputs.linux_x86_64 }}
@@ -51,18 +50,15 @@ jobs:
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::Run this workflow on main."; exit 1
           fi
-          inc=""
-          [ "$X86_64" = true ] && inc="$inc{\"runner\":[\"self-hosted\",\"linux\",\"x64\"],\"arch\":\"x86_64\"},"
-          [ "$AARCH64" = true ] && inc="$inc{\"runner\":[\"ubuntu-24.04-arm\"],\"arch\":\"aarch64\"},"
-          if [ "$MACOS" != true ] && [ "$MACOS_INTEL" != true ] && [ "$WINDOWS" != true ] && [ -z "$inc" ]; then
+          if [ "$MACOS" != true ] && [ "$MACOS_INTEL" != true ] && [ "$X86_64" != true ] && [ "$AARCH64" != true ] && [ "$WINDOWS" != true ]; then
             echo "::error::Pick at least one target."; exit 1
           fi
-          echo "linux={\"include\":[${inc%,}]}" >> "$GITHUB_OUTPUT"
 
   build-macos:
     needs: plan
     if: ${{ inputs.macos }}
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -79,10 +75,28 @@ jobs:
           path: Xade-macos-arm64.zip
           if-no-files-found: error
 
+  publish-macos:
+    needs: build-macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: xade-macos
+          path: release-assets
+      - name: Publish macOS arm64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release-asset.sh release-assets/Xade-macos-arm64.zip "${{ github.sha }}"
+
   build-macos-intel:
     needs: plan
     if: ${{ inputs.macos_intel }}
     runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -99,13 +113,124 @@ jobs:
           path: Xade-macos-x86_64.zip
           if-no-files-found: error
 
+  publish-macos-intel:
+    needs: build-macos-intel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: xade-macos-intel
+          path: release-assets
+      - name: Publish macOS x86_64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release-asset.sh release-assets/Xade-macos-x86_64.zip "${{ github.sha }}"
+
+  build-linux-aarch64:
+    needs: plan
+    if: ${{ inputs.linux_aarch64 }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          if command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libasound2-dev pkg-config
+          fi
+      - name: Bundle Xade-linux-aarch64.tar.gz
+        run: ./scripts/bundle-linux.sh "$PWD/dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xade-linux-aarch64
+          path: dist/Xade-linux-aarch64.tar.gz
+          if-no-files-found: error
+
+  publish-linux-aarch64:
+    needs: build-linux-aarch64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: xade-linux-aarch64
+          path: release-assets
+      - name: Publish Linux aarch64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release-asset.sh release-assets/Xade-linux-aarch64.tar.gz "${{ github.sha }}"
+
+  build-linux-x86_64:
+    needs: plan
+    if: ${{ inputs.linux_x86_64 }}
+    # x86_64 builds on the self-hosted runner. eframe and rfd load wayland/xkbcommon/X11/GL
+    # libraries at runtime; the -dev packages are a safety net for the build, installed only
+    # where apt and passwordless sudo exist.
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup if missing
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          if command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libasound2-dev pkg-config
+          fi
+      - name: Bundle Xade-linux-x86_64.tar.gz
+        run: ./scripts/bundle-linux.sh "$PWD/dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xade-linux-x86_64
+          path: dist/Xade-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish-linux-x86_64:
+    needs: build-linux-x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: xade-linux-x86_64
+          path: release-assets
+      - name: Publish Linux x86_64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/publish-release-asset.sh release-assets/Xade-linux-x86_64.tar.gz "${{ github.sha }}"
+
   build-windows:
-    # Waits for the Linux builds so the two heavy Rust builds never share the small runner VM
-    # (needs alone would skip it when a Linux target is not chosen, hence the if).
-    needs: [plan, build-linux]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-linux.result != 'failure' && inputs.windows }}
+    # Waits for the Linux x86_64 build so the two heavy Rust builds never share the small
+    # self-hosted runner VM, but still runs if Linux x86_64 fails or times out.
+    needs: [plan, build-linux-x86_64]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.windows }}
     # Cross-compiled on Linux (mingw-w64), so it runs on the self-hosted runner too.
     runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing
@@ -131,65 +256,21 @@ jobs:
           path: dist/Xade-windows-x86_64.zip
           if-no-files-found: error
 
-  build-linux:
-    needs: plan
-    if: ${{ inputs.linux_x86_64 || inputs.linux_aarch64 }}
-    strategy:
-      matrix: ${{ fromJSON(needs.plan.outputs.linux) }}
-    # x86_64 builds on the self-hosted runner, aarch64 on a GitHub-hosted one. eframe and rfd
-    # load wayland/xkbcommon/X11/GL libraries at runtime; the -dev packages are a safety net for
-    # the build, installed only where apt and passwordless sudo exist.
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install rustup if missing
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Install build dependencies
-        run: |
-          if command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libasound2-dev pkg-config
-          fi
-      - name: Bundle Xade-linux-${{ matrix.arch }}.tar.gz
-        run: ./scripts/bundle-linux.sh "$PWD/dist"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: xade-linux-${{ matrix.arch }}
-          path: dist/Xade-linux-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-
-  publish:
-    # A skipped build (target not chosen) must not skip the release; a failed one must.
-    needs: [build-macos, build-macos-intel, build-windows, build-linux]
-    if: ${{ !failure() && !cancelled() }}
+  publish-windows:
+    needs: build-windows
+    # A skipped or failed Linux build further up must not skip the Windows upload.
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: xade-windows
           path: release-assets
-          merge-multiple: true
-      - name: Publish release
+      - name: Publish Windows x86_64
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION="$(grep -m1 '^version' apps/desktop/Cargo.toml | cut -d'"' -f2)"
-          TAG="v${VERSION}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            ./scripts/release-notes.sh "$VERSION" \
-              "Automated build of ${{ github.sha }}. Unsigned: on macOS, open Xade.app once then System Settings > Privacy & Security > Open Anyway (or use install.sh); on Windows, SmartScreen > More info > Run anyway." \
-              >"$RUNNER_TEMP/release-notes.md"
-            gh release create "$TAG" release-assets/* \
-              --target "${{ github.sha }}" \
-              --title "Xade $VERSION" \
-              --notes-file "$RUNNER_TEMP/release-notes.md"
-          fi
+        run: ./scripts/publish-release-asset.sh release-assets/Xade-windows-x86_64.zip "${{ github.sha }}"
