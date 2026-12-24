@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.58.1 - 2026-12-24
+
+### Improvements 🙌
+- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. On the current card, click the shield to turn checks on or off. The shield has the same black outline as the logos, wherever it appears.
+- **Commands easier to read**: in an open result card, each check's command is highlighted on its own background.
+- **Bigger checks switch**: the shield next to the message box is larger.
+
+### Bug Fixes 🐛
+- **Opening a session keeps your windows**: its tab, or new window, appears at once with a loading spinner, instead of the windows giving way to "Opening session…". A session that cannot be opened closes its tab and says why, and one you close while it loads stays closed.
+- **One loading ring**: checks still running show a single ring before their count on the result card, on your computer and your phone.
+
 ## 0.58.0 - 2026-12-24
 
 ### New ✨
