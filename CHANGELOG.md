@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.58.0 - 2026-12-24
+
+### New ✨
+- **Background checks report back**: a check still running when a turn ends now spins on the result card, on your computer and your phone, then shows whether it passed or failed.
+
+### Improvements 🙌
+- **Checks counted on the result card**: the closed card now counts checks by status (failed, running, passed and so on) instead of listing their names, on your computer and your phone. Hover over it on your computer, or open the card, to see the names. On your computer the card widens to fit the counts, and they scroll sideways only when the window is too narrow (on your phone they scroll when they do not fit). On your computer the open card has a line between checks and files.
+- **Cleaner team tabs**: teammate tabs in a team window show the name without the `@`.
+
 ## 0.57.2 - 2026-12-24
 
 ### Improvements 🙌
