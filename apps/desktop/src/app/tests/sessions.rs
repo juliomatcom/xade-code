@@ -2244,7 +2244,7 @@ fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
         let vm = app.sessions.get_mut(&check_sid).unwrap();
         let messages = vm.messages.clone();
         vm.result_cards
-            .get(&messages, &dir, ProviderId::Claude)
+            .get(&messages, &dir, ProviderId::Claude, &Default::default())
             .checks
             .clone()
     };

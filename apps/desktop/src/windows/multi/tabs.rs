@@ -97,9 +97,9 @@ pub(super) fn tab_bar(
                 };
                 let handle = m.session.agent_handle.as_deref().unwrap_or("agent");
                 let label = if m.status == SessionStatus::NeedsApproval {
-                    format!("@{handle} !")
+                    format!("{handle} !")
                 } else {
-                    format!("@{handle}")
+                    handle.to_string()
                 };
                 let has_icon = conversation::cli_symbol(ui.ctx(), m.session.provider_id).is_some();
                 widths.push(
@@ -137,13 +137,13 @@ pub(super) fn tab_bar(
                     let selected = vm.active_tab == MultiTab::Member(sid);
                     let needs_approval = m.status == SessionStatus::NeedsApproval;
                     let label = if needs_approval {
-                        RichText::new(format!("@{handle} !"))
+                        RichText::new(format!("{handle} !"))
                             .color(theme::warn())
                             .strong()
                     } else if matches!(m.status, SessionStatus::Error(_)) {
-                        RichText::new(format!("@{handle}")).color(theme::danger())
+                        RichText::new(handle).color(theme::danger())
                     } else {
-                        RichText::new(format!("@{handle}"))
+                        RichText::new(handle)
                     };
                     let mut dots = None;
                     if tab_item(ui, ("multi_tab_member", vm.multi.id, sid), selected, |ui| {

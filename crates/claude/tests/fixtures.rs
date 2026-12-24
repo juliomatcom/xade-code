@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::sync::atomic::Ordering;
 use xade_claude::frames::{parse_line, InFrame};
 use xade_claude::Translator;
-use xade_core::{ProviderEvent, QuotaKind};
+use xade_core::{ProviderEvent, QuotaKind, TaskEnd};
 
 fn load(name: &str) -> Vec<Value> {
     let path = format!("{}/fixtures/{name}.ndjson", env!("CARGO_MANIFEST_DIR"));
@@ -45,6 +45,7 @@ fn every_fixture_parses_without_error() {
         "ask_question_skip",
         "background_agent",
         "background_agent_interrupt",
+        "background_bash",
         "background_agent_nested",
         "at_binary",
         "at_image",
@@ -477,4 +478,34 @@ fn background_agent_interrupt_ends_with_no_agent() {
         ev.last(),
         Some(ProviderEvent::BackgroundAgents { running: 0 })
     ));
+}
+
+fn task_ends(ev: &[ProviderEvent]) -> Vec<(&str, TaskEnd)> {
+    ev.iter()
+        .filter_map(|e| match e {
+            ProviderEvent::TaskEnded { tool_use_id, end } => Some((tool_use_id.as_str(), *end)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn background_commands_report_how_they_ended() {
+    let ev = run("background_bash");
+    assert_eq!(
+        task_ends(&ev),
+        [
+            ("toolu_0199sNAVfTUbC2EdJNVnyryr", TaskEnd::Failed),
+            ("toolu_018e8iXEPq8mm9jPcqKZGVhh", TaskEnd::Completed),
+        ]
+    );
+    assert_eq!(
+        task_ends(&run("background_agent_interrupt")),
+        [("toolu_01QCmBYszcWcTC2zFm9j6RH9", TaskEnd::Stopped)]
+    );
+    // The subagent's own shell is not the session's task.
+    assert_eq!(
+        task_ends(&run("background_agent")),
+        [("toolu_01Ag5uNJsCUfsycBLU7U7oHu", TaskEnd::Completed)]
+    );
 }

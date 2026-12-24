@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use xade_core::ids::ProviderId;
 use xade_core::model::SessionStatus;
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +147,10 @@ pub enum RemoteCheckStatus {
     NotConfirmed,
     NotRun,
     Ran,
+    /// Its background command has not ended (protocol 7).
+    Running,
+    /// Its background command ended with no result (protocol 7).
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -128,7 +128,7 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
             .unwrap_or_else(|| panic!("{needle} missing: {texts:?}"))
     };
     let team = at("Team");
-    let member = at("@opus-1");
+    let member = at("opus-1");
     assert!(
         team.max.x < member.min.x,
         "tab order changed: {team:?} {member:?}"
@@ -1133,29 +1133,20 @@ fn no_ghost_cards_case_table_in_team_tab() {
                     assert!(!has("No checks reported"), "{context}: report present");
                     match case.group {
                         GroupCase::SixPassed => {
-                            assert!(has("6 checks passed"), "{context}: grouped passed count")
+                            assert!(has("6 passed"), "{context}: passed count")
                         }
                         GroupCase::OneFailedFivePassed => {
-                            assert!(has("chat tests failed"), "{context}: named failure");
-                            assert!(has("5 checks passed"), "{context}: grouped passed count");
+                            assert!(has("1 failed"), "{context}: failed count");
+                            assert!(has("5 passed"), "{context}: passed count");
                         }
                         GroupCase::SixOutOfDate => {
-                            assert!(
-                                has("6 checks out of date"),
-                                "{context}: grouped stale count"
-                            )
+                            assert!(has("6 out of date"), "{context}: stale count")
                         }
                         GroupCase::ThreePassed => {
-                            for name in ["alpha", "beta", "gamma"] {
-                                assert!(
-                                    has(&format!("Passed: {name}")),
-                                    "{context}: named pass {name}"
-                                );
-                            }
-                            assert!(!has("3 checks passed"), "{context}: no group for three");
+                            assert!(has("3 passed"), "{context}: passed count")
                         }
                         GroupCase::FiveFailed => {
-                            assert!(has("5 checks failed"), "{context}: grouped failure count")
+                            assert!(has("5 failed"), "{context}: failed count")
                         }
                         GroupCase::None => {}
                     }
@@ -1374,7 +1365,7 @@ fn the_team_feed_ends_a_members_turn_with_its_result_card() {
     };
     let card = y("1 file");
     assert!(y("Bumped the version") < card && card < y("Nothing to do"));
-    assert!((y("changelog tests") - card).abs() < 20.0, "in the card");
+    assert!((y("1 passed") - card).abs() < 20.0, "in the card");
 
     // A reopened shell-only session no longer knows the files: no card and no loose chips.
     let mut reopened = neon();
@@ -1383,7 +1374,10 @@ fn the_team_feed_ends_a_members_turn_with_its_result_card() {
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
     assert!(has("Bumped the version."), "{texts:?}");
     assert!(
-        !has("changelog tests") && !has("1 file") && !has("Show checks and files"),
+        !has("changelog tests")
+            && !has("1 passed")
+            && !has("1 file")
+            && !has("Show checks and files"),
         "{texts:?}"
     );
 

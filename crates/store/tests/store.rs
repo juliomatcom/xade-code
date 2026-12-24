@@ -9,7 +9,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xade_core::{
     Delivery, Effort, Message, ProviderId, QuotaKind, QuotaWindow, Role, ScheduleStatus, Session,
-    SessionId, SessionOrigin, UsageTotals, Workspace, WorkspaceId,
+    SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -2770,4 +2770,64 @@ fn an_imported_session_counts_neither_tokens_nor_prompts() {
     assert!(report.turns.is_empty() && report.activity.is_empty());
     let (s, _) = block_on(f.reader.load_session(id)).unwrap();
     assert_eq!(s.usage.input_tokens, 17, "its own totals still grow");
+}
+
+#[test]
+fn a_background_end_skips_a_malformed_payload() {
+    let f = Fixture::new();
+    let sid = f.add_session("background", 0);
+    let mut m = message(sid, 1, Role::ToolResult, "");
+    m.tool_use_id = Some("call-1".into());
+    m.tool_payload_json = Some("not json".into());
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    f.writer
+        .send(WriteOp::SetBackgroundEnd {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            end: TaskEnd::Failed,
+        })
+        .unwrap();
+    // Shares the write batch with the skipped update.
+    f.writer
+        .send(WriteOp::InsertMessage(message(
+            sid,
+            2,
+            Role::Assistant,
+            "kept",
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].tool_payload_json.as_deref(), Some("not json"));
+}
+
+#[test]
+fn a_background_end_is_stored_on_its_tool_result() {
+    let f = Fixture::new();
+    let sid = f.add_session("background", 0);
+    for (seq, role) in [(1, Role::ToolCall), (2, Role::ToolResult)] {
+        let mut m = message(sid, seq, role, "");
+        m.tool_use_id = Some("call-1".into());
+        m.tool_payload_json = Some(r#"{"backgroundTaskId":"b1"}"#.into());
+        f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    }
+    f.writer
+        .send(WriteOp::SetBackgroundEnd {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            end: TaskEnd::Failed,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    let payload = |i: usize| -> serde_json::Value {
+        serde_json::from_str(messages[i].tool_payload_json.as_deref().unwrap()).unwrap()
+    };
+    assert_eq!(payload(1)[BACKGROUND_END_KEY], "failed");
+    assert_eq!(payload(1)["backgroundTaskId"], "b1");
+    assert!(
+        payload(0).get(BACKGROUND_END_KEY).is_none(),
+        "the call is left alone"
+    );
 }

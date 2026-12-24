@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardTurnRange, hiddenChecks, placeCards, placeTeamCards, shownCheckStatus, startsTurn, teamCardMessageIds } from "./cards.ts";
+import { cardTurnRange, checkGroups, checksRunning, placeCards, placeTeamCards, shownCheckStatus, startsTurn, teamCardMessageIds } from "./cards.ts";
 import { applyOlder, initialState, reduce } from "./store.ts";
 import { buildTeamFeed } from "./team.ts";
 
@@ -328,18 +328,30 @@ test("a card delta for a team member lands on that member's thread", () => {
 });
 
 
-test("a closed card keeps two checks, counts hidden ones, and flags a hidden failure for its dot", () => {
+test("a closed card counts its checks by status in a fixed order", () => {
+  const check = (status, name, started_at = null) => ({ status, name, description: "", started_at });
   const checks = [
-    { status: "failed", name: "one", description: "", started_at: null },
-    { status: "failed", name: "two", description: "", started_at: null },
-    { status: "failed", name: "three", description: "", started_at: null },
-    { status: "passed", name: "four", description: "", started_at: null },
-    { status: "passed", name: "five", description: "", started_at: null },
-    { status: "not_run", name: "six", description: "", started_at: null },
+    check("not_run", "a"),
+    check("stopped", "b"),
+    check("ran", "c"),
+    check("not_confirmed", "d"),
+    check("passed_reported", "e"),
+    check("passed", "old", 1),
+    check("passed", "new", 9),
+    check("running", "f"),
+    check("failed", "g"),
+    check("passed", "newer", 10),
   ];
-  assert.deepEqual(hiddenChecks(checks), { count: 4, failed: true });
-  assert.deepEqual(hiddenChecks(checks.map((c) => ({ ...c, status: "passed" }))), { count: 4, failed: false });
-  assert.deepEqual(hiddenChecks(checks.slice(0, 2)), { count: 0, failed: false });
+  assert.deepEqual(checkGroups(checks, 5), [
+    { state: "failed", names: ["g"] },
+    { state: "running", names: ["f"] },
+    { state: "passed", names: ["new", "newer"] },
+    { state: "out_of_date", names: ["old"] },
+    { state: "not_confirmed", names: ["c", "d", "e"] },
+    { state: "stopped", names: ["b"] },
+    { state: "not_run", names: ["a"] },
+  ]);
+  assert.deepEqual(checkGroups([], 5), []);
 });
 
 test("a new desktop snapshot with image ids opens and old-style messages stay plain", () => {
@@ -379,4 +391,11 @@ test("a page that does not know image messages or fields still opens new desktop
   // Unknown host messages (image/image_failed) are ignored by the fold.
   assert.deepEqual(reduce(state, { type: "image", image_id: "i1", full: false, width: 1, height: 1, mime: "image/png", data: "AA==" }), state);
   assert.deepEqual(reduce(state, { type: "image_failed", image_id: "i1", full: false }), state);
+});
+
+test("a card spins while any of its checks runs", () => {
+  const check = (status) => ({ status, name: status, description: "" });
+  assert.equal(checksRunning([check("passed"), check("running")]), true);
+  assert.equal(checksRunning([check("passed"), check("stopped")]), false);
+  assert.equal(shownCheckStatus(check("running"), 1000), "running");
 });

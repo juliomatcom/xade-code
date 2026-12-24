@@ -78,6 +78,8 @@ pub struct SeedSession {
     pub workspace_id: WorkspaceId,
     pub status: SessionStatus,
     pub pending: Option<RemotePermission>,
+    /// Tool calls whose background command has not ended.
+    pub running_checks: HashSet<String>,
 }
 
 pub struct SeedMulti {
@@ -113,6 +115,8 @@ struct Live {
     member_of: Option<(MultiSessionId, String)>,
     /// Calls of the `computer` tool in flight: their results hold screenshots.
     computer_calls: HashSet<String>,
+    /// Tool calls whose background command has not ended.
+    running_checks: HashSet<String>,
 }
 
 impl Live {
@@ -125,6 +129,7 @@ impl Live {
             pending: Vec::new(),
             member_of: None,
             computer_calls: HashSet::new(),
+            running_checks: HashSet::new(),
         }
     }
 }
@@ -146,6 +151,8 @@ pub struct Relay {
     /// Keys of messages the last snapshot already holds, by session, so their live echo is not
     /// sent twice. A session's keys go when its turn ends or a new prompt starts one.
     skip: HashSet<(Uuid, String)>,
+    /// Tool calls that ended since [`Relay::refresh_checks`] last sent their cards.
+    ended_checks: HashMap<SessionId, HashSet<String>>,
     dirty: bool,
     uploads: super::upload::Uploads,
     launch: tokio::sync::watch::Receiver<super::Launch>,
@@ -667,6 +674,8 @@ fn remote_check_status(status: CheckStatus) -> RemoteCheckStatus {
         CheckStatus::NotRun => RemoteCheckStatus::NotRun,
         CheckStatus::Ran => RemoteCheckStatus::Ran,
         CheckStatus::OutOfDate => RemoteCheckStatus::NotConfirmed,
+        CheckStatus::Running => RemoteCheckStatus::Running,
+        CheckStatus::Stopped => RemoteCheckStatus::Stopped,
     }
 }
 
@@ -751,6 +760,7 @@ fn cards_for_thread(
     busy: bool,
     images: &mut ImageMap,
     keep: Option<&HashSet<i64>>,
+    running: &HashSet<String>,
 ) -> Vec<RemoteCard> {
     struct Fact {
         start: usize,
@@ -769,13 +779,13 @@ fn cards_for_thread(
         };
         let has_files = !files.is_empty();
         let code_changed = files.iter().any(|f| !is_docs_path(&f.path));
-        let data = result_cards.get(turn, cwd, session.provider_id);
+        let data = result_cards.get(turn, cwd, session.provider_id, running);
         let kind = card_kind(has_files, code_changed, data, data.has_any_picture());
         facts.push(Fact {
             start,
             end,
             kind,
-            reported: data.reported,
+            reported: data.reported || data.background,
             files,
         });
     }
@@ -791,7 +801,7 @@ fn cards_for_thread(
         if keep.is_some_and(|keep| !keep.contains(&end_seq)) {
             continue;
         }
-        let data = result_cards.get(turn, cwd, session.provider_id);
+        let data = result_cards.get(turn, cwd, session.provider_id, running);
         let show_checks = matches!(kind, TurnCardKind::Full | TurnCardKind::Row);
         let checks = if show_checks {
             data.checks
@@ -842,6 +852,7 @@ impl Relay {
             subscribed: None,
             subscribed_stale: None,
             skip: HashSet::new(),
+            ended_checks: HashMap::new(),
             dirty: false,
             uploads: super::upload::Uploads::new(crate::chat::attach::dir()),
             launch,
@@ -874,6 +885,7 @@ impl Relay {
         let mut live = Live::new(s.status);
         live.workspace_id = Some(s.workspace_id);
         live.pending.extend(s.pending);
+        live.running_checks = s.running_checks;
         live.member_of = member_of;
         self.live.insert(s.id, live);
     }
@@ -993,6 +1005,11 @@ impl Relay {
             .cloned()
             .unwrap_or_default();
         let images = Arc::clone(&self.images);
+        let running = self
+            .live
+            .get(&session.id)
+            .map(|l| l.running_checks.clone())
+            .unwrap_or_default();
         match tokio::task::spawn_blocking(move || {
             let id = session.id;
             let turns = store.read_turns(id);
@@ -1007,6 +1024,7 @@ impl Relay {
                 busy,
                 &mut images,
                 keep.as_ref(),
+                &running,
             )
         })
         .await
@@ -1745,6 +1763,57 @@ impl Relay {
         self.event_for(sid, |member_id| RemoteDelta::Card { member_id, card })
     }
 
+    /// Sends again the cards of turns whose background checks ended.
+    pub async fn refresh_checks(&mut self) -> Vec<HostMsg> {
+        let mut out = Vec::new();
+        for (sid, ended) in std::mem::take(&mut self.ended_checks) {
+            if !self.subscribed_to(sid) {
+                continue;
+            }
+            xade_runtime::flush(&self.deps.writer).await;
+            let Ok((session, stored)) = self.deps.reader.load_session(sid).await else {
+                continue;
+            };
+            let busy = self.live.get(&sid).is_some_and(|l| {
+                matches!(
+                    l.status,
+                    SessionStatus::Streaming | SessionStatus::NeedsApproval
+                )
+            });
+            let ends: HashSet<i64> = finished_turns(&stored, busy)
+                .into_iter()
+                .map(|(start, end)| &stored[start..=end])
+                .filter(|turn| {
+                    turn.iter()
+                        .any(|m| m.tool_use_id.as_ref().is_some_and(|id| ended.contains(id)))
+                })
+                .filter_map(|turn| turn.iter().map(|m| m.seq).max())
+                .collect();
+            if ends.is_empty() {
+                continue;
+            }
+            let roots = self.workspace_roots().await;
+            let cards = self
+                .thread_cards(session, stored, &roots, busy, Some(ends))
+                .await;
+            for card in cards {
+                out.extend(self.event_for(sid, |member_id| RemoteDelta::Card { member_id, card }));
+            }
+        }
+        out
+    }
+
+    /// The session's process is gone: its running background checks ended with it.
+    fn stop_checks(&mut self, sid: SessionId) {
+        let Some(l) = self.live.get_mut(&sid) else {
+            return;
+        };
+        if !l.running_checks.is_empty() {
+            let stopped = std::mem::take(&mut l.running_checks);
+            self.ended_checks.entry(sid).or_default().extend(stopped);
+        }
+    }
+
     pub async fn on_client(&mut self, msg: ClientMsg) -> Vec<HostMsg> {
         match msg {
             ClientMsg::Subscribe { id, kind } => {
@@ -2013,6 +2082,7 @@ impl Relay {
             (Some(sid), AppEventKind::Status(status)) => {
                 self.dirty = true;
                 if status == SessionStatus::Closed {
+                    self.stop_checks(sid);
                     let is_member = self.live.get(&sid).is_some_and(|l| l.member_of.is_some());
                     if is_member {
                         if let Some(l) = self.live.get_mut(&sid) {
@@ -2259,6 +2329,9 @@ impl Relay {
                 } else {
                     (output, structured_json)
                 };
+                if xade_core::is_background_result(payload.as_deref()) {
+                    l.running_checks.insert(tool_use_id.clone());
+                }
                 let mut m = live_message(RemoteRole::ToolResult, text, at);
                 m.tool_use_id = Some(tool_use_id);
                 m.is_error = is_error;
@@ -2301,8 +2374,20 @@ impl Relay {
             ProviderEvent::Error(message) => {
                 self.event_for(sid, |member_id| RemoteDelta::Error { member_id, message })
             }
-            // Started, Status, Quota (never sent), ToolInputDelta, Subagent and Exited stay on
-            // the desktop.
+            ProviderEvent::TaskEnded { tool_use_id, .. } => {
+                l.running_checks.remove(&tool_use_id);
+                self.ended_checks
+                    .entry(sid)
+                    .or_default()
+                    .insert(tool_use_id);
+                Vec::new()
+            }
+            ProviderEvent::Exited { .. } => {
+                self.stop_checks(sid);
+                Vec::new()
+            }
+            // Started, Status, Quota (never sent), ToolInputDelta and Subagent stay on the
+            // desktop.
             _ => Vec::new(),
         }
     }
@@ -3142,6 +3227,7 @@ mod tests {
             false,
             &mut ImageMap::default(),
             None,
+            &HashSet::new(),
         );
         assert_eq!(cards.len(), 1, "the checks-only turn has no card");
         let card = &cards[0];
@@ -3196,6 +3282,7 @@ mod tests {
             false,
             &mut ImageMap::default(),
             None,
+            &HashSet::new(),
         );
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].files.len(), CARD_FILES);
@@ -3238,12 +3325,64 @@ mod tests {
             false,
             &mut ImageMap::default(),
             None,
+            &HashSet::new(),
         );
         assert_eq!(cards.len(), 1, "edits outside git still get a card");
         assert_eq!(cards[0].files.len(), 1);
         assert_eq!(cards[0].files[0].path, "src/a.rs");
         assert_eq!(cards[0].files[0].owner, RemoteOwner::Own);
         assert_eq!((cards[0].added, cards[0].removed), (2, 1));
+    }
+
+    #[test]
+    fn an_older_background_check_keeps_its_checks_without_a_report() {
+        let cwd = Path::new("/w");
+        let sid = SessionId::new();
+        let session = created_session(WorkspaceId::new(), ProviderId::Claude);
+        let tool = |seq, name: &str, id: &str, role, payload: &str| Message {
+            tool_name: Some(name.into()),
+            tool_use_id: Some(id.into()),
+            tool_payload_json: Some(payload.into()),
+            ..card_message(sid, seq, role, "")
+        };
+        let edit = r#"{"file_path":"/w/src/a.rs","old_string":"a","new_string":"b"}"#;
+        let messages = vec![
+            card_message(sid, 1, Role::User, "build"),
+            tool(2, "Edit", "e1", Role::ToolCall, edit),
+            tool(3, "Edit", "e1", Role::ToolResult, "{}"),
+            tool(
+                4,
+                "Bash",
+                "c1",
+                Role::ToolCall,
+                r#"{"command":"cargo test"}"#,
+            ),
+            tool(
+                5,
+                "Bash",
+                "c1",
+                Role::ToolResult,
+                r#"{"backgroundTaskId":"b1"}"#,
+            ),
+            card_message(sid, 6, Role::Assistant, "Started."),
+            card_message(sid, 7, Role::User, "again"),
+            tool(8, "Edit", "e2", Role::ToolCall, edit),
+            tool(9, "Edit", "e2", Role::ToolResult, "{}"),
+            card_message(sid, 10, Role::Assistant, "Done."),
+        ];
+        let cards = cards_for_thread(
+            &session,
+            &messages,
+            cwd,
+            &HashMap::new(),
+            false,
+            &mut ImageMap::default(),
+            None,
+            &HashSet::from(["c1".to_string()]),
+        );
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].checks.len(), 1);
+        assert_eq!(cards[0].checks[0].status, RemoteCheckStatus::Running);
     }
 
     #[test]
@@ -3297,6 +3436,7 @@ mod tests {
             false,
             &mut ImageMap::default(),
             None,
+            &HashSet::new(),
         );
         assert_eq!(cards.len(), 1);
         let check = &cards[0].checks[0];
@@ -3325,7 +3465,8 @@ mod tests {
             &HashMap::new(),
             false,
             &mut ImageMap::default(),
-            None
+            None,
+            &HashSet::new()
         )
         .is_empty());
     }
@@ -3428,6 +3569,114 @@ mod tests {
         assert_eq!((card.files[0].added, card.files[0].removed), (1, 1));
         assert_eq!(card.checks[0].name, "e2e");
         assert_eq!(card.checks[0].status, RemoteCheckStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn an_ended_background_check_sends_its_card_again() {
+        let (mut relay, _sid, dir) = relay();
+        let ws = WorkspaceId::new();
+        let session = created_session(ws, ProviderId::Claude);
+        let sid = session.id;
+        let tool = |seq, role, payload: &str| Message {
+            tool_name: Some("Bash".into()),
+            tool_use_id: Some("call-1".into()),
+            tool_payload_json: Some(payload.into()),
+            ..card_message(sid, seq, role, "")
+        };
+        let prompt = Uuid::new_v4();
+        let messages = vec![
+            Message {
+                id: prompt,
+                ..card_message(sid, 1, Role::User, "run it")
+            },
+            tool(2, Role::ToolCall, r#"{"command":"cargo test"}"#),
+            tool(3, Role::ToolResult, r#"{"backgroundTaskId":"b1"}"#),
+            card_message(
+                sid,
+                4,
+                Role::Assistant,
+                "Started.\n\n```checks\npass | tests | All | cargo test\n```",
+            ),
+        ];
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: ws,
+                root_path: dir.path().to_path_buf(),
+                display_name: "repo".into(),
+                last_opened_at: time::OffsetDateTime::now_utc(),
+                is_open: true,
+            }))
+            .unwrap();
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::InsertSessionWithMessages { session, messages })
+            .unwrap();
+        // A turn gets a card for the files it changed.
+        let files = [card_file(dir.path(), "src/a.rs", 1, 0, Owner::Own)];
+        relay.deps.rewind.record_turn(sid, Some(prompt), 4, &files);
+        // Sharing starts while the check runs: the desktop seeds what it knows.
+        let seeded = SeedSession {
+            id: sid,
+            workspace_id: ws,
+            status: SessionStatus::Idle,
+            pending: None,
+            running_checks: HashSet::from(["call-1".to_string()]),
+        };
+        relay.seed(seeded, None);
+        let out = relay
+            .on_client(ClientMsg::Subscribe {
+                id: sid.0.to_string(),
+                kind: SessionKind::Single,
+            })
+            .await;
+        let [HostMsg::SessionSnapshot { cards, .. }] = out.as_slice() else {
+            panic!("no snapshot: {out:?}");
+        };
+        assert_eq!(cards[0].checks[0].status, RemoteCheckStatus::Running);
+        assert!(relay.refresh_checks().await.is_empty(), "nothing ended");
+
+        let status = |out: &[HostMsg]| match out {
+            [HostMsg::SessionEvent {
+                event: RemoteDelta::Card { card, .. },
+                ..
+            }] => card.checks[0].status,
+            other => panic!("no card: {other:?}"),
+        };
+        // The process goes while the check runs.
+        relay.on_provider(
+            sid,
+            ProviderEvent::Exited { code: Some(1) },
+            time::OffsetDateTime::now_utc(),
+        );
+        assert_eq!(
+            status(&relay.refresh_checks().await),
+            RemoteCheckStatus::Stopped
+        );
+
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::SetBackgroundEnd {
+                session_id: sid,
+                tool_use_id: "call-1".into(),
+                end: xade_core::TaskEnd::Failed,
+            })
+            .unwrap();
+        relay.on_provider(
+            sid,
+            ProviderEvent::TaskEnded {
+                tool_use_id: "call-1".into(),
+                end: xade_core::TaskEnd::Failed,
+            },
+            time::OffsetDateTime::now_utc(),
+        );
+        assert_eq!(
+            status(&relay.refresh_checks().await),
+            RemoteCheckStatus::Failed
+        );
     }
 
     #[tokio::test]
@@ -4286,7 +4535,16 @@ mod tests {
             },
         );
         let mut images = ImageMap::default();
-        let cards = cards_for_thread(&session, &messages, cwd, &changes, false, &mut images, None);
+        let cards = cards_for_thread(
+            &session,
+            &messages,
+            cwd,
+            &changes,
+            false,
+            &mut images,
+            None,
+            &HashSet::new(),
+        );
         assert_eq!(cards.len(), 1);
         let card = &cards[0];
         let after = card.picture.as_ref().expect("After picture");
@@ -4323,6 +4581,7 @@ mod tests {
             false,
             &mut images,
             None,
+            &HashSet::new(),
         );
         assert_eq!(cards.len(), 1);
         let picture = cards[0].picture.as_ref().expect("SVG picture");

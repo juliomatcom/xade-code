@@ -416,7 +416,7 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
             .rect()
             .center()
             .y;
-    x.ui.get_all_by_label("@fake-model-2")
+    x.ui.get_all_by_label("fake-model-2")
         .find(|n| n.rect().y_range().contains(tab_y))
         .expect("@fake-model-2 tab")
         .click();

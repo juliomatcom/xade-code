@@ -21,6 +21,10 @@ pub enum CheckStatus {
     NotRun,
     Ran,
     OutOfDate,
+    /// Its background command has not ended.
+    Running,
+    /// Its background command ended with no result.
+    Stopped,
 }
 
 /// The three badge tones: failed (red), grey (unknown/not run/out of date), passed (green).
@@ -39,7 +43,9 @@ pub fn tone(status: CheckStatus) -> CheckTone {
         | CheckStatus::NotRun
         | CheckStatus::NotConfirmed
         | CheckStatus::OutOfDate
-        | CheckStatus::Ran => CheckTone::Grey,
+        | CheckStatus::Ran
+        | CheckStatus::Running
+        | CheckStatus::Stopped => CheckTone::Grey,
     }
 }
 
@@ -178,6 +184,8 @@ fn set_expanded(ctx: &egui::Context, id: egui::Id, open: bool) {
 const ROW_HEIGHT: f32 = 24.0;
 const SHIELD_W: f32 = 26.0;
 const EXPANDED_ROW_HEIGHT: f32 = 22.0;
+const ROW_SPINNER: f32 = 11.0;
+const ROW_SPINNER_GAP: f32 = 5.0;
 /// Below this width the command is dropped so the description keeps the room.
 const COMMAND_MIN_WIDTH: f32 = 460.0;
 
@@ -190,6 +198,8 @@ pub(crate) fn status_word(status: CheckStatus) -> &'static str {
         CheckStatus::NotRun => t.checks_not_run,
         CheckStatus::OutOfDate => t.checks_out_of_date,
         CheckStatus::Ran => t.checks_ran,
+        CheckStatus::Running => t.checks_running,
+        CheckStatus::Stopped => t.checks_stopped,
     }
 }
 
@@ -621,10 +631,17 @@ fn expanded_row(
         0.0
     };
     let gap = 8.0;
-    let left_width = if show_command {
-        (width - command_width - gap).max(1.0)
+    let running = status == CheckStatus::Running;
+    // A running row's spinner stands in for its icon.
+    let spinner_width = if running {
+        ROW_SPINNER + ROW_SPINNER_GAP
     } else {
-        width.max(1.0)
+        0.0
+    };
+    let left_width = if show_command {
+        (width - command_width - gap - spinner_width).max(1.0)
+    } else {
+        (width - spinner_width).max(1.0)
     };
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_rows = 1;
@@ -643,8 +660,10 @@ fn expanded_row(
                 },
             );
         };
-    append(&mut job, icon, body.clone(), color);
-    append(&mut job, " ", body.clone(), color);
+    if !running {
+        append(&mut job, icon, body.clone(), color);
+        append(&mut job, " ", body.clone(), color);
+    }
     append(&mut job, status_word(status), body.clone(), color);
     if row.status == CheckStatus::PassedReported && status != CheckStatus::OutOfDate {
         append(
@@ -672,6 +691,10 @@ fn expanded_row(
     );
     child.shrink_clip_rect(rect);
     child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    if running {
+        crate::ui::spinner(&mut child, ROW_SPINNER);
+        child.add_space(ROW_SPINNER_GAP);
+    }
     let left = child.add(egui::Label::new(job).sense(Sense::hover()));
     let left = if detail.is_empty() {
         left

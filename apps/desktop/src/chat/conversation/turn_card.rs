@@ -61,6 +61,9 @@ pub(crate) fn card_kind(
         Some(TurnCardKind::Row)
     } else if data.reported && picture_ready {
         Some(TurnCardKind::PictureOnly)
+    } else if data.background {
+        // A background check needs a card to report on, changed files or not.
+        Some(TurnCardKind::Row)
     } else if data.reported {
         None
     } else if picture_ready {
@@ -126,6 +129,8 @@ pub(crate) struct TurnCaches<'a> {
     pub changes: &'a mut ChangesCache,
     pub result_cards: &'a mut ResultCardCache,
     pub turn_files: &'a std::collections::HashMap<Uuid, TurnChanges>,
+    /// Tool calls whose background command has not ended.
+    pub running: &'a std::collections::HashSet<String>,
 }
 
 impl TurnCaches<'_> {
@@ -162,8 +167,9 @@ impl TurnPlans {
                     )
                 }
             };
-            let data = caches.result_cards.get(turn, cwd, provider);
-            let reported = data.reported;
+            let data = caches.result_cards.get(turn, cwd, provider, caches.running);
+            // A background check keeps its row when a newer turn takes the full card.
+            let reported = data.reported || data.background;
             let kind = card_kind(
                 has_files,
                 code_changed,
@@ -180,7 +186,7 @@ impl TurnPlans {
         let mut turns = Vec::with_capacity(facts.len());
         for ((start, end, _, _), kind) in facts.into_iter().zip(kinds) {
             let turn = &messages[start..=end];
-            let data = caches.result_cards.get(turn, cwd, provider);
+            let data = caches.result_cards.get(turn, cwd, provider, caches.running);
             let (suppress_media, hide_checks) = match kind {
                 Some(TurnCardKind::Full) => (data.suppressed_media(media, CardMode::Full), true),
                 Some(TurnCardKind::PictureOnly) => {
@@ -341,7 +347,14 @@ impl TurnView<'_> {
             TurnCardKind::PictureOnly => Some(CardMode::PictureOnly),
             TurnCardKind::Framed => None,
         }
-        .map(|mode| (mode, caches.result_cards.get(turn, self.cwd, self.provider)));
+        .map(|mode| {
+            (
+                mode,
+                caches
+                    .result_cards
+                    .get(turn, self.cwd, self.provider, caches.running),
+            )
+        });
         let spec = RowSpec {
             key: scroll_list::key((id, "changes")),
             estimate: match result {

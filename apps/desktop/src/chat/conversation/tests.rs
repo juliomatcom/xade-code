@@ -126,6 +126,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         run_checks: false,
         computer_on: false,
         computer_waits: false,
+        running_checks: Default::default(),
         turn_files: Default::default(),
         sent_model: String::new(),
         sent_effort: xade_core::Effort::Default,
@@ -1776,6 +1777,7 @@ fn antigravity_steered_interjection_keeps_backgrounded_checks_in_one_turn() {
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            running: &Default::default(),
         },
     );
     let last = messages.len() - 1;
@@ -1785,12 +1787,10 @@ fn antigravity_steered_interjection_keeps_backgrounded_checks_in_one_turn() {
     let mut v = vm(messages);
     v.session.provider_id = ProviderId::Antigravity;
     let h = card_harness(v);
-    for name in ["fmt", "clippy", "canvas tests"] {
-        assert!(
-            h.query_by_label(&format!("Passed: {name}")).is_some(),
-            "{name} should be passed"
-        );
-    }
+    assert!(
+        h.query_by_label("3 passed").is_some(),
+        "fmt, clippy and the canvas tests passed"
+    );
 }
 
 #[test]
@@ -1800,8 +1800,8 @@ fn antigravity_failed_backgrounded_checks_are_not_passed() {
     let mut v = vm(messages);
     v.session.provider_id = ProviderId::Antigravity;
     let h = card_harness(v);
-    assert_eq!(h.query_all_by_label_contains("Passed:").count(), 0);
-    assert!(h.query_by_label("cargo test failed").is_some());
+    assert_eq!(h.query_all_by_label_contains(" passed").count(), 0);
+    assert!(h.query_by_label("1 failed").is_some());
 }
 
 #[test]
@@ -1821,6 +1821,7 @@ fn a_queued_message_still_starts_a_new_turn() {
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            running: &Default::default(),
         },
     );
     let last = messages.len() - 1;
@@ -1836,7 +1837,7 @@ fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
         &[("cargo test -p xade", "test result: ok. 0 failed", false)],
     )));
     // Only the card draws this check; the message hides the checks block.
-    assert!(h.query_by_label_contains("uniquebadge").is_some());
+    assert!(h.query_by_label("1 passed").is_some());
     assert!(h
         .query_by_label_contains("Unique check description")
         .is_none());
@@ -1961,7 +1962,7 @@ fn checks_over_twenty_show_the_failure_and_the_cut_count() {
     }
     report.push_str("fail | broken | Broken | cargo test");
     let mut h = card_harness(vm(checks_turn(&report, &[])));
-    assert!(h.query_by_label_contains("broken").is_some());
+    assert!(h.query_by_label("1 failed").is_some());
     h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
         .click();
     h.run_steps(2);
@@ -1969,7 +1970,7 @@ fn checks_over_twenty_show_the_failure_and_the_cut_count() {
 }
 
 #[test]
-fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px() {
+fn checks_badges_order_failed_passed_grey_expand_all_and_drop_command_at_400px() {
     use egui_kittest::kittest::{NodeT as _, Queryable};
     let report = "pass | pgood | Pass description | ./alpha.sh\n\
         fail | fbad | Fail description | ./beta.sh\n\
@@ -1982,12 +1983,12 @@ fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px()
         ("./epsilon.sh", "ok", false),
     ];
     let mut h = card_harness(vm(checks_turn(report, &observed)));
-    let failed = h.get_by_label_contains("fbad").rect();
-    let grey = h.get_by_label_contains("ggrey").rect();
-    let passed = h.get_by_label_contains("pgood").rect();
+    let failed = h.get_by_label("1 failed").rect();
+    let passed = h.get_by_label("3 passed").rect();
+    let grey = h.get_by_label("1 not run").rect();
     assert!(
-        failed.min.x < grey.min.x && grey.min.x < passed.min.x,
-        "{failed:?} {grey:?} {passed:?}"
+        failed.min.x < passed.min.x && passed.min.x < grey.min.x,
+        "{failed:?} {passed:?} {grey:?}"
     );
     assert!(h.query_by_label_contains("Pass description").is_none());
     h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
@@ -2011,7 +2012,8 @@ fn checks_badges_order_failed_grey_passed_expand_all_and_drop_command_at_400px()
     let mut narrow = card_harness(vm(checks_turn(report, &[])));
     narrow.set_size(egui::vec2(400.0, 900.0));
     narrow.run_steps(3);
-    assert!(narrow.query_by_label_contains("fbad").is_some());
+    // Nothing was observed there: the four reported passes are not confirmed.
+    assert!(narrow.query_by_label("1 failed").is_some());
     narrow
         .get_by_label(crate::i18n::EN.chat.result_show_checks_files)
         .click();
@@ -2142,7 +2144,7 @@ fn checks_without_a_report_show_observed_command_badge_or_no_checks_reported() {
     messages.insert(tail + 1, result);
     let mut h = card_harness(vm(messages));
     // The check is named by the short command, not a generic "Tests".
-    assert!(h.query_by_label("Passed: cargo test").is_some());
+    assert!(h.query_by_label("1 passed").is_some());
     assert!(h.query_by_label("Tests").is_none());
     assert!(h.query_by_label("No checks reported").is_none());
     h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
@@ -2167,7 +2169,7 @@ fn docs_only_turns_get_a_row_and_never_the_full_card() {
     let t = &crate::i18n::EN.chat;
     assert!(h.query_by_label("1 file").is_some());
     assert_eq!(
-        h.query_all_by_label_contains(": linter").count(),
+        h.query_all_by_label("1 not confirmed").count(),
         1,
         "only in the row"
     );
@@ -2405,7 +2407,7 @@ fn a_reported_turn_keeps_its_checks_in_a_row_without_known_files_or_once_older()
             None,
         ),
     ]));
-    assert_eq!(h.query_all_by_label_contains(": linter").count(), 0);
+    assert_eq!(h.query_all_by_label("1 not confirmed").count(), 0);
     assert!(h.query_by_label(t.result_show_checks_files).is_none());
     assert!(h.query_by_label("0 files").is_none());
     assert!(h.query_by_label("+0").is_none());
@@ -2414,7 +2416,7 @@ fn a_reported_turn_keeps_its_checks_in_a_row_without_known_files_or_once_older()
     let mut messages = edited_turn("first", "/tmp/a.rs", "e1", report);
     messages.extend(edited_turn("second", "/tmp/b.rs", "e2", "done"));
     let h = card_harness(vm(messages));
-    assert_eq!(h.query_all_by_label_contains(": linter").count(), 1);
+    assert_eq!(h.query_all_by_label("1 not confirmed").count(), 1);
     assert_eq!(h.get_all_by_label("1 file").count(), 2);
     assert_eq!(h.get_all_by_label(t.checks_switch_on_tip).count(), 1);
 }
@@ -2476,29 +2478,20 @@ fn no_ghost_cards_case_table_in_chat() {
                     assert!(!has("No checks reported"), "{context}: report present");
                     match case.group {
                         GroupCase::SixPassed => {
-                            assert!(has("6 checks passed"), "{context}: grouped passed count")
+                            assert!(has("6 passed"), "{context}: passed count")
                         }
                         GroupCase::OneFailedFivePassed => {
-                            assert!(has("chat tests failed"), "{context}: named failure");
-                            assert!(has("5 checks passed"), "{context}: grouped passed count");
+                            assert!(has("1 failed"), "{context}: failed count");
+                            assert!(has("5 passed"), "{context}: passed count");
                         }
                         GroupCase::SixOutOfDate => {
-                            assert!(
-                                has("6 checks out of date"),
-                                "{context}: grouped stale count"
-                            )
+                            assert!(has("6 out of date"), "{context}: stale count")
                         }
                         GroupCase::ThreePassed => {
-                            for name in ["alpha", "beta", "gamma"] {
-                                assert!(
-                                    has(&format!("Passed: {name}")),
-                                    "{context}: named pass {name}"
-                                );
-                            }
-                            assert!(!has("3 checks passed"), "{context}: no group for three");
+                            assert!(has("3 passed"), "{context}: passed count")
                         }
                         GroupCase::FiveFailed => {
-                            assert!(has("5 checks failed"), "{context}: grouped failure count")
+                            assert!(has("5 failed"), "{context}: failed count")
                         }
                         GroupCase::None => {}
                     }
@@ -3680,117 +3673,78 @@ fn one_arrow_opens_and_closes_both_checks_and_files() {
 }
 
 #[test]
-fn cut_checks_show_in_the_plus_count_and_tooltip_even_when_all_listed_fit() {
-    use egui_kittest::kittest::{NodeT as _, Queryable};
+fn a_row_with_many_counts_keeps_every_label_and_scrolls_beside_the_totals() {
+    use egui_kittest::kittest::Queryable;
     let mut report = String::new();
-    for i in 0..25 {
-        report.push_str(&format!("pass | p{i} | Description {i} | cmd{i}\n"));
-    }
-    let mut h = card_harness(vm(checks_turn(&report, &[])));
-    h.set_size(egui::vec2(1800.0, 900.0));
-    h.run_steps(3);
-    assert!(
-        h.query_by_label("20 checks not confirmed").is_some(),
-        "all 20 listed checks fit in one group"
-    );
-    let plus = h
-        .query_all_by_label_contains("+5")
-        .find(|node| {
-            let access = node.accesskit_node();
-            access
-                .value()
-                .or_else(|| access.label())
-                .is_some_and(|text| text == "+5")
-        })
-        .expect("cut checks appear in +N even when every listed check fits");
-    h.hover_at(plus.rect().center());
-    h.run_steps(40);
-    assert!(
-        h.query_by_label_contains("5 more checks not shown")
-            .is_some(),
-        "the tooltip names the cut count"
-    );
-}
-
-/// Whether a filled red check dot is painted inside `rect`.
-fn has_red_dot<T>(h: &egui_kittest::Harness<'_, T>, rect: egui::Rect) -> bool {
-    h.output().shapes.iter().any(|clipped| {
-        matches!(&clipped.shape, egui::Shape::Circle(c)
-            if c.fill == crate::settings::theme::danger() && rect.expand(1.0).contains(c.center))
-    })
-}
-
-#[test]
-fn a_narrow_group_shows_its_dot_and_number_and_keeps_the_full_wording() {
-    use egui_kittest::kittest::{NodeT as _, Queryable};
-    let mut report = String::new();
-    for i in 0..8 {
+    for i in 0..4 {
         report.push_str(&format!(
             "fail | failing-check-{i} | Failure {i} | ./fail-{i}.sh\n"
         ));
     }
-    let mut h = card_harness(vm(checks_turn(&report, &[])));
-    h.set_size(egui::vec2(240.0, 900.0));
+    for i in 0..2 {
+        report.push_str(&format!("skip | skipped-{i} | Skip {i} | later\n"));
+        report.push_str(&format!("pass | said-{i} | Said {i} | ./said-{i}.sh\n"));
+    }
+    report.push_str("pass | seen | Seen | ./seen.sh");
+    let mut h = card_harness(vm(checks_turn(&report, &[("./seen.sh", "ok", false)])));
+    h.set_size(egui::vec2(360.0, 900.0));
     h.run_steps(3);
-    let node = h
-        .query_all_by_role(egui::accesskit::Role::Label)
-        .find(|node| {
-            node.accesskit_node()
-                .value()
-                .or_else(|| node.accesskit_node().label())
-                .is_some_and(|text| text == "8 checks failed")
-        })
-        .expect("the full group wording stays accessible");
-    let node_rect = node.rect();
-    assert!(
-        !h.query_all_by_label_contains("+").any(|plus| {
-            plus.accesskit_node()
-                .value()
-                .or_else(|| plus.accesskit_node().label())
-                .is_some_and(|text| text.starts_with('+') && text.contains("Failed"))
-        }),
-        "the group shortens to its number instead of overflowing"
-    );
-    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, egui::Rect)>) {
-        match shape {
-            egui::Shape::Text(t) => {
-                let color = t
-                    .galley
-                    .job
-                    .sections
-                    .first()
-                    .map_or(egui::Color32::WHITE, |s| s.format.color);
-                out.push((
-                    t.galley.text().to_string(),
-                    color,
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
-                ));
-            }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for clipped in &h.output().shapes {
-        collect(&clipped.shape, &mut texts);
-    }
-    let (_, color, _) = texts
-        .iter()
-        .find(|(text, _, rect)| text == "8" && node_rect.intersects(*rect))
-        .expect("the narrow group paints just its number");
-    assert_eq!(*color, crate::settings::theme::text());
-    assert!(
-        has_red_dot(&h, node_rect),
-        "the dot alone says the group failed"
-    );
-    h.hover_at(node_rect.center());
-    h.run_steps(40);
-    assert!(
-        h.query_by_label_contains("failing-check-0").is_some(),
-        "hovering the group lists its names"
-    );
-}
+    let t = &crate::i18n::EN.chat;
+    let labels = ["4 failed", "1 passed", "2 not confirmed", "2 not run"];
+    let painted = |h: &egui_kittest::Harness<'_, _>| -> Vec<String> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let totals = |h: &egui_kittest::Harness<'_, _>| {
+        [
+            h.get_by_label("1 file").rect(),
+            h.get_by_label(t.result_show_checks_files).rect(),
+        ]
+    };
+    let right = totals(&h);
+    let first = h.get_by_label("4 failed").rect();
+    let last = h.get_by_label("2 not run").rect();
+    assert!(last.right() > right[0].left(), "too many to fit: {last:?}");
+    let bar = egui::pos2(first.center().x, first.center().y + 18.0);
 
+    // Sideways scrolling moves the counts under the totals, and leaves the card shut.
+    h.hover_at(first.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-1000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let moved = h.get_by_label("2 not run").rect();
+    assert!(moved.right() <= right[0].left(), "{moved:?} {right:?}");
+    assert_eq!(totals(&h), right, "the totals stay put");
+    for label in labels {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(
+        painted(&h).iter().any(|text| text == "2 not run"),
+        "the words stay"
+    );
+    assert!(h.query_by_label_contains("Failure 0").is_none(), "shut");
+
+    // A click on the scroll bar scrolls back and is not a click on the card; one on a count is.
+    h.drag_at(bar);
+    h.drop_at(bar);
+    h.run_steps(30);
+    assert!(h.get_by_label("2 not run").rect().left() > moved.left());
+    assert!(h.query_by_label_contains("Failure 0").is_none(), "shut");
+    h.get_by_label("4 failed").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Failure 0").is_some(), "open");
+}
 #[test]
 fn the_open_card_still_lists_every_check_in_a_group() {
     use egui_kittest::kittest::Queryable;
@@ -3806,7 +3760,7 @@ fn the_open_card_still_lists_every_check_in_a_group() {
         .map(|(command, output)| (command.as_str(), *output, false))
         .collect();
     let mut h = card_harness(vm(checks_turn(report, &observed)));
-    assert!(h.query_by_label("6 checks passed").is_some());
+    assert!(h.query_by_label("6 passed").is_some());
     h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
         .click();
     h.run_steps(2);
@@ -3816,74 +3770,6 @@ fn the_open_card_still_lists_every_check_in_a_group() {
             "check {i} is listed in the open card"
         );
     }
-}
-
-#[test]
-fn an_overflow_that_hides_a_failure_is_red() {
-    use egui_kittest::kittest::{NodeT as _, Queryable};
-    let report = "fail | failing-check-with-a-very-long-name-0 | Failure 0 | ./fail-0.sh\n\
-        fail | failing-check-with-a-very-long-name-1 | Failure 1 | ./fail-1.sh\n\
-        fail | failing-check-with-a-very-long-name-2 | Failure 2 | ./fail-2.sh";
-    let mut h = card_harness(vm(checks_turn(report, &[])));
-    h.set_size(egui::vec2(360.0, 900.0));
-    h.run_steps(3);
-    let node_text = |node: &egui_kittest::Node<'_>| -> String {
-        let access = node.accesskit_node();
-        access
-            .value()
-            .or_else(|| access.label())
-            .unwrap_or_default()
-            .to_string()
-    };
-    let plus = h
-        .query_all_by_role(egui::accesskit::Role::Label)
-        .find(|node| {
-            let text = node_text(node);
-            text.starts_with('+') && text.contains("Failed")
-        })
-        .expect("overflow shows +N with a hidden failure");
-    assert!(node_text(&plus).contains("Failed"));
-    let plus_rect = plus.rect();
-    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, egui::Rect)>) {
-        match shape {
-            egui::Shape::Text(t) => {
-                let color = t
-                    .galley
-                    .job
-                    .sections
-                    .first()
-                    .map_or(egui::Color32::WHITE, |s| s.format.color);
-                out.push((
-                    t.galley.text().to_string(),
-                    color,
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
-                ));
-            }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for clipped in &h.output().shapes {
-        collect(&clipped.shape, &mut texts);
-    }
-    let (_, color, _) = texts
-        .iter()
-        .find(|(text, _, rect)| {
-            text.strip_prefix('+')
-                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
-                && plus_rect.intersects(*rect)
-        })
-        .expect("+N text is painted inside its node");
-    assert_eq!(
-        *color,
-        crate::settings::theme::text_muted(),
-        "+N itself carries no status color"
-    );
-    assert!(
-        has_red_dot(&h, plus_rect),
-        "a hidden failure puts a red dot by +N"
-    );
 }
 
 #[test]
@@ -4188,4 +4074,72 @@ fn erased_messages_stay_as_copies_while_they_fade_and_then_go() {
     assert!(!has(&done, "erased answer") && !has(&done, "erased question"));
     // The landing on the end was asked for and used in that same frame.
     assert!(!v.rewind.fading.is_active() && !v.scroll_to_end);
+}
+
+#[test]
+fn a_background_check_gets_a_card_without_changed_files() {
+    let mut data = crate::chat::result_card::TurnResultData {
+        reported: true,
+        ..Default::default()
+    };
+    assert_eq!(card_kind(false, false, &data, false), None);
+    data.background = true;
+    for reported in [true, false] {
+        data.reported = reported;
+        assert_eq!(
+            card_kind(false, false, &data, false),
+            Some(TurnCardKind::Row),
+            "reported: {reported}"
+        );
+    }
+}
+
+#[test]
+fn an_older_background_check_keeps_its_row_without_a_report() {
+    let edit = |id: &str| {
+        let input = r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#;
+        [
+            msg(Role::ToolCall, "", Some(("Edit", id)), Some(input)),
+            msg(Role::ToolResult, "ok", Some(("Edit", id)), Some("{}")),
+        ]
+    };
+    let mut messages = vec![msg(Role::User, "build", None, None)];
+    messages.extend(edit("e1"));
+    messages.extend([
+        msg(
+            Role::ToolCall,
+            "",
+            Some(("Bash", "c1")),
+            Some(r#"{"command":"cargo test"}"#),
+        ),
+        msg(
+            Role::ToolResult,
+            "",
+            Some(("Bash", "c1")),
+            Some(r#"{"backgroundTaskId":"b1"}"#),
+        ),
+        msg(Role::Assistant, "started", None, None),
+        msg(Role::User, "again", None, None),
+    ]);
+    messages.extend(edit("e2"));
+    messages.push(msg(Role::Assistant, "done", None, None));
+    let mut changes = crate::chat::changes_summary::ChangesCache::default();
+    let mut cards = crate::chat::result_card::ResultCardCache::default();
+    let turn_files = Default::default();
+    let plans = TurnPlans::new(
+        &messages,
+        false,
+        std::path::Path::new("/tmp"),
+        ProviderId::Claude,
+        &MediaCache::default(),
+        &mut TurnCaches {
+            changes: &mut changes,
+            result_cards: &mut cards,
+            turn_files: &turn_files,
+            running: &Default::default(),
+        },
+    );
+    assert_eq!(plans.cards().count(), 2);
+    // A files-only card (`Framed`) would leave the checks to the message.
+    assert!(plans.of_message(0).unwrap().hide_checks);
 }

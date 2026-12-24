@@ -8,7 +8,8 @@ use xade_core::{Message, Role, SessionId};
 
 /// The check name every case reports; it must not be a substring of the UI's own labels.
 pub(crate) const CHECK_NAME: &str = "protochk";
-pub(crate) const CHECK_LABEL: &str = ": protochk";
+/// The closed row's count of that one reported, unobserved check.
+pub(crate) const CHECK_LABEL: &str = "1 not confirmed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Files {

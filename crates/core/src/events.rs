@@ -6,6 +6,60 @@ use crate::model::{QuotaWindow, UsageTotals};
 /// one. Its presence (and zero value) is what lets the result card trust an exit-free pass.
 pub const SHELL_EXIT_CODE_KEY: &str = "exit_code";
 
+/// Tool-result JSON key holding how a background call ended, added to the stored row once known.
+pub const BACKGROUND_END_KEY: &str = "xadeBackgroundEnd";
+
+/// How a background task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskEnd {
+    Completed,
+    Failed,
+    Stopped,
+}
+
+impl TaskEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// Whether a tool result's structured JSON says the command went on running in the background.
+pub fn is_background_result(structured_json: Option<&str>) -> bool {
+    structured_json
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .as_ref()
+        .and_then(|value| value.get("backgroundTaskId")?.as_str())
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// How the background task of a stored tool result ended, once known.
+pub fn background_end(structured_json: Option<&str>) -> Option<TaskEnd> {
+    let value: serde_json::Value = serde_json::from_str(structured_json?).ok()?;
+    let end = value.get(BACKGROUND_END_KEY)?.as_str()?;
+    [TaskEnd::Completed, TaskEnd::Failed, TaskEnd::Stopped]
+        .into_iter()
+        .find(|known| known.as_str() == end)
+}
+
+/// Writes `end` into a tool result's payload JSON; a payload that is not an object is kept.
+pub fn set_background_end(payload: &mut Option<String>, end: TaskEnd) {
+    let mut value = match payload.as_deref() {
+        None => serde_json::json!({}),
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) => value,
+            Err(_) => return,
+        },
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(BACKGROUND_END_KEY.to_string(), end.as_str().into());
+        *payload = Some(value.to_string());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SessionCommand {
     SendPrompt(String),
@@ -77,6 +131,11 @@ pub enum ProviderEvent {
     /// Background agents still running after the turn (Claude only).
     BackgroundAgents {
         running: u32,
+    },
+    /// The background task started by this tool call ended (Claude only).
+    TaskEnded {
+        tool_use_id: String,
+        end: TaskEnd,
     },
     Error(String),
     Exited {

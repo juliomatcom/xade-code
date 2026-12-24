@@ -25,6 +25,7 @@ BASE_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-j
 #                                   (answer: a question gets the last option, or the first two where several fit)
 #   ("send_during", text, text2)    send user message, send text2 right after its first tool_use, one `result` ends both
 #   ("send_interrupt", text)        send user message, interrupt after first text delta, wait `result`
+#   ("wait", seconds)               keep reading frames (late background-task ends, extra turns)
 ASK = ("Call the AskUserQuestion tool exactly once with two questions: (1) header 'Color', question "
        "'Which color do you prefer?', single choice, options 'Red' and 'Blue' each with a short description; "
        "(2) header 'Sizes', question 'Which sizes do you want?', multiSelect true, options 'Small', 'Medium', "
@@ -49,6 +50,10 @@ SCENARIOS = {
                  "unless required. Then reply DONE.", "allow")]),
     "thinking_summaries": (["--model", "haiku", "--settings", '{"showThinkingSummaries": true}'], [
         ("send", "Think step by step about whether 221 is prime, then answer yes or no.", "allow")]),
+    "background_bash": (["--model", "haiku"], [
+        ("send", "Start two Bash commands with run_in_background set to true, in one message: `sleep 6; echo ok` "
+                 "and `sleep 6; echo bad; exit 3`. Do not wait for them. Reply with just: started.", "allow"),
+        ("wait", 45)]),
     "steer": (["--model", "haiku"], [
         ("send_during", "Use the Bash tool to run `sleep 4`, then write one sentence about a lighthouse.",
          "Also, end your answer with the word BANANA.")]),
@@ -255,6 +260,13 @@ def main():
             rec.user(step[1].replace("{ATTACH_DIR}", os.environ.get("XADE_ATTACH_DIR", ""))); rec.run_turn(step[2])
         elif step[0] == "send_during":
             rec.user(step[1]); rec.run_turn("allow", steer=step[2])
+        elif step[0] == "wait":
+            try:
+                for f in rec.frames(timeout=step[1]):
+                    if f.get("type") == "control_request" and f.get("request", {}).get("subtype") == "can_use_tool":
+                        rec.answer(f, "allow")
+            except TimeoutError:
+                pass
         elif step[0] == "send_interrupt":
             rec.user(step[1]); rec.run_turn("allow", interrupt_after_delta=True)
     code = rec.close()

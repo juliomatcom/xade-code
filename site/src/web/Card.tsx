@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CardPicture } from "./Image.tsx";
-import { hiddenChecks, shownCheckStatus } from "./cards.ts";
+import { checkGroups, checksRunning, shownCheckStatus } from "./cards.ts";
 import type { ShownCheckStatus } from "./cards.ts";
 import { useT } from "./useT.ts";
 import type { RemoteCard } from "./types.ts";
@@ -10,6 +10,12 @@ function checkClass(status: ShownCheckStatus): string {
   if (status === "passed") return "check-passed";
   if (status === "out_of_date") return "check-warn";
   return "check-grey";
+}
+
+/// A row's mark: a spinner while its check runs, otherwise a dot.
+function CheckMark({ status }: { status: ShownCheckStatus }) {
+  if (status === "running") return <i className="check-running" aria-hidden="true" />;
+  return <i className={checkClass(status)} />;
 }
 
 /// One finished turn's result card in the transcript: picture on top, summary row below,
@@ -25,13 +31,6 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
   const totalFiles = card.files.length + card.files_more;
   const added = card.added;
   const removed = card.removed;
-  const hidden = hiddenChecks(card.checks);
-  const hiddenLabel =
-    hidden.count > 0
-      ? hidden.failed
-        ? t("card_checks_more_failed", { n: hidden.count })
-        : t("card_checks_more", { n: hidden.count })
-      : "";
   return (
     <div className="rcard">
       {hasPicture && (
@@ -46,18 +45,12 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
           <span className="rchecks">
             {hasChecks ? (
               <>
-                {card.checks.slice(0, 2).map((c, i) => (
-                  <span className="ck" key={i}>
-                    <i className={checkClass(shownCheckStatus(c, staleBefore))} />
-                    <span className="ck-name">{c.name}</span>
+                {checkGroups(card.checks, staleBefore).map(({ state, names }) => (
+                  <span className="ck ck-count" key={state} title={names.join("\n")}>
+                    <CheckMark status={state} />
+                    {t(`card_count_${state}`, { n: names.length })}
                   </span>
                 ))}
-                {hidden.count > 0 && (
-                  <span className="ck ck-more" aria-label={hiddenLabel}>
-                    {hidden.failed && <i className="check-failed" aria-hidden="true" />}
-                    +{hidden.count}
-                  </span>
-                )}
               </>
             ) : card.checks_off ? (
               <span className="ck">
@@ -67,6 +60,9 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
             ) : null}
           </span>
           <span className="rtotals">
+            {checksRunning(card.checks) && (
+              <span className="spinner small-spinner" role="status" aria-label={t("card_checks_running")} />
+            )}
             {hasFiles && (
               <>
                 <span>{totalFiles === 1 ? t("card_files_one", { n: totalFiles }) : t("card_files_many", { n: totalFiles })}</span>
@@ -89,8 +85,9 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
               {hasChecks ? (
                 card.checks.map((c, i) => (
                   <div className="rcheck" key={i}>
-                    <i className={checkClass(shownCheckStatus(c, staleBefore))} />
+                    <CheckMark status={shownCheckStatus(c, staleBefore)} />
                     <span className="rcheck-name">{c.name}</span>
+                    {c.status === "stopped" && <span className="muted small">{t("card_check_stopped")}</span>}
                     {c.description && <span className="muted small">{c.description}</span>}
                   </div>
                 ))

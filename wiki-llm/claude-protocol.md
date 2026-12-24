@@ -34,6 +34,7 @@ Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` 
 
 ## Frame → event (`crates/claude/src/translate.rs`)
 - `system/init` → `Started` (every turn; consumers dedupe). `system/thinking_tokens` → `ThinkingProgress`. `system/background_tasks_changed` → `BackgroundAgents { running }` (distinct agents: `local_agent` ids plus any task's `parent_task_id`, since an agent waiting on its own background shell leaves the list until it is woken to report); the session stays `Idle`, only the status dot combines the two, and no model/effort respawn runs while `running > 0`.
+- `system/task_notification` → `TaskEnded` by `tool_use_id` for `status` `completed`, `failed` or `stopped`; skipped when `owned_by_subagent` (`background_bash`, `background_agent_interrupt`).
 - `stream_event` `text_delta` → `TextDelta`; other deltas ignored.
 - `assistant` block `text` → `AssistantText`, `tool_use` → `ToolUse`; `thinking` skipped.
 - `user` `tool_result` → `ToolResult` (`tool_use_result` → `structured_json`); `user` text frames ignored.

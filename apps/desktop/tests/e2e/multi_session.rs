@@ -25,7 +25,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
     x.wait_for("the composite Multi-Session window", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.multi_tab_team)
             .is_some()
-            && ui.get_all_by_label("@fake-model-1").next().is_some()
+            && ui.get_all_by_label("fake-model-1").next().is_some()
     });
 
     // Send a targeted prompt to @fake-model-1 that produces both private text and a <broadcast>.
@@ -64,7 +64,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
             .center()
             .y;
     let tab1 =
-        x.ui.get_all_by_label("@fake-model-1")
+        x.ui.get_all_by_label("fake-model-1")
             .find(|n| n.rect().y_range().contains(tab_y))
             .expect("@fake-model-1 tab");
     tab1.click();
@@ -77,7 +77,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
 
     // Switch to @fake-model-2 and confirm the broadcast was routed to it and produced a turn.
     let tab2 =
-        x.ui.get_all_by_label("@fake-model-2")
+        x.ui.get_all_by_label("fake-model-2")
             .find(|n| n.rect().y_range().contains(tab_y))
             .expect("@fake-model-2 tab");
     tab2.click();
@@ -127,7 +127,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
             .rect()
             .center()
             .y;
-    x.ui.get_all_by_label("@fake-model-2")
+    x.ui.get_all_by_label("fake-model-2")
         .find(|n| n.rect().y_range().contains(reopened_tab_y))
         .expect("reopened @fake-model-2 tab")
         .click();

@@ -96,6 +96,7 @@ pub fn show(
         changes,
         result_cards,
         turn_files,
+        running_checks,
         live_text,
         thinking_tokens,
         status_text,
@@ -130,6 +131,7 @@ pub fn show(
             changes,
             result_cards,
             turn_files,
+            running: running_checks,
         },
     );
     // Scrolls to the current match once per step.
@@ -350,6 +352,7 @@ pub fn show(
                             changes,
                             result_cards,
                             turn_files,
+                            running: running_checks,
                         };
                         if let Some(click) = turn.show(ui, &mut rows, media, caches) {
                             card_click = click;

@@ -238,19 +238,18 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .rcard { flex: none; max-width: 760px; min-width: 0; background: var(--glass-card); border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden; }
 .rhead { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 0; border-radius: 0; background: transparent; color: var(--fg); text-align: left; }
 .rhead:hover:not(:disabled) { border: 0; background: rgba(255, 255, 255, .04); }
-.rchecks { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; overflow: hidden; white-space: nowrap; font-size: 13px; }
+.rchecks { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; white-space: nowrap; font-size: 13px; }
 .ck { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
 .ck > i, .rcheck > i { flex: none; }
 .ck-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ck:nth-child(2) { flex-shrink: 2; }
-.ck-more { flex: none; color: var(--mute); font-size: 12.5px; }
-.ck-more > i { width: 7px; height: 7px; }
+.ck-count { flex: none; color: var(--fg); }
 .ck-name { color: var(--fg); font-weight: inherit; }
 .ck i, .rcheck i { width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block; }
 .check-passed { background: var(--ok); }
 .check-failed { background: var(--bad); }
 .check-warn { background: var(--warn); }
 .check-grey { background: var(--mute); }
+.ck > i.check-running, .rcheck > i.check-running { width: 9px; height: 9px; border: 1.5px solid var(--line-hi); border-top-color: var(--accent-hover); animation: spin .8s linear infinite; }
 .rtotals { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 13px; color: var(--fg); }
 .rtotals .add, .rtotals .del, .rfiles .add, .rfiles .del { font-weight: 500; }
 .add { color: var(--ok); } .del { color: var(--bad); }

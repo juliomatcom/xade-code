@@ -226,6 +226,7 @@ impl FeedCards {
                     changes: &mut m.changes,
                     result_cards: &mut m.result_cards,
                     turn_files: &m.turn_files,
+                    running: &m.running_checks,
                 },
             );
             places.extend(
@@ -279,6 +280,7 @@ impl FeedCards {
             changes: &mut m.changes,
             result_cards: &mut m.result_cards,
             turn_files: &m.turn_files,
+            running: &m.running_checks,
         };
         let click = turn.show(ui, rows, env.media, caches)?;
         Some((id, click))

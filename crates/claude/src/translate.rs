@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use time::OffsetDateTime;
-use xade_core::{ProviderEvent, QuotaKind, QuotaWindow, UsageTotals};
+use xade_core::{ProviderEvent, QuotaKind, QuotaWindow, TaskEnd, UsageTotals};
 
 use crate::frames::{
     AssistantBlock, ControlRequest, InFrame, RateWindow, ResultFrame, StreamEvent, UserFrame,
@@ -63,6 +63,19 @@ impl Translator {
                     vec![ProviderEvent::BackgroundAgents {
                         running: agents.len() as u32,
                     }]
+                }
+                "task_notification" if !s.owned_by_subagent => {
+                    let end = match s.status.as_deref() {
+                        Some("completed") => Some(TaskEnd::Completed),
+                        Some("failed") => Some(TaskEnd::Failed),
+                        Some("stopped") => Some(TaskEnd::Stopped),
+                        _ => None,
+                    };
+                    s.tool_use_id
+                        .zip(end)
+                        .map(|(tool_use_id, end)| ProviderEvent::TaskEnded { tool_use_id, end })
+                        .into_iter()
+                        .collect()
                 }
                 _ => vec![],
             },

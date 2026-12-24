@@ -56,7 +56,10 @@ export type RemoteCheckStatus =
   | "failed"
   | "not_confirmed"
   | "not_run"
-  | "ran";
+  | "ran"
+  /// Protocol 7: a background check that has not ended, or ended with no result.
+  | "running"
+  | "stopped";
 
 export interface RemoteCardCheck {
   status: RemoteCheckStatus;

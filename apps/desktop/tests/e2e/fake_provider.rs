@@ -10,8 +10,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ModelOption, ProviderError,
-    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TextWeights,
-    TokenCounting, UsageTotals,
+    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TaskEnd,
+    TextWeights, TokenCounting, UsageTotals,
 };
 
 /// The note in front of a new conversation's first prompt, as shipped.
@@ -176,6 +176,15 @@ pub const HOLD_PROMPT: &str = "HOLD_TURN";
 pub const BACKGROUND_PROMPT: &str = "LAUNCH_BACKGROUND_AGENT";
 pub const BACKGROUND_LAUNCHED: &str = "Agent launched.";
 pub const BACKGROUND_DONE: &str = "The background agent finished.";
+
+/// A prompt with this edits `lib.rs`, starts `cargo test` and `cargo build` in the background and
+/// ends the turn; at the gate the build fails, then the tests pass.
+pub const BACKGROUND_CHECKS_PROMPT: &str = "RUN_BACKGROUND_CHECKS";
+/// Like `BACKGROUND_CHECKS_PROMPT`, but at the gate the process exits with both still running.
+pub const DROPPED_CHECKS_PROMPT: &str = "DROP_BACKGROUND_CHECKS";
+pub const CHECKS_STARTED: &str = "Checks started.";
+/// The reply the model writes on its own once the background checks have ended.
+pub const CHECKS_FOLLOW_UP: &str = "Both checks have finished.";
 
 /// A prompt with this makes the model edit `a.txt` (a real write plus an `Edit` call).
 pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
@@ -425,6 +434,78 @@ impl AgentProvider for FakeProvider {
                                 usage: UsageTotals::default(),
                                 is_error: false,
                                 interrupted: false,
+                            });
+                            continue;
+                        }
+                        let dropped = text.contains(DROPPED_CHECKS_PROMPT);
+                        if dropped || text.contains(BACKGROUND_CHECKS_PROMPT) {
+                            let path = cwd.join("lib.rs");
+                            let _ = std::fs::write(&path, "fn main() {}\n");
+                            let call = |id: &str, name: &str, input: serde_json::Value| {
+                                let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                    tool_use_id: id.into(),
+                                    name: name.into(),
+                                    input_json: input.to_string(),
+                                });
+                            };
+                            let result = |id: &str, structured_json: Option<String>| {
+                                let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                    tool_use_id: id.into(),
+                                    output: "ok".into(),
+                                    is_error: false,
+                                    structured_json,
+                                });
+                            };
+                            call(
+                                "edit-lib",
+                                "Edit",
+                                serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": "fn main() {}\n",
+                                }),
+                            );
+                            result("edit-lib", None);
+                            for (id, command) in [("test", "cargo test"), ("build", "cargo build")]
+                            {
+                                call(id, "Bash", serde_json::json!({ "command": command }));
+                                let task = serde_json::json!({ "backgroundTaskId": id });
+                                result(id, Some(task.to_string()));
+                            }
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: CHECKS_STARTED.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            let (gate, ev_tx) = (gate.clone(), ev_tx.clone());
+                            tokio::spawn(async move {
+                                gate.notified().await;
+                                if dropped {
+                                    let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                                    return;
+                                }
+                                for (id, end) in
+                                    [("build", TaskEnd::Failed), ("test", TaskEnd::Completed)]
+                                {
+                                    let _ = ev_tx.send(ProviderEvent::TaskEnded {
+                                        tool_use_id: id.into(),
+                                        end,
+                                    });
+                                }
+                                // As the CLI does: an empty turn, then one with its reply.
+                                let turn = ProviderEvent::TurnComplete {
+                                    usage: UsageTotals::default(),
+                                    is_error: false,
+                                    interrupted: false,
+                                };
+                                let _ = ev_tx.send(turn.clone());
+                                let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                    text: CHECKS_FOLLOW_UP.into(),
+                                });
+                                let _ = ev_tx.send(turn);
                             });
                             continue;
                         }

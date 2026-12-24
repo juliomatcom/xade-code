@@ -533,7 +533,8 @@ async fn connected(r: &mut Run, host: &mut RemoteHost, initial_token: Option<&st
                 Some(HostEvent::Disconnected(_)) | None => return End::Lost,
             },
             Some(ev) = r.tee_rx.recv() => {
-                let out = r.relay.on_event(ev);
+                let mut out = r.relay.on_event(ev);
+                out.extend(r.relay.refresh_checks().await);
                 if link_up && !push(host, out) { return End::Lost; }
             }
             Ok(()) = r.launch.changed() => {

@@ -820,6 +820,7 @@ impl App {
             run_checks: false,
             computer_on: false,
             computer_waits: false,
+            running_checks: Default::default(),
             turn_files: Default::default(),
             sent_model,
             sent_effort,

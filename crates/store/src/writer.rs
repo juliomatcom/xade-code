@@ -12,8 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, Message, MultiSession, MultiSessionId, QuotaWindow, Role,
-    ScheduleStatus, Session, SessionId, SessionOrigin, TeamId, TeamMessage, TeamMessageKind,
-    UsageTotals, Workspace, WorkspaceId,
+    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId, TeamMessage,
+    TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -51,6 +51,12 @@ pub enum WriteOp {
         usage: Option<UsageTotals>,
     },
     InsertMessage(Message),
+    /// Records on a stored tool result how its background task ended.
+    SetBackgroundEnd {
+        session_id: SessionId,
+        tool_use_id: String,
+        end: TaskEnd,
+    },
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
@@ -165,6 +171,7 @@ impl WriteOp {
             self,
             WriteOp::InsertMessage(_)
                 | WriteOp::UpdateSession { .. }
+                | WriteOp::SetBackgroundEnd { .. }
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
@@ -565,6 +572,24 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 )?
                 .execute(params![m.session_id.0.to_string(), preview, now])?;
             }
+        }
+        WriteOp::SetBackgroundEnd {
+            session_id,
+            tool_use_id,
+            end,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{BACKGROUND_END_KEY}"),
+                end.as_str()
+            ])?;
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {
             let id = session_id.0.to_string();

@@ -12,6 +12,8 @@ pub struct SessionVm {
     pub status: SessionStatus,
     /// Background agents still running after the turn; Claude only.
     pub background: u32,
+    /// Tool calls whose background command has not ended; their card rows spin.
+    pub running_checks: std::collections::HashSet<String>,
     /// Messages held while a turn runs; the oldest goes out when the session turns idle.
     pub queued: std::collections::VecDeque<String>,
     pub messages: Vec<Message>,
@@ -189,6 +191,34 @@ impl SessionVm {
                 secs,
                 waiting: false,
             }),
+        }
+    }
+
+    /// The call's command went on in the background.
+    pub fn background_started(&mut self, tool_use_id: String) {
+        self.running_checks.insert(tool_use_id);
+        self.result_cards = Default::default();
+    }
+
+    /// Records how a background command ended: on its result and its card.
+    pub fn background_ended(&mut self, tool_use_id: &str, end: xade_core::TaskEnd) {
+        self.running_checks.remove(tool_use_id);
+        let Some(result) =
+            self.messages.iter_mut().rev().find(|m| {
+                m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id)
+            })
+        else {
+            return;
+        };
+        xade_core::set_background_end(&mut result.tool_payload_json, end);
+        self.result_cards = Default::default();
+    }
+
+    /// The provider process is gone, and its background commands with it.
+    pub fn stop_background(&mut self) {
+        if !self.running_checks.is_empty() {
+            self.running_checks.clear();
+            self.result_cards = Default::default();
         }
     }
 

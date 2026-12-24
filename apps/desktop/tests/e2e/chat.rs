@@ -141,6 +141,74 @@ fn a_background_agent_keeps_running_after_the_turn_ends() {
     });
 }
 
+/// Checks still running when the turn ends spin on its card, then turn into their results in
+/// place, counted by status on its closed row; the results are saved with the turn.
+#[test]
+fn background_checks_report_on_the_turns_card() {
+    use crate::fake_provider::{BACKGROUND_CHECKS_PROMPT, CHECKS_FOLLOW_UP};
+    let t = &xade::i18n::EN.chat;
+    let running = (t.checks_count_running)(2);
+    let failed = (t.checks_count_failed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(BACKGROUND_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    // The spinners repaint forever while the checks run: wait, never settle.
+    x.wait_for("both checks running on the card", |ui| {
+        ui.query_by_label(&running).is_some() && ui.query_by_label(t.checks_card_running).is_some()
+    });
+
+    x.advance();
+    let passed = (t.checks_count_passed)(1);
+    x.wait_for("both results", |ui| {
+        ui.query_by_label(&passed).is_some() && ui.query_by_label(&failed).is_some()
+    });
+    x.wait_for("the model's own follow-up", |ui| {
+        ui.query_by_label(CHECKS_FOLLOW_UP).is_some()
+    });
+    x.settle();
+    assert!(x.ui.query_by_label(t.checks_card_running).is_none());
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        1,
+        "the same card, not a second one"
+    );
+
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(CHECKS_FOLLOW_UP).is_some()
+    });
+    x.ui.get_by_label_contains(CHECKS_FOLLOW_UP).click();
+    x.settle();
+    // A pass from before this launch is out of date.
+    let old = (t.checks_count_out_of_date)(1);
+    x.wait_for("the saved results", |ui| {
+        ui.query_by_label(&old).is_some() && ui.query_by_label(&failed).is_some()
+    });
+}
+
+/// A session whose process exits while checks run shows them stopped, never spinning.
+#[test]
+fn background_checks_stop_with_their_session() {
+    use crate::fake_provider::DROPPED_CHECKS_PROMPT;
+    let t = &xade::i18n::EN.chat;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(DROPPED_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    let running = (t.checks_count_running)(2);
+    x.wait_for("the running checks", |ui| {
+        ui.query_by_label(&running).is_some()
+    });
+
+    x.advance();
+    let stopped = (t.checks_count_stopped)(2);
+    x.wait_for("both checks stopped", |ui| {
+        ui.query_by_label(&stopped).is_some()
+    });
+    x.settle();
+    assert!(x.ui.query_by_label(t.checks_card_running).is_none());
+}
+
 /// Selecting text opens nothing by itself. A right click offers Copy of exactly the selection,
 /// right after sending too, and leaves the clipboard alone until Copy is chosen.
 #[test]

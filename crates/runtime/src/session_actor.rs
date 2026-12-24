@@ -12,9 +12,9 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_broadcasts, extract_memory_tags, AgentProvider, ComputerMcpSpec, Delivery, Effort,
-    Message, ProviderEvent, Role, Session, SessionCommand, SessionHandle, SessionId, SessionStatus,
-    SpawnConfig, TokenMeter,
+    extract_broadcasts, extract_memory_tags, is_background_result, AgentProvider, ComputerMcpSpec,
+    Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand, SessionHandle,
+    SessionId, SessionStatus, SpawnConfig, TaskEnd, TokenMeter,
 };
 use xade_store::{WriteOp, WriterHandle};
 
@@ -126,6 +126,8 @@ pub(crate) struct Actor {
     computer_attached: Option<ComputerMcpSpec>,
     /// Calls of the `computer` tool awaiting their result, which is cleaned before storing.
     computer_calls: HashSet<String>,
+    /// Tool calls whose background command the running process has not reported the end of.
+    background_tasks: HashSet<String>,
     last_error: Option<String>,
     /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
     /// only.
@@ -255,6 +257,7 @@ impl Actor {
             computer_use: None,
             computer_attached: None,
             computer_calls: HashSet::new(),
+            background_tasks: HashSet::new(),
             last_error: None,
             handoff: None,
             checks_sent: None,
@@ -1504,6 +1507,9 @@ impl Actor {
                 } else {
                     (output.clone(), structured_json.clone())
                 };
+                if is_background_result(payload.as_deref()) {
+                    self.background_tasks.insert(tool_use_id.clone());
+                }
                 let mut m = self.insert_message(Role::ToolResult, text);
                 event_at = m.created_at;
                 m.tool_use_id = Some(tool_use_id.clone());
@@ -1583,6 +1589,7 @@ impl Actor {
                 }
                 self.ttft_start = None;
                 self.reset_meter();
+                self.background_tasks.clear();
                 if let Some((err, at)) = self.pending_error_event.take() {
                     self.emit(AppEventKind::Provider(ProviderEvent::Error(err), at));
                 }
@@ -1621,6 +1628,10 @@ impl Actor {
                 }
             }
             ProviderEvent::ThinkingProgress { .. } => self.reset_meter(),
+            ProviderEvent::TaskEnded { tool_use_id, end } => {
+                self.background_tasks.remove(tool_use_id);
+                self.save_task_end(tool_use_id.clone(), *end);
+            }
             ProviderEvent::Subagent {
                 parent_tool_use_id,
                 event,
@@ -1688,6 +1699,7 @@ impl Actor {
         self.emit_instruction_errors(errors);
         self.instructions = gathered;
         self.shutdown_child().await;
+        self.stop_background_tasks();
         self.session.model_id = model_id.clone();
         self.session.effort = effort;
         let mut op = self.update();
@@ -1730,6 +1742,27 @@ impl Actor {
                 self.set_status(SessionStatus::Error(e.to_string()));
                 false
             }
+        }
+    }
+
+    fn save_task_end(&self, tool_use_id: String, end: TaskEnd) {
+        self.write(WriteOp::SetBackgroundEnd {
+            session_id: self.session.id,
+            tool_use_id,
+            end,
+        });
+    }
+
+    /// The replaced child took its background commands with it, and its own reports of that
+    /// were dropped while it shut down.
+    fn stop_background_tasks(&mut self) {
+        for tool_use_id in std::mem::take(&mut self.background_tasks) {
+            let end = TaskEnd::Stopped;
+            self.save_task_end(tool_use_id.clone(), end);
+            self.emit(AppEventKind::Provider(
+                ProviderEvent::TaskEnded { tool_use_id, end },
+                OffsetDateTime::now_utc(),
+            ));
         }
     }
 
@@ -2181,6 +2214,75 @@ mod tests {
         assert_eq!(provider.spawns(), 0);
         actor.on_event(turn_complete()).await;
         assert_eq!(provider.spawns(), 1);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn run_in_background(actor: &mut Actor, tool_use_id: &str) {
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                output: String::new(),
+                is_error: false,
+                structured_json: Some(r#"{"backgroundTaskId":"b1"}"#.into()),
+            })
+            .await;
+    }
+
+    /// The ends emitted so far, and those stored on the session's results.
+    async fn task_ends(
+        actor: &Actor,
+        out_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        reader: &StoreReader,
+    ) -> (Vec<(String, TaskEnd)>, Vec<String>) {
+        let mut emitted = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            if let AppEventKind::Provider(ProviderEvent::TaskEnded { tool_use_id, end }, _) = e.kind
+            {
+                emitted.push((tool_use_id, end));
+            }
+        }
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(actor.session.id).await.unwrap();
+        let stored = messages
+            .iter()
+            .filter_map(|m| {
+                let payload: serde_json::Value =
+                    serde_json::from_str(m.tool_payload_json.as_deref()?).ok()?;
+                let end = payload.get(xade_core::BACKGROUND_END_KEY)?.as_str()?;
+                Some(end.to_string())
+            })
+            .collect();
+        (emitted, stored)
+    }
+
+    #[tokio::test]
+    async fn a_background_end_is_saved_and_emitted() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        run_in_background(&mut actor, "call-1").await;
+        actor
+            .on_event(ProviderEvent::TaskEnded {
+                tool_use_id: "call-1".into(),
+                end: TaskEnd::Failed,
+            })
+            .await;
+        let (emitted, stored) = task_ends(&actor, &mut out_rx, &reader).await;
+        assert_eq!(emitted, [("call-1".to_string(), TaskEnd::Failed)]);
+        assert_eq!(stored, ["failed"]);
+        assert!(actor.background_tasks.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_respawn_stops_the_running_background_commands() {
+        let (mut actor, provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        run_in_background(&mut actor, "call-1").await;
+        actor.on_cmd(ActorCmd::SetModel("other".into())).await;
+        assert_eq!(provider.spawns(), 1);
+        let (emitted, stored) = task_ends(&actor, &mut out_rx, &reader).await;
+        assert_eq!(emitted, [("call-1".to_string(), TaskEnd::Stopped)]);
+        assert_eq!(stored, ["stopped"]);
         drop(actor);
         let _ = std::fs::remove_dir_all(&dir);
     }

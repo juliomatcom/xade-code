@@ -532,6 +532,7 @@ impl App {
                         if let Some(vm) = self.sessions.get_mut(&id) {
                             vm.status = SessionStatus::Closed;
                             vm.background = 0;
+                            vm.stop_background();
                             vm.computer_on = false;
                             vm.turn_base = None;
                         }
@@ -583,6 +584,7 @@ impl App {
                     }
                     if matches!(vm.status, SessionStatus::Closed | SessionStatus::Error(_)) {
                         vm.background = 0;
+                        vm.stop_background();
                     }
                     if vm.session.multi_session_id.is_some()
                         && matches!(
@@ -1022,6 +1024,9 @@ impl App {
                 if !is_error {
                     touched = vm.touched_path(&tool_use_id);
                 }
+                if xade_core::is_background_result(structured_json.as_deref()) {
+                    vm.background_started(tool_use_id.clone());
+                }
                 let mut m = super::session_vm::new_message_at(
                     vm,
                     Role::ToolResult,
@@ -1148,8 +1153,12 @@ impl App {
             ProviderEvent::Exited { .. } => {
                 vm.status_text = None;
                 vm.hold_metrics_at_turn_end();
+                vm.stop_background();
             }
             ProviderEvent::BackgroundAgents { running } => vm.background = running,
+            ProviderEvent::TaskEnded { tool_use_id, end } => {
+                vm.background_ended(&tool_use_id, end);
+            }
             ProviderEvent::Started {
                 provider_session_id,
                 ..

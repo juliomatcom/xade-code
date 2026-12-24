@@ -19,7 +19,10 @@ pub mod token_rate;
 
 pub use computer::ComputerMcpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
-pub use events::{ProviderEvent, SessionCommand, SHELL_EXIT_CODE_KEY};
+pub use events::{
+    background_end, is_background_result, set_background_end, ProviderEvent, SessionCommand,
+    TaskEnd, BACKGROUND_END_KEY, SHELL_EXIT_CODE_KEY,
+};
 pub use ids::{MultiSessionId, ProviderId, ScheduleId, SessionId, TeamId, WorkspaceId};
 pub use memory::{
     apply_memory_op, extract_memory_tags, format_memory_preamble, parse_memory_entries,

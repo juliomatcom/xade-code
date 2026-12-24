@@ -1,13 +1,13 @@
 //! The live result card after a finished turn: what its checks did, an optional
 //! before/after preview, the files it changed and the next-step buttons.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::RichText;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role};
+use xade_core::{Message, ProviderId, Role, TaskEnd};
 
 use crate::chat::changes_summary::{self, FileChange, ReviewState, Source};
 use crate::chat::checks::{
@@ -34,6 +34,10 @@ pub enum CheckOutcome {
     Failed,
     Passed,
     Ran,
+    /// A background command that has not ended.
+    Running,
+    /// A background command that ended with no result: interrupted, or its session closed.
+    Stopped,
 }
 
 /// One shell call Xade observed in a turn, regardless of whether it looks like a build or test.
@@ -58,6 +62,8 @@ pub struct ObservedCheck {
     pub outcome: CheckOutcome,
     /// When the tool call started.
     pub started_at: OffsetDateTime,
+    /// The tool call's id, when the command went on in the background.
+    pub background_call: Option<String>,
 }
 
 /// A pair of screenshots the assistant labelled before and after its change.
@@ -73,6 +79,8 @@ pub struct BeforeAfter {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnResultData {
     pub checks: Vec<CheckRow>,
+    /// A background command has a row, so the turn needs a card to report on.
+    pub background: bool,
     /// Valid reported rows cut by the parser cap.
     pub checks_cut: usize,
     /// The model marked the turn with the `view` marker (and no check lines).
@@ -257,6 +265,7 @@ pub struct ResultCardCache(HashMap<(Uuid, usize), TurnResultData>);
 
 static EMPTY: TurnResultData = TurnResultData {
     checks: Vec::new(),
+    background: false,
     checks_cut: 0,
     view: false,
     checks_off: false,
@@ -268,14 +277,21 @@ static EMPTY: TurnResultData = TurnResultData {
 };
 
 impl ResultCardCache {
-    /// The result data of a finished `turn`, computed once.
-    pub fn get(&mut self, turn: &[Message], cwd: &Path, provider: ProviderId) -> &TurnResultData {
+    /// The result data of a finished `turn`, computed once. `running` holds the tool calls whose
+    /// background command has not ended: clear the cache when it changes.
+    pub fn get(
+        &mut self,
+        turn: &[Message],
+        cwd: &Path,
+        provider: ProviderId,
+        running: &HashSet<String>,
+    ) -> &TurnResultData {
         let Some(last) = turn.last() else {
             return &EMPTY;
         };
         self.0
             .entry((last.id, turn.len()))
-            .or_insert_with(|| extract(turn, cwd, provider))
+            .or_insert_with(|| extract(turn, cwd, provider, running))
     }
 }
 
@@ -328,7 +344,7 @@ pub fn row_estimate(
                 height += checks_expanded_height(checks_rows, checks_cut);
             }
             if has_checks && has_files {
-                height += 6.0;
+                height += CHECKS_FILES_DIVIDER;
             }
             if has_files {
                 height += changes_summary::files_expanded_height(files);
@@ -336,6 +352,15 @@ pub fn row_estimate(
         }
     }
     height
+}
+
+/// The room between the expanded checks and files, with the line in its middle.
+const CHECKS_FILES_DIVIDER: f32 = 13.0;
+
+/// The hairline under the open card's closed row and between its checks and files.
+fn divider_color() -> egui::Color32 {
+    let [r, g, b, a] = theme::text().to_srgba_unmultiplied();
+    egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.15).round() as u8)
 }
 
 fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
@@ -346,16 +371,24 @@ fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
     height
 }
 
-fn extract(turn: &[Message], cwd: &Path, provider: ProviderId) -> TurnResultData {
-    let observed = observed_shell_checks(turn, provider);
+fn extract(
+    turn: &[Message],
+    cwd: &Path,
+    provider: ProviderId,
+    running: &HashSet<String>,
+) -> TurnResultData {
+    let observed = observed_shell_checks(turn, provider, running);
     let (view, checks_off, report) = extract_checks_report(turn);
     let checks_cut = report.as_ref().map_or(0, |report| report.cut);
     let reported = report.is_some();
-    let checks = resolve_checks(report.map(|report| report.checks), &observed);
+    let report = report.map(|report| report.checks);
+    let background = has_background_row(report.as_deref(), &observed);
+    let checks = resolve_checks(report, &observed);
     let saw_failure = checks.iter().any(|row| row.status == CheckStatus::Failed);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
     TurnResultData {
         checks,
+        background,
         checks_cut,
         view,
         checks_off,
@@ -389,7 +422,11 @@ fn extract_checks_report(turn: &[Message]) -> (bool, bool, Option<checks::Checks
 
 /// Every shell tool call in the turn. Ordinary commands stay for matching reported checks;
 /// recognition (`kind`) marks the commands that can stand in for checks on their own.
-fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<ObservedCheck> {
+fn observed_shell_checks(
+    turn: &[Message],
+    provider: ProviderId,
+    running: &HashSet<String>,
+) -> Vec<ObservedCheck> {
     let results: HashMap<&str, &Message> = turn
         .iter()
         .filter(|m| m.role == Role::ToolResult)
@@ -432,13 +469,23 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
             &result.content_text,
             result.is_error,
             result.tool_payload_json.as_deref(),
+            running.contains(id),
         );
         let tokens = command_tokens(&command);
         let kind = detect_command(&command).map(|(kind, _)| kind);
         let raw_segments = split_segments(&command);
         let compound = raw_segments.len() > 1;
+        let background_result =
+            xade_core::is_background_result(result.tool_payload_json.as_deref());
+        // A background run prints nothing here, so only its exit code speaks for its steps.
+        let last_check = background_result && ends_in_its_only_check(&command);
+        let joined = if background_result {
+            unmasked(&without_redirect_ampersands(&command))
+        } else {
+            all_and_joined(&command)
+        };
         let trusted = outcome == CheckOutcome::Passed
-            && all_and_joined(&command)
+            && joined
             && trusted_exit(provider, result.tool_payload_json.as_deref());
         let mut segments = Vec::new();
         let mut segment_outcomes = Vec::new();
@@ -455,7 +502,8 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
                 .flatten()
                 // A zero next to failure text proves nothing.
                 .filter(|code| *code != 0 || !shows_failure(&result.content_text));
-            segment_exact.push(printed.is_some());
+            let own_exit = last_check && i + 1 == raw_segments.len();
+            segment_exact.push(printed.is_some() || own_exit);
             if printed.is_some_and(|code| code != 0) && segment_detect(raw).is_some() {
                 outcome = CheckOutcome::Failed;
             }
@@ -465,7 +513,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
                 } else {
                     CheckOutcome::Failed
                 }
-            } else if whole != CheckOutcome::Passed || trusted {
+            } else if whole != CheckOutcome::Passed || trusted || own_exit {
                 whole
             } else if let Some((kind, runner)) = segment_detect(raw) {
                 if has_success_marker(kind, runner, &result.content_text) {
@@ -490,6 +538,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
             command,
             outcome,
             started_at,
+            background_call: background_result.then(|| id.to_string()),
         };
         observed.push(check);
     }
@@ -553,11 +602,28 @@ fn observe_outcome(
     result_text: &str,
     is_error: bool,
     structured_json: Option<&str>,
+    running: bool,
 ) -> CheckOutcome {
     if is_error || structured_exit_code(structured_json).is_some_and(|code| code != 0) {
         return CheckOutcome::Failed;
     }
-    if background || background_task(structured_json) {
+    // Its result only says it started: the saved end wins, then whether it still runs.
+    if xade_core::is_background_result(structured_json) {
+        return match xade_core::background_end(structured_json) {
+            // A masked command's exit code is not the check's.
+            Some(TaskEnd::Completed)
+                if unmasked(&without_redirect_ampersands(command))
+                    || ends_in_its_only_check(command) =>
+            {
+                CheckOutcome::Passed
+            }
+            Some(TaskEnd::Completed) => CheckOutcome::Ran,
+            Some(TaskEnd::Failed) => CheckOutcome::Failed,
+            None if running => CheckOutcome::Running,
+            Some(TaskEnd::Stopped) | None => CheckOutcome::Stopped,
+        };
+    }
+    if background {
         return CheckOutcome::Ran;
     }
     let classified = match structured_json {
@@ -586,20 +652,6 @@ fn observe_outcome(
 /// Whether an exit-free result proves the command succeeded. Claude and Codex report a real
 /// error state; Antigravity and OpenCode/Local are trusted only with a structured `exit_code` of
 /// 0, because a timeout moves the command to the background with no exit code.
-/// Claude Bash calls moved to the background by a timeout report a `backgroundTaskId` in
-/// `tool_use_result` even without `run_in_background`; they are running, not passed.
-fn background_task(structured_json: Option<&str>) -> bool {
-    let Some(value) =
-        structured_json.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-    else {
-        return false;
-    };
-    value
-        .get("backgroundTaskId")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|id| !id.trim().is_empty())
-}
-
 fn trusted_exit(provider: ProviderId, structured_json: Option<&str>) -> bool {
     match provider {
         ProviderId::Claude | ProviderId::Codex => true,
@@ -645,6 +697,8 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                     CheckOutcome::Failed => (CheckStatus::Failed, None),
                     CheckOutcome::Passed => (CheckStatus::Passed, Some(obs.started_at)),
                     CheckOutcome::Ran => (CheckStatus::Ran, None),
+                    CheckOutcome::Running => (CheckStatus::Running, None),
+                    CheckOutcome::Stopped => (CheckStatus::Stopped, None),
                 };
                 rows.push(CheckRow {
                     status,
@@ -689,6 +743,8 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                                         (CheckStatus::NotConfirmed, None)
                                     }
                                 }
+                                CheckOutcome::Running => (CheckStatus::Running, None),
+                                CheckOutcome::Stopped => (CheckStatus::Stopped, None),
                             },
                         };
                         rows.push(CheckRow {
@@ -701,8 +757,14 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                         });
                     }
                     ReportedStatus::Fail => {
+                        // A command that has not ended cannot have failed yet.
+                        let status = match latest.as_ref().map(|matched| matched.outcome) {
+                            Some(CheckOutcome::Running) => CheckStatus::Running,
+                            Some(CheckOutcome::Stopped) => CheckStatus::Stopped,
+                            _ => CheckStatus::Failed,
+                        };
                         rows.push(CheckRow {
-                            status: CheckStatus::Failed,
+                            status,
                             name,
                             description,
                             detail,
@@ -734,9 +796,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                     latest_recognized.push(obs);
                 }
             }
+            // Background commands get their row however they ended, so it can change in place.
             for obs in latest_recognized
                 .into_iter()
-                .filter(|o| o.outcome == CheckOutcome::Failed)
+                .filter(|o| o.outcome == CheckOutcome::Failed || o.background_call.is_some())
             {
                 let covered_by_fail = entries.iter().any(|(status, tokens, _)| {
                     *status == ReportedStatus::Fail
@@ -751,14 +814,26 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                                 && matched.obs.started_at == obs.started_at
                         })
                 });
-                if covered_by_fail || covered_by_pass {
+                let status = match obs.outcome {
+                    CheckOutcome::Failed => CheckStatus::Failed,
+                    CheckOutcome::Passed => CheckStatus::Passed,
+                    CheckOutcome::Ran => CheckStatus::Ran,
+                    CheckOutcome::Running => CheckStatus::Running,
+                    CheckOutcome::Stopped => CheckStatus::Stopped,
+                };
+                // A row the report already shows this command under.
+                let shown = status != CheckStatus::Failed
+                    && report.iter().any(|check| reports(check, obs, observed));
+                if covered_by_fail || covered_by_pass || shown {
                     continue;
                 }
-                if observed_fixed(obs, observed, Some(report.as_slice())) {
+                if status == CheckStatus::Failed
+                    && observed_fixed(obs, observed, Some(report.as_slice()))
+                {
                     continue;
                 }
                 rows.push(CheckRow {
-                    status: CheckStatus::Failed,
+                    status,
                     name: checks::short_command(&obs.command),
                     description: String::new(),
                     detail: obs.command.clone(),
@@ -770,6 +845,25 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
     }
     checks::order_rows(&mut rows);
     rows
+}
+
+/// Whether the report entry is about this observed command.
+fn reports(check: &ReportedCheck, obs: &ObservedCheck, observed: &[ObservedCheck]) -> bool {
+    check.status != ReportedStatus::Skip
+        && latest_matching(observed, &check.detail)
+            .is_some_and(|matched| std::ptr::eq(matched.obs, obs))
+}
+
+/// Whether a background command has a row: a check Xade recognizes, or one the report names.
+fn has_background_row(report: Option<&[ReportedCheck]>, observed: &[ObservedCheck]) -> bool {
+    observed.iter().any(|obs| {
+        obs.background_call.is_some()
+            && (obs.kind.is_some()
+                || report
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|check| reports(check, obs, observed)))
+    })
 }
 
 fn tokens_contain(haystack: &[String], needle: &[String]) -> bool {
@@ -849,7 +943,7 @@ fn later_passes(
 ) -> bool {
     match later.outcome {
         CheckOutcome::Passed => true,
-        CheckOutcome::Failed => false,
+        CheckOutcome::Failed | CheckOutcome::Running | CheckOutcome::Stopped => false,
         CheckOutcome::Ran => report.is_some_and(|report| {
             report.iter().any(|check| {
                 check.status == ReportedStatus::Pass
@@ -944,6 +1038,10 @@ fn latest_matching<'a>(observed: &'a [ObservedCheck], reported: &str) -> Option<
             let outcomes = || found.iter().filter_map(|&i| obs.segment_outcomes.get(i));
             let outcome = if outcomes().any(|o| *o == CheckOutcome::Failed) {
                 CheckOutcome::Failed
+            } else if outcomes().any(|o| *o == CheckOutcome::Running) {
+                CheckOutcome::Running
+            } else if outcomes().any(|o| *o == CheckOutcome::Stopped) {
+                CheckOutcome::Stopped
             } else if outcomes().all(|o| *o == CheckOutcome::Passed) {
                 CheckOutcome::Passed
             } else {
@@ -1108,7 +1206,7 @@ fn classify_check_structured(
         || has_failure_marker(runner, result_text)
     {
         CheckOutcome::Failed
-    } else if background || background_task(structured_json) {
+    } else if background || xade_core::is_background_result(structured_json) {
         CheckOutcome::Ran
     } else if has_success_marker(kind, runner, result_text)
         || (unmasked(&command) && trusted_exit(provider, structured_json))
@@ -1568,6 +1666,10 @@ fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
     } else if ["rspec", "phpunit", "playwright", "cypress"]
         .into_iter()
         .any(|word| program.eq_ignore_ascii_case(word))
+        || (program.eq_ignore_ascii_case("gh")
+            // Without `--exit-status`, `gh run watch` exits 0 for a failed run.
+            && ((is(1, "run") && is(2, "watch") && words.iter().any(|w| w == "--exit-status"))
+                || (is(1, "pr") && is(2, "checks"))))
     {
         return Some((CheckKind::Tests, Runner::Unknown));
     } else if program.eq_ignore_ascii_case("go") {
@@ -1731,6 +1833,28 @@ fn all_and_joined(command: &str) -> bool {
     unmasked(command)
 }
 
+/// `command` without the `&` of a redirection such as `2>&1`, which joins nothing.
+fn without_redirect_ampersands(command: &str) -> String {
+    command.replace(">&", ">").replace("&>", ">")
+}
+
+/// Whether the command's one recognized check is its last step, reached by `;`, `&&` or newlines,
+/// so the command's exit code is that check's.
+fn ends_in_its_only_check(command: &str) -> bool {
+    let command = without_redirect_ampersands(command);
+    // No pipe or `||`, and no lone `&`.
+    if command.contains('|') || command.replace("&&", "").contains('&') {
+        return false;
+    }
+    match split_segments(&command).split_last() {
+        Some((last, earlier)) => {
+            segment_detect(last).is_some()
+                && earlier.iter().all(|step| segment_detect(step).is_none())
+        }
+        None => false,
+    }
+}
+
 /// No pipe, semicolon, lone ampersand or newline; `&&` is allowed.
 fn unmasked(command: &str) -> bool {
     if command
@@ -1812,12 +1936,17 @@ const PICTURE_TOGGLE_HEIGHT: f32 = 28.0;
 const CHECK_DOT: f32 = 7.0;
 const CHECK_DOT_GAP: f32 = 5.0;
 const CHECK_ITEM_GAP: f32 = 14.0;
+/// A running check's spinner, centered where its dot would be.
+const CHECK_SPINNER: f32 = 10.0;
+/// The card's own spinner while any check runs, left of the arrow.
+const CARD_SPINNER: f32 = 14.0;
 const FILES_TOTALS_GAP: f32 = 14.0;
 const NARROW_ROW: f32 = 380.0;
 
 /// Right-to-left pixel geometry of the row's right-hand controls.
 struct RowLayout {
     arrow: egui::Rect,
+    spinner: Option<egui::Rect>,
     shield: Option<egui::Rect>,
     review: Option<egui::Rect>,
     /// The file count, added and removed lines.
@@ -1845,6 +1974,7 @@ fn layout_right(
     files_visual: &str,
     review_width: f32,
     has_shield: bool,
+    busy: bool,
 ) -> RowLayout {
     let font = body_font(ui);
     let cy = inner.center().y;
@@ -1859,6 +1989,13 @@ fn layout_right(
     };
     let arrow = icon(inner.right());
     let mut cursor = arrow.left();
+    let spinner = busy.then(|| {
+        cursor -= changes_summary::CARD_GAP + CARD_SPINNER;
+        egui::Rect::from_min_size(
+            egui::pos2(cursor, cy - CARD_SPINNER / 2.0),
+            egui::Vec2::splat(CARD_SPINNER),
+        )
+    });
     let shield = if has_shield {
         cursor -= changes_summary::CARD_GAP;
         let rect = icon(cursor);
@@ -1903,6 +2040,7 @@ fn layout_right(
     );
     RowLayout {
         arrow,
+        spinner,
         shield,
         review,
         files: [files_rect, added_rect, removed_rect],
@@ -1910,13 +2048,16 @@ fn layout_right(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ClosedState {
+    // In the order of the closed row.
     Failed,
+    Running,
+    Passed,
     OutOfDate,
     NotConfirmed,
+    Stopped,
     NotRun,
-    Passed,
 }
 
 fn closed_state(status: CheckStatus) -> ClosedState {
@@ -1925,6 +2066,8 @@ fn closed_state(status: CheckStatus) -> ClosedState {
         CheckStatus::Passed => ClosedState::Passed,
         CheckStatus::OutOfDate => ClosedState::OutOfDate,
         CheckStatus::NotRun => ClosedState::NotRun,
+        CheckStatus::Running => ClosedState::Running,
+        CheckStatus::Stopped => ClosedState::Stopped,
         CheckStatus::NotConfirmed | CheckStatus::PassedReported | CheckStatus::Ran => {
             ClosedState::NotConfirmed
         }
@@ -1938,143 +2081,59 @@ fn closed_state_status(state: ClosedState) -> CheckStatus {
         ClosedState::NotConfirmed => CheckStatus::NotConfirmed,
         ClosedState::NotRun => CheckStatus::NotRun,
         ClosedState::Passed => CheckStatus::Passed,
+        ClosedState::Running => CheckStatus::Running,
+        ClosedState::Stopped => CheckStatus::Stopped,
     }
 }
 
-/// One dot and its text on the closed row. The dot alone carries the status; `accessible` and
-/// `tooltip` name it in words.
+/// The checks in one state on the closed row: its mark and how many. The tooltip names them.
 struct ClosedItem {
     status: CheckStatus,
     label: String,
-    short_label: Option<String>,
-    accessible: String,
     tooltip: String,
-    count: usize,
-    rows: Vec<usize>,
 }
 
 fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> {
     let t = &crate::i18n::t().chat;
-    let mut groups: Vec<(ClosedState, Vec<usize>)> = Vec::new();
-    for (i, status) in statuses.iter().enumerate() {
-        let state = closed_state(*status);
-        if let Some((_, idxs)) = groups.iter_mut().find(|(s, _)| *s == state) {
-            idxs.push(i);
-        } else {
-            groups.push((state, vec![i]));
-        }
+    let mut groups = std::collections::BTreeMap::<ClosedState, Vec<&str>>::new();
+    for (row, status) in rows.iter().zip(statuses) {
+        groups
+            .entry(closed_state(*status))
+            .or_default()
+            .push(&row.name);
     }
-    groups.sort_by_key(|(state, _)| match state {
-        ClosedState::Failed => 0,
-        ClosedState::Passed => 2,
-        _ => 1,
-    });
-    let mut items = Vec::new();
-    for (state, mut idxs) in groups {
-        if state == ClosedState::Failed {
-            idxs.sort_by(|&a, &b| rows[a].name.cmp(&rows[b].name));
-            if idxs.len() > 3 {
-                let full = (t.checks_group_failed)(idxs.len());
-                let mut tooltip = full.clone();
-                for &i in &idxs {
-                    tooltip.push('\n');
-                    tooltip.push_str(&rows[i].name);
-                }
-                items.push(ClosedItem {
-                    status: CheckStatus::Failed,
-                    label: (t.checks_group)(idxs.len()),
-                    short_label: Some(idxs.len().to_string()),
-                    accessible: full,
-                    tooltip,
-                    count: idxs.len(),
-                    rows: idxs,
-                });
-            } else {
-                for i in idxs {
-                    let name = checks::badge_name(&rows[i].name);
-                    let accessible = (t.checks_failed_name)(&name);
-                    items.push(ClosedItem {
-                        status: CheckStatus::Failed,
-                        label: name,
-                        short_label: None,
-                        accessible,
-                        tooltip: checks::row_tooltip(&rows[i], CheckStatus::Failed),
-                        count: 1,
-                        rows: vec![i],
-                    });
-                }
-            }
-            continue;
-        }
-        if idxs.len() > 3 {
-            let full = match state {
-                ClosedState::Passed => (t.checks_group_passed)(idxs.len()),
-                ClosedState::OutOfDate => (t.checks_group_out_of_date)(idxs.len()),
-                ClosedState::NotConfirmed => (t.checks_group_not_confirmed)(idxs.len()),
-                ClosedState::NotRun => (t.checks_group_not_run)(idxs.len()),
-                ClosedState::Failed => unreachable!(),
+    groups
+        .into_iter()
+        .map(|(state, names)| {
+            let word = match state {
+                ClosedState::Failed => t.checks_count_failed,
+                ClosedState::Running => t.checks_count_running,
+                ClosedState::Passed => t.checks_count_passed,
+                ClosedState::OutOfDate => t.checks_count_out_of_date,
+                ClosedState::NotConfirmed => t.checks_count_not_confirmed,
+                ClosedState::Stopped => t.checks_count_stopped,
+                ClosedState::NotRun => t.checks_count_not_run,
             };
-            let mut tooltip = full.clone();
-            for &i in &idxs {
-                tooltip.push('\n');
-                tooltip.push_str(&rows[i].name);
-            }
-            items.push(ClosedItem {
+            ClosedItem {
                 status: closed_state_status(state),
-                label: (t.checks_group)(idxs.len()),
-                short_label: Some(idxs.len().to_string()),
-                accessible: full,
-                tooltip,
-                count: idxs.len(),
-                rows: idxs,
-            });
-        } else {
-            for i in idxs {
-                let name = checks::badge_name(&rows[i].name);
-                items.push(ClosedItem {
-                    status: statuses[i],
-                    label: name,
-                    short_label: None,
-                    accessible: format!("{}: {}", checks::status_line(statuses[i]), rows[i].name),
-                    tooltip: checks::row_tooltip(&rows[i], statuses[i]),
-                    count: 1,
-                    rows: vec![i],
-                });
+                label: word(names.len()),
+                tooltip: names.join("\n"),
             }
-        }
-    }
-    items
+        })
+        .collect()
 }
 
 fn closed_item_width(ui: &egui::Ui, label: &str) -> f32 {
     CHECK_DOT + CHECK_DOT_GAP + text_width(ui, label, &body_font(ui))
 }
 
-fn fit_closed(
-    widths: &[f32],
-    counts: &[usize],
-    cut: usize,
-    avail: f32,
-    plus_width: impl Fn(usize, usize) -> f32,
-) -> usize {
-    for k in (0..=widths.len()).rev() {
-        let shown: f32 = widths[..k].iter().sum::<f32>()
-            + if k > 0 {
-                CHECK_ITEM_GAP * (k - 1) as f32
-            } else {
-                0.0
-            };
-        let hidden: usize = counts[k..].iter().sum::<usize>() + cut;
-        let plus = if hidden > 0 {
-            CHECK_ITEM_GAP + plus_width(k, hidden)
-        } else {
-            0.0
-        };
-        if shown + plus <= avail {
-            return k;
-        }
-    }
-    0
+/// The counts side by side.
+fn closed_items_width(ui: &egui::Ui, items: &[ClosedItem]) -> f32 {
+    items
+        .iter()
+        .map(|item| closed_item_width(ui, &item.label))
+        .sum::<f32>()
+        + CHECK_ITEM_GAP * items.len().saturating_sub(1) as f32
 }
 
 /// A closed-row mark: its color, and whether it is a ring instead of a dot.
@@ -2091,7 +2150,9 @@ fn check_look(status: CheckStatus) -> CheckLook {
         CheckStatus::PassedReported
         | CheckStatus::NotConfirmed
         | CheckStatus::Ran
-        | CheckStatus::NotRun => theme::text_muted(),
+        | CheckStatus::NotRun
+        | CheckStatus::Running
+        | CheckStatus::Stopped => theme::text_muted(),
     };
     CheckLook {
         dot,
@@ -2116,27 +2177,69 @@ fn paint_check_mark(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32, hollo
     }
 }
 
-fn paint_closed_item(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    id: egui::Id,
-    item: &ClosedItem,
-    label: &str,
-) {
+fn paint_closed_item(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, item: &ClosedItem) {
     let look = check_look(item.status);
-    let accessible = item.accessible.clone();
+    let label = item.label.clone();
     let response = ui.interact(rect, id, egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
     response.on_hover_text(item.tooltip.clone());
 
-    paint_check_mark(ui, rect, look.dot, look.hollow);
+    if item.status == CheckStatus::Running {
+        let dot = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
+        let spinner = egui::Rect::from_center_size(dot, egui::Vec2::splat(CHECK_SPINNER));
+        crate::ui::paint_spinner(ui.painter(), spinner);
+    } else {
+        paint_check_mark(ui, rect, look.dot, look.hollow);
+    }
     let painter = ui.painter().with_clip_rect(rect);
-    let galley = painter.layout_no_wrap(label.to_owned(), body_font(ui), theme::text());
+    let galley = painter.layout_no_wrap(label, body_font(ui), theme::text());
     let pos = egui::pos2(
         rect.left() + CHECK_DOT + CHECK_DOT_GAP,
         rect.center().y - galley.size().y / 2.0,
     );
     painter.galley(pos, galley, theme::text());
+}
+
+/// The closed row's counts, each in full, scrolling sideways in `rect` when they do not fit. A
+/// plain wheel still scrolls the chat. Returns where the scroll bar is, if there is one.
+fn show_closed_items(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    card: Uuid,
+    items: &[ClosedItem],
+) -> Option<egui::Rect> {
+    const BAR: f32 = 6.0;
+    // A pixel each side, for the smoothed edge of the first mark.
+    let area = rect.expand2(egui::vec2(1.0, 0.0));
+    let width = closed_items_width(ui, items) + 2.0;
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    child.spacing_mut().scroll = egui::style::ScrollStyle {
+        bar_width: BAR,
+        floating_allocated_width: 0.0,
+        bar_outer_margin: 0.0,
+        foreground_color: false,
+        ..egui::style::ScrollStyle::thin()
+    };
+    egui::ScrollArea::horizontal()
+        .id_salt(("result_checks_scroll", card))
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            let (content, _) =
+                ui.allocate_exact_size(egui::vec2(width, area.height()), egui::Sense::hover());
+            let mut x = content.left() + 1.0;
+            for (i, item) in items.iter().enumerate() {
+                let width = closed_item_width(ui, &item.label);
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(x, content.center().y - 10.0),
+                    egui::vec2(width, 20.0),
+                );
+                let id = egui::Id::unique(("result_check", card, i));
+                paint_closed_item(ui, rect, id, item);
+                x += width + CHECK_ITEM_GAP;
+            }
+        });
+    (width > area.width())
+        .then(|| egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - BAR), area.max))
 }
 
 fn paint_text_cell(
@@ -2538,22 +2641,59 @@ struct ContentOut {
     card: changes_summary::CardOut,
 }
 
-fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) -> ContentOut {
-    let t = &crate::i18n::t().chat;
-    let mut out = ContentOut::default();
-    let statuses: Vec<CheckStatus> = view
-        .data
+fn shown_statuses(view: &CardView<'_>) -> Vec<CheckStatus> {
+    view.data
         .checks
         .iter()
         .map(|row| row.shown_status(view.workspace_last_edit, view.app_started_at))
-        .collect();
+        .collect()
+}
+
+/// Lines added and removed across the files.
+fn line_totals(files: &[FileChange]) -> (usize, usize) {
+    files
+        .iter()
+        .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed))
+}
+
+/// The card width that shows every count of the closed row in full beside its right side.
+fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
+    if !view.mode.has_checks() || view.data.checks.is_empty() {
+        return 0.0;
+    }
+    let statuses = shown_statuses(view);
+    let (added, removed) = line_totals(view.files);
+    // The right side, measured against a row with room to spare.
+    let wide = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(10_000.0, changes_summary::CARD_ROW_HEIGHT),
+    );
+    let right = layout_right(
+        ui,
+        wide,
+        added,
+        removed,
+        &(crate::i18n::t().chat.result_files)(view.files.len()),
+        changes_summary::review_icon_width(ui, view.review, view.reviewers),
+        view.show_checks_switch,
+        statuses.contains(&CheckStatus::Running),
+    );
+    (closed_items_width(ui, &closed_items(&view.data.checks, &statuses))
+        + changes_summary::CARD_GAP
+        + (wide.right() - right.left_edge)
+        + 2.0 * changes_summary::CARD_ROW_PAD)
+        .ceil()
+}
+
+fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) -> ContentOut {
+    let t = &crate::i18n::t().chat;
+    let mut out = ContentOut::default();
+    let statuses = shown_statuses(view);
     let off = view.data.checks_off || !view.checks_enabled;
     let review_width = changes_summary::review_icon_width(ui, view.review, view.reviewers);
     let has_shield = view.show_checks_switch;
-    let (added, removed) = view
-        .files
-        .iter()
-        .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+    let busy = statuses.contains(&CheckStatus::Running);
+    let (added, removed) = line_totals(view.files);
     let files_count = view.files.len();
     let full_files = (t.result_files)(files_count);
     let number_only = files_count.to_string();
@@ -2585,6 +2725,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         &files_visual,
         review_width,
         has_shield,
+        busy,
     );
     if files_visual == full_files
         && layout.left_edge - changes_summary::CARD_GAP < inner.left() + 24.0
@@ -2598,6 +2739,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             &files_visual,
             review_width,
             has_shield,
+            busy,
         );
     }
 
@@ -2609,6 +2751,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         ),
     );
     let mut checks_off_rect = None;
+    let mut scroll_bar_rect = None;
     if view.data.checks.is_empty() {
         if off {
             let width = CHECK_DOT + CHECK_DOT_GAP + text_width(ui, t.checks_off, &body_font(ui));
@@ -2641,131 +2784,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         }
     } else {
         let items = closed_items(&view.data.checks, &statuses);
-        let counts: Vec<usize> = items.iter().map(|item| item.count).collect();
-        // "+N" gets a red dot while it hides a failed check.
-        let hides_failed = |shown: usize| {
-            items[shown..]
-                .iter()
-                .any(|item| item.status == CheckStatus::Failed)
-        };
-        let plus_width = |shown: usize, hidden: usize| {
-            let text = format!("+{hidden}");
-            if hides_failed(shown) {
-                closed_item_width(ui, &text)
-            } else {
-                text_width(ui, &text, &body_font(ui))
-            }
-        };
-        let mut labels: Vec<String> = items.iter().map(|item| item.label.clone()).collect();
-        let mut widths: Vec<f32> = labels
-            .iter()
-            .map(|label| closed_item_width(ui, label))
-            .collect();
-        let mut shown = fit_closed(
-            &widths,
-            &counts,
-            view.data.checks_cut,
-            left_rect.width(),
-            plus_width,
-        );
-        if shown < items.len() {
-            let short_labels: Vec<String> = items
-                .iter()
-                .map(|item| {
-                    item.short_label
-                        .clone()
-                        .unwrap_or_else(|| item.label.clone())
-                })
-                .collect();
-            if short_labels != labels {
-                let short_widths: Vec<f32> = short_labels
-                    .iter()
-                    .map(|label| closed_item_width(ui, label))
-                    .collect();
-                labels = short_labels;
-                widths = short_widths;
-                shown = fit_closed(
-                    &widths,
-                    &counts,
-                    view.data.checks_cut,
-                    left_rect.width(),
-                    plus_width,
-                );
-            }
-        }
-        let hidden = counts[shown..].iter().sum::<usize>() + view.data.checks_cut;
-        let plus_w = plus_width(shown, hidden);
-        let mut x = left_rect.left();
-        for (i, item) in items.iter().take(shown).enumerate() {
-            let width = widths[i];
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(x, row_rect.center().y - 10.0),
-                egui::vec2(width, 20.0),
-            );
-            paint_closed_item(
-                ui,
-                rect,
-                egui::Id::unique(("result_check", view.id, i)),
-                item,
-                &labels[i],
-            );
-            x += width + CHECK_ITEM_GAP;
-        }
-        let mut hidden_rows: Vec<usize> = items[shown..]
-            .iter()
-            .flat_map(|item| item.rows.iter().copied())
-            .collect();
-        hidden_rows.sort_unstable();
-        if hidden > 0 && left_rect.width() > 0.0 {
-            let failed = hides_failed(shown);
-            let color = theme::text_muted();
-            let plus_text = format!("+{hidden}");
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(x, row_rect.center().y - 10.0),
-                egui::vec2(plus_w.min((left_rect.right() - x).max(0.0)), 20.0),
-            );
-            if rect.width() > 0.0 {
-                let label = if failed {
-                    format!("+{hidden} {}", t.checks_failed)
-                } else {
-                    plus_text.clone()
-                };
-                let mut lines: Vec<String> = hidden_rows
-                    .iter()
-                    .take(10)
-                    .map(|&i| {
-                        format!(
-                            "{}: {}",
-                            checks::status_line(statuses[i]),
-                            view.data.checks[i].name
-                        )
-                    })
-                    .collect();
-                if view.data.checks_cut > 0 {
-                    lines.push((t.checks_cut)(view.data.checks_cut));
-                }
-                let tooltip = lines.join("\n");
-                let response = ui.interact(
-                    rect,
-                    egui::Id::unique(("result_check_plus", view.id)),
-                    egui::Sense::hover(),
-                );
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-                response.on_hover_text(tooltip);
-                let painter = ui.painter().with_clip_rect(rect);
-                let galley = painter.layout_no_wrap(plus_text, body_font(ui), color);
-                let mut text_x = rect.left();
-                if failed {
-                    paint_check_mark(ui, rect, theme::danger(), false);
-                    text_x += CHECK_DOT + CHECK_DOT_GAP;
-                }
-                painter.galley(
-                    egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    color,
-                );
-            }
-        }
+        scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items);
     }
 
     let [files_rect, added_rect, removed_rect] = layout.files;
@@ -2807,6 +2826,17 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         out.card.review = control.review;
         out.card.scroll_to = control.scroll_to;
     }
+    if let Some(rect) = layout.spinner {
+        let label = t.checks_card_running;
+        let response = ui.interact(
+            rect,
+            egui::Id::unique(("result_checks_running", view.id)),
+            egui::Sense::hover(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+        response.on_hover_text(label);
+        crate::ui::paint_spinner(ui.painter(), rect);
+    }
     if let Some(shield_rect) = layout.shield {
         if let Some(on) = checks::shield_button(
             ui,
@@ -2846,6 +2876,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             || layout.review.is_some_and(|r| r.contains(pos))
             || layout.shield.is_some_and(|r| r.contains(pos))
             || layout.arrow.contains(pos)
+            || scroll_bar_rect.is_some_and(|r| r.contains(pos))
     });
     if row_resp.contains_pointer() && !over_other {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2856,13 +2887,10 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
     if *open {
-        let [r, g, b, a] = theme::text().to_srgba_unmultiplied();
-        let divider =
-            egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.15).round() as u8);
         ui.painter().hline(
             row_rect.x_range(),
             row_rect.bottom(),
-            egui::Stroke::new(1.0, divider),
+            egui::Stroke::new(1.0, divider_color()),
         );
     }
 
@@ -2890,7 +2918,13 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                         );
                     }
                     if has_checks && has_files {
-                        ui.add_space(6.0);
+                        let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            y,
+                            egui::Stroke::new(1.0, divider_color()),
+                        );
+                        ui.add_space(CHECKS_FILES_DIVIDER);
                     }
                     if has_files {
                         out.card.file =
@@ -3007,6 +3041,8 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
             PICTURE_MIN_HEIGHT,
         )
     };
+    // Wider when the counts need it; they scroll only when there is no more room.
+    let card_width = card_width.max(closed_row_width(ui, &view).min(avail));
     let has_row = view.mode.has_checks() || !view.files.is_empty();
     if selected_spec.is_none() && !has_row {
         return out;
@@ -3207,7 +3243,7 @@ mod tests {
         reply.created_at = base + Duration::seconds(120);
         turn.push(reply);
 
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         // `cargo fmt --all` rewrote the file while the batch ran.
         let edited = Some(base + Duration::seconds(102));
         let shown =
@@ -3897,7 +3933,7 @@ mod tests {
                         m.tool_payload_json = structured.map(str::to_string);
                     }
                 }
-                extract(&turn, Path::new("/w"), provider).checks[0].status
+                extract(&turn, Path::new("/w"), provider, &HashSet::new()).checks[0].status
             };
         for provider in [
             ProviderId::Antigravity,
@@ -3962,29 +3998,179 @@ mod tests {
     }
 
     #[test]
-    fn claude_background_task_from_timeout_is_ran_not_passed() {
-        let status = |structured: Option<&str>| {
+    fn a_background_task_is_running_stopped_or_how_it_ended() {
+        let status = |structured: Option<&str>, running: &[&str]| {
             let mut turn = shell_turn(&[("cargo build", "", false)], None);
             for m in &mut turn {
                 if m.role == Role::ToolResult {
                     m.tool_payload_json = structured.map(str::to_string);
                 }
             }
-            extract(&turn, Path::new("/w"), ProviderId::Claude).checks[0].status
+            let running = running.iter().map(|id| id.to_string()).collect();
+            extract(&turn, Path::new("/w"), ProviderId::Claude, &running).checks[0].status
         };
-        assert_eq!(status(None), CheckStatus::Passed);
+        let task = Some(r#"{"backgroundTaskId":"task-1"}"#);
+        assert_eq!(status(None, &[]), CheckStatus::Passed);
+        let foreground = Some(r#"{"stdout":"","stderr":""}"#);
+        assert_eq!(status(foreground, &[]), CheckStatus::Passed);
+        assert_eq!(status(task, &["c0"]), CheckStatus::Running);
+        assert_eq!(status(task, &[]), CheckStatus::Stopped, "session gone");
+        for (end, expected) in [
+            ("completed", CheckStatus::Passed),
+            ("failed", CheckStatus::Failed),
+            ("stopped", CheckStatus::Stopped),
+        ] {
+            let saved = format!(r#"{{"backgroundTaskId":"task-1","xadeBackgroundEnd":"{end}"}}"#);
+            assert_eq!(status(Some(&saved), &["c0"]), expected, "{end}");
+        }
         assert_eq!(
-            status(Some(r#"{"stdout":"","stderr":""}"#)),
-            CheckStatus::Passed
-        );
-        assert_eq!(
-            status(Some(r#"{"backgroundTaskId":"task-1"}"#)),
-            CheckStatus::Ran
-        );
-        assert_eq!(
-            status(Some(r#"{"backgroundTaskId":""}"#)),
+            status(Some(r#"{"backgroundTaskId":""}"#), &[]),
             CheckStatus::Passed,
             "empty id is not a background task"
+        );
+    }
+
+    #[test]
+    fn a_masked_background_command_that_completed_only_ran() {
+        let status = |command: &str| {
+            let mut turn = shell_turn(&[(command, "", false)], None);
+            for m in &mut turn {
+                if m.role == Role::ToolResult {
+                    m.tool_payload_json =
+                        Some(r#"{"backgroundTaskId":"b1","xadeBackgroundEnd":"completed"}"#.into());
+                }
+            }
+            extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks[0].status
+        };
+        assert_eq!(status("cd app && cargo test"), CheckStatus::Passed);
+        assert_eq!(status("cargo test | tail -5"), CheckStatus::Ran);
+        assert_eq!(status("cargo test; echo done"), CheckStatus::Ran);
+    }
+
+    #[test]
+    fn a_completed_background_check_passes_only_when_its_exit_code_is_its_own() {
+        let status = |command: &str, structured: &str| {
+            let mut turn = shell_turn(&[(command, "", false)], None);
+            for m in &mut turn {
+                if m.role == Role::ToolResult {
+                    m.tool_payload_json = Some(structured.into());
+                }
+            }
+            extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks[0].status
+        };
+        let done = r#"{"backgroundTaskId":"task-1","xadeBackgroundEnd":"completed"}"#;
+        for command in [
+            "cargo test 2>&1",
+            "cargo test &> test.log",
+            "gh pr checks 1 --watch",
+        ] {
+            assert_eq!(status(command, done), CheckStatus::Passed, "{command}");
+        }
+        for command in [
+            "cargo test 2>&1|tail -5",
+            "cargo test >test.log;echo done",
+            "cargo test 2>&1\necho done",
+        ] {
+            assert_eq!(status(command, done), CheckStatus::Ran, "{command}");
+        }
+        // The exit code is the last step's: it speaks for a lone check run there.
+        for command in [
+            "sleep 10; cargo test",
+            "sleep 10\ncargo test 2>&1",
+            "cd app && sleep 1; cargo test;",
+        ] {
+            assert_eq!(status(command, done), CheckStatus::Passed, "{command}");
+        }
+        for command in [
+            "cargo test | tail",
+            "cargo test; echo done",
+            "cargo build; cargo test",
+            "false || cargo test",
+            "cat log | wc; cargo test",
+            "sleep 10; cargo test &",
+        ] {
+            assert_eq!(status(command, done), CheckStatus::Ran, "{command}");
+        }
+        // A report naming the check reads the same.
+        for (command, expected) in [
+            ("sleep 10; cargo test", CheckStatus::Passed),
+            ("cargo test 2>&1", CheckStatus::Passed),
+            ("cargo test; echo done", CheckStatus::PassedReported),
+        ] {
+            let mut turn = shell_turn(
+                &[(command, "", false)],
+                Some("pass | tests | All | cargo test"),
+            );
+            for m in &mut turn {
+                if m.role == Role::ToolResult {
+                    m.tool_payload_json = Some(done.into());
+                }
+            }
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+            assert_eq!(data.checks[0].status, expected, "{command}");
+        }
+        // In the foreground a redirected command still only ran.
+        let foreground = r#"{"stdout":"","stderr":""}"#;
+        assert_eq!(status("cargo build 2>&1", foreground), CheckStatus::Ran);
+        assert_eq!(
+            status("sleep 10; cargo build", foreground),
+            CheckStatus::Ran
+        );
+        // `gh run watch` is a check only when its exit code follows the run.
+        for structured in [foreground, done] {
+            assert_eq!(
+                status("gh run watch 1 --exit-status", structured),
+                CheckStatus::Passed,
+                "{structured}"
+            );
+            let mut turn = shell_turn(&[("gh run watch 1", "", false)], None);
+            for m in &mut turn {
+                if m.role == Role::ToolResult {
+                    m.tool_payload_json = Some(structured.into());
+                }
+            }
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+            assert!(data.checks.is_empty(), "{structured}");
+        }
+    }
+
+    #[test]
+    fn a_background_command_has_a_row_only_as_a_check() {
+        let rows = |command: &str, report: Option<&str>| {
+            let mut turn = shell_turn(&[(command, "", false)], report);
+            for m in &mut turn {
+                if m.role == Role::ToolResult {
+                    m.tool_payload_json = Some(r#"{"backgroundTaskId":"task-1"}"#.into());
+                }
+            }
+            let running = HashSet::from(["c0".to_string()]);
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &running);
+            let rows: Vec<_> = data
+                .checks
+                .iter()
+                .map(|row| (row.name.clone(), row.status))
+                .collect();
+            (rows, data.background)
+        };
+        let running = |name: &str| (vec![(name.to_string(), CheckStatus::Running)], true);
+        assert_eq!(rows("cargo test", None), running("cargo test"));
+        assert_eq!(
+            rows("gh run watch 1 --exit-status", None),
+            running("gh run")
+        );
+        assert_eq!(rows("gh run watch 1", None), (vec![], false));
+        assert_eq!(rows("npm run dev", None), (vec![], false));
+        assert_eq!(
+            rows("./ci.sh", Some("pass | CI | Pipeline | ./ci.sh")),
+            running("CI")
+        );
+        assert_eq!(
+            rows("cargo test", Some("skip | lint | Style | later")).0,
+            [
+                ("lint".to_string(), CheckStatus::NotRun),
+                ("cargo test".to_string(), CheckStatus::Running),
+            ],
+            "the report's rows come first"
         );
     }
 
@@ -4004,7 +4190,7 @@ mod tests {
             ],
             Some(report),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Grok);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Grok, &HashSet::new());
         assert_eq!(data.checks.len(), 6);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
         assert_eq!(data.checks[1].status, CheckStatus::Failed);
@@ -4042,7 +4228,7 @@ mod tests {
             ],
             Some("pass | tests | Tests pass | cargo test"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(
             data.checks[0].status,
@@ -4058,7 +4244,7 @@ mod tests {
             )],
             Some("pass | tests | Foo tests | cargo test foo"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(
             data.checks[0].status,
@@ -4070,7 +4256,7 @@ mod tests {
             &[("cargo test -p xade", "test result: ok. 0 failed", false)],
             Some("pass | tests | Tests pass | cargo test"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks[0].status, CheckStatus::NotConfirmed);
 
         // A marker-green segment is only that segment unless the whole chain is trusted `&&`.
@@ -4079,7 +4265,7 @@ mod tests {
         let ok = "test result: ok. 3 passed; 0 failed";
 
         let turn = shell_turn(&[("cargo fmt --check; cargo test", ok, false)], Some(two));
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(
             row_named(&data, "linter").status,
             CheckStatus::PassedReported,
@@ -4091,7 +4277,7 @@ mod tests {
             &[("cargo fmt --check; cargo test 2>&1 | tail -3", ok, false)],
             Some(two),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(
             row_named(&data, "linter").status,
             CheckStatus::PassedReported
@@ -4099,7 +4285,7 @@ mod tests {
         assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
 
         let turn = shell_turn(&[("cargo fmt --check && cargo test", ok, false)], Some(two));
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(
             row_named(&data, "linter").status,
             CheckStatus::Passed,
@@ -4114,7 +4300,7 @@ mod tests {
                  pass | linter | Style clean | cargo fmt --check",
             ),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
         assert_eq!(
             row_named(&data, "linter").status,
@@ -4130,7 +4316,7 @@ mod tests {
         }
         report.push_str("fail | broken | Broken | cargo test");
         let turn = shell_turn(&[], Some(&report));
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 20);
         assert_eq!(data.checks_cut, 480);
         assert_eq!(data.checks[0].name, "broken");
@@ -4148,7 +4334,12 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&quoted, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &quoted,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert!(data.checks.is_empty());
 
         let multiple = vec![
@@ -4162,7 +4353,12 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&multiple, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &multiple,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].name, "last");
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
@@ -4209,7 +4405,7 @@ mod tests {
             ],
             Some("pass | card tests | Result card tests | cargo test -p a"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 2);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
         assert_eq!(data.checks[0].name, "npm run build");
@@ -4224,7 +4420,7 @@ mod tests {
             ],
             Some("pass | build | Build | npm run build"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].status, CheckStatus::Passed);
     }
@@ -4239,7 +4435,7 @@ mod tests {
             )],
             None,
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].name, "cargo test");
         assert_eq!(
@@ -4257,7 +4453,12 @@ mod tests {
             ],
             None,
         );
-        let data = extract(&ordinary, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &ordinary,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert!(data.checks.is_empty(), "ordinary commands are not checks");
         assert!(
             !data.saw_failure,
@@ -4265,7 +4466,7 @@ mod tests {
         );
 
         let empty = shell_turn(&[], None);
-        let data = extract(&empty, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&empty, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.checks.is_empty());
     }
 
@@ -4279,7 +4480,7 @@ mod tests {
             )],
             Some("pass | tests | Foo tests | cargo test foo"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].status, CheckStatus::Passed);
         assert_eq!(data.checks[0].name, "tests");
@@ -4298,7 +4499,7 @@ mod tests {
                  pass | tests | Tests pass | cargo test",
             ),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(
             row_named(&data, "linter").status,
             CheckStatus::NotConfirmed,
@@ -4322,7 +4523,7 @@ mod tests {
             )],
             Some("fail | linter | Style fails | cargo fmt --check"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
     }
@@ -4335,7 +4536,7 @@ mod tests {
                 &[(command, output, false)],
                 Some("pass | project | All good | ./check.sh"),
             );
-            let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
             assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
             data.checks[0].status
         };
@@ -4370,7 +4571,7 @@ mod tests {
             &[("npm test; echo \"exit $?\"", "exit 1", false)],
             Some("pass | tests | All good | npm test"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
         assert_eq!(data.checks[0].status, Failed);
     }
@@ -4434,7 +4635,7 @@ mod tests {
         ] {
             let report = format!("pass | project | All good | {reported}");
             let turn = shell_turn(&[(ran, output, is_error)], Some(&report));
-            let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
             assert_eq!(data.checks[0].status, want, "{ran} / {reported}");
             assert_eq!(data.checks.len(), 1, "{ran}: {:?}", data.checks);
         }
@@ -4449,7 +4650,7 @@ mod tests {
             ],
             Some("pass | tests | All tests pass | cargo test"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
         assert_eq!(
             data.checks.len(),
@@ -4463,7 +4664,7 @@ mod tests {
             &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
             Some("pass | linter | Style clean | cargo fmt --check"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         let failed = data
             .checks
             .iter()
@@ -4492,7 +4693,7 @@ mod tests {
             ],
             None,
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(
             data.checks
                 .iter()
@@ -4516,7 +4717,7 @@ mod tests {
             ],
             Some("view"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
         assert_eq!(data.checks[0].detail, "cargo test");
         assert_eq!(data.checks[0].status, CheckStatus::Passed);
@@ -4527,7 +4728,7 @@ mod tests {
             &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
             Some("view"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.saw_failure);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
     }
@@ -4541,7 +4742,7 @@ mod tests {
             ],
             Some("pass | tests | Tests pass | cargo test -p a"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
         assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
         assert!(!data.saw_failure);
@@ -4553,7 +4754,7 @@ mod tests {
             &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
             Some("pass | tests | Tests pass | cargo test -p a"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
         assert!(data.saw_failure);
@@ -4601,7 +4802,7 @@ mod tests {
             pass | unit | Unit | ./unit.sh\n\
             pass | e2e | Browser | ./e2e.sh";
         let turn = shell_turn(&calls, Some(report));
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 6, "{:?}", data.checks);
         assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
         assert!(
@@ -4619,7 +4820,7 @@ mod tests {
             msg(Role::User, "do it", None, None),
             msg(Role::Assistant, "done\n\n```checks\noff\n```", None, None),
         ];
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.checks_off);
         assert!(data.checks.is_empty());
         assert!(!data.view);
@@ -4628,7 +4829,7 @@ mod tests {
             &[("cargo test", "test result: FAILED. 1 failed", false)],
             Some("off"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.checks_off);
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
@@ -4640,7 +4841,7 @@ mod tests {
             &[("cargo test", "test result: ok. 0 failed", false)],
             Some("not a check line\npass | | cargo test"),
         );
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].name, "cargo test");
         assert_eq!(data.checks[0].status, CheckStatus::Passed);
@@ -4692,7 +4893,7 @@ mod tests {
             msg(Role::User, "show me", None, None),
             msg(Role::Assistant, "here\n\n```checks\nview\n```", None, None),
         ];
-        let data = extract(&view, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&view, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.view);
         assert!(data.checks.is_empty());
         assert!(!data.saw_failure);
@@ -4701,13 +4902,23 @@ mod tests {
             &[("cargo test", "test result: FAILED. 1 failed", false)],
             Some("view"),
         );
-        let data = extract(&failed, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &failed,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert!(data.view);
         assert!(data.saw_failure);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
 
         let failing_rg = shell_turn(&[("rg missing src", "", true)], Some("view"));
-        let data = extract(&failing_rg, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &failing_rg,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert!(data.view);
         assert!(!data.saw_failure, "an ordinary command is not a check");
         assert!(data.checks.is_empty());
@@ -4721,7 +4932,7 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&mixed, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&mixed, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(!data.view, "mixed block uses its check lines");
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].name, "linter");
@@ -4734,7 +4945,7 @@ mod tests {
             msg(Role::User, "draw", None, None),
             msg(Role::Assistant, svg, None, None),
         ];
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(
             !data.has_picture(),
             "full card still takes real pictures only"
@@ -4766,7 +4977,7 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         let ba = data.before_after.as_ref().expect("both alts");
         assert_eq!(ba.before_title, "Before fix");
         assert_eq!(ba.after_title, "After fix");
@@ -4785,7 +4996,7 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&plain, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&plain, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.before_after.is_none(), "alt text is required");
         assert!(matches!(data.last_visual, Some((_, _, None))));
     }
@@ -5016,6 +5227,203 @@ mod tests {
         narrow.run_steps(2);
         let width = card_width(&narrow);
         assert!(width > 0.0 && width <= 400.0, "narrow width {width}");
+    }
+
+    #[test]
+    fn the_divider_between_checks_and_files_is_drawn_only_with_both_and_counted() {
+        use egui_kittest::kittest::Queryable;
+        let check = CheckRow {
+            status: CheckStatus::Passed,
+            name: "lint".into(),
+            description: "Lint".into(),
+            detail: "cargo clippy".into(),
+            detail_is_command: true,
+            started_at: None,
+        };
+        let file = FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        };
+        for (checks, files) in [(true, true), (true, false), (false, true)] {
+            let state = FitState {
+                data: TurnResultData {
+                    checks: if checks { vec![check.clone()] } else { vec![] },
+                    ..TurnResultData::default()
+                },
+                files: if files { vec![file.clone()] } else { vec![] },
+                media: MediaCache::default(),
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([700.0, 800.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut FitState| {
+                        let _ = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.files,
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::Full,
+                                checks_enabled: true,
+                                show_checks_switch: true,
+                            },
+                        );
+                    },
+                    state,
+                );
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(2);
+            let lines: Vec<[egui::Pos2; 2]> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == divider_color() =>
+                    {
+                        Some(*points)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let both = checks && files;
+            assert_eq!(lines.len(), 1 + usize::from(both), "{checks} {files}");
+            if both {
+                let [under_row, between] = [lines[0], lines[1]];
+                assert!(between[0].y > under_row[0].y, "below the row");
+                let inset = changes_summary::CARD_ROW_PAD;
+                assert!((between[0].x - under_row[0].x - inset).abs() < 0.5);
+                assert!((under_row[1].x - between[1].x - inset).abs() < 0.5);
+            }
+            let drawn = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            let estimate = row_estimate(
+                &h.state().data,
+                h.state().files.len(),
+                true,
+                CardMode::Full,
+                &h.state().media,
+            );
+            assert!(
+                (drawn - estimate).abs() < 0.5,
+                "{checks} {files}: {drawn} vs {estimate}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_widens_to_show_every_count_and_scrolls_only_in_a_narrow_pane() {
+        use egui_kittest::kittest::Queryable;
+        use CheckStatus::*;
+        let statuses = [
+            Failed,
+            Running,
+            Passed,
+            OutOfDate,
+            NotConfirmed,
+            Stopped,
+            NotRun,
+        ];
+        // Three digits each, so that all seven are wider than the usual card.
+        let checks: Vec<CheckRow> = (0..700)
+            .map(|i| CheckRow {
+                status: statuses[i % 7],
+                name: format!("check {i}"),
+                description: String::new(),
+                detail: String::new(),
+                detail_is_command: false,
+                started_at: None,
+            })
+            .collect();
+        for (pane, fits) in [(1600.0, true), (500.0, false)] {
+            let state = FitState {
+                data: TurnResultData {
+                    checks: checks.clone(),
+                    ..TurnResultData::default()
+                },
+                files: vec![FileChange {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    added: 1,
+                    removed: 0,
+                    calls: Vec::new(),
+                    owner: Owner::Own,
+                }],
+                media: MediaCache::default(),
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([pane, 800.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut (FitState, f32)| {
+                        state.1 = ui.available_width();
+                        let _ = show(
+                            ui,
+                            &state.0.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.0.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.0.files,
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::Full,
+                                checks_enabled: true,
+                                show_checks_switch: true,
+                            },
+                        );
+                    },
+                    (state, 0.0),
+                );
+            // The running spinner repaints forever: run frames, never settle.
+            h.run_steps(3);
+            let room = h.state().1;
+            let card = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.width())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            let last = h.get_by_label("100 not run").rect();
+            let files = h.get_by_label("1 file").rect();
+            assert_eq!(last.right() <= files.left(), fits, "{last:?} {files:?}");
+            if fits {
+                assert!(card > changes_summary::CARD_MAX_WIDTH, "{card}");
+                assert!(card < room, "no wider than needed: {card} of {room}");
+            } else {
+                assert!((card - room).abs() < 0.5, "capped: {card} of {room}");
+            }
+        }
     }
 
     #[test]
@@ -5289,7 +5697,7 @@ mod tests {
             &[("grep cargo test src/lib.rs", "ok", false)],
             Some("pass | tests | Tests | cargo test"),
         );
-        let data = extract(&grep, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&grep, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert_eq!(data.checks.len(), 1);
         assert_eq!(
             data.checks[0].status,
@@ -5301,9 +5709,59 @@ mod tests {
             &[("./check.sh", "ok", false)],
             Some("pass | project | All | ./check.sh"),
         );
-        let data = extract(&script, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &script,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert_eq!(data.checks.len(), 1);
         assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    }
+
+    #[test]
+    fn the_closed_row_counts_each_status_in_a_fixed_order() {
+        use CheckStatus::*;
+        // Out of order, with the two other ways of being unconfirmed.
+        let statuses = [
+            NotRun,
+            Stopped,
+            Ran,
+            NotConfirmed,
+            PassedReported,
+            OutOfDate,
+            Passed,
+            Running,
+            Failed,
+            Passed,
+        ];
+        let rows: Vec<CheckRow> = statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| CheckRow {
+                status: *status,
+                name: format!("check {i}"),
+                description: String::new(),
+                detail: String::new(),
+                detail_is_command: false,
+                started_at: None,
+            })
+            .collect();
+        let items = closed_items(&rows, &statuses);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "1 failed",
+                "1 running",
+                "2 passed",
+                "1 out of date",
+                "3 not confirmed",
+                "1 stopped",
+                "1 not run"
+            ]
+        );
+        assert_eq!(items[2].tooltip, "check 6\ncheck 9");
     }
 
     #[test]
@@ -5326,14 +5784,13 @@ mod tests {
                 started_at: None,
             };
             let one = closed_items(&[row(0)], &[status]);
-            assert_eq!(one[0].label, "check 0");
-            assert_ne!(one[0].accessible, one[0].label, "the words stay in the tip");
+            assert!(one[0].label.starts_with("1 "), "{}", one[0].label);
+            assert_eq!(one[0].tooltip, "check 0", "the names stay in the tip");
             let rows: Vec<CheckRow> = (0..5).map(row).collect();
             let group = closed_items(&rows, &[status; 5]);
             assert_eq!(group.len(), 1);
-            assert_eq!(group[0].label, "5 checks");
+            assert!(group[0].label.starts_with("5 "), "{}", group[0].label);
             assert_eq!(group[0].status, status);
-            assert_ne!(group[0].accessible, group[0].label);
         }
     }
 
@@ -5359,13 +5816,9 @@ mod tests {
                             CheckStatus::NotRun
                         },
                         label: "lint".into(),
-                        short_label: None,
-                        accessible: "lint".into(),
                         tooltip: "lint".into(),
-                        count: 1,
-                        rows: Vec::new(),
                     };
-                    paint_closed_item(ui, rect, egui::Id::unique(("mark", i)), &item, "lint");
+                    paint_closed_item(ui, rect, egui::Id::unique(("mark", i)), &item);
                     let rect = rect.translate(egui::vec2(0.0, 300.0));
                     checks_off_item(ui, rect, egui::Id::unique(("off", i)), "off", "tip");
                 }
@@ -6300,7 +6753,7 @@ mod tests {
         assert!(h.query_by_label_contains("a.rs").is_none());
 
         // Clicking a check badge opens the card.
-        h.get_by_label("Passed: lint").click();
+        h.get_by_label("1 passed").click();
         h.run_steps(2);
         assert!(h.query_by_label_contains("a.rs").is_some());
 
@@ -6332,7 +6785,7 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&shot, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&shot, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.before_after.is_none());
         let (key, title) = data.shown_last_visual().expect("screenshot kept");
         assert_eq!(key, &MediaKey::image("/w/shot.png", Path::new("/w")));
@@ -6347,7 +6800,7 @@ mod tests {
                 None,
             ),
         ];
-        let data = extract(&pair, Path::new("/w"), ProviderId::Claude);
+        let data = extract(&pair, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         assert!(data.shown_before_after().is_some());
         let no_media = MediaCache::default();
         assert_eq!(
@@ -6362,7 +6815,12 @@ mod tests {
             msg(Role::User, "draw", None, None),
             msg(Role::Assistant, svg, None, None),
         ];
-        let data = extract(&only_svg, Path::new("/w"), ProviderId::Claude);
+        let data = extract(
+            &only_svg,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
         assert!(!data.has_picture());
         assert!(data.shown_last_visual().is_none());
         assert!(data.suppressed_media(&no_media, CardMode::Full).is_empty());

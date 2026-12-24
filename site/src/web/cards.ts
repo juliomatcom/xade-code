@@ -126,8 +126,27 @@ export function teamCardMessageIds(opened: Pick<Opened, "members">): Set<string>
 }
 
 
-/// The checks a closed summary does not show: how many, and whether any of them failed.
-export function hiddenChecks(checks: RemoteCardCheck[]): { count: number; failed: boolean } {
-  const hidden = checks.slice(2);
-  return { count: hidden.length, failed: hidden.some((c) => c.status === "failed") };
+/// Whether any check of the card still runs in the background.
+export function checksRunning(checks: RemoteCardCheck[]): boolean {
+  return checks.some((c) => c.status === "running");
+}
+
+export type CheckState = "failed" | "running" | "passed" | "out_of_date" | "not_confirmed" | "stopped" | "not_run";
+
+/// The order of the closed row, as on the computer.
+const CHECK_STATES: CheckState[] = ["failed", "running", "passed", "out_of_date", "not_confirmed", "stopped", "not_run"];
+
+/// The checks of a card by shown state, in row order, leaving out empty states. A pass only the
+/// model reported and a command that only ran both count as not confirmed.
+export function checkGroups(
+  checks: RemoteCardCheck[],
+  staleBefore: number | null | undefined,
+): { state: CheckState; names: string[] }[] {
+  const names = new Map<CheckState, string[]>();
+  for (const check of checks) {
+    const shown = shownCheckStatus(check, staleBefore);
+    const state = shown === "passed_reported" || shown === "ran" ? "not_confirmed" : shown;
+    names.set(state, [...(names.get(state) ?? []), check.name]);
+  }
+  return CHECK_STATES.filter((state) => names.has(state)).map((state) => ({ state, names: names.get(state)! }));
 }

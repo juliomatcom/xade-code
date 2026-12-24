@@ -329,20 +329,17 @@ pub struct Strings {
     pub checks_out_of_date: &'static str,
     /// Checks report: status word for an observed check whose result is unknown.
     pub checks_ran: &'static str,
-    /// Closed card row: a group of checks; its dot shows their status.
-    pub checks_group: fn(usize) -> String,
-    /// Accessible name of a closed-row group: count of passed checks.
-    pub checks_group_passed: fn(usize) -> String,
-    /// Accessible name of a closed-row group: count of failed checks.
-    pub checks_group_failed: fn(usize) -> String,
-    /// Accessible name of a closed-row group: count of out-of-date checks.
-    pub checks_group_out_of_date: fn(usize) -> String,
-    /// Accessible name of a closed-row group: count of unconfirmed checks.
-    pub checks_group_not_confirmed: fn(usize) -> String,
-    /// Accessible name of a closed-row group: count of checks that did not run.
-    pub checks_group_not_run: fn(usize) -> String,
-    /// Accessible name of a closed-row item: one failed check's name with the word failed.
-    pub checks_failed_name: fn(&str) -> String,
+    /// The closed row's count of the checks in one state.
+    pub checks_count_failed: fn(usize) -> String,
+    pub checks_count_running: fn(usize) -> String,
+    pub checks_count_passed: fn(usize) -> String,
+    pub checks_count_out_of_date: fn(usize) -> String,
+    pub checks_count_not_confirmed: fn(usize) -> String,
+    pub checks_count_stopped: fn(usize) -> String,
+    pub checks_count_not_run: fn(usize) -> String,
+    pub checks_running: &'static str,
+    pub checks_stopped: &'static str,
+    pub checks_card_running: &'static str,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
     /// Checks report: nothing reported or observed.
@@ -587,13 +584,16 @@ pub const EN: Strings = Strings {
     checks_not_run: "Not run",
     checks_out_of_date: "Out of date",
     checks_ran: "Ran",
-    checks_group: |n| format!("{n} checks"),
-    checks_group_passed: |n| format!("{n} checks passed"),
-    checks_group_failed: |n| format!("{n} checks failed"),
-    checks_group_out_of_date: |n| format!("{n} checks out of date"),
-    checks_group_not_confirmed: |n| format!("{n} checks not confirmed"),
-    checks_group_not_run: |n| format!("{n} checks not run"),
-    checks_failed_name: |name| format!("{name} failed"),
+    checks_count_failed: |n| format!("{n} failed"),
+    checks_count_running: |n| format!("{n} running"),
+    checks_count_passed: |n| format!("{n} passed"),
+    checks_count_out_of_date: |n| format!("{n} out of date"),
+    checks_count_not_confirmed: |n| format!("{n} not confirmed"),
+    checks_count_stopped: |n| format!("{n} stopped"),
+    checks_count_not_run: |n| format!("{n} not run"),
+    checks_running: "Running",
+    checks_stopped: "Stopped",
+    checks_card_running: "Checks running",
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_none: "No checks reported",
     checks_off: "Checks off",
