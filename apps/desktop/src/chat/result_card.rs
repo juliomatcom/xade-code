@@ -2861,6 +2861,16 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         *open = !*open;
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
+    if *open {
+        let [r, g, b, a] = theme::text().to_srgba_unmultiplied();
+        let divider =
+            egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.15).round() as u8);
+        ui.painter().hline(
+            row_rect.x_range(),
+            row_rect.bottom(),
+            egui::Stroke::new(1.0, divider),
+        );
+    }
 
     if *open {
         let rows = &view.data.checks;
@@ -2998,7 +3008,10 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
             fitted.y.max(PICTURE_MIN_HEIGHT),
         )
     } else {
-        (avail, PICTURE_MIN_HEIGHT)
+        (
+            avail.min(changes_summary::CARD_MAX_WIDTH),
+            PICTURE_MIN_HEIGHT,
+        )
     };
     let has_row = view.mode.has_checks() || !view.files.is_empty();
     if selected_spec.is_none() && !has_row {
@@ -4809,6 +4822,121 @@ mod tests {
     }
 
     #[test]
+    fn a_card_without_a_picture_caps_its_width_and_draws_the_expanded_divider() {
+        use egui_kittest::kittest::Queryable;
+        let make_harness = |width: f32| {
+            let state = FitState {
+                data: TurnResultData {
+                    checks: vec![CheckRow {
+                        status: CheckStatus::Passed,
+                        name: "lint".into(),
+                        description: "Lint".into(),
+                        detail: "cargo clippy".into(),
+                        detail_is_command: true,
+                        started_at: None,
+                    }],
+                    ..TurnResultData::default()
+                },
+                files: vec![FileChange {
+                    path: PathBuf::from("/tmp/a.rs"),
+                    added: 2,
+                    removed: 1,
+                    calls: Vec::new(),
+                    shared: false,
+                }],
+                media: MediaCache::default(),
+            };
+            egui_kittest::Harness::builder()
+                .with_size([width, 600.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut FitState| {
+                        let _ = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.files,
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::Full,
+                                checks_enabled: true,
+                                show_checks_switch: true,
+                            },
+                        );
+                    },
+                    state,
+                )
+        };
+        let card_width = |h: &egui_kittest::Harness<'static, FitState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.width())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        let divider_lines = |h: &egui_kittest::Harness<'static, FitState>| -> usize {
+            let [r, g, b, a] = theme::text().to_srgba_unmultiplied();
+            let divider =
+                egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.15).round() as u8);
+            fn walk(shape: &egui::Shape, color: egui::Color32, out: &mut usize) {
+                match shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == color && (points[0].y - points[1].y).abs() < 0.01 =>
+                    {
+                        *out += 1;
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, color, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = 0;
+            for clipped in &h.output().shapes {
+                walk(&clipped.shape, divider, &mut out);
+            }
+            out
+        };
+
+        let mut h = make_harness(1400.0);
+        h.run_steps(2);
+        assert!(
+            (card_width(&h) - changes_summary::CARD_MAX_WIDTH).abs() < 0.5,
+            "closed width {}",
+            card_width(&h)
+        );
+        assert_eq!(divider_lines(&h), 0, "no divider while collapsed");
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        assert!(
+            (card_width(&h) - changes_summary::CARD_MAX_WIDTH).abs() < 0.5,
+            "open width stays capped: {}",
+            card_width(&h)
+        );
+        assert!(divider_lines(&h) > 0, "divider painted while expanded");
+
+        let mut narrow = make_harness(400.0);
+        narrow.run_steps(2);
+        let width = card_width(&narrow);
+        assert!(width > 0.0 && width <= 400.0, "narrow width {width}");
+    }
+
+    #[test]
     fn row_estimate_uses_the_collapsed_height_and_expands_with_the_file_rows() {
         let base = TurnResultData::default();
         let no_media = MediaCache::default();
@@ -5923,7 +6051,7 @@ mod tests {
             }
             let image = h.render().expect("render card");
             let scale = image.width() as f32 / cfg.width;
-            let outline = theme::card_outline();
+            let outline = theme::border_card();
             let card_bottom = h
                 .output()
                 .shapes

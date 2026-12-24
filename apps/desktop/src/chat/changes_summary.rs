@@ -180,6 +180,8 @@ fn source_title(files: usize, source: Source) -> String {
 
 /// Height of one card row (result card or files-only summary).
 pub const CARD_ROW_HEIGHT: f32 = 42.0;
+/// The widest a card without a picture grows inside a wider window.
+pub(crate) const CARD_MAX_WIDTH: f32 = 760.0;
 /// Side padding of a card row and its expanded content.
 pub const CARD_ROW_PAD: f32 = 14.0;
 /// Gap between the row's right-hand groups.
@@ -706,7 +708,7 @@ pub(crate) fn card_frame<R>(
     ui.painter().rect_stroke(
         response.response.rect,
         egui::CornerRadius::same(theme::CARD_RADIUS),
-        egui::Stroke::new(1.0, theme::card_outline()),
+        egui::Stroke::new(1.0, theme::border_card()),
         egui::StrokeKind::Inside,
     );
     response.inner
@@ -722,7 +724,7 @@ pub fn show_with_review(
     source: Source,
     reviewers: &[(ProviderId, &'static str)],
 ) -> CardOut {
-    let width = ui.available_width();
+    let width = ui.available_width().min(CARD_MAX_WIDTH);
     card_frame(ui, width, theme::card_fill(), |ui| {
         body_with_review(ui, id, cwd, files, source, ReviewState::Idle, reviewers)
     })
@@ -885,6 +887,44 @@ mod tests {
         let mut texts = Vec::new();
         out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
         texts.join("|")
+    }
+
+    #[test]
+    fn the_framed_card_caps_its_width_and_still_fits_a_narrow_window() {
+        let files = [FileChange {
+            path: PathBuf::from("/w/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            shared: false,
+        }];
+        let card_width = |width: f32| -> f32 {
+            let ctx = egui::Context::default();
+            crate::settings::theme::apply(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_with_review(ui, Uuid::nil(), Path::new("/w"), &files, Source::Edits, &[]);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.width())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        assert!((card_width(1400.0) - CARD_MAX_WIDTH).abs() < 0.5);
+        let narrow = card_width(400.0);
+        assert!(narrow > 0.0 && narrow <= 400.0, "narrow width {narrow}");
     }
 
     #[test]

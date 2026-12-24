@@ -367,6 +367,7 @@ const TEXT_BACKGROUNDS: &[&str] = &[
     "bg_window",
     "bg_file",
     "bg_raised",
+    "bg_card",
     "bg_button",
 ];
 const ACCENT_BACKGROUNDS: &[&str] = &["accent", "accent_fill", "danger"];
@@ -672,6 +673,18 @@ mod tests {
                 check_contrast(&cfg, &patch)
             );
         }
+    }
+
+    #[test]
+    fn contrast_rejects_a_bg_card_that_matches_text() {
+        let mut cfg = Config::default();
+        cfg.theme.bg_card = cfg.theme.text;
+        let patch: Map<String, Value> = serde_json::json!({"theme": {"bg_card": "#d6dae1"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let err = check_contrast(&cfg, &patch).unwrap_err();
+        assert!(err.contains("theme.bg_card"), "{err}");
     }
 
     #[test]

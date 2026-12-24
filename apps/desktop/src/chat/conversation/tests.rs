@@ -1686,6 +1686,148 @@ fn checks_turn(report: &str, observed: &[(&str, &str, bool)]) -> Vec<Message> {
     messages
 }
 
+/// An Antigravity turn whose `run_command` is still running when the user interjects, with the
+/// real command from the backgrounded check run; returns the messages and the assistant index.
+fn antigravity_steered_turn(delivery: Option<&str>, exit_code: i64) -> (Vec<Message>, usize) {
+    let command = r#"PATH="$HOME/.cargo/bin:$PATH" cargo fmt --check && PATH="$HOME/.cargo/bin:$PATH" cargo clippy -j 2 -p xade --lib --tests -- -D warnings && PATH="$HOME/.cargo/bin:$PATH" cargo test -j 2 -p xade --lib -- chat::canvas::chromium:: chat::canvas::memory::"#;
+    let edit = serde_json::json!({"Path":"/tmp/a.rs","Target":"a","Replacement":"b"}).to_string();
+    let edit_result =
+        r#"{"content":[{"type":"diff","path":"/tmp/a.rs","oldText":"a","newText":"b"}]}"#;
+    let run = serde_json::json!({
+        "CommandLine": command,
+        "WaitMsBeforeAsync": 10000,
+        "toolSummary": "Check fmt, clippy, and canvas unit tests",
+    })
+    .to_string();
+    let run_text = format!("Command exited with code {exit_code}.");
+    let result = serde_json::json!({
+        "content": [{"type": "text", "text": run_text}],
+        "exit_code": exit_code,
+    })
+    .to_string();
+    let mut steer = msg(Role::User, "this was building in macos", None, None);
+    steer.tool_name = delivery.map(str::to_string);
+    let mut run_result = msg(
+        Role::ToolResult,
+        &run_text,
+        Some(("run_command", "run-1")),
+        Some(&result),
+    );
+    run_result.is_error = exit_code != 0;
+    let report = "pass | fmt | Formatting | cargo fmt --check\n\
+        pass | clippy | Clippy clean | cargo clippy -j 2 -p xade --lib --tests -- -D warnings\n\
+        pass | canvas tests | Canvas tests | cargo test -j 2 -p xade --lib -- chat::canvas::chromium:: chat::canvas::memory::";
+    let reply = format!("done\n\n```checks\n{report}\n```");
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::ToolCall,
+            "",
+            Some(("edit_file", "edit-1")),
+            Some(&edit),
+        ),
+        msg(
+            Role::ToolResult,
+            "ok",
+            Some(("edit_file", "edit-1")),
+            Some(edit_result),
+        ),
+        msg(
+            Role::ToolCall,
+            "",
+            Some(("run_command", "run-1")),
+            Some(&run),
+        ),
+        msg(Role::Assistant, "Gated the Linux-only helpers.", None, None),
+        steer,
+        msg(
+            Role::ToolCall,
+            "",
+            Some(("manage_task", "task-1")),
+            Some(r#"{"Action":"status","TaskId":"task-194"}"#),
+        ),
+        msg(
+            Role::ToolResult,
+            "",
+            Some(("manage_task", "task-1")),
+            Some("{}"),
+        ),
+        run_result,
+        msg(Role::Assistant, &reply, None, None),
+    ];
+    (messages, 4)
+}
+
+#[test]
+fn antigravity_steered_interjection_keeps_backgrounded_checks_in_one_turn() {
+    use egui_kittest::kittest::Queryable;
+    let (messages, assistant_at) = antigravity_steered_turn(Some("steered"), 0);
+    let mut changes = crate::chat::changes_summary::ChangesCache::default();
+    let mut cards = crate::chat::result_card::ResultCardCache::default();
+    let turn_files = Default::default();
+    let media = MediaCache::default();
+    let plans = TurnPlans::new(
+        &messages,
+        false,
+        std::path::Path::new("/tmp"),
+        ProviderId::Antigravity,
+        &media,
+        &mut TurnCaches {
+            changes: &mut changes,
+            result_cards: &mut cards,
+            turn_files: &turn_files,
+        },
+    );
+    let last = messages.len() - 1;
+    assert_eq!(plans.cards().count(), 1);
+    assert!(plans.ending_at(last).is_some(), "the card is at the end");
+    assert_eq!(plans.of_message(assistant_at).unwrap().end, last);
+    let mut v = vm(messages);
+    v.session.provider_id = ProviderId::Antigravity;
+    let h = card_harness(v);
+    for name in ["fmt", "clippy", "canvas tests"] {
+        assert!(
+            h.query_by_label(&format!("Passed: {name}")).is_some(),
+            "{name} should be passed"
+        );
+    }
+}
+
+#[test]
+fn antigravity_failed_backgrounded_checks_are_not_passed() {
+    use egui_kittest::kittest::Queryable;
+    let (messages, _) = antigravity_steered_turn(Some("steered"), 3);
+    let mut v = vm(messages);
+    v.session.provider_id = ProviderId::Antigravity;
+    let h = card_harness(v);
+    assert_eq!(h.query_all_by_label_contains("Passed:").count(), 0);
+    assert!(h.query_by_label("cargo test failed").is_some());
+}
+
+#[test]
+fn a_queued_message_still_starts_a_new_turn() {
+    let (messages, assistant_at) = antigravity_steered_turn(Some("queued"), 0);
+    let mut changes = crate::chat::changes_summary::ChangesCache::default();
+    let mut cards = crate::chat::result_card::ResultCardCache::default();
+    let turn_files = Default::default();
+    let media = MediaCache::default();
+    let plans = TurnPlans::new(
+        &messages,
+        false,
+        std::path::Path::new("/tmp"),
+        ProviderId::Antigravity,
+        &media,
+        &mut TurnCaches {
+            changes: &mut changes,
+            result_cards: &mut cards,
+            turn_files: &turn_files,
+        },
+    );
+    let last = messages.len() - 1;
+    assert_eq!(plans.of_message(assistant_at).unwrap().end, assistant_at);
+    assert_eq!(plans.of_message(last).unwrap().end, last);
+}
+
 #[test]
 fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
     use egui_kittest::kittest::Queryable;

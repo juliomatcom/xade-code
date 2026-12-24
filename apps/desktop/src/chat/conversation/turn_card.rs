@@ -78,7 +78,7 @@ impl TurnPlans {
         let mut latest_full = None;
         let mut start = 0;
         for (i, m) in messages.iter().enumerate() {
-            if m.role == Role::User {
+            if starts_turn(m) {
                 start = i;
             }
             if !turn_ends(messages, i, busy) {
@@ -374,5 +374,10 @@ pub(super) fn turn_ends(messages: &[Message], i: usize, busy: bool) -> bool {
         && messages[i + 1..]
             .iter()
             .find(|n| !is_diff_review(n))
-            .map_or(!busy, |n| n.role == Role::User)
+            .map_or(!busy, starts_turn)
+}
+
+/// Whether `m` begins a new turn: a steered user message joins the running turn instead.
+fn starts_turn(m: &Message) -> bool {
+    m.role == Role::User && xade_core::Delivery::of(m) != Some(xade_core::Delivery::Steered)
 }

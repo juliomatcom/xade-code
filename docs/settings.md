@@ -172,6 +172,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `bg_row_selected` | `#10b98124` | `#05966924` | The selected workspace and the focused window's file in the sidebar: a faint, translucent fill. |
 | `bg_file` | `#131416` | `#f3f4f6` | File (editor) window frame and body: a step further from the surroundings than `bg_window`. |
 | `bg_raised` | `#1d1e22` | `#ffffff` | Inputs, the message box, chips and popups. |
+| `bg_card` | `#292a2d` | `#e4e5e6` | The result card at the end of a turn, and its files list. |
 | `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and the user's message bubbles; one step away from `bg_raised` and `bg_button`. |
 | `bg_button` | `#1d1e22` | `#ffffff` | Chip-like buttons and dropdowns at rest. |
 | `bg_active` | `#ffffff14` | `#ffffff` | The active tab and the selected part of a segmented control: a lift over its background. |
@@ -180,6 +181,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `border` | `#ffffff17` | `#c0c5cd` | Hairlines, and the borders of dialogs and menus. |
 | `border_strong` | `#3a3b41` | `#8d949f` | Border of the message input: clearly visible against `bg_hover`. |
 | `border_light` | `#bfb9b9` | `#9aa1ab` | Outline of memory cards. |
+| `border_card` | `#d6dae147` | `#161a1f47` | The outline of the result card. |
 | `text` | `#d6dae1` | `#161a1f` | Main text. |
 | `text_muted` | `#8a93a1` | `#4a535e` | Secondary text: hints, labels and timestamps. |
 | `text_ignored` | `#6f7785` | `#5b636e` | Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`. |

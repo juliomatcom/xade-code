@@ -19,6 +19,8 @@ use crate::settings::{background, config};
 static PICTURE: AtomicBool = AtomicBool::new(false);
 /// How much of its own color a surface keeps over the picture.
 const GLASS: f32 = 0.6;
+/// The same for the result card, nearly opaque over a background picture.
+const CARD_GLASS: f32 = 0.94;
 /// The same for a selected segment, which often lies on a see-through button group.
 const ACTIVE_GLASS: f32 = 0.4;
 
@@ -27,8 +29,7 @@ pub(crate) fn set_picture(shown: bool) {
 }
 
 /// The result card's fill, one surface for the picture's underside, row and expanded lists:
-/// `glass(bg_window())` while a window background picture shows, otherwise a 5% neutral tint
-/// (white on dark themes, black on light).
+/// `bg_card` nearly opaque while a window background picture shows, otherwise solid `bg_card`.
 pub fn card_fill() -> Color32 {
     let picture = PICTURE.load(Ordering::Relaxed);
     let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).1.clone();
@@ -37,21 +38,10 @@ pub fn card_fill() -> Color32 {
 
 fn card_fill_for(palette: &Palette, picture: bool) -> Color32 {
     if picture {
-        return palette.bg_window.gamma_multiply(GLASS);
-    }
-    let tint = if is_light(palette.bg_window) {
-        Color32::BLACK
+        palette.bg_card.gamma_multiply(CARD_GLASS)
     } else {
-        Color32::WHITE
-    };
-    let [r, g, b, _] = tint.to_srgba_unmultiplied();
-    Color32::from_rgba_unmultiplied(r, g, b, 13)
-}
-
-/// The result card's 1 px outline: 13% of the theme's text color.
-pub fn card_outline() -> Color32 {
-    let [r, g, b, a] = text().to_srgba_unmultiplied();
-    Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * 0.13).round() as u8)
+        palette.bg_card
+    }
 }
 
 /// Fill behind floating picture controls: black at 60% in every theme (they sit on a picture).
@@ -238,12 +228,14 @@ const ABYSS: &[(&str, &str)] = &[
     ("bg_row_selected", "#22d3c524"),
     ("bg_file", "#050e14"),
     ("bg_raised", "#0b1a22"),
+    ("bg_card", "#1a242a"),
     ("bg_hover", "#132a35"),
     ("bg_button", "#0b1a22"),
     ("bg_terminal", "#040c12"),
     ("border", "#9fe8f01f"),
     ("border_strong", "#2b5260"),
     ("border_light", "#7fa3ad"),
+    ("border_card", "#d9e8ec47"),
     ("text", "#d9e8ec"),
     ("text_muted", "#8ba6b0"),
     ("text_ignored", "#66808a"),
@@ -261,6 +253,7 @@ const ABYSS: &[(&str, &str)] = &[
 /// What Sunset changes from the light preset: darker text, which lies right on the picture in the
 /// bars and the sidebar.
 const SUNSET: &[(&str, &str)] = &[
+    ("bg_card", "#ffffff"),
     ("text_muted", "#2b323b"),
     ("text_ignored", "#3a424c"),
     ("accent", "#02432f"),
@@ -345,7 +338,8 @@ macro_rules! palette {
             /// `mode`'s block of settings.json: colors missing from `map` keep the preset's;
             /// unknown keys are ignored.
             pub fn parse(mode: Mode, map: &Map<String, Value>) -> Result<Palette, String> {
-                let mut palette = Palette::preset(mode);
+                let preset = Palette::preset(mode);
+                let mut palette = preset.clone();
                 let block = mode.block();
                 $(
                     if let Some(value) = map.get(stringify!($name)) {
@@ -357,6 +351,20 @@ macro_rules! palette {
                         })?;
                     }
                 )*
+                if !map.contains_key("bg_card") && palette.bg_window != preset.bg_window {
+                    let tint = if is_light(palette.bg_window) {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    };
+                    let [r, g, b, _] = tint.to_srgba_unmultiplied();
+                    palette.bg_card =
+                        palette.bg_window.blend(Color32::from_rgba_unmultiplied(r, g, b, 20));
+                }
+                if !map.contains_key("border_card") && palette.text != preset.text {
+                    let [r, g, b, _] = palette.text.to_srgba_unmultiplied();
+                    palette.border_card = Color32::from_rgba_unmultiplied(r, g, b, 0x47);
+                }
                 match map.get(BACKGROUND_KEY) {
                     None => {}
                     Some(Value::Null) => palette.background_image = None,
@@ -402,6 +410,9 @@ palette! {
     bg_file = "#131416", "#f3f4f6";
     /// Inputs, the message box, chips and popups.
     bg_raised = "#1d1e22", "#ffffff";
+    /// The result card at the end of a turn, and its files list.
+    #[allow(dead_code)] // Read through `card_fill`, not as a standalone palette helper.
+    bg_card = "#292a2d", "#e4e5e6";
     /// Hover fill, one step away from `bg_raised` and `bg_button`.
     bg_hover = "#26272c", "#dde1e6";
     /// Fill of a chip-like button at rest (dropdown triggers, toggles).
@@ -420,6 +431,8 @@ palette! {
     /// High-contrast outline of the user's message bubbles.
     #[allow(dead_code)] // Kept for user themes and docs after the bubbles dropped their outline.
     border_light = "#bfb9b9", "#9aa1ab";
+    /// The outline of the result card.
+    border_card = "#d6dae147", "#161a1f47";
     text = "#d6dae1", "#161a1f";
     text_muted = "#8a93a1", "#4a535e";
     /// Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`.
@@ -1183,6 +1196,24 @@ mod palette_tests {
             for (label, ratio) in ["ok", "warn", "danger"].into_iter().zip(worst[2..].iter()) {
                 assert!(*ratio >= 4.0, "{mode:?}: {label} contrast {ratio:.2}");
             }
+
+            let over = p.bg_window.blend(card_fill_for(&p, false));
+            let flat: Vec<f32> = [p.text, p.text_muted, p.ok, p.warn, p.danger]
+                .into_iter()
+                .map(|fg| contrast(fg, over))
+                .collect();
+            assert!(
+                flat[0] >= 4.5 && flat[1] >= 4.5,
+                "{mode:?} no picture: text {:.2} muted {:.2}",
+                flat[0],
+                flat[1]
+            );
+            for (label, ratio) in ["ok", "warn", "danger"].into_iter().zip(flat[2..].iter()) {
+                assert!(
+                    *ratio >= 4.0,
+                    "{mode:?} no picture: {label} contrast {ratio:.2}"
+                );
+            }
         }
     }
 
@@ -1192,6 +1223,37 @@ mod palette_tests {
         let p = Palette::parse(Mode::Dark, map.as_object().unwrap()).unwrap();
         assert_eq!(p.bg_window, Color32::from_rgb(0x34, 0x2c, 0x2c));
         assert_eq!(p.bg_raised, Palette::default().bg_raised);
+    }
+
+    #[test]
+    fn saved_themes_get_card_fallbacks_and_explicit_values_win() {
+        let map = serde_json::json!({"bg_window": "#f7f8fa", "text": "#101114"});
+        let p = Palette::parse(Mode::Custom, map.as_object().unwrap()).unwrap();
+        assert_eq!(p.bg_card.to_srgba_unmultiplied()[3], 255);
+        assert!(is_light(p.bg_card));
+        assert_eq!(
+            p.border_card,
+            Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 0x47)
+        );
+
+        let map = serde_json::json!({
+            "bg_window": "#f7f8fa",
+            "bg_card": "#123456",
+            "text": "#101114",
+            "border_card": "#abcdef80",
+        });
+        let p = Palette::parse(Mode::Custom, map.as_object().unwrap()).unwrap();
+        assert_eq!(p.bg_card, Color32::from_rgb(0x12, 0x34, 0x56));
+        assert_eq!(
+            p.border_card,
+            Color32::from_rgba_unmultiplied(0xab, 0xcd, 0xef, 0x80)
+        );
+
+        let empty = serde_json::Map::new();
+        assert_eq!(
+            Palette::parse(Mode::Dark, &empty).unwrap(),
+            Palette::preset(Mode::Dark)
+        );
     }
 
     #[test]
