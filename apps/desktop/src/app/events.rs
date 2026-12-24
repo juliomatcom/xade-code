@@ -441,6 +441,9 @@ impl App {
                         .with_details(details),
                 );
             }
+            (Some(id), AppEventKind::Error(msg)) if self.abandoned.remove(&Saved::Session(id)) => {
+                tracing::warn!(session = %id.0, error = %msg, "a session closed while loading failed to open");
+            }
             (id, AppEventKind::Error(msg)) => {
                 if let Some(modal) = self.teams_modal.as_mut() {
                     modal.on_error();
@@ -453,6 +456,12 @@ impl App {
                     Some(id) => {
                         let title = if self.opening.remove(&id) {
                             tracing::warn!(session = %id.0, "session could not be opened");
+                            self.background.remove(&id);
+                            // No history is coming: its tab would load for ever.
+                            let tab = WindowKind::Session(id);
+                            if !self.sessions.contains_key(&id) && self.layout.contains_kind(tab) {
+                                self.drop_window(tab);
+                            }
                             t.err_open_session
                         } else {
                             t.err_generic
@@ -501,6 +510,8 @@ impl App {
                 self.save_windows();
                 self.refresh_cards();
             }
+            (Some(_), AppEventKind::SessionOpened { session, .. })
+                if self.abandoned.remove(&Saved::Session(session.id)) => {}
             (Some(_), AppEventKind::SessionOpened { session, messages }) => {
                 self.restoring.remove(&Saved::Session(session.id));
                 let id = session.id;
@@ -769,6 +780,10 @@ impl App {
                 self.refresh_workspaces();
                 self.refresh_cards();
             }
+            (_, AppEventKind::MultiOpened { multi, .. })
+                if self.abandoned.remove(&Saved::MultiSession(multi.id)) => {}
+            (_, AppEventKind::MultiOpenFailed { multi_id, .. })
+                if self.abandoned.remove(&Saved::MultiSession(multi_id)) => {}
             (
                 _,
                 AppEventKind::MultiOpened {

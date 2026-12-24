@@ -184,6 +184,8 @@ pub struct App {
     unstored: HashSet<SessionId>,
     /// Stored sessions asked to open and not yet answered.
     opening: HashSet<SessionId>,
+    /// Chats closed while still loading; their late answer must not bring the tab back.
+    abandoned: HashSet<Saved>,
     /// Where saved panes go while their windows are still opening.
     restore_plan: Option<restore::RestorePlan>,
     /// An "open in new window" waiting for its window: the next one opens in a pane of its own
@@ -599,6 +601,7 @@ impl App {
             window_labels: Default::default(),
             unstored: Default::default(),
             opening: Default::default(),
+            abandoned: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -794,6 +797,7 @@ impl App {
             window_labels: Default::default(),
             unstored: Default::default(),
             opening: Default::default(),
+            abandoned: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,

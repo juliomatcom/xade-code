@@ -1699,3 +1699,69 @@ fn restored_chats_loading_later_keep_the_selected_tab_and_pane() {
     assert!(app.sessions[&rows[2].id].focus_input);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The text of one drawn frame.
+fn drawn_text(app: &mut App, ctx: &egui::Context) -> String {
+    fn walk(shape: &egui::Shape, out: &mut String) {
+        match shape {
+            egui::Shape::Text(t) => out.extend([t.galley.text(), "\n"]),
+            egui::Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let mut frame = ctx.run_ui(input, |ui| app.draw(ui));
+    frame.textures_delta.clear();
+    let mut out = String::new();
+    frame.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn a_session_still_loading_has_its_tab_and_leaves_no_trace_when_closed_or_failed() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let event = |id, kind| {
+        UiMsg::App(Box::new(AppEvent {
+            session_id: Some(id),
+            kind,
+        }))
+    };
+    let id = SessionId::new();
+    app.open_session(id);
+    assert_eq!(open_kinds(&app), vec![WindowKind::Session(id)]);
+    drawn_text(&mut app, &ctx);
+    let text = drawn_text(&mut app, &ctx);
+    assert!(text.contains(crate::i18n::EN.app.loading), "{text}");
+    let hidden = crate::i18n::EN.workspace.workspace_opening_session;
+    assert!(!text.contains(hidden), "{text}");
+
+    // Closed while loading: the history arriving afterwards does not reopen the tab.
+    app.close_session(id);
+    let mut session = new_session_row();
+    session.id = id;
+    app.on_msg(event(
+        id,
+        AppEventKind::SessionOpened {
+            session,
+            messages: Vec::new(),
+        },
+    ));
+    assert!(open_kinds(&app).is_empty());
+    assert!(!app.sessions.contains_key(&id));
+
+    // A failed open takes its loading tab with it.
+    app.open_session(id);
+    app.on_msg(event(id, AppEventKind::Error("not found".into())));
+    assert!(open_kinds(&app).is_empty());
+    assert!(app.errors.current().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

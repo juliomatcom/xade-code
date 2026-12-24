@@ -605,6 +605,7 @@ impl App {
     /// Opens a stored multi-session and focuses its composite window.
     pub fn open_multi_session(&mut self, id: MultiSessionId) {
         self.background_multi.remove(&id);
+        self.abandoned.remove(&Saved::MultiSession(id));
         if !self.multi_sessions.contains_key(&id) {
             let _ = self.cmd_tx.send(ManagerCmd::OpenMulti { multi_id: id });
         }
@@ -613,6 +614,7 @@ impl App {
 
     /// Opens a stored multi-session as a window without leaving Home.
     pub fn open_multi_session_background(&mut self, id: MultiSessionId) {
+        self.abandoned.remove(&Saved::MultiSession(id));
         if self.multi_sessions.contains_key(&id) {
             self.add_window(WindowKind::MultiSession(id));
         } else if self.background_multi.insert(id) {
@@ -622,6 +624,9 @@ impl App {
 
     pub fn close_multi_session(&mut self, id: MultiSessionId) {
         let _ = self.cmd_tx.send(ManagerCmd::CloseMulti { multi_id: id });
+        if !self.multi_sessions.contains_key(&id) {
+            self.abandon(Saved::MultiSession(id));
+        }
         self.drop_multi_session(id);
     }
 
@@ -742,6 +747,7 @@ impl App {
             return;
         }
         self.background.remove(&id);
+        self.abandoned.remove(&Saved::Session(id));
         if !self.is_live(id) {
             self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
@@ -754,6 +760,7 @@ impl App {
         if self.blocked_by_provider(id) {
             return;
         }
+        self.abandoned.remove(&Saved::Session(id));
         if self.is_live(id) {
             self.add_window(WindowKind::Session(id));
         } else if self.background.insert(id) {

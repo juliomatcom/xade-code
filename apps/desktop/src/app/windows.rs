@@ -684,7 +684,18 @@ impl App {
 
     pub fn close_session(&mut self, id: SessionId) {
         let _ = self.cmd_tx.send(ManagerCmd::Close { session_id: id });
+        if self.opening.remove(&id) {
+            self.abandon(Saved::Session(id));
+        }
         self.drop_session(id);
+    }
+
+    /// Gives up on a chat closed while loading: nothing waits for it any more.
+    pub(super) fn abandon(&mut self, chat: Saved) {
+        if self.restoring.remove(&chat) {
+            self.finish_restore();
+        }
+        self.abandoned.insert(chat);
     }
 
     pub(super) fn drop_session(&mut self, id: SessionId) {

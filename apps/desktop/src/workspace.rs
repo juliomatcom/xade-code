@@ -413,12 +413,18 @@ fn splitters(app: &mut App, ctx: &egui::Context, area: Rect) -> bool {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
-    // A pane shows its active tab; a tab whose window is gone is not drawn.
+    // A pane shows its active tab; a tab whose window is gone is not drawn. A chat gets its tab
+    // before its history loads, so it is drawn (loading) without a window.
     let pane_ids: Vec<PaneId> = app
         .layout
         .panes
         .iter()
-        .filter(|p| p.active_tab().is_some_and(|k| app.window_exists(k)))
+        .filter(|p| {
+            p.active_tab().is_some_and(|k| {
+                matches!(k, WindowKind::Session(_) | WindowKind::MultiSession(_))
+                    || app.window_exists(k)
+            })
+        })
         .map(|p| p.id)
         .collect();
     if pane_ids.is_empty() {
