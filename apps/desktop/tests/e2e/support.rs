@@ -24,6 +24,8 @@ fn isolate() {
         std::fs::create_dir_all(&home).unwrap();
         std::env::set_var("HOME", &home);
         std::env::set_var("PATH", "/usr/bin:/bin");
+        // The mocked model answers at once, so a turn must not start without its snapshot.
+        xade::set_snapshot_wait(Duration::from_secs(10));
     });
 }
 

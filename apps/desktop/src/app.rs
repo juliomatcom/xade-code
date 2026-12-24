@@ -99,7 +99,9 @@ use frame::drop_target;
 pub use git::GitScan;
 use git::RepoEntry;
 pub use msg::{Bridge, UiMsg};
-pub use rewind::{finish_turn, send_after_snapshot, PendingRewind, PreSnap, RewindState};
+pub use rewind::{
+    finish_turn, send_after_snapshot, set_snapshot_wait, PendingRewind, PreSnap, RewindState,
+};
 pub(crate) use session_vm::new_message;
 use session_vm::{flush_live_before_steer, live_status, mark_sent};
 pub use session_vm::{

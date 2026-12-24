@@ -26,7 +26,7 @@ use xade_opencode::OpenCodeProvider;
 use xade_runtime::SessionManager;
 use xade_store::{StoreReader, StoreWriter};
 
-pub use crate::app::App;
+pub use crate::app::{set_snapshot_wait, App};
 pub use crate::ui::icons;
 
 /// Smallest main window that still fits the top bar without overlap.

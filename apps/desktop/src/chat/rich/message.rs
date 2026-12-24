@@ -504,7 +504,7 @@ fn secondary_button(label: &str) -> egui::Button<'_> {
 }
 
 fn secondary_small_button(label: &str) -> egui::Button<'_> {
-    secondary_button(label).small()
+    secondary_button(label)
 }
 
 /// Fixed body height so placeholder and snapshot do not jump when it lands.

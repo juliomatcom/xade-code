@@ -406,22 +406,91 @@ fn show_cut_and_rows(
 }
 
 /// The checks shield, outlined in black like a CLI's mark; struck through while off.
+/// Filled with a high-contrast rounded checkmark so it stays crisp and readable at 16–18 pt on
+/// both light and dark themes and over any wallpaper.
 pub(crate) fn paint_shield(ui: &egui::Ui, rect: egui::Rect, size: f32, on: bool) {
     let color = if on {
         theme::indicator_ok()
     } else {
         theme::indicator_idle()
     };
-    controls::paint_outlined_glyph(ui, rect, icons::SECURE, size, color);
+    let s = size / 18.0;
+    let c = rect.center();
+    let pt = |x: f32, y: f32| c + egui::vec2(x * s, y * s);
+    let cubic = |p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32| {
+        let u = 1.0 - t;
+        let x = u * u * u * p0[0]
+            + 3.0 * u * u * t * p1[0]
+            + 3.0 * u * t * t * p2[0]
+            + t * t * t * p3[0];
+        let y = u * u * u * p0[1]
+            + 3.0 * u * u * t * p1[1]
+            + 3.0 * u * t * t * p2[1]
+            + t * t * t * p3[1];
+        pt(x, y)
+    };
+
+    // Slightly rounded top corners + smooth convex curves to the bottom tip.
+    let mut shield = vec![
+        pt(-5.6, -7.2),
+        pt(5.6, -7.2),
+        pt(6.4, -6.9),
+        pt(6.7, -6.1),
+        pt(6.7, -1.2),
+    ];
+    const CURVE_STEPS: usize = 8;
+    for i in 1..=CURVE_STEPS {
+        let t = i as f32 / CURVE_STEPS as f32;
+        shield.push(cubic([6.7, -1.2], [6.7, 3.0], [3.4, 6.2], [0.0, 7.6], t));
+    }
+    for i in 1..=CURVE_STEPS {
+        let t = i as f32 / CURVE_STEPS as f32;
+        shield.push(cubic([0.0, 7.6], [-3.4, 6.2], [-6.7, 3.0], [-6.7, -1.2], t));
+    }
+    shield.push(pt(-6.7, -6.1));
+    shield.push(pt(-6.4, -6.9));
+
+    let painter = ui.painter();
+    let outline_w = 2.0 * controls::GLYPH_OUTLINE;
+    painter.add(egui::Shape::closed_line(
+        shield.clone(),
+        egui::Stroke::new(outline_w, egui::Color32::BLACK),
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        shield,
+        color,
+        egui::Stroke::NONE,
+    ));
+
+    // Pick dark or white ink based on the fill's perceived luminance so the check pops on both
+    // deep light-theme greens and bright dark-theme greens.
+    let luma =
+        0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    let check_color = if luma > 155.0 {
+        egui::Color32::from_rgb(0x0b, 0x24, 0x19)
+    } else {
+        egui::Color32::WHITE
+    };
+
+    let check = [pt(-3.1, 0.2), pt(-0.8, 2.5), pt(3.4, -2.3)];
+    let check_w = 2.1 * s;
+    let check_stroke = egui::Stroke::new(check_w, check_color);
+    painter.line_segment([check[0], check[1]], check_stroke);
+    painter.line_segment([check[1], check[2]], check_stroke);
+    for p in check {
+        painter.circle_filled(p, check_w * 0.5, check_color);
+    }
+
     if !on {
         let scale = size / 13.0;
         let half = egui::Vec2::splat(6.0 * scale);
-        let slash = [rect.center() - half, rect.center() + half];
+        let slash = [c - half, c + half];
         let width = 1.5 * scale;
         let outline = width + 2.0 * controls::GLYPH_OUTLINE;
-        for (width, color) in [(outline, egui::Color32::BLACK), (width, color)] {
-            ui.painter()
-                .line_segment(slash, egui::Stroke::new(width, color));
+        for (w, stroke_color) in [(outline, egui::Color32::BLACK), (width, color)] {
+            painter.line_segment(slash, egui::Stroke::new(w, stroke_color));
+            painter.circle_filled(slash[0], w * 0.5, stroke_color);
+            painter.circle_filled(slash[1], w * 0.5, stroke_color);
         }
     }
 }

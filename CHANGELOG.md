@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.58.3 - 2026-12-24
+
+### Improvements 🙌
+- **Crisper checks shield**: the checks shield in the chat and next to the message box is now drawn with a high-contrast checkmark so it stays sharp on light and dark themes and over any background picture.
+- **More readable preview buttons**: secondary buttons on canvas cards and preview windows now use the regular button size.
+
 ## 0.58.2 - 2026-12-24
 
 ### Bug Fixes 🐛

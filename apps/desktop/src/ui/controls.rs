@@ -203,31 +203,9 @@ pub fn paint_centered_glyph(
     ui.painter().galley(pos, galley, color);
 }
 
-/// How far the black outline of [`paint_outlined_glyph`] reaches, as thick as a CLI mark's.
+/// How far the black outline of [`paint_shield`](crate::chat::checks::paint_shield) reaches, as
+/// thick as a CLI mark's.
 pub const GLYPH_OUTLINE: f32 = 0.9;
-
-/// [`paint_centered_glyph`] with a thin black outline, so it reads on every background picture.
-pub fn paint_outlined_glyph(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    glyph: &str,
-    size: f32,
-    color: egui::Color32,
-) {
-    const STEPS: u8 = 16;
-    for step in 0..STEPS {
-        let angle = f32::from(step) * std::f32::consts::TAU / f32::from(STEPS);
-        let offset = GLYPH_OUTLINE * egui::Vec2::angled(angle);
-        paint_centered_glyph(
-            ui,
-            rect.translate(offset),
-            glyph,
-            size,
-            egui::Color32::BLACK,
-        );
-    }
-    paint_centered_glyph(ui, rect, glyph, size, color);
-}
 
 /// A ghost window-control button: no fill at rest, a hover fill under the pointer, the accent
 /// outline for keyboard focus. Glyphs are centered by their ink.

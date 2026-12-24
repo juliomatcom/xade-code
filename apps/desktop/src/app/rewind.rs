@@ -77,6 +77,14 @@ pub struct PreSnap {
 /// own once it starts, so a big repo never delays a send noticeably.
 const SNAPSHOT_WAIT: Duration = Duration::from_millis(300);
 
+static SNAPSHOT_WAIT_OVERRIDE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+/// Replaces `SNAPSHOT_WAIT` for this process (tests): a model that answers at once ends its turn
+/// before the later snapshot, so on a slow machine the turn could never be rewound.
+pub fn set_snapshot_wait(wait: Duration) {
+    let _ = SNAPSHOT_WAIT_OVERRIDE.set(wait);
+}
+
 /// The longest a queued prompt waits for the ended turn's comparison before going out anyway.
 const COMPARE_WAIT: Duration = Duration::from_secs(10);
 
@@ -99,7 +107,8 @@ pub fn send_after_snapshot(
         vm.session.id,
     );
     pre.rt.spawn(async move {
-        let snap = tokio::time::timeout(SNAPSHOT_WAIT, crate::chat::turn_files::snapshot(&dir));
+        let wait = *SNAPSHOT_WAIT_OVERRIDE.get().unwrap_or(&SNAPSHOT_WAIT);
+        let snap = tokio::time::timeout(wait, crate::chat::turn_files::snapshot(&dir));
         if let Ok(base) = snap.await {
             bridge.send(UiMsg::TurnBase {
                 session,
