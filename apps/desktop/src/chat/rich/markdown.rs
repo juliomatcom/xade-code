@@ -202,6 +202,22 @@ impl egui::cache::ComputerMut<(&egui::FontId, Color32, Mode, &str, &str), Arc<La
 /// Highlighted code blocks, kept while drawn.
 type HighlightCache = egui::cache::FrameCache<Arc<LayoutJob>, Highlighter>;
 
+/// Cached syntax-highlighted `LayoutJob` for `code` in `lang` (for example `"sh"`).
+pub(crate) fn highlight_code(
+    ui: &egui::Ui,
+    font: &egui::FontId,
+    plain: Color32,
+    lang: &str,
+    code: &str,
+) -> Arc<LayoutJob> {
+    ui.memory_mut(|m| {
+        m.caches
+            .cache::<HighlightCache>()
+            .get((font, plain, crate::settings::theme::mode(), lang, code))
+            .clone()
+    })
+}
+
 /// `code` colored as `lang` (by syntax name or file extension, like the viewer does), in the
 /// code theme; `plain` when either is unknown.
 fn highlight(font: &egui::FontId, plain: Color32, mode: Mode, lang: &str, code: &str) -> LayoutJob {
@@ -247,12 +263,7 @@ fn code_view(ui: &mut egui::Ui, lang: &str, code: &str, find: Option<BlockFind<'
     // The code font itself, not chat's inline one: its rows are taller, for prose lines.
     let font = egui::FontId::monospace(egui::TextStyle::Monospace.resolve(ui.style()).size);
     let plain = ui.visuals().text_color();
-    let job = ui.memory_mut(|m| {
-        m.caches
-            .cache::<HighlightCache>()
-            .get((&font, plain, crate::settings::theme::mode(), lang, text))
-            .clone()
-    });
+    let job = highlight_code(ui, &font, plain, lang, text);
     let mut layouter = |ui: &egui::Ui, _: &dyn egui::TextBuffer, wrap: f32| {
         let mut job = (*job).clone();
         job.wrap.max_width = wrap;

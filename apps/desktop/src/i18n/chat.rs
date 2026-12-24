@@ -339,7 +339,6 @@ pub struct Strings {
     pub checks_count_not_run: fn(usize) -> String,
     pub checks_running: &'static str,
     pub checks_stopped: &'static str,
-    pub checks_card_running: &'static str,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
     /// Checks report: nothing reported or observed.
@@ -593,7 +592,6 @@ pub const EN: Strings = Strings {
     checks_count_not_run: |n| format!("{n} not run"),
     checks_running: "Running",
     checks_stopped: "Stopped",
-    checks_card_running: "Checks running",
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_none: "No checks reported",
     checks_off: "Checks off",

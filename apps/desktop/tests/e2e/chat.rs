@@ -153,9 +153,9 @@ fn background_checks_report_on_the_turns_card() {
     x.write(BACKGROUND_CHECKS_PROMPT);
     x.send(Modifiers::COMMAND, Key::Enter);
 
-    // The spinners repaint forever while the checks run: wait, never settle.
+    // The loading ring repaints forever while the checks run: wait, never settle.
     x.wait_for("both checks running on the card", |ui| {
-        ui.query_by_label(&running).is_some() && ui.query_by_label(t.checks_card_running).is_some()
+        ui.query_by_label(&running).is_some()
     });
 
     x.advance();
@@ -167,7 +167,7 @@ fn background_checks_report_on_the_turns_card() {
         ui.query_by_label(CHECKS_FOLLOW_UP).is_some()
     });
     x.settle();
-    assert!(x.ui.query_by_label(t.checks_card_running).is_none());
+    assert!(x.ui.query_by_label(&running).is_none());
     assert_eq!(
         x.ui.query_all_by_label(t.result_show_checks_files).count(),
         1,
@@ -206,7 +206,7 @@ fn background_checks_stop_with_their_session() {
         ui.query_by_label(&stopped).is_some()
     });
     x.settle();
-    assert!(x.ui.query_by_label(t.checks_card_running).is_none());
+    assert!(x.ui.query_by_label(&running).is_none());
 }
 
 /// Selecting text opens nothing by itself. A right click offers Copy of exactly the selection,

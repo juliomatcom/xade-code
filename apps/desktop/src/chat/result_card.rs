@@ -13,6 +13,7 @@ use crate::chat::changes_summary::{self, FileChange, ReviewState, Source};
 use crate::chat::checks::{
     self, CheckRow, CheckStatus, ChecksBlock, ReportedCheck, ReportedStatus,
 };
+use crate::chat::conversation::AVATAR;
 use crate::chat::media::{MediaCache, MediaKey, MediaState, Zoom};
 use crate::chat::rich::blocks::{RichBlock, RichBlocksCache};
 use crate::chat::shader::ShaderOwner;
@@ -1914,7 +1915,7 @@ pub struct CardView<'a> {
     pub mode: CardMode,
     /// The session's checks switch state.
     pub checks_enabled: bool,
-    /// Whether this card is the current one with the shield switch in its checks row.
+    /// Whether this card is the current one, whose checker avatar is the checks switch.
     pub show_checks_switch: bool,
 }
 
@@ -1933,21 +1934,19 @@ const PICTURE_MIN_HEIGHT: f32 = 120.0;
 const PICTURE_CONTROL_INSET: f32 = 12.0;
 const PICTURE_CONTROL: f32 = 30.0;
 const PICTURE_TOGGLE_HEIGHT: f32 = 28.0;
+/// The checker's shield, as large as a CLI's mark.
+const CHECKER_GLYPH: f32 = AVATAR;
 const CHECK_DOT: f32 = 7.0;
-const CHECK_DOT_GAP: f32 = 5.0;
+const CHECK_DOT_GAP: f32 = 7.0;
 const CHECK_ITEM_GAP: f32 = 14.0;
-/// A running check's spinner, centered where its dot would be.
-const CHECK_SPINNER: f32 = 10.0;
-/// The card's own spinner while any check runs, left of the arrow.
-const CARD_SPINNER: f32 = 14.0;
+/// The loading ring that marks the count of running checks.
+const CHECK_RING: f32 = 14.0;
 const FILES_TOTALS_GAP: f32 = 14.0;
 const NARROW_ROW: f32 = 380.0;
 
 /// Right-to-left pixel geometry of the row's right-hand controls.
 struct RowLayout {
     arrow: egui::Rect,
-    spinner: Option<egui::Rect>,
-    shield: Option<egui::Rect>,
     review: Option<egui::Rect>,
     /// The file count, added and removed lines.
     files: [egui::Rect; 3],
@@ -1973,8 +1972,6 @@ fn layout_right(
     removed: usize,
     files_visual: &str,
     review_width: f32,
-    has_shield: bool,
-    busy: bool,
 ) -> RowLayout {
     let font = body_font(ui);
     let cy = inner.center().y;
@@ -1989,21 +1986,6 @@ fn layout_right(
     };
     let arrow = icon(inner.right());
     let mut cursor = arrow.left();
-    let spinner = busy.then(|| {
-        cursor -= changes_summary::CARD_GAP + CARD_SPINNER;
-        egui::Rect::from_min_size(
-            egui::pos2(cursor, cy - CARD_SPINNER / 2.0),
-            egui::Vec2::splat(CARD_SPINNER),
-        )
-    });
-    let shield = if has_shield {
-        cursor -= changes_summary::CARD_GAP;
-        let rect = icon(cursor);
-        cursor = rect.left();
-        Some(rect)
-    } else {
-        None
-    };
     let review = if review_width > 0.0 {
         cursor -= changes_summary::CARD_GAP;
         let rect = egui::Rect::from_min_max(
@@ -2040,8 +2022,6 @@ fn layout_right(
     );
     RowLayout {
         arrow,
-        spinner,
-        shield,
         review,
         files: [files_rect, added_rect, removed_rect],
         left_edge: files_rect.left(),
@@ -2123,15 +2103,21 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
         .collect()
 }
 
-fn closed_item_width(ui: &egui::Ui, label: &str) -> f32 {
-    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, label, &body_font(ui))
+/// A count's width: its mark, or the loading ring while running, and its text.
+fn closed_item_width(ui: &egui::Ui, item: &ClosedItem) -> f32 {
+    let mark = if item.status == CheckStatus::Running {
+        CHECK_RING
+    } else {
+        CHECK_DOT
+    };
+    mark + CHECK_DOT_GAP + text_width(ui, &item.label, &body_font(ui))
 }
 
 /// The counts side by side.
 fn closed_items_width(ui: &egui::Ui, items: &[ClosedItem]) -> f32 {
     items
         .iter()
-        .map(|item| closed_item_width(ui, &item.label))
+        .map(|item| closed_item_width(ui, item))
         .sum::<f32>()
         + CHECK_ITEM_GAP * items.len().saturating_sub(1) as f32
 }
@@ -2184,17 +2170,21 @@ fn paint_closed_item(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, item: &C
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
     response.on_hover_text(item.tooltip.clone());
 
-    if item.status == CheckStatus::Running {
-        let dot = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
-        let spinner = egui::Rect::from_center_size(dot, egui::Vec2::splat(CHECK_SPINNER));
-        crate::ui::paint_spinner(ui.painter(), spinner);
+    let mark = if item.status == CheckStatus::Running {
+        let ring = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - CHECK_RING / 2.0),
+            egui::Vec2::splat(CHECK_RING),
+        );
+        crate::ui::paint_ring(ui.painter(), ring);
+        CHECK_RING
     } else {
         paint_check_mark(ui, rect, look.dot, look.hollow);
-    }
+        CHECK_DOT
+    };
     let painter = ui.painter().with_clip_rect(rect);
     let galley = painter.layout_no_wrap(label, body_font(ui), theme::text());
     let pos = egui::pos2(
-        rect.left() + CHECK_DOT + CHECK_DOT_GAP,
+        rect.left() + mark + CHECK_DOT_GAP,
         rect.center().y - galley.size().y / 2.0,
     );
     painter.galley(pos, galley, theme::text());
@@ -2228,7 +2218,7 @@ fn show_closed_items(
                 ui.allocate_exact_size(egui::vec2(width, area.height()), egui::Sense::hover());
             let mut x = content.left() + 1.0;
             for (i, item) in items.iter().enumerate() {
-                let width = closed_item_width(ui, &item.label);
+                let width = closed_item_width(ui, item);
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(x, content.center().y - 10.0),
                     egui::vec2(width, 20.0),
@@ -2675,8 +2665,6 @@ fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
         removed,
         &(crate::i18n::t().chat.result_files)(view.files.len()),
         changes_summary::review_icon_width(ui, view.review, view.reviewers),
-        view.show_checks_switch,
-        statuses.contains(&CheckStatus::Running),
     );
     (closed_items_width(ui, &closed_items(&view.data.checks, &statuses))
         + changes_summary::CARD_GAP
@@ -2691,8 +2679,6 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let statuses = shown_statuses(view);
     let off = view.data.checks_off || !view.checks_enabled;
     let review_width = changes_summary::review_icon_width(ui, view.review, view.reviewers);
-    let has_shield = view.show_checks_switch;
-    let busy = statuses.contains(&CheckStatus::Running);
     let (added, removed) = line_totals(view.files);
     let files_count = view.files.len();
     let full_files = (t.result_files)(files_count);
@@ -2717,30 +2703,12 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     } else {
         full_files.clone()
     };
-    let mut layout = layout_right(
-        ui,
-        inner,
-        added,
-        removed,
-        &files_visual,
-        review_width,
-        has_shield,
-        busy,
-    );
+    let mut layout = layout_right(ui, inner, added, removed, &files_visual, review_width);
     if files_visual == full_files
         && layout.left_edge - changes_summary::CARD_GAP < inner.left() + 24.0
     {
         files_visual = number_only;
-        layout = layout_right(
-            ui,
-            inner,
-            added,
-            removed,
-            &files_visual,
-            review_width,
-            has_shield,
-            busy,
-        );
+        layout = layout_right(ui, inner, added, removed, &files_visual, review_width);
     }
 
     let left_rect = egui::Rect::from_min_max(
@@ -2826,27 +2794,6 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         out.card.review = control.review;
         out.card.scroll_to = control.scroll_to;
     }
-    if let Some(rect) = layout.spinner {
-        let label = t.checks_card_running;
-        let response = ui.interact(
-            rect,
-            egui::Id::unique(("result_checks_running", view.id)),
-            egui::Sense::hover(),
-        );
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-        response.on_hover_text(label);
-        crate::ui::paint_spinner(ui.painter(), rect);
-    }
-    if let Some(shield_rect) = layout.shield {
-        if let Some(on) = checks::shield_button(
-            ui,
-            shield_rect,
-            egui::Id::unique(("result_checks_switch", view.id)),
-            view.checks_enabled,
-        ) {
-            out.action = Some(ResultCardAction::SetChecksEnabled(on));
-        }
-    }
     let glyph = if *open {
         icons::EXPANDED
     } else {
@@ -2874,7 +2821,6 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let over_other = pointer.is_some_and(|pos| {
         checks_off_rect.is_some_and(|r| r.contains(pos))
             || layout.review.is_some_and(|r| r.contains(pos))
-            || layout.shield.is_some_and(|r| r.contains(pos))
             || layout.arrow.contains(pos)
             || scroll_bar_rect.is_some_and(|r| r.contains(pos))
     });
@@ -2939,6 +2885,65 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
 /// Draws the result card: the turn's picture on top, one row below, and one arrow opening checks
 /// then files. Picture-only mode keeps the picture and its optional files row.
 pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
+    ui.horizontal_top(|ui| {
+        // A card with checks reads as the checker's turn in the conversation.
+        let switched = if view.mode.has_checks() {
+            checker_avatar(ui, &view)
+        } else {
+            no_mark(ui);
+            None
+        };
+        let mut out = beside_mark(ui, |ui| show_card(ui, media, view));
+        if let Some(on) = switched {
+            out.action = Some(ResultCardAction::SetChecksEnabled(on));
+        }
+        out
+    })
+    .inner
+}
+
+/// A card nobody signs, on the same left edge as the others.
+pub(crate) fn unmarked<R>(ui: &mut egui::Ui, card: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal_top(|ui| {
+        no_mark(ui);
+        beside_mark(ui, card)
+    })
+    .inner
+}
+
+fn no_mark(ui: &mut egui::Ui) {
+    ui.allocate_exact_size(egui::vec2(AVATAR, 0.0), egui::Sense::hover());
+}
+
+/// Draws `card` after a mark, its edge exactly where a reply's backing starts.
+fn beside_mark<R>(ui: &mut egui::Ui, card: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(-crate::settings::background::backing_reach(ui.ctx()));
+    ui.vertical(card).inner
+}
+
+/// The checker's mark beside its card, where a CLI's mark sits beside a reply. On the current card
+/// it is also the checks switch; returns the state it asks for when clicked.
+fn checker_avatar(ui: &mut egui::Ui, view: &CardView<'_>) -> Option<bool> {
+    // As tall as the closed row, so the mark is level with it.
+    let (slot, _) = ui.allocate_exact_size(
+        egui::vec2(AVATAR, changes_summary::CARD_ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let rect = egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(AVATAR));
+    if !view.show_checks_switch {
+        checks::paint_shield(ui, rect, CHECKER_GLYPH, theme::ok(), true);
+        return None;
+    }
+    checks::shield_button_sized(
+        ui,
+        rect.expand(2.0),
+        egui::Id::unique(("result_checks_switch", view.id)),
+        view.checks_enabled,
+        CHECKER_GLYPH,
+    )
+}
+
+fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {
     let mut out = CardOut::default();
     let t = &crate::i18n::t().chat;
     let pair_ba = match view.mode {
@@ -5377,7 +5382,8 @@ mod tests {
                 .with_context_setup(theme::apply)
                 .build_ui_state(
                     |ui, state: &mut (FitState, f32)| {
-                        state.1 = ui.available_width();
+                        // What the checker's avatar leaves the card.
+                        state.1 = ui.available_width() - AVATAR - ui.spacing().item_spacing.x;
                         let _ = show(
                             ui,
                             &state.0.media,

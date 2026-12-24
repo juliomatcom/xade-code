@@ -240,17 +240,27 @@ pub fn fill_or_clear(ctx: &egui::Context, fill: Color32) -> Color32 {
     }
 }
 
+const BACKING_MARGIN: egui::Vec2 = egui::vec2(6.0, 4.0);
+
+/// How far a [`backed`] box reaches left of its text: nothing while no picture shows.
+pub fn backing_reach(ctx: &egui::Context) -> f32 {
+    if current(ctx).is_some() {
+        BACKING_MARGIN.x
+    } else {
+        0.0
+    }
+}
+
 /// Draws `body` on a soft backing while a picture shows, for text that has no card of its own; the
 /// picture stays clear around it.
 pub fn backed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    const MARGIN: egui::Vec2 = egui::vec2(6.0, 4.0);
     let backing = ui.painter().add(egui::Shape::Noop);
     let drawn = ui.vertical(body);
     if current(ui.ctx()).is_some() && drawn.response.rect.height() > 0.0 {
         ui.painter().set(
             backing,
             egui::epaint::RectShape::filled(
-                drawn.response.rect.expand2(MARGIN),
+                drawn.response.rect.expand2(BACKING_MARGIN),
                 CornerRadius::same(theme::CARD_RADIUS),
                 theme::glass(theme::bg_window()),
             ),

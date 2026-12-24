@@ -414,12 +414,45 @@ fn show_cut_and_rows(
     }
 }
 
+/// The checks shield, outlined in black like a CLI's mark; struck through while off.
+pub(crate) fn paint_shield(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    size: f32,
+    color: egui::Color32,
+    on: bool,
+) {
+    controls::paint_outlined_glyph(ui, rect, icons::SECURE, size, color);
+    if !on {
+        let scale = size / 13.0;
+        let half = egui::Vec2::splat(6.0 * scale);
+        let slash = [rect.center() - half, rect.center() + half];
+        let width = 1.5 * scale;
+        let outline = width + 2.0 * controls::GLYPH_OUTLINE;
+        for (width, color) in [(outline, egui::Color32::BLACK), (width, color)] {
+            ui.painter()
+                .line_segment(slash, egui::Stroke::new(width, color));
+        }
+    }
+}
+
 /// The shield switch of the card's checks row and the composers; returns the state it asks for when clicked.
 pub(crate) fn shield_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     id: egui::Id,
     on: bool,
+) -> Option<bool> {
+    shield_button_sized(ui, rect, id, on, 13.0)
+}
+
+/// [`shield_button`] with a custom glyph size, scaling the off-state slash to match.
+pub(crate) fn shield_button_sized(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    on: bool,
+    icon_size: f32,
 ) -> Option<bool> {
     let t = &crate::i18n::t().chat;
     let tip = if on {
@@ -447,13 +480,7 @@ pub(crate) fn shield_button(
             egui::StrokeKind::Inside,
         );
     }
-    controls::paint_centered_glyph(ui, rect, icons::SECURE, 13.0, color);
-    if !on {
-        let half = egui::Vec2::splat(6.0);
-        let slash = [rect.center() - half, rect.center() + half];
-        ui.painter()
-            .line_segment(slash, egui::Stroke::new(1.5, color));
-    }
+    paint_shield(ui, rect, icon_size, color, on);
     let keyboard = response.has_focus()
         && ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
@@ -614,9 +641,13 @@ fn expanded_row(
         body.clone()
     };
     let show_command = width >= COMMAND_MIN_WIDTH && !detail.is_empty();
+    // Every detail keeps the chip's inset, so commands and reasons end on one edge.
+    let cmd_pad_x = 6.0;
+    let cmd_pad_y = 2.0;
     let command_max = if show_command {
         let natural = text_width(ui, detail, &detail_font);
-        natural.min((width * 0.35).max(100.0))
+        // The chip's padding comes out of the room, not out of a command that fits it.
+        natural.min((width * 0.35).max(100.0) - 2.0 * cmd_pad_x)
     } else {
         0.0
     };
@@ -630,6 +661,7 @@ fn expanded_row(
     } else {
         0.0
     };
+    let command_box_width = command_width + 2.0 * cmd_pad_x;
     let gap = 8.0;
     let running = status == CheckStatus::Running;
     // A running row's spinner stands in for its icon.
@@ -639,7 +671,7 @@ fn expanded_row(
         0.0
     };
     let left_width = if show_command {
-        (width - command_width - gap - spinner_width).max(1.0)
+        (width - command_box_width - gap - spinner_width).max(1.0)
     } else {
         (width - spinner_width).max(1.0)
     };
@@ -705,17 +737,55 @@ fn expanded_row(
     child.add_space(remaining);
     if show_command {
         child.add_space(gap);
-        child
-            .add(
-                egui::Label::new(
-                    RichText::new(&clipped_command)
-                        .font(detail_font)
-                        .color(theme::text_muted()),
+        if row.detail_is_command {
+            let mut job = (*crate::chat::rich::markdown::highlight_code(
+                ui,
+                &detail_font,
+                theme::text_muted(),
+                "sh",
+                &clipped_command,
+            ))
+            .clone();
+            job.wrap.max_rows = 1;
+            job.wrap.max_width = command_width;
+            job.wrap.overflow_character = Some('\u{2026}');
+            let bg_slot = child.painter().add(egui::Shape::Noop);
+            child.add_space(cmd_pad_x);
+            let resp = child
+                .add(egui::Label::new(job).sense(Sense::hover()).truncate())
+                .on_hover_text(detail);
+            child.add_space(cmd_pad_x);
+            let pill = egui::Rect::from_min_max(
+                egui::pos2(resp.rect.left() - cmd_pad_x, resp.rect.top() - cmd_pad_y),
+                egui::pos2(
+                    resp.rect.right() + cmd_pad_x,
+                    resp.rect.bottom() + cmd_pad_y,
+                ),
+            );
+            child.painter().set(
+                bg_slot,
+                egui::epaint::RectShape::new(
+                    pill,
+                    egui::CornerRadius::same(theme::BUTTON_RADIUS),
+                    theme::glass(theme::bg_terminal()),
+                    egui::Stroke::NONE,
+                    egui::StrokeKind::Outside,
+                ),
+            );
+        } else {
+            child.add_space(cmd_pad_x);
+            child
+                .add(
+                    egui::Label::new(
+                        RichText::new(&clipped_command)
+                            .font(detail_font)
+                            .color(theme::text_muted()),
+                    )
+                    .sense(Sense::hover())
+                    .truncate(),
                 )
-                .sense(Sense::hover())
-                .truncate(),
-            )
-            .on_hover_text(detail);
+                .on_hover_text(detail);
+        }
     }
 }
 

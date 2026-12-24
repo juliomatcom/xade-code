@@ -410,9 +410,11 @@ impl TurnView<'_> {
                             None => self.reviewers,
                             Some(_) => &[],
                         };
-                        let card = changes_summary::show_with_review(
-                            ui, id, self.cwd, files, source, reviewers,
-                        );
+                        let card = result_card::unmarked(ui, |ui| {
+                            changes_summary::show_with_review(
+                                ui, id, self.cwd, files, source, reviewers,
+                            )
+                        });
                         (card.file, card.review)
                     }
                 };

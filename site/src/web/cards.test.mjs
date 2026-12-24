@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardTurnRange, checkGroups, checksRunning, placeCards, placeTeamCards, shownCheckStatus, startsTurn, teamCardMessageIds } from "./cards.ts";
+import { cardTurnRange, checkGroups, placeCards, placeTeamCards, shownCheckStatus, startsTurn, teamCardMessageIds } from "./cards.ts";
 import { applyOlder, initialState, reduce } from "./store.ts";
 import { buildTeamFeed } from "./team.ts";
 
@@ -393,9 +393,7 @@ test("a page that does not know image messages or fields still opens new desktop
   assert.deepEqual(reduce(state, { type: "image_failed", image_id: "i1", full: false }), state);
 });
 
-test("a card spins while any of its checks runs", () => {
+test("a running check is shown as running", () => {
   const check = (status) => ({ status, name: status, description: "" });
-  assert.equal(checksRunning([check("passed"), check("running")]), true);
-  assert.equal(checksRunning([check("passed"), check("stopped")]), false);
   assert.equal(shownCheckStatus(check("running"), 1000), "running");
 });

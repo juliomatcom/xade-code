@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CardPicture } from "./Image.tsx";
-import { checkGroups, checksRunning, shownCheckStatus } from "./cards.ts";
+import { checkGroups, shownCheckStatus } from "./cards.ts";
 import type { ShownCheckStatus } from "./cards.ts";
 import { useT } from "./useT.ts";
 import type { RemoteCard } from "./types.ts";
@@ -47,7 +47,11 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
               <>
                 {checkGroups(card.checks, staleBefore).map(({ state, names }) => (
                   <span className="ck ck-count" key={state} title={names.join("\n")}>
-                    <CheckMark status={state} />
+                    {state === "running" ? (
+                      <span className="spinner small-spinner" role="status" aria-label={t("card_checks_running")} />
+                    ) : (
+                      <CheckMark status={state} />
+                    )}
                     {t(`card_count_${state}`, { n: names.length })}
                   </span>
                 ))}
@@ -60,9 +64,6 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
             ) : null}
           </span>
           <span className="rtotals">
-            {checksRunning(card.checks) && (
-              <span className="spinner small-spinner" role="status" aria-label={t("card_checks_running")} />
-            )}
             {hasFiles && (
               <>
                 <span>{totalFiles === 1 ? t("card_files_one", { n: totalFiles }) : t("card_files_many", { n: totalFiles })}</span>

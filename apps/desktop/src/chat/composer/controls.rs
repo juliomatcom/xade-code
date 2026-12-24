@@ -209,7 +209,8 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
 pub(crate) fn checks_switch(ui: &mut egui::Ui, on: bool) -> Option<bool> {
     let side = ui.spacing().interact_size.y;
     let (id, rect) = ui.allocate_space(egui::Vec2::splat(side));
-    crate::chat::checks::shield_button(ui, rect, id, on)
+    let icon_size = (side * 0.62).max(16.0);
+    crate::chat::checks::shield_button_sized(ui, rect, id, on, icon_size)
 }
 
 /// Opens the Computer Use dialog; in the warning tone while the session may use the computer.

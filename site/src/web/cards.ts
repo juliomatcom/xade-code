@@ -126,11 +126,6 @@ export function teamCardMessageIds(opened: Pick<Opened, "members">): Set<string>
 }
 
 
-/// Whether any check of the card still runs in the background.
-export function checksRunning(checks: RemoteCardCheck[]): boolean {
-  return checks.some((c) => c.status === "running");
-}
-
 export type CheckState = "failed" | "running" | "passed" | "out_of_date" | "not_confirmed" | "stopped" | "not_run";
 
 /// The order of the closed row, as on the computer.
