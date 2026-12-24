@@ -107,12 +107,20 @@ pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
     rows
 }
 
-/// A short form of a shell command, for an observed check with no model name.
+/// A short form of a shell command, for an observed check with no model name: the detected
+/// check segment, past env assignments and wrappers.
 pub fn short_command(command: &str) -> String {
-    let command = command.split('|').next().unwrap_or(command).trim();
-    let mut words = command
-        .split_whitespace()
-        .filter(|word| !word.contains('='));
+    use crate::chat::result_card::{
+        command_start, detected_check_segment, is_env_assignment, shell_words,
+    };
+    let segment = detected_check_segment(command)
+        .unwrap_or_else(|| command.split('|').next().unwrap_or(command))
+        .trim();
+    let words = shell_words(segment);
+    let start = command_start(&words).unwrap_or(0);
+    let mut words = words[start..]
+        .iter()
+        .filter(|word| !is_env_assignment(word));
     let Some(first) = words.next() else {
         return String::new();
     };
@@ -120,7 +128,7 @@ pub fn short_command(command: &str) -> String {
     let mut parts = vec![first.to_string()];
     let next = words.next();
     match program {
-        "npm" | "pnpm" | "yarn" | "bun" => match next {
+        "npm" | "pnpm" | "yarn" | "bun" => match next.map(String::as_str) {
             Some("run") => {
                 parts.push("run".into());
                 if let Some(script) = words.next() {
@@ -130,6 +138,11 @@ pub fn short_command(command: &str) -> String {
             Some(other) => parts.push(other.to_string()),
             None => {}
         },
+        "python" | "python3" if next.map(String::as_str) == Some("-m") => {
+            if let Some(module) = words.next() {
+                return module.to_string();
+            }
+        }
         _ => {
             if let Some(word) = next.filter(|word| !word.starts_with('-')) {
                 parts.push(word.to_string());
@@ -223,16 +236,24 @@ fn clip_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> Strin
         return ellipsis.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 1 {
-        keep -= 1;
+    let mut fits = 0;
+    let mut over = chars.len();
+    while over - fits > 1 {
+        let keep = (fits + over) / 2;
         let mut candidate: String = chars[..keep].iter().collect();
         candidate.push_str(ellipsis);
         if measure(&candidate) <= max_width {
-            return candidate;
+            fits = keep;
+        } else {
+            over = keep;
         }
     }
-    ellipsis.to_string()
+    if fits == 0 {
+        return ellipsis.to_string();
+    }
+    let mut candidate: String = chars[..fits].iter().collect();
+    candidate.push_str(ellipsis);
+    candidate
 }
 
 fn badge_width(ui: &egui::Ui, icon: &str, name: &str) -> f32 {
@@ -768,6 +789,24 @@ mod tests {
         assert_eq!(short_command("npm run build -- --watch"), "npm run build");
         assert_eq!(short_command("npm test"), "npm test");
         assert_eq!(short_command("pytest -q"), "pytest");
+        assert_eq!(
+            short_command(
+                "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade"
+            ),
+            "cargo test"
+        );
+        assert_eq!(
+            short_command("env FOO=1 timeout 60 cargo test -p xade"),
+            "cargo test"
+        );
+        assert_eq!(
+            short_command("cd app && cargo build --release"),
+            "cargo build"
+        );
+        assert_eq!(short_command("time npm test"), "npm test");
+        assert_eq!(short_command("npx vitest run"), "vitest run");
+        assert_eq!(short_command("./check.sh --fast"), "./check.sh");
+        assert_eq!(short_command("python3 -m pytest -q"), "pytest");
         assert_eq!(badge_name("card tests"), "card tests");
         assert_eq!(badge_name("123456789012345678"), "123456789012345678");
         assert_eq!(
@@ -934,5 +973,26 @@ mod tests {
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
         let with_failure = row_tooltip(&row, CheckStatus::Failed);
         assert!(with_failure.starts_with("Failed\n"));
+    }
+
+    #[test]
+    fn clip_text_finds_the_longest_fit_by_binary_search() {
+        use std::cell::Cell;
+
+        let text: String = (0..200)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let calls = Cell::new(0);
+        let measure = |s: &str| {
+            calls.set(calls.get() + 1);
+            s.chars().count() as f32
+        };
+        let out = clip_text(&text, 12.0, measure);
+        let chars: Vec<char> = text.chars().collect();
+        let mut expected: String = chars[..11].iter().collect();
+        expected.push('\u{2026}');
+        assert_eq!(out, expected);
+        assert!(out.chars().count() <= 12);
+        assert!(calls.get() <= 12, "{} measure calls", calls.get());
     }
 }

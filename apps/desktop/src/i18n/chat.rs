@@ -325,6 +325,18 @@ pub struct Strings {
     pub checks_out_of_date: &'static str,
     /// Checks report: status word for an observed check whose result is unknown.
     pub checks_ran: &'static str,
+    /// Closed card row: count of passed checks.
+    pub checks_group_passed: fn(usize) -> String,
+    /// Closed card row: count of failed checks.
+    pub checks_group_failed: fn(usize) -> String,
+    /// Closed card row: count of out-of-date checks.
+    pub checks_group_out_of_date: fn(usize) -> String,
+    /// Closed card row: count of unconfirmed checks.
+    pub checks_group_not_confirmed: fn(usize) -> String,
+    /// Closed card row: count of checks that did not run.
+    pub checks_group_not_run: fn(usize) -> String,
+    /// Closed card row: one failed check's name with the word failed.
+    pub checks_failed_name: fn(&str) -> String,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
     /// Checks report: nothing reported or observed.
@@ -566,6 +578,12 @@ pub const EN: Strings = Strings {
     checks_not_run: "Not run",
     checks_out_of_date: "Out of date",
     checks_ran: "Ran",
+    checks_group_passed: |n| format!("{n} checks passed"),
+    checks_group_failed: |n| format!("{n} checks failed"),
+    checks_group_out_of_date: |n| format!("{n} checks out of date"),
+    checks_group_not_confirmed: |n| format!("{n} checks not confirmed"),
+    checks_group_not_run: |n| format!("{n} checks not run"),
+    checks_failed_name: |name| format!("{name} failed"),
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_none: "No checks reported",
     checks_off: "Checks off",

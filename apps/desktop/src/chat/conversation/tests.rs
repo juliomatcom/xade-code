@@ -1282,7 +1282,7 @@ fn no_ghost_card_screenshots_in_chat() {
             v.session.provider_id = ProviderId::Antigravity;
         }
         card_cases::apply_shared(case, &mut v);
-        let mut h = card_harness(v);
+        let mut h = card_harness_with(v, card_cases::workspace_last_edit(case));
         if card_cases::loads_media(case) {
             load_card_media(&mut h);
         }
@@ -2281,7 +2281,9 @@ fn a_reported_turn_keeps_its_checks_in_a_row_without_known_files_or_once_older()
 /// picture exist, with no loose chips and no "0 files".
 #[test]
 fn no_ghost_cards_case_table_in_chat() {
-    use crate::chat::conversation::card_cases::{self, Expect, Picture, CHECK_LABEL, CHECK_NAME};
+    use crate::chat::conversation::card_cases::{
+        self, Expect, GroupCase, Picture, CHECK_LABEL, CHECK_NAME,
+    };
     use egui_kittest::kittest::Queryable;
     let pictures = card_cases::Pictures::new();
     let t = &crate::i18n::EN.chat;
@@ -2291,7 +2293,7 @@ fn no_ghost_cards_case_table_in_chat() {
             v.session.provider_id = ProviderId::Antigravity;
         }
         card_cases::apply_shared(case, &mut v);
-        let mut h = card_harness(v);
+        let mut h = card_harness_with(v, card_cases::workspace_last_edit(case));
         if card_cases::loads_media(case) {
             load_card_media(&mut h);
         }
@@ -2328,7 +2330,37 @@ fn no_ghost_cards_case_table_in_chat() {
                         "{context}: picture drawn={picture}"
                     );
                 }
-                if off {
+                if case.group != GroupCase::None {
+                    assert!(!has("No checks reported"), "{context}: report present");
+                    match case.group {
+                        GroupCase::SixPassed => {
+                            assert!(has("6 checks passed"), "{context}: grouped passed count")
+                        }
+                        GroupCase::OneFailedFivePassed => {
+                            assert!(has("chat tests failed"), "{context}: named failure");
+                            assert!(has("5 checks passed"), "{context}: grouped passed count");
+                        }
+                        GroupCase::SixOutOfDate => {
+                            assert!(
+                                has("6 checks out of date"),
+                                "{context}: grouped stale count"
+                            )
+                        }
+                        GroupCase::ThreePassed => {
+                            for name in ["alpha", "beta", "gamma"] {
+                                assert!(
+                                    has(&format!("Passed: {name}")),
+                                    "{context}: named pass {name}"
+                                );
+                            }
+                            assert!(!has("3 checks passed"), "{context}: no group for three");
+                        }
+                        GroupCase::FiveFailed => {
+                            assert!(has("5 checks failed"), "{context}: grouped failure count")
+                        }
+                        GroupCase::None => {}
+                    }
+                } else if off {
                     assert!(has("Checks off"), "{context}: checks off item");
                     assert!(!has("No checks reported"), "{context}: no checks none");
                     assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks off hides rows");
@@ -3516,8 +3548,8 @@ fn cut_checks_show_in_the_plus_count_and_tooltip_even_when_all_listed_fit() {
     h.set_size(egui::vec2(1800.0, 900.0));
     h.run_steps(3);
     assert!(
-        h.query_by_label("Not confirmed: p19").is_some(),
-        "all 20 listed checks fit"
+        h.query_by_label("20 checks not confirmed").is_some(),
+        "all 20 listed checks fit in one group"
     );
     let plus = h
         .query_all_by_label_contains("+5")
@@ -3539,7 +3571,7 @@ fn cut_checks_show_in_the_plus_count_and_tooltip_even_when_all_listed_fit() {
 }
 
 #[test]
-fn an_overflow_that_hides_a_failure_is_red() {
+fn a_narrow_group_shows_its_dot_and_number_and_keeps_the_full_wording() {
     use egui_kittest::kittest::{NodeT as _, Queryable};
     let mut report = String::new();
     for i in 0..8 {
@@ -3548,6 +3580,97 @@ fn an_overflow_that_hides_a_failure_is_red() {
         ));
     }
     let mut h = card_harness(vm(checks_turn(&report, &[])));
+    h.set_size(egui::vec2(280.0, 900.0));
+    h.run_steps(3);
+    let node = h
+        .query_all_by_role(egui::accesskit::Role::Label)
+        .find(|node| {
+            node.accesskit_node()
+                .value()
+                .or_else(|| node.accesskit_node().label())
+                .is_some_and(|text| text == "8 checks failed")
+        })
+        .expect("the full group wording stays accessible");
+    let node_rect = node.rect();
+    assert!(
+        !h.query_all_by_label_contains("+").any(|plus| {
+            plus.accesskit_node()
+                .value()
+                .or_else(|| plus.accesskit_node().label())
+                .is_some_and(|text| text.starts_with('+') && text.contains("Failed"))
+        }),
+        "the group shortens to its number instead of overflowing"
+    );
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(egui::Color32::WHITE, |s| s.format.color);
+                out.push((
+                    t.galley.text().to_string(),
+                    color,
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    let (_, color, _) = texts
+        .iter()
+        .find(|(text, _, rect)| text == "8" && node_rect.intersects(*rect))
+        .expect("the narrow group paints just its number");
+    assert_eq!(*color, crate::settings::theme::danger());
+    h.hover_at(node_rect.center());
+    h.run_steps(40);
+    assert!(
+        h.query_by_label_contains("failing-check-0").is_some(),
+        "hovering the group lists its names"
+    );
+}
+
+#[test]
+fn the_open_card_still_lists_every_check_in_a_group() {
+    use egui_kittest::kittest::Queryable;
+    let mut report = String::new();
+    let mut observed = Vec::new();
+    for i in 1..=6 {
+        report.push_str(&format!("pass | check {i} | Check {i} | ./check-{i}.sh\n"));
+        observed.push((format!("./check-{i}.sh"), "ok"));
+    }
+    let report = report.trim_end();
+    let observed: Vec<(&str, &str, bool)> = observed
+        .iter()
+        .map(|(command, output)| (command.as_str(), *output, false))
+        .collect();
+    let mut h = card_harness(vm(checks_turn(report, &observed)));
+    assert!(h.query_by_label("6 checks passed").is_some());
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
+    for i in 1..=6 {
+        assert!(
+            h.query_by_label_contains(&format!("check {i}")).is_some(),
+            "check {i} is listed in the open card"
+        );
+    }
+}
+
+#[test]
+fn an_overflow_that_hides_a_failure_is_red() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let report = "fail | failing-check-with-a-very-long-name-0 | Failure 0 | ./fail-0.sh\n\
+        fail | failing-check-with-a-very-long-name-1 | Failure 1 | ./fail-1.sh\n\
+        fail | failing-check-with-a-very-long-name-2 | Failure 2 | ./fail-2.sh";
+    let mut h = card_harness(vm(checks_turn(report, &[])));
     h.set_size(egui::vec2(360.0, 900.0));
     h.run_steps(3);
     let node_text = |node: &egui_kittest::Node<'_>| -> String {

@@ -960,11 +960,15 @@ struct TeamCaseState {
     members: HashMap<SessionId, SessionVm>,
     cache: CommonMarkCache,
     media: crate::chat::media::MediaCache,
+    workspace_last_edit: Option<time::OffsetDateTime>,
     tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
     _rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
 }
 
-fn team_case_harness(member: SessionVm) -> egui_kittest::Harness<'static, TeamCaseState> {
+fn team_case_harness(
+    member: SessionVm,
+    workspace_last_edit: Option<time::OffsetDateTime>,
+) -> egui_kittest::Harness<'static, TeamCaseState> {
     use xade_core::MultiSession;
     let sid = member.session.id;
     let now = member.session.created_at;
@@ -986,6 +990,7 @@ fn team_case_harness(member: SessionVm) -> egui_kittest::Harness<'static, TeamCa
         members,
         cache: CommonMarkCache::default(),
         media: Default::default(),
+        workspace_last_edit,
         tx,
         _rx: rx,
     };
@@ -996,7 +1001,7 @@ fn team_case_harness(member: SessionVm) -> egui_kittest::Harness<'static, TeamCa
             move |ui, w: &mut TeamCaseState| {
                 let env = Env {
                     presnap: None,
-                    workspace_last_edit: None,
+                    workspace_last_edit: w.workspace_last_edit,
                     app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     cmd_tx: &w.tx,
                     providers: &[],
@@ -1055,7 +1060,7 @@ fn no_ghost_card_screenshots_in_team_tab() {
         member.messages = card_cases::messages(case, &pictures);
         member.status = SessionStatus::Idle;
         card_cases::apply_shared(case, &mut member);
-        let mut h = team_case_harness(member);
+        let mut h = team_case_harness(member, card_cases::workspace_last_edit(case));
         if card_cases::loads_media(case) {
             load_team_media(&mut h);
         }
@@ -1071,7 +1076,9 @@ fn no_ghost_card_screenshots_in_team_tab() {
 
 #[test]
 fn no_ghost_cards_case_table_in_team_tab() {
-    use crate::chat::conversation::card_cases::{self, Expect, Picture, CHECK_LABEL, CHECK_NAME};
+    use crate::chat::conversation::card_cases::{
+        self, Expect, GroupCase, Picture, CHECK_LABEL, CHECK_NAME,
+    };
     use egui_kittest::kittest::Queryable;
     let pictures = card_cases::Pictures::new();
     let t = &crate::i18n::EN.chat;
@@ -1084,7 +1091,7 @@ fn no_ghost_cards_case_table_in_team_tab() {
         member.messages = card_cases::messages(case, &pictures);
         member.status = SessionStatus::Idle;
         card_cases::apply_shared(case, &mut member);
-        let mut h = team_case_harness(member);
+        let mut h = team_case_harness(member, card_cases::workspace_last_edit(case));
         if card_cases::loads_media(case) {
             load_team_media(&mut h);
         }
@@ -1122,7 +1129,37 @@ fn no_ghost_cards_case_table_in_team_tab() {
                         "{context}: picture drawn={picture}"
                     );
                 }
-                if off {
+                if case.group != GroupCase::None {
+                    assert!(!has("No checks reported"), "{context}: report present");
+                    match case.group {
+                        GroupCase::SixPassed => {
+                            assert!(has("6 checks passed"), "{context}: grouped passed count")
+                        }
+                        GroupCase::OneFailedFivePassed => {
+                            assert!(has("chat tests failed"), "{context}: named failure");
+                            assert!(has("5 checks passed"), "{context}: grouped passed count");
+                        }
+                        GroupCase::SixOutOfDate => {
+                            assert!(
+                                has("6 checks out of date"),
+                                "{context}: grouped stale count"
+                            )
+                        }
+                        GroupCase::ThreePassed => {
+                            for name in ["alpha", "beta", "gamma"] {
+                                assert!(
+                                    has(&format!("Passed: {name}")),
+                                    "{context}: named pass {name}"
+                                );
+                            }
+                            assert!(!has("3 checks passed"), "{context}: no group for three");
+                        }
+                        GroupCase::FiveFailed => {
+                            assert!(has("5 checks failed"), "{context}: grouped failure count")
+                        }
+                        GroupCase::None => {}
+                    }
+                } else if off {
                     assert!(has("Checks off"), "{context}: checks off item");
                     assert!(!has("No checks reported"), "{context}: no checks none");
                     assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks off hides rows");

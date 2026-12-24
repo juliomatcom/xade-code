@@ -498,18 +498,29 @@ fn middle_truncate(text: &str, max_width: f32, measure: &dyn Fn(&str) -> f32) ->
         return ellipsis.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    for keep in (1..chars.len()).rev() {
+    let candidate = |keep: usize| {
         let front = keep / 2;
         let back = keep - front;
         let mut candidate = String::new();
         candidate.extend(&chars[..front]);
         candidate.push_str(ellipsis);
         candidate.extend(&chars[chars.len() - back..]);
-        if measure(&candidate) <= max_width {
-            return candidate;
+        candidate
+    };
+    let mut fits = 0;
+    let mut over = chars.len();
+    while over - fits > 1 {
+        let keep = (fits + over) / 2;
+        if measure(&candidate(keep)) <= max_width {
+            fits = keep;
+        } else {
+            over = keep;
         }
     }
-    ellipsis.to_string()
+    if fits == 0 {
+        return ellipsis.to_string();
+    }
+    candidate(fits)
 }
 
 fn path_job(ui: &egui::Ui, rel: &Path, max_width: f32) -> egui::text::LayoutJob {
@@ -1174,5 +1185,27 @@ mod tests {
         assert!(!FileChange::from(&file(Owner::Own)).shared);
         assert!(!FileChange::from(&file(Owner::Other)).shared);
         assert!(FileChange::from(&file(Owner::Shared)).shared);
+    }
+
+    #[test]
+    fn middle_truncate_finds_the_longest_fit_by_binary_search() {
+        use std::cell::Cell;
+
+        let text: String = (0..200)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let calls = Cell::new(0);
+        let measure = |s: &str| {
+            calls.set(calls.get() + 1);
+            s.chars().count() as f32
+        };
+        let out = middle_truncate(&text, 12.0, &measure);
+        let chars: Vec<char> = text.chars().collect();
+        let mut expected: String = chars[..5].iter().collect();
+        expected.push('\u{2026}');
+        expected.extend(&chars[194..]);
+        assert_eq!(out, expected);
+        assert!(out.chars().count() <= 12);
+        assert!(calls.get() <= 12, "{} measure calls", calls.get());
     }
 }

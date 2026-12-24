@@ -437,7 +437,7 @@ fn observed_shell_checks(turn: &[Message], provider: ProviderId) -> Vec<Observed
         let whole = outcome;
         for (i, &raw) in raw_segments.iter().enumerate() {
             let segment = matching_tokens(raw);
-            if segment.is_empty() {
+            if segment.is_empty() || !is_command_segment(raw) {
                 continue;
             }
             let printed = (!background)
@@ -628,14 +628,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 }
             }
             for obs in latest {
-                let fixed = obs.outcome == CheckOutcome::Failed
-                    && observed.iter().any(|later| {
-                        later.started_at > obs.started_at
-                            && later.kind == obs.kind
-                            && later.outcome == CheckOutcome::Passed
-                    });
+                if obs.outcome == CheckOutcome::Failed && observed_fixed(obs, observed, None) {
+                    continue;
+                }
                 let (status, started_at) = match obs.outcome {
-                    CheckOutcome::Failed if fixed => (CheckStatus::OutOfDate, None),
                     CheckOutcome::Failed => (CheckStatus::Failed, None),
                     CheckOutcome::Passed => (CheckStatus::Passed, Some(obs.started_at)),
                     CheckOutcome::Ran => (CheckStatus::Ran, None),
@@ -660,11 +656,11 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 })
                 .filter(|(_, tokens, _)| !tokens.is_empty())
                 .collect();
-            for check in report {
+            for check in &report {
                 let latest = latest_matching(observed, &check.detail);
-                let name = check.name;
-                let description = check.description;
-                let detail = check.detail;
+                let name = check.name.clone();
+                let description = check.description.clone();
+                let detail = check.detail.clone();
                 match check.status {
                     ReportedStatus::Pass => {
                         let (status, started_at) = match latest {
@@ -748,22 +744,16 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 if covered_by_fail || covered_by_pass {
                     continue;
                 }
-                let fixed = observed.iter().any(|later| {
-                    later.started_at > obs.started_at
-                        && later.kind == obs.kind
-                        && later.outcome == CheckOutcome::Passed
-                });
+                if observed_fixed(obs, observed, Some(report.as_slice())) {
+                    continue;
+                }
                 rows.push(CheckRow {
-                    status: if fixed {
-                        CheckStatus::OutOfDate
-                    } else {
-                        CheckStatus::Failed
-                    },
+                    status: CheckStatus::Failed,
                     name: checks::short_command(&obs.command),
                     description: String::new(),
                     detail: obs.command.clone(),
                     detail_is_command: true,
-                    started_at: if fixed { None } else { Some(obs.started_at) },
+                    started_at: Some(obs.started_at),
                 });
             }
         }
@@ -778,6 +768,110 @@ fn tokens_contain(haystack: &[String], needle: &[String]) -> bool {
         && haystack
             .windows(needle.len())
             .any(|window| window == needle)
+}
+
+/// Tokens that identify a check attempt: env, wrappers, redirections and pipes are already
+/// stripped from segments; `--no-run` and `-j N` do not change which check it is.
+fn identity_tokens(tokens: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for token in tokens {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if token == "--no-run" {
+            continue;
+        }
+        if matches!(token.as_str(), "-j" | "--jobs") {
+            skip = true;
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix("-j") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+        }
+        if let Some(rest) = token.strip_prefix("--jobs=") {
+            if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+        }
+        out.push(token.clone());
+    }
+    out
+}
+
+fn same_check(a: &[String], b: &[String]) -> bool {
+    tokens_contain(a, b) || tokens_contain(b, a)
+}
+
+/// The identity tokens of a check attempt's check segments; failed segments when known.
+fn check_segments(obs: &ObservedCheck) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
+    let mut failed = Vec::new();
+    for (i, segment) in obs.segments.iter().enumerate() {
+        if segment_check(segment).is_none() {
+            continue;
+        }
+        let tokens = identity_tokens(segment);
+        if tokens.is_empty() {
+            continue;
+        }
+        if obs.segment_outcomes.get(i) == Some(&CheckOutcome::Failed) {
+            failed.push(tokens.clone());
+        }
+        all.push(tokens);
+    }
+    if failed.is_empty() {
+        all
+    } else {
+        failed
+    }
+}
+
+/// Whether a later run of the same check passed, or ran without failure and a matching
+/// reported check says it passed.
+fn later_passes(
+    later: &ObservedCheck,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) -> bool {
+    match later.outcome {
+        CheckOutcome::Passed => true,
+        CheckOutcome::Failed => false,
+        CheckOutcome::Ran => report.is_some_and(|report| {
+            report.iter().any(|check| {
+                check.status == ReportedStatus::Pass
+                    && latest_matching(observed, &check.detail).is_some_and(|matched| {
+                        std::ptr::eq(matched.obs, later) && matched.outcome != CheckOutcome::Failed
+                    })
+            })
+        }),
+    }
+}
+
+/// Whether a failed observed check was fixed by a later passing run of the same check.
+fn observed_fixed(
+    obs: &ObservedCheck,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) -> bool {
+    let failed = check_segments(obs);
+    if failed.is_empty() {
+        return false;
+    }
+    observed.iter().any(|later| {
+        later.started_at > obs.started_at
+            && later.kind == obs.kind
+            && later_passes(later, observed, report)
+            && {
+                let passed = check_segments(later);
+                failed
+                    .iter()
+                    .all(|fail| passed.iter().any(|pass| same_check(fail, pass)))
+            }
+    })
 }
 
 /// Normalized tokens of one shell segment: no redirections, env assignments or launcher prefix.
@@ -927,7 +1021,7 @@ pub fn normalize_command(command: &str) -> String {
 }
 
 /// Shell-like words with redirection operators and their targets removed.
-fn command_tokens(command: &str) -> Vec<String> {
+pub(crate) fn command_tokens(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut skip_target = false;
     for word in shell_words(command) {
@@ -1024,15 +1118,61 @@ enum Runner {
     Unknown,
 }
 
-const DENIED_PROGRAMS: &[&str] = &["rg", "grep", "echo", "cat", "sed", "git"];
+const DENIED_PROGRAMS: &[&str] = &[
+    "rg", "grep", "echo", "cat", "sed", "git", "printf", "awk", "perl", "find", "ls", "head",
+    "tail", "tee", "cut", "sort", "tr", "xargs",
+];
 
-/// Splits a shell command on `&&`, `||`, `;`, `|` and newlines, keeping quoted text together.
+/// Whether a shell segment is a real command, not text in arguments of grep, sed, git or a
+/// python `-c` script.
+fn is_command_segment(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    if trimmed.starts_with('\'')
+        || trimmed.starts_with('"')
+        || trimmed.starts_with("$'")
+        || trimmed.starts_with("$\"")
+    {
+        return false;
+    }
+    let words = shell_words(raw);
+    let Some(start) = command_start(&words) else {
+        return false;
+    };
+    let Some(program_word) = words.get(start) else {
+        return false;
+    };
+    let program = program_name(program_word);
+    if DENIED_PROGRAMS
+        .iter()
+        .any(|denied| program.eq_ignore_ascii_case(denied))
+    {
+        return false;
+    }
+    if program.to_ascii_lowercase().starts_with("python") {
+        for word in &words[start + 1..] {
+            if !word.starts_with('-') || word == "-" {
+                break;
+            }
+            if !word.starts_with("--") && word.chars().skip(1).any(|c| c == 'c') {
+                return false;
+            }
+            if word == "-m" || word.chars().skip(1).any(|c| c == 'm') {
+                break;
+            }
+        }
+    }
+    true
+}
+
+/// Splits a shell command on `&&`, `||`, `;`, `|` and newlines, keeping quoted text together
+/// and dropping heredoc bodies and their delimiters.
 fn split_segments(command: &str) -> Vec<&str> {
     let bytes = command.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
     let mut i = 0;
     let mut quote: Option<u8> = None;
+    let mut heredocs: Vec<(String, bool)> = Vec::new();
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
@@ -1051,6 +1191,57 @@ fn split_segments(command: &str) -> Vec<&str> {
             b'\'' | b'"' => {
                 quote = Some(b);
                 i += 1;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') && bytes.get(i + 2) != Some(&b'<') => {
+                let mut j = i + 2;
+                let strip_tabs = bytes.get(j) == Some(&b'-');
+                if strip_tabs {
+                    j += 1;
+                }
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                let mut delim = String::new();
+                let mut dq: Option<u8> = None;
+                while j < bytes.len() {
+                    let c = bytes[j];
+                    if let Some(q) = dq {
+                        if c == q {
+                            dq = None;
+                            j += 1;
+                        } else if c == b'\\' && q == b'"' && j + 1 < bytes.len() {
+                            delim.push(bytes[j + 1] as char);
+                            j += 2;
+                        } else {
+                            delim.push(c as char);
+                            j += 1;
+                        }
+                        continue;
+                    }
+                    match c {
+                        b'\'' | b'"' => {
+                            dq = Some(c);
+                            j += 1;
+                        }
+                        b'\\' if j + 1 < bytes.len() => {
+                            delim.push(bytes[j + 1] as char);
+                            j += 2;
+                        }
+                        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b')' | b'<' | b'>' => {
+                            break
+                        }
+                        _ => {
+                            delim.push(c as char);
+                            j += 1;
+                        }
+                    }
+                }
+                if delim.is_empty() {
+                    i += 2;
+                } else {
+                    heredocs.push((delim, strip_tabs));
+                    i = j;
+                }
             }
             b'&' if bytes.get(i + 1) == Some(&b'&') => {
                 out.push(&command[start..i]);
@@ -1073,6 +1264,35 @@ fn split_segments(command: &str) -> Vec<&str> {
                     i += 1;
                 }
                 start = i;
+                if !heredocs.is_empty() {
+                    let mut pos = i;
+                    while !heredocs.is_empty() {
+                        let (delim, strip_tabs) = heredocs.remove(0);
+                        while pos < bytes.len() {
+                            let line_end = bytes[pos..]
+                                .iter()
+                                .position(|&c| c == b'\n')
+                                .map_or(bytes.len(), |p| pos + p);
+                            let line = &command[pos..line_end];
+                            let line = line.strip_suffix('\r').unwrap_or(line);
+                            let cmp = if strip_tabs {
+                                line.trim_start_matches('\t')
+                            } else {
+                                line
+                            };
+                            pos = if line_end < bytes.len() {
+                                line_end + 1
+                            } else {
+                                bytes.len()
+                            };
+                            if cmp == delim {
+                                break;
+                            }
+                        }
+                    }
+                    i = pos;
+                    start = pos;
+                }
             }
             _ => i += 1,
         }
@@ -1082,7 +1302,7 @@ fn split_segments(command: &str) -> Vec<&str> {
 }
 
 /// Shell-like word splitting of one segment, stripping quotes and handling escapes.
-fn shell_words(segment: &str) -> Vec<String> {
+pub(crate) fn shell_words(segment: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut has = false;
@@ -1143,7 +1363,7 @@ fn program_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-fn is_env_assignment(word: &str) -> bool {
+pub(crate) fn is_env_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
@@ -1157,7 +1377,7 @@ fn is_env_assignment(word: &str) -> bool {
 
 /// Where the actual command starts after assignments (`PATH=...`) and launcher prefixes
 /// (`timeout`, `env`, `systemd-run ... --`, `npx`).
-fn command_start(words: &[String]) -> Option<usize> {
+pub(crate) fn command_start(words: &[String]) -> Option<usize> {
     let mut i = 0;
     loop {
         while i < words.len() && is_env_assignment(&words[i]) {
@@ -1232,7 +1452,7 @@ fn command_start(words: &[String]) -> Option<usize> {
     }
 }
 
-fn detect_command(command: &str) -> Option<(CheckKind, Runner)> {
+fn detected_segment(command: &str) -> Option<(&str, (CheckKind, Runner))> {
     let mut first = None;
     let mut tests = None;
     for segment in split_segments(command) {
@@ -1240,17 +1460,34 @@ fn detect_command(command: &str) -> Option<(CheckKind, Runner)> {
             continue;
         };
         if found.0 == CheckKind::Tests && tests.is_none() {
-            tests = Some(found);
+            tests = Some((segment, found));
         }
         if first.is_none() {
-            first = Some(found);
+            first = Some((segment, found));
         }
     }
     tests.or(first)
 }
 
+fn detect_command(command: &str) -> Option<(CheckKind, Runner)> {
+    detected_segment(command).map(|(_, found)| found)
+}
+
+/// The shell segment holding the detected check, for row names.
+pub(crate) fn detected_check_segment(command: &str) -> Option<&str> {
+    detected_segment(command).map(|(segment, _)| segment)
+}
+
 /// The check kind and runner of one shell segment, if it is a build/test command.
 fn segment_detect(segment: &str) -> Option<(CheckKind, Runner)> {
+    let trimmed = segment.trim_start();
+    if trimmed.starts_with('\'')
+        || trimmed.starts_with('"')
+        || trimmed.starts_with("$'")
+        || trimmed.starts_with("$\"")
+    {
+        return None;
+    }
     let words = shell_words(segment);
     let start = command_start(&words)?;
     let program_word = words.get(start)?;
@@ -1660,7 +1897,152 @@ fn layout_right(
     }
 }
 
-fn fit_checks(widths: &[f32], cut: usize, avail: f32, plus_width: impl Fn(usize) -> f32) -> usize {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosedState {
+    Failed,
+    OutOfDate,
+    NotConfirmed,
+    NotRun,
+    Passed,
+}
+
+fn closed_state(status: CheckStatus) -> ClosedState {
+    match status {
+        CheckStatus::Failed => ClosedState::Failed,
+        CheckStatus::Passed => ClosedState::Passed,
+        CheckStatus::OutOfDate => ClosedState::OutOfDate,
+        CheckStatus::NotRun => ClosedState::NotRun,
+        CheckStatus::NotConfirmed | CheckStatus::PassedReported | CheckStatus::Ran => {
+            ClosedState::NotConfirmed
+        }
+    }
+}
+
+fn closed_state_status(state: ClosedState) -> CheckStatus {
+    match state {
+        ClosedState::Failed => CheckStatus::Failed,
+        ClosedState::OutOfDate => CheckStatus::OutOfDate,
+        ClosedState::NotConfirmed => CheckStatus::NotConfirmed,
+        ClosedState::NotRun => CheckStatus::NotRun,
+        ClosedState::Passed => CheckStatus::Passed,
+    }
+}
+
+struct ClosedItem {
+    status: CheckStatus,
+    label: String,
+    short_label: Option<String>,
+    accessible: String,
+    tooltip: String,
+    count: usize,
+    rows: Vec<usize>,
+}
+
+fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> {
+    let t = &crate::i18n::t().chat;
+    let mut groups: Vec<(ClosedState, Vec<usize>)> = Vec::new();
+    for (i, status) in statuses.iter().enumerate() {
+        let state = closed_state(*status);
+        if let Some((_, idxs)) = groups.iter_mut().find(|(s, _)| *s == state) {
+            idxs.push(i);
+        } else {
+            groups.push((state, vec![i]));
+        }
+    }
+    groups.sort_by_key(|(state, _)| match state {
+        ClosedState::Failed => 0,
+        ClosedState::Passed => 2,
+        _ => 1,
+    });
+    let mut items = Vec::new();
+    for (state, mut idxs) in groups {
+        if state == ClosedState::Failed {
+            idxs.sort_by(|&a, &b| rows[a].name.cmp(&rows[b].name));
+            if idxs.len() > 3 {
+                let full = (t.checks_group_failed)(idxs.len());
+                let mut tooltip = full.clone();
+                for &i in &idxs {
+                    tooltip.push('\n');
+                    tooltip.push_str(&rows[i].name);
+                }
+                items.push(ClosedItem {
+                    status: CheckStatus::Failed,
+                    label: full.clone(),
+                    short_label: Some(idxs.len().to_string()),
+                    accessible: full,
+                    tooltip,
+                    count: idxs.len(),
+                    rows: idxs,
+                });
+            } else {
+                for i in idxs {
+                    let name = checks::badge_name(&rows[i].name);
+                    let label = (t.checks_failed_name)(&name);
+                    items.push(ClosedItem {
+                        status: CheckStatus::Failed,
+                        label: label.clone(),
+                        short_label: None,
+                        accessible: label,
+                        tooltip: checks::row_tooltip(&rows[i], CheckStatus::Failed),
+                        count: 1,
+                        rows: vec![i],
+                    });
+                }
+            }
+            continue;
+        }
+        if idxs.len() > 3 {
+            let full = match state {
+                ClosedState::Passed => (t.checks_group_passed)(idxs.len()),
+                ClosedState::OutOfDate => (t.checks_group_out_of_date)(idxs.len()),
+                ClosedState::NotConfirmed => (t.checks_group_not_confirmed)(idxs.len()),
+                ClosedState::NotRun => (t.checks_group_not_run)(idxs.len()),
+                ClosedState::Failed => unreachable!(),
+            };
+            let mut tooltip = full.clone();
+            for &i in &idxs {
+                tooltip.push('\n');
+                tooltip.push_str(&rows[i].name);
+            }
+            items.push(ClosedItem {
+                status: closed_state_status(state),
+                label: full.clone(),
+                short_label: Some(idxs.len().to_string()),
+                accessible: full,
+                tooltip,
+                count: idxs.len(),
+                rows: idxs,
+            });
+        } else {
+            for i in idxs {
+                let name = checks::badge_name(&rows[i].name);
+                items.push(ClosedItem {
+                    status: statuses[i],
+                    label: name,
+                    short_label: None,
+                    accessible: format!("{}: {}", checks::status_line(statuses[i]), rows[i].name),
+                    tooltip: checks::row_tooltip(&rows[i], statuses[i]),
+                    count: 1,
+                    rows: vec![i],
+                });
+            }
+        }
+    }
+    items
+}
+
+fn closed_item_width(ui: &egui::Ui, label: &str, status: CheckStatus) -> f32 {
+    let look = check_look(status);
+    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, label, &check_font(ui, look.bold))
+}
+
+fn fit_closed(
+    widths: &[f32],
+    counts: &[usize],
+    cut: usize,
+    avail: f32,
+    plus_width: impl Fn(usize) -> f32,
+) -> usize {
     for k in (0..=widths.len()).rev() {
         let shown: f32 = widths[..k].iter().sum::<f32>()
             + if k > 0 {
@@ -1668,7 +2050,7 @@ fn fit_checks(widths: &[f32], cut: usize, avail: f32, plus_width: impl Fn(usize)
             } else {
                 0.0
             };
-        let hidden = widths.len() - k + cut;
+        let hidden: usize = counts[k..].iter().sum::<usize>() + cut;
         let plus = if hidden > 0 {
             CHECK_ITEM_GAP + plus_width(hidden)
         } else {
@@ -1715,9 +2097,9 @@ fn check_look(status: CheckStatus) -> CheckLook {
             bold: false,
         },
         CheckStatus::OutOfDate => CheckLook {
-            dot: theme::warn(),
+            dot: theme::text_muted(),
             hollow: false,
-            text: theme::warn(),
+            text: theme::text_muted(),
             bold: false,
         },
     }
@@ -1732,18 +2114,6 @@ fn check_font(ui: &egui::Ui, bold: bool) -> egui::FontId {
     }
 }
 
-fn check_item_width(ui: &egui::Ui, name: &str, status: CheckStatus) -> f32 {
-    let look = check_look(status);
-    CHECK_DOT + CHECK_DOT_GAP + text_width(ui, name, &check_font(ui, look.bold))
-}
-
-fn hidden_has_failure(rows: &[CheckRow], statuses: &[CheckStatus], shown: usize) -> bool {
-    rows.iter()
-        .zip(statuses)
-        .skip(shown)
-        .any(|(_, status)| *status == CheckStatus::Failed)
-}
-
 fn plus_color(failed: bool) -> egui::Color32 {
     if failed {
         theme::danger()
@@ -1752,19 +2122,18 @@ fn plus_color(failed: bool) -> egui::Color32 {
     }
 }
 
-fn paint_check_item(
+fn paint_closed_item(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     id: egui::Id,
-    row: &CheckRow,
-    status: CheckStatus,
+    item: &ClosedItem,
+    label: &str,
 ) {
-    let look = check_look(status);
-    let name = checks::badge_name(&row.name);
-    let accessible = format!("{}: {}", checks::status_line(status), row.name);
+    let look = check_look(item.status);
+    let accessible = item.accessible.clone();
     let response = ui.interact(rect, id, egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
-    response.on_hover_text(checks::row_tooltip(row, status));
+    response.on_hover_text(item.tooltip.clone());
 
     let painter = ui.painter().with_clip_rect(rect);
     let center = egui::pos2(rect.left() + CHECK_DOT / 2.0, rect.center().y);
@@ -1777,7 +2146,7 @@ fn paint_check_item(
     } else {
         painter.circle_filled(center, CHECK_DOT / 2.0, look.dot);
     }
-    let galley = painter.layout_no_wrap(name, check_font(ui, look.bold), look.text);
+    let galley = painter.layout_no_wrap(label.to_owned(), check_font(ui, look.bold), look.text);
     let pos = egui::pos2(
         rect.left() + CHECK_DOT + CHECK_DOT_GAP,
         rect.center().y - galley.size().y / 2.0,
@@ -2291,35 +2660,74 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             );
         }
     } else {
-        let widths: Vec<f32> = view
-            .data
-            .checks
-            .iter()
-            .zip(&statuses)
-            .map(|(row, status)| check_item_width(ui, &checks::badge_name(&row.name), *status))
-            .collect();
+        let items = closed_items(&view.data.checks, &statuses);
+        let counts: Vec<usize> = items.iter().map(|item| item.count).collect();
         let plus_width = |hidden: usize| text_width(ui, &format!("+{hidden}"), &body_font(ui));
-        let shown = fit_checks(&widths, view.data.checks_cut, left_rect.width(), plus_width);
+        let mut labels: Vec<String> = items.iter().map(|item| item.label.clone()).collect();
+        let mut widths: Vec<f32> = items
+            .iter()
+            .zip(&labels)
+            .map(|(item, label)| closed_item_width(ui, label, item.status))
+            .collect();
+        let mut shown = fit_closed(
+            &widths,
+            &counts,
+            view.data.checks_cut,
+            left_rect.width(),
+            plus_width,
+        );
+        if shown < items.len() {
+            let short_labels: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    item.short_label
+                        .clone()
+                        .unwrap_or_else(|| item.label.clone())
+                })
+                .collect();
+            if short_labels != labels {
+                let short_widths: Vec<f32> = items
+                    .iter()
+                    .zip(&short_labels)
+                    .map(|(item, label)| closed_item_width(ui, label, item.status))
+                    .collect();
+                labels = short_labels;
+                widths = short_widths;
+                shown = fit_closed(
+                    &widths,
+                    &counts,
+                    view.data.checks_cut,
+                    left_rect.width(),
+                    plus_width,
+                );
+            }
+        }
         let mut x = left_rect.left();
-        for (i, row) in view.data.checks.iter().take(shown).enumerate() {
+        for (i, item) in items.iter().take(shown).enumerate() {
             let width = widths[i];
             let rect = egui::Rect::from_min_size(
                 egui::pos2(x, row_rect.center().y - 10.0),
                 egui::vec2(width, 20.0),
             );
-            paint_check_item(
+            paint_closed_item(
                 ui,
                 rect,
                 egui::Id::unique(("result_check", view.id, i)),
-                row,
-                statuses[i],
+                item,
+                &labels[i],
             );
             x += width + CHECK_ITEM_GAP;
         }
-        let hidden_rows = view.data.checks.len() - shown;
-        let hidden = hidden_rows + view.data.checks_cut;
+        let mut hidden_rows: Vec<usize> = items[shown..]
+            .iter()
+            .flat_map(|item| item.rows.iter().copied())
+            .collect();
+        hidden_rows.sort_unstable();
+        let hidden = hidden_rows.len() + view.data.checks_cut;
         if hidden > 0 && left_rect.width() > 0.0 {
-            let failed = hidden_has_failure(&view.data.checks, &statuses, shown);
+            let failed = items[shown..]
+                .iter()
+                .any(|item| item.status == CheckStatus::Failed);
             let color = plus_color(failed);
             let plus_text = format!("+{hidden}");
             let plus_w = text_width(ui, &plus_text, &body_font(ui));
@@ -2333,11 +2741,16 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 } else {
                     plus_text.clone()
                 };
-                let mut lines: Vec<String> = view.data.checks[shown..]
+                let mut lines: Vec<String> = hidden_rows
                     .iter()
-                    .zip(&statuses[shown..])
                     .take(10)
-                    .map(|(row, status)| format!("{}: {}", checks::status_line(*status), row.name))
+                    .map(|&i| {
+                        format!(
+                            "{}: {}",
+                            checks::status_line(statuses[i]),
+                            view.data.checks[i].name
+                        )
+                    })
                     .collect();
                 if view.data.checks_cut > 0 {
                     lines.push((t.checks_cut)(view.data.checks_cut));
@@ -3800,7 +4213,7 @@ mod tests {
         let observed = data
             .checks
             .iter()
-            .find(|row| row.name == "cargo fmt")
+            .find(|row| row.name == "cargo test")
             .expect("the omitted compound failure gets its own red row");
         assert_eq!(observed.status, CheckStatus::Failed);
         assert_eq!(observed.detail, "cargo fmt --check && cargo test");
@@ -3933,7 +4346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_failure_becomes_out_of_date_but_an_unfixed_one_stays_red() {
+    fn a_fixed_failure_gets_no_row_but_an_unfixed_one_stays_red() {
         let turn = shell_turn(
             &[
                 ("cargo test -p a", "test result: FAILED. 1 failed", false),
@@ -3943,15 +4356,11 @@ mod tests {
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
         assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
-        let old = data
-            .checks
-            .iter()
-            .find(|row| row.detail == "cargo test -p a")
-            .expect("the omitted earlier failure is still listed");
         assert_eq!(
-            old.status,
-            CheckStatus::OutOfDate,
-            "a later broader pass makes the omitted failure grey"
+            data.checks.len(),
+            1,
+            "the fixed failure gets no row: {:?}",
+            data.checks
         );
         assert!(!data.saw_failure, "a fixed failure is not still failed");
 
@@ -3971,10 +4380,40 @@ mod tests {
             "with no later pass it stays red"
         );
         assert!(data.saw_failure);
+
+        // Same check tokens ignore wrappers, `--no-run` and `-j N`, but different filters differ.
+        let turn = shell_turn(
+            &[
+                (
+                    "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p a -j 2 --no-run",
+                    "error: failed",
+                    true,
+                ),
+                (
+                    "timeout 60 cargo test -p b",
+                    "test result: ok. 1 passed; 0 failed",
+                    false,
+                ),
+            ],
+            None,
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        assert!(
+            data.checks
+                .iter()
+                .any(|row| row.detail.contains("-p a") && row.status == CheckStatus::Failed),
+            "a passing -p b must not hide a failed -p a: {:?}",
+            data.checks
+        );
+        assert!(data
+            .checks
+            .iter()
+            .any(|row| row.detail.contains("-p b") && row.status == CheckStatus::Passed));
+        assert!(data.saw_failure);
     }
 
     #[test]
-    fn no_report_marks_a_fixed_failure_out_of_date_and_clears_saw_failure() {
+    fn no_report_skips_a_fixed_failure_and_clears_saw_failure() {
         let turn = shell_turn(
             &[
                 ("cargo test -p a", "test result: FAILED. 1 failed", false),
@@ -3983,26 +4422,9 @@ mod tests {
             Some("view"),
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
-        assert_eq!(data.checks.len(), 2);
-        let old = data
-            .checks
-            .iter()
-            .find(|row| row.detail == "cargo test -p a")
-            .expect("the earlier failure is listed");
-        assert_eq!(old.status, CheckStatus::OutOfDate);
-        let broader = data
-            .checks
-            .iter()
-            .find(|row| row.detail == "cargo test")
-            .expect("the broader pass is listed");
-        assert_eq!(broader.status, CheckStatus::Passed);
-        assert!(
-            data.checks
-                .iter()
-                .all(|row| row.status != CheckStatus::Failed),
-            "no red row remains: {:?}",
-            data.checks
-        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].detail, "cargo test");
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
         assert!(data.view);
         assert!(!data.saw_failure);
 
@@ -4013,6 +4435,87 @@ mod tests {
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
         assert!(data.saw_failure);
         assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn a_later_ran_run_with_a_reported_pass_fixes_a_failure() {
+        let turn = shell_turn(
+            &[
+                ("cargo test -p a", "test result: FAILED. 1 failed", false),
+                ("cargo test -p a 2>&1 | tail -3", "", false),
+            ],
+            Some("pass | tests | Tests pass | cargo test -p a"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+        assert!(!data.saw_failure);
+    }
+
+    #[test]
+    fn a_reported_pass_that_xade_saw_fail_stays_red() {
+        let turn = shell_turn(
+            &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
+            Some("pass | tests | Tests pass | cargo test -p a"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+        assert!(data.saw_failure);
+    }
+
+    #[test]
+    fn the_users_card_checks_keep_only_the_six_real_results() {
+        let failed = [
+            (
+                "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade",
+                "error: test failed",
+            ),
+            (
+                "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade -j 2",
+                "error: test failed",
+            ),
+            (
+                "timeout 60 systemd-run --user --scope -- cargo test -p xade --no-run",
+                "error: could not compile",
+            ),
+            (
+                "env FOO=bar systemd-run --user --scope -q -- cargo test -p xade",
+                "error: test failed",
+            ),
+        ];
+        let mut calls: Vec<(&str, &str, bool)> = failed
+            .iter()
+            .map(|(command, output)| (*command, *output, true))
+            .collect();
+        calls.push((
+            "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade",
+            "test result: ok. 8 passed; 0 failed",
+            false,
+        ));
+        calls.push(("python3 - <<'PY'\nprint('cargo test')\nPY", "ok", false));
+        calls.push((
+            r#"grep -n "cargo test" src/checks.rs"#,
+            "src/checks.rs:1",
+            false,
+        ));
+        let report = "pass | tests | All tests | cargo test -p xade\n\
+            pass | linter | Style clean | ./lint.sh\n\
+            pass | types | Types | ./types.sh\n\
+            pass | docs | Docs | ./docs.sh\n\
+            pass | unit | Unit | ./unit.sh\n\
+            pass | e2e | Browser | ./e2e.sh";
+        let turn = shell_turn(&calls, Some(report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 6, "{:?}", data.checks);
+        assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+        assert!(
+            data.checks.iter().all(|row| row.name != "systemd-run"
+                && row.name != "python3"
+                && row.name != "grep"),
+            "{:?}",
+            data.checks
+        );
     }
 
     #[test]
@@ -4518,6 +5021,88 @@ mod tests {
             .suppressed_media(&h.state().media, CardMode::Full)
             .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heredocs_quotes_and_tool_arguments_are_never_checks() {
+        let none_for = |command: &str| {
+            let payload = serde_json::json!({ "command": command }).to_string();
+            classify_check(
+                ProviderId::Claude,
+                "Bash",
+                &payload,
+                "test result: ok. 0 failed",
+                false,
+            )
+        };
+        for command in [
+            "python3 - <<'PY'\ncargo test\nprint('cargo build')\nPY",
+            "cat <<EOF\ncargo test\nEOF",
+            "bash <<-EOF\n\tcargo test -p xade\n\tEOF",
+            "echo \"a; cargo test\"",
+            "echo \"cargo test\"",
+            "grep -n \"cargo test\" src/lib.rs",
+            "rg \"cargo test\"",
+            "sed -i 's/cargo test/x/' a.rs",
+            "git commit -m \"cargo test\"",
+            "python3 -c \"print('cargo test')\"",
+            "\"cargo test\"",
+        ] {
+            assert!(none_for(command).is_none(), "{command} is not a check");
+        }
+        let kotlin = r#"{"command":"python3 -m pytest -q"}"#;
+        assert_eq!(
+            classify_check(ProviderId::Claude, "Bash", kotlin, "1 passed", false)
+                .expect("python -m pytest is a check")
+                .0,
+            CheckKind::Tests
+        );
+        let opener = serde_json::json!({
+            "command": "cargo test <<'EOF'\ncargo build\nEOF"
+        })
+        .to_string();
+        assert_eq!(
+            classify_check(
+                ProviderId::Claude,
+                "Bash",
+                &opener,
+                "test result: ok. 0 failed",
+                false
+            )
+            .expect("the command before a heredoc is a check")
+            .0,
+            CheckKind::Tests
+        );
+
+        // Text in a denied command's arguments never confirms a reported check.
+        let grep = shell_turn(
+            &[("grep cargo test src/lib.rs", "ok", false)],
+            Some("pass | tests | Tests | cargo test"),
+        );
+        let data = extract(&grep, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(
+            data.checks[0].status,
+            CheckStatus::NotConfirmed,
+            "grep arguments are data, not a cargo test run"
+        );
+
+        let script = shell_turn(
+            &[("./check.sh", "ok", false)],
+            Some("pass | project | All | ./check.sh"),
+        );
+        let data = extract(&script, Path::new("/w"), ProviderId::Claude);
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    }
+
+    #[test]
+    fn out_of_date_is_grey_not_orange() {
+        let look = check_look(CheckStatus::OutOfDate);
+        assert_eq!(look.dot, theme::text_muted());
+        assert_eq!(look.text, theme::text_muted());
+        assert!(!look.hollow);
+        assert_ne!(look.dot, theme::warn());
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]

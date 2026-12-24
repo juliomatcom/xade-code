@@ -36,6 +36,16 @@ pub(crate) enum Picture {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GroupCase {
+    None,
+    SixPassed,
+    OneFailedFivePassed,
+    SixOutOfDate,
+    ThreePassed,
+    FiveFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Expect {
     /// The latest code turn's full result card: picture, checks and files row.
     Full {
@@ -71,6 +81,8 @@ pub(crate) struct Case {
     pub older: bool,
     /// Its file is shared by another session; its card is opened for the screenshot.
     pub shared_file: bool,
+    /// Closed-row grouping case, or `None` for the single reported check.
+    pub group: GroupCase,
 }
 
 pub(crate) const CASES: &[Case] = &[
@@ -87,6 +99,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-no-report-none",
@@ -101,6 +114,82 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
+    },
+    Case {
+        name: "group-six-passed",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: false,
+        group: GroupCase::SixPassed,
+    },
+    Case {
+        name: "group-one-failed-five-passed",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: false,
+        group: GroupCase::OneFailedFivePassed,
+    },
+    Case {
+        name: "group-six-out-of-date",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: false,
+        group: GroupCase::SixOutOfDate,
+    },
+    Case {
+        name: "group-three-passed-names",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: false,
+        group: GroupCase::ThreePassed,
+    },
+    Case {
+        name: "group-five-failed",
+        files: Files::Code,
+        report: Report::Yes,
+        picture: Picture::None,
+        expect: Expect::Full {
+            picture: false,
+            checks: true,
+            off: false,
+        },
+        antigravity: false,
+        older: false,
+        shared_file: false,
+        group: GroupCase::FiveFailed,
     },
     Case {
         name: "code-report-shared",
@@ -115,6 +204,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: true,
+        group: GroupCase::None,
     },
     Case {
         name: "code-report-ready",
@@ -129,6 +219,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-report-loading",
@@ -143,6 +234,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-report-failed",
@@ -157,6 +249,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-off-none",
@@ -171,6 +264,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-off-ready",
@@ -185,6 +279,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "docs-report-none",
@@ -195,6 +290,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "docs-no-report-none",
@@ -205,6 +301,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-report-none",
@@ -215,6 +312,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-report-ready",
@@ -225,6 +323,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-view-ready",
@@ -235,6 +334,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "code-report-tiny",
@@ -249,6 +349,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-view-tiny",
@@ -259,6 +360,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-view-loading",
@@ -269,6 +371,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-view-failed",
@@ -279,6 +382,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-only-block",
@@ -289,6 +393,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-report-loading",
@@ -299,6 +404,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "unknown-report-failed",
@@ -309,6 +415,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "older-report-picture",
@@ -319,6 +426,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: true,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "older-no-report-picture",
@@ -329,6 +437,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: false,
         older: true,
         shared_file: false,
+        group: GroupCase::None,
     },
     Case {
         name: "antigravity-reopened",
@@ -343,6 +452,7 @@ pub(crate) const CASES: &[Case] = &[
         antigravity: true,
         older: false,
         shared_file: false,
+        group: GroupCase::None,
     },
 ];
 
@@ -534,8 +644,88 @@ fn edit_messages(
     out
 }
 
+fn group_turn(group: GroupCase) -> Vec<Message> {
+    let mut out = vec![msg(Role::User, "go", None, None, 0)];
+    let input = r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#;
+    out.push(msg(
+        Role::ToolCall,
+        "",
+        Some(("Edit", "edit-1")),
+        Some(input),
+        1,
+    ));
+    out.push(msg(
+        Role::ToolResult,
+        "ok",
+        Some(("Edit", "edit-1")),
+        Some("{}"),
+        2,
+    ));
+    let mut passes = Vec::new();
+    let mut report = String::new();
+    match group {
+        GroupCase::SixPassed | GroupCase::SixOutOfDate => {
+            for i in 1..=6 {
+                report.push_str(&format!("pass | check {i} | Check {i} | ./check-{i}.sh\n"));
+                passes.push(format!("./check-{i}.sh"));
+            }
+        }
+        GroupCase::OneFailedFivePassed => {
+            report.push_str("fail | chat tests | Chat tests | ./chat-tests.sh\n");
+            for i in 1..=5 {
+                report.push_str(&format!("pass | unit {i} | Unit {i} | ./unit-{i}.sh\n"));
+                passes.push(format!("./unit-{i}.sh"));
+            }
+        }
+        GroupCase::ThreePassed => {
+            for name in ["alpha", "beta", "gamma"] {
+                report.push_str(&format!("pass | {name} | {name} | ./{name}.sh\n"));
+                passes.push(format!("./{name}.sh"));
+            }
+        }
+        GroupCase::FiveFailed => {
+            for name in ["e2e", "lint", "types", "unit", "web"] {
+                report.push_str(&format!("fail | {name} | {name} | ./{name}.sh\n"));
+            }
+        }
+        GroupCase::None => {}
+    }
+    let mut at = 3;
+    for command in passes {
+        let id = format!("c{at}");
+        let payload = serde_json::json!({ "command": command }).to_string();
+        out.push(msg(
+            Role::ToolCall,
+            "",
+            Some(("Bash", &id)),
+            Some(&payload),
+            at,
+        ));
+        out.push(msg(
+            Role::ToolResult,
+            "ok",
+            Some(("Bash", &id)),
+            None,
+            at + 1,
+        ));
+        at += 2;
+    }
+    let reply = format!("done\n\n```checks\n{}```", report);
+    out.push(msg(Role::Assistant, &reply, None, None, at));
+    out
+}
+
+/// The workspace edit time a case needs so its passing checks show out of date.
+pub(crate) fn workspace_last_edit(case: &Case) -> Option<OffsetDateTime> {
+    (case.group == GroupCase::SixOutOfDate)
+        .then(|| OffsetDateTime::now_utc() + time::Duration::hours(1))
+}
+
 /// The transcript of one table case.
 pub(crate) fn messages(case: &Case, pictures: &Pictures) -> Vec<Message> {
+    if case.group != GroupCase::None {
+        return group_turn(case.group);
+    }
     if case.older {
         let mut out = edit_messages(
             case.files,
