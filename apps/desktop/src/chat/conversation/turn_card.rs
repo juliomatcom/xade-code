@@ -1,0 +1,378 @@
+//! The card a finished turn ends with, shared by a chat and the Team feed.
+
+use std::path::Path;
+
+use time::OffsetDateTime;
+use uuid::Uuid;
+use xade_core::{Message, ProviderId, Role};
+
+use super::{is_diff_review, row};
+use crate::app::SessionVm;
+use crate::chat::changes_summary::{self, ChangesCache, FileChange, ReviewState, Source};
+use crate::chat::media::{MediaCache, MediaKey};
+use crate::chat::result_card::{self, CardMode, CardView, ResultCardAction, ResultCardCache};
+use crate::chat::shader::ShaderOwner;
+use crate::chat::turn_files::TurnChanges;
+use crate::ui::scroll_list::{self, RowSpec, Rows};
+use crate::workspace::changes_review::risk::is_docs_path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnCardKind {
+    /// The result card: code changed. Only a session's latest such turn.
+    Full,
+    PictureOnly,
+    /// The checks and files of any other turn that reported checks.
+    Row,
+    /// Just the changed files.
+    Framed,
+}
+
+/// The card of one finished turn and what its messages leave to it.
+#[derive(Debug)]
+pub(crate) struct TurnPlan {
+    /// The turn's first and last message.
+    start: usize,
+    pub(crate) end: usize,
+    kind: Option<TurnCardKind>,
+    pub(crate) suppress_media: Vec<MediaKey>,
+    pub(crate) hide_checks: bool,
+}
+
+/// What a session keeps about its finished turns.
+pub(crate) struct TurnCaches<'a> {
+    pub changes: &'a mut ChangesCache,
+    pub result_cards: &'a mut ResultCardCache,
+    pub turn_files: &'a std::collections::HashMap<Uuid, TurnChanges>,
+}
+
+impl TurnCaches<'_> {
+    /// What the working tree showed for `turn` (Bash edits included), which beats what the edit
+    /// tools reported; the latter is all a reopened session has.
+    fn tree(&self, turn: &[Message]) -> Option<(Uuid, &TurnChanges)> {
+        self.turn_files
+            .iter()
+            .filter(|(_, changes)| !changes.files.is_empty())
+            .filter_map(|(anchor, changes)| {
+                let at = turn.iter().position(|m| m.id == *anchor)?;
+                Some((at, *anchor, changes))
+            })
+            .max_by_key(|(at, ..)| *at)
+            .map(|(_, anchor, changes)| (anchor, changes))
+    }
+}
+
+/// The finished turns of one session, in order.
+#[derive(Default)]
+pub(crate) struct TurnPlans(Vec<TurnPlan>);
+
+impl TurnPlans {
+    pub fn new(
+        messages: &[Message],
+        busy: bool,
+        cwd: &Path,
+        provider: ProviderId,
+        media: &MediaCache,
+        caches: &mut TurnCaches<'_>,
+    ) -> Self {
+        let mut turns = Vec::new();
+        let mut latest_full = None;
+        let mut start = 0;
+        for (i, m) in messages.iter().enumerate() {
+            if m.role == Role::User {
+                start = i;
+            }
+            if !turn_ends(messages, i, busy) {
+                continue;
+            }
+            let turn = &messages[start..=i];
+            let (has_files, code_changed) = match caches.tree(turn) {
+                Some((_, c)) => (true, c.files.iter().any(|f| !is_docs_path(&f.path))),
+                None => {
+                    let edits = caches.changes.get(turn, cwd);
+                    (
+                        !edits.is_empty(),
+                        edits.iter().any(|f| !is_docs_path(&f.path)),
+                    )
+                }
+            };
+            let data = caches.result_cards.get(turn, cwd, provider);
+            let picture = data.has_any_picture();
+            let full = code_changed && !(picture && data.view && !data.saw_failure);
+            let ready_picture = data.picture_ready(media, CardMode::PictureOnly);
+            let (kind, suppress_media) = if full {
+                latest_full = Some(turns.len());
+                (
+                    Some(TurnCardKind::Full),
+                    data.suppressed_media(media, CardMode::Full),
+                )
+            } else if data.reported && has_files {
+                (Some(TurnCardKind::Row), Vec::new())
+            } else if data.reported && ready_picture {
+                (
+                    Some(TurnCardKind::PictureOnly),
+                    data.suppressed_media(media, CardMode::PictureOnly),
+                )
+            } else if data.reported {
+                (None, Vec::new())
+            } else if ready_picture {
+                (
+                    Some(TurnCardKind::PictureOnly),
+                    data.suppressed_media(media, CardMode::PictureOnly),
+                )
+            } else if has_files {
+                (Some(TurnCardKind::Framed), Vec::new())
+            } else {
+                (None, Vec::new())
+            };
+            let hide_checks = kind.is_some_and(|kind| kind != TurnCardKind::Framed)
+                || (kind.is_none() && data.reported && !result_card::reply_is_only_checks(turn));
+            turns.push(TurnPlan {
+                start,
+                end: i,
+                kind,
+                suppress_media,
+                hide_checks,
+            });
+        }
+        // Only the latest result card is drawn in full; the earlier ones keep a row.
+        for (n, turn) in turns.iter_mut().enumerate() {
+            if turn.kind == Some(TurnCardKind::Full) && latest_full != Some(n) {
+                let turn_messages = &messages[turn.start..=turn.end];
+                let reported = caches
+                    .result_cards
+                    .get(turn_messages, cwd, provider)
+                    .reported;
+                turn.kind = Some(if reported {
+                    TurnCardKind::Row
+                } else {
+                    TurnCardKind::Framed
+                });
+                turn.suppress_media.clear();
+                turn.hide_checks = reported;
+            }
+        }
+        Self(turns)
+    }
+
+    /// The plan of the finished turn holding message `i`.
+    pub fn of_message(&self, i: usize) -> Option<&TurnPlan> {
+        let n = self.0.partition_point(|turn| turn.end < i);
+        self.0.get(n).filter(|turn| turn.start <= i)
+    }
+
+    /// The plan of the turn message `i` ends, when it has a card.
+    pub fn ending_at(&self, i: usize) -> Option<&TurnPlan> {
+        self.of_message(i)
+            .filter(|turn| turn.end == i && turn.kind.is_some())
+    }
+
+    /// The turns that end with a card.
+    pub fn cards(&self) -> impl Iterator<Item = &TurnPlan> {
+        self.0.iter().filter(|turn| turn.kind.is_some())
+    }
+}
+
+/// Everything a turn's card reads.
+pub(crate) struct TurnView<'a> {
+    pub messages: &'a [Message],
+    pub plan: &'a TurnPlan,
+    pub cwd: &'a Path,
+    pub provider: ProviderId,
+    pub reviewers: &'a [(ProviderId, &'static str)],
+    pub provider_names: &'a [(ProviderId, &'static str)],
+    pub review_running: Option<ProviderId>,
+    pub owner: ShaderOwner,
+    pub checks_enabled: bool,
+    pub workspace_last_edit: Option<OffsetDateTime>,
+    pub app_started_at: OffsetDateTime,
+}
+
+/// What the user clicked in a card.
+#[derive(Default)]
+pub(crate) struct CardClick {
+    review: Option<ProviderId>,
+    /// A file of the working-tree comparison anchored at that message.
+    tree_file: Option<(Uuid, usize)>,
+    /// The edit calls of a file.
+    edits: Option<Vec<String>>,
+    action: Option<ResultCardAction>,
+}
+
+impl CardClick {
+    /// Whether it asks to show a review, which the Team feed leaves to the member's tab.
+    pub fn shows_review(&self) -> bool {
+        matches!(self.action, Some(ResultCardAction::ScrollReview(_)))
+    }
+
+    pub fn apply(self, vm: &mut SessionVm) {
+        if self.review.is_some() {
+            vm.review_pick = self.review;
+        }
+        match self.action {
+            Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
+            Some(ResultCardAction::RunChecks) => vm.run_checks = true,
+            Some(ResultCardAction::SetChecksEnabled(on)) => {
+                vm.session.checks_enabled = on;
+                vm.checks_changed = Some(on);
+            }
+            None => {}
+        }
+        if let Some((anchor, n)) = self.tree_file {
+            vm.open_turn_file(anchor, n);
+        }
+        if let Some(calls) = self.edits {
+            vm.open_changes(&calls);
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.review.is_some()
+            || self.tree_file.is_some()
+            || self.edits.is_some()
+            || self.action.is_some()
+    }
+}
+
+impl TurnView<'_> {
+    fn review_state(&self) -> ReviewState<'_> {
+        let fallback = crate::i18n::t().windows.session_agent_fallback;
+        if let Some(provider) = self.review_running {
+            let name = self
+                .reviewers
+                .iter()
+                .chain(self.provider_names)
+                .find(|(id, _)| *id == provider)
+                .map_or(fallback, |(_, name)| *name);
+            return ReviewState::Running { provider, name };
+        }
+        let Some(review) = self.messages[self.plan.end + 1..]
+            .iter()
+            .take_while(|next| is_diff_review(next))
+            .last()
+        else {
+            return ReviewState::Idle;
+        };
+        let name = review
+            .provider_id
+            .and_then(|id| self.provider_names.iter().find(|(p, _)| *p == id))
+            .map_or(fallback, |(_, name)| *name);
+        ReviewState::Done {
+            name,
+            message: review.id,
+            stale: review.created_at < self.app_started_at
+                || self
+                    .workspace_last_edit
+                    .is_some_and(|edited| review.created_at < edited),
+        }
+    }
+
+    /// Draws the card as one row of the transcript; returns what was clicked.
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        rows: &mut Rows<'_>,
+        media: &MediaCache,
+        caches: TurnCaches<'_>,
+    ) -> Option<CardClick> {
+        let kind = self.plan.kind?;
+        let turn = &self.messages[self.plan.start..=self.plan.end];
+        let id = turn.last()?.id;
+        let tree: Option<(Uuid, Vec<FileChange>)> = caches
+            .tree(turn)
+            .map(|(anchor, c)| (anchor, c.files.iter().map(FileChange::from).collect()));
+        let (files, source) = match &tree {
+            Some((_, list)) => (list.as_slice(), Source::Tree),
+            None => (caches.changes.get(turn, self.cwd), Source::Edits),
+        };
+        let open = changes_summary::is_expanded(ui.ctx(), id);
+        let result = match kind {
+            TurnCardKind::Full => Some(CardMode::Full),
+            TurnCardKind::Row => Some(CardMode::Row),
+            TurnCardKind::PictureOnly => Some(CardMode::PictureOnly),
+            TurnCardKind::Framed => None,
+        }
+        .map(|mode| (mode, caches.result_cards.get(turn, self.cwd, self.provider)));
+        let spec = RowSpec {
+            key: scroll_list::key((id, "changes")),
+            estimate: match result {
+                Some((mode, data)) => {
+                    result_card::row_estimate(data, files.len(), open, mode, media)
+                }
+                None => changes_summary::row_estimate(files.len(), open),
+            },
+            force: false,
+        };
+        let mut click = CardClick::default();
+        rows.row(ui, spec, |ui| {
+            row(ui, |ui| {
+                let (file, review) = match result {
+                    Some((mode, data)) => {
+                        let review = match mode {
+                            CardMode::Full => self.review_state(),
+                            CardMode::Row | CardMode::PictureOnly => ReviewState::Idle,
+                        };
+                        // Nothing to hand over without files, and one review runs at a time.
+                        let reviewers = if mode == CardMode::Row
+                            && (files.is_empty() || self.review_running.is_some())
+                        {
+                            &[]
+                        } else {
+                            self.reviewers
+                        };
+                        let card = result_card::show(
+                            ui,
+                            media,
+                            CardView {
+                                id,
+                                data,
+                                cwd: self.cwd,
+                                workspace_last_edit: self.workspace_last_edit,
+                                app_started_at: self.app_started_at,
+                                files,
+                                source,
+                                reviewers,
+                                review,
+                                owner: self.owner,
+                                mode,
+                                checks_enabled: self.checks_enabled,
+                                show_checks_switch: mode == CardMode::Full,
+                            },
+                        );
+                        click.action = card.action;
+                        (card.file, card.review)
+                    }
+                    None => {
+                        // Any provider can review while none is reviewing.
+                        let reviewers = match self.review_running {
+                            None => self.reviewers,
+                            Some(_) => &[],
+                        };
+                        let card = changes_summary::show_with_review(
+                            ui, id, self.cwd, files, source, reviewers,
+                        );
+                        (card.file, card.review)
+                    }
+                };
+                click.review = review;
+                match (file, &tree) {
+                    (Some(n), Some((anchor, _))) => click.tree_file = Some((*anchor, n)),
+                    (Some(n), None) => click.edits = files.get(n).map(|f| f.calls.clone()),
+                    (None, _) => {}
+                }
+            })
+        });
+        ui.add_space(6.0);
+        click.is_some().then_some(click)
+    }
+}
+
+/// Whether the message at `i` ends a finished turn in the transcript: the next user message
+/// follows, or it is the last one once idle. A guest's review follows its turn without ending or
+/// splitting it.
+pub(super) fn turn_ends(messages: &[Message], i: usize, busy: bool) -> bool {
+    !is_diff_review(&messages[i])
+        && messages[i + 1..]
+            .iter()
+            .find(|n| !is_diff_review(n))
+            .map_or(!busy, |n| n.role == Role::User)
+}

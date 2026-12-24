@@ -14,6 +14,9 @@
 - **Rich output is built in**: every model now always knows it can draw diagrams, pages and shader views, so the **Rich output note** setting is gone. If you had edited that file, it stays on disk but is no longer used.
 - **No limit on team conversations by default**: models in a Multi-Session no longer pause after a set number of rounds. If you had saved a limit it still applies; clear it in **Settings > Chat**.
 
+### Bug Fixes 🐛
+- **Replies no longer break in the middle of a sentence**: with Antigravity, Grok, Copilot and OpenCode, a command finishing while the model was writing could split its text, or a link, into two messages.
+
 ## 0.54.0 - 2026-12-23
 
 ### Improvements 🙌

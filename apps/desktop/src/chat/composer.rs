@@ -12,7 +12,7 @@ mod typing_tests;
 pub(crate) mod voice;
 
 use controls::{attach_button, controls};
-pub(crate) use controls::{checks_pill, effort_choices, effort_label};
+pub(crate) use controls::{checks_switch, effort_choices, effort_label};
 pub use mention_popup::{append_mentions, insert_mentions};
 pub(crate) use mention_popup::{
     show_for as mention_popup_show_for, start_for as mention_popup_start_for,
@@ -961,15 +961,15 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_pill_toggles_checks_and_sends_the_command() {
+    fn the_checks_switch_toggles_checks_and_sends_the_command() {
         use egui_kittest::kittest::Queryable;
         let t = &crate::i18n::t().chat;
         let (mut harness, mut rx) = queue(SessionStatus::Idle);
-        assert!(harness.query_by_label_contains(t.checks_on).is_some());
-        harness.get_by_label_contains(t.checks_on).click();
+        assert!(harness.query_by_label(t.checks_switch_on_tip).is_some());
+        harness.get_by_label(t.checks_switch_on_tip).click();
         harness.run_steps(2);
         assert!(!harness.state().vm.session.checks_enabled);
-        assert!(harness.query_by_label_contains(t.checks_off).is_some());
+        assert!(harness.query_by_label(t.checks_switch_off_tip).is_some());
         assert!(matches!(
             rx.try_recv(),
             Ok(ManagerCmd::SetChecksEnabled { session_id, on: false })

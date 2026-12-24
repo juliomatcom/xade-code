@@ -171,8 +171,7 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
                 on: !on,
             });
         }
-        if checks_pill(ui, vm.session.checks_enabled).clicked() {
-            let on = !vm.session.checks_enabled;
+        if let Some(on) = checks_switch(ui, vm.session.checks_enabled) {
             vm.session.checks_enabled = on;
             let _ = env
                 .cmd_tx
@@ -205,24 +204,12 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     });
 }
 
-/// The compact labeled Checks switch shared by single and team composers.
-pub(crate) fn checks_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
-    let t = &crate::i18n::t().chat;
-    let (label, fill, fg) = if on {
-        (t.checks_on, theme::ok_bg(), theme::ok())
-    } else {
-        (t.checks_off, theme::button_fill(), theme::text_muted())
-    };
-    let mut pill = egui::Button::new(pill_label(ui, icons::SECURE, Some(label), fg)).fill(fill);
-    if on {
-        pill = pill.with_class(theme::TINTED_CLASS);
-    }
-    let tip = if on {
-        t.checks_switch_on_tip
-    } else {
-        t.checks_switch_off_tip
-    };
-    ui.add(pill).on_hover_text(tip)
+/// The checks switch shared by single and team composers: the card's shield icon, no label.
+/// Returns the state it asks for when clicked.
+pub(crate) fn checks_switch(ui: &mut egui::Ui, on: bool) -> Option<bool> {
+    let side = ui.spacing().interact_size.y;
+    let (id, rect) = ui.allocate_space(egui::Vec2::splat(side));
+    crate::chat::checks::shield_button(ui, rect, id, on)
 }
 
 /// Opens the Computer Use dialog; in the warning tone while the session may use the computer.

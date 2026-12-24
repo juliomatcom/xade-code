@@ -168,8 +168,7 @@ impl Translator {
             return;
         }
         self.finished_tools.insert(id.clone());
-        // The text so far was shown before this result.
-        self.flush(out);
+        // Text buffered here was written while the tool ran and may stop mid-word: it stays open.
         out.push(ProviderEvent::ToolResult {
             tool_use_id: id,
             output: tool_output(update),
@@ -421,6 +420,28 @@ mod tests {
             ),
             other => panic!("not one ToolUse: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_result_arriving_mid_sentence_does_not_split_the_text() {
+        let mut t = Translator::new();
+        t.on_update(&shell_call("c1", "in_progress"));
+        t.on_update(&text("see file:///ho"));
+        let ev = t.on_update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                                       "status": "completed"}),
+        );
+        assert!(
+            matches!(&ev[..], [ProviderEvent::ToolResult { .. }]),
+            "{ev:?}"
+        );
+        t.on_update(&text("me/a.rs"));
+        assert_eq!(
+            t.flush_text(),
+            vec![ProviderEvent::AssistantText {
+                text: "see file:///home/a.rs".into()
+            }]
+        );
     }
 
     #[test]

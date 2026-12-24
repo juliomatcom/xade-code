@@ -1,6 +1,7 @@
 //! The combined team feed.
 
 use super::*;
+use crate::chat::media::MediaCache;
 use crate::chat::rich::path_links::ChatLink;
 use crate::ui::selection_menu;
 use crate::workspace::find::ChatFind;
@@ -14,6 +15,9 @@ pub(crate) enum CombinedKind {
     MemberReply {
         handle: String,
         provider: ProviderId,
+        /// The member and where the message is in its transcript.
+        member: SessionId,
+        message: (usize, uuid::Uuid),
     },
     Broadcast {
         sender_handle: String,
@@ -147,7 +151,7 @@ pub(super) fn collect_combined_feed(
             .unwrap_or("agent")
             .to_string();
         let default_provider = member.session.provider_id;
-        for msg in &member.messages {
+        for (at, msg) in member.messages.iter().enumerate() {
             if msg.role != Role::Assistant {
                 continue;
             }
@@ -171,6 +175,8 @@ pub(super) fn collect_combined_feed(
                         kind: CombinedKind::MemberReply {
                             handle: label,
                             provider,
+                            member: *sid,
+                            message: (at, msg.id),
                         },
                         text: body,
                     });
@@ -187,16 +193,131 @@ pub(super) fn collect_combined_feed(
     entries
 }
 
+/// The finished turns of every member, and where their cards go in the feed, in time order.
+struct FeedCards {
+    plans: HashMap<SessionId, conversation::TurnPlans>,
+    /// When a card's turn ended, its member and its last message.
+    places: std::collections::VecDeque<(time::OffsetDateTime, SessionId, usize)>,
+}
+
+impl FeedCards {
+    fn new(
+        ids: &[SessionId],
+        members: &mut HashMap<SessionId, SessionVm>,
+        media: &MediaCache,
+    ) -> Self {
+        let mut plans = HashMap::new();
+        let mut places = Vec::new();
+        for id in ids {
+            let Some(m) = members.get_mut(id) else {
+                continue;
+            };
+            let busy = matches!(
+                m.status,
+                SessionStatus::Streaming | SessionStatus::NeedsApproval
+            );
+            let found = conversation::TurnPlans::new(
+                &m.messages,
+                busy,
+                &m.cwd,
+                m.session.provider_id,
+                media,
+                &mut conversation::TurnCaches {
+                    changes: &mut m.changes,
+                    result_cards: &mut m.result_cards,
+                    turn_files: &m.turn_files,
+                },
+            );
+            places.extend(
+                found
+                    .cards()
+                    .map(|turn| (m.messages[turn.end].created_at, *id, turn.end)),
+            );
+            plans.insert(*id, found);
+        }
+        places.sort_by_key(|(at, ..)| *at);
+        Self {
+            plans,
+            places: places.into(),
+        }
+    }
+
+    /// Takes the next card that belongs before a row from `until` (any, when `None`).
+    fn next(&mut self, until: Option<time::OffsetDateTime>) -> Option<(SessionId, usize)> {
+        let (at, ..) = self.places.front()?;
+        if until.is_some_and(|until| *at >= until) {
+            return None;
+        }
+        self.places.pop_front().map(|(_, id, end)| (id, end))
+    }
+
+    /// Draws a member's card; returns what was clicked in it.
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        rows: &mut scroll_list::Rows<'_>,
+        (id, end): (SessionId, usize),
+        members: &mut HashMap<SessionId, SessionVm>,
+        owner: ShaderOwner,
+        env: &Env,
+    ) -> Option<(SessionId, conversation::CardClick)> {
+        let m = members.get_mut(&id)?;
+        let turn = conversation::TurnView {
+            messages: &m.messages,
+            plan: self.plans.get(&id)?.ending_at(end)?,
+            cwd: &m.cwd,
+            provider: m.session.provider_id,
+            reviewers: &m.reviewers,
+            provider_names: &m.provider_names,
+            review_running: m.review_running,
+            owner,
+            checks_enabled: m.session.checks_enabled,
+            workspace_last_edit: env.workspace_last_edit,
+            app_started_at: env.app_started_at,
+        };
+        let caches = conversation::TurnCaches {
+            changes: &mut m.changes,
+            result_cards: &mut m.result_cards,
+            turn_files: &m.turn_files,
+        };
+        let click = turn.show(ui, rows, env.media, caches)?;
+        Some((id, click))
+    }
+
+    /// The turn plan of the message a reply came from.
+    fn plan(
+        &self,
+        entry: &CombinedEntry,
+        members: &HashMap<SessionId, SessionVm>,
+    ) -> Option<&conversation::TurnPlan> {
+        let CombinedKind::MemberReply {
+            member,
+            message: (at, id),
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        // A rewound transcript no longer has it there until the feed is rebuilt.
+        (members.get(member)?.messages.get(*at)?.id == *id)
+            .then(|| self.plans.get(member)?.of_message(*at))?
+    }
+}
+
 pub(super) fn team_feed(
     ui: &mut egui::Ui,
     vm: &mut MultiSessionVm,
-    members: &HashMap<SessionId, SessionVm>,
+    members: &mut HashMap<SessionId, SessionVm>,
     md_cache: &mut CommonMarkCache,
-    media: &MediaCache,
+    env: &Env,
 ) -> Option<ChatLink> {
+    let media = env.media;
     let tw = &crate::i18n::t().windows;
     let now = std::time::Instant::now();
     let entries = combined_feed(vm, members);
+    let mut cards = FeedCards::new(&vm.member_ids, members, media);
+    let mut card_click = None;
+    let owner = ShaderOwner::Multi(vm.multi.id);
     let place = Place {
         workspace_id: vm.multi.workspace_id,
         cwd: vm.cwd.clone(),
@@ -249,6 +370,11 @@ pub(super) fn team_feed(
                     crate::chat::welcome::show(ui, &clis, tw.multi_team_ready);
                 }
                 for (i, entry) in entries.iter().enumerate() {
+                    while let Some(at) = cards.next(Some(entry.created_at)) {
+                        card_click = card_click
+                            .take()
+                            .or(cards.show(ui, &mut rows, at, members, owner, env));
+                    }
                     let lines = entry.text.len() as f32 / (width / 8.0).max(20.0);
                     let spec = RowSpec {
                         key: scroll_list::key(entry.id),
@@ -266,6 +392,7 @@ pub(super) fn team_feed(
                                 seen: 0,
                                 jump,
                             });
+                    let plan = cards.plan(entry, members);
                     let drawn = rows.row(ui, spec, |ui| {
                         let mut view = RichView {
                             md_cache: &mut *md_cache,
@@ -275,8 +402,8 @@ pub(super) fn team_feed(
                             cwd: &vm.cwd,
                             find: chat_find.as_mut(),
                             shader_owner: ShaderOwner::Multi(vm.multi.id),
-                            skip_media: &[],
-                            hide_checks: false,
+                            skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
+                            hide_checks: plan.is_some_and(|plan| plan.hide_checks),
                         };
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
@@ -296,6 +423,11 @@ pub(super) fn team_feed(
                         }
                     }
                     ui.add_space(8.0);
+                }
+                while let Some(at) = cards.next(None) {
+                    card_click = card_click
+                        .take()
+                        .or(cards.show(ui, &mut rows, at, members, owner, env));
                 }
                 // Show live streaming output or thinking state for busy members at the bottom.
                 for sid in &vm.member_ids {
@@ -384,6 +516,15 @@ pub(super) fn team_feed(
     vm.row_heights.after(&out);
     selection_menu::transcript(ui, out.inner_rect);
     scroll_nav::show(ui, &out, nav_id);
+    if let Some((id, click)) = card_click {
+        if let Some(m) = members.get_mut(&id) {
+            if click.shows_review() {
+                vm.active_tab = MultiTab::Member(id);
+            }
+            click.apply(m);
+            session::flush_checks_actions(m, env);
+        }
+    }
     open_file
 }
 
@@ -431,7 +572,9 @@ pub(super) fn combined_entry_row(
                 clicked
             },
         ),
-        CombinedKind::MemberReply { handle, provider } => {
+        CombinedKind::MemberReply {
+            handle, provider, ..
+        } => {
             ui.horizontal_top(|ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());

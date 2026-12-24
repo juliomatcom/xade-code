@@ -79,6 +79,8 @@ pub struct TurnResultData {
     pub view: bool,
     /// The model marked the turn with the `off` marker.
     pub checks_off: bool,
+    /// The turn's reply has a checks report.
+    pub reported: bool,
     /// Xade observed a shell check fail in the turn.
     pub saw_failure: bool,
     pub before_after: Option<BeforeAfter>,
@@ -127,28 +129,115 @@ impl TurnResultData {
         self.before_after.is_some() || self.last_visual.is_some()
     }
 
-    /// Pictures the full card shows (or will show via its Before/After switch); the message body
-    /// skips these while the card is open.
-    pub fn suppressed_media(&self) -> Vec<MediaKey> {
-        if let Some(ba) = self.shown_before_after() {
-            vec![ba.before.clone(), ba.after.clone()]
-        } else if let Some((key, _)) = self.shown_last_visual() {
-            vec![key.clone()]
-        } else {
-            Vec::new()
+    /// Pictures a card draws (or will draw) in its area; the message body skips these while the
+    /// card is open. A failed picture and a ready picture too small for a card stay in the message.
+    pub fn suppressed_media(&self, media: &MediaCache, mode: CardMode) -> Vec<MediaKey> {
+        if let Some(ba) = picture_pair(self, mode) {
+            // A pair too small for the card is no picture at all: both sides stay in the message.
+            if let Some(size) =
+                ready_key_size(media, &ba.after).or_else(|| ready_key_size(media, &ba.before))
+            {
+                if !fits_card(size) {
+                    return Vec::new();
+                }
+            }
+            return [&ba.before, &ba.after]
+                .into_iter()
+                .filter(|key| !is_failed(media, key) && !is_tiny_ready(media, key))
+                .cloned()
+                .collect();
         }
+        single_picture(self, mode)
+            .filter(|(key, ..)| !is_failed(media, key) && !is_tiny_ready(media, key))
+            .map(|(key, ..)| vec![key])
+            .unwrap_or_default()
     }
 
-    /// Pictures a picture-only card shows (SVGs included), hidden from the message body.
-    pub fn suppressed_media_picture_only(&self) -> Vec<MediaKey> {
-        if let Some(ba) = &self.before_after {
-            vec![ba.before.clone(), ba.after.clone()]
-        } else if let Some((key, _, _)) = &self.last_visual {
-            vec![key.clone()]
-        } else {
-            Vec::new()
+    /// Whether the picture the card would draw is ready and big enough.
+    pub fn picture_ready(&self, media: &MediaCache, mode: CardMode) -> bool {
+        card_picture_size(media, self, mode).is_some()
+    }
+}
+
+fn is_failed(media: &MediaCache, key: &MediaKey) -> bool {
+    matches!(media.state(key, false), Some(MediaState::Failed(_)))
+}
+
+/// The raw size of a ready picture, however small.
+fn ready_key_size(media: &MediaCache, key: &MediaKey) -> Option<egui::Vec2> {
+    match media.state(key, false) {
+        Some(MediaState::Ready { size, .. }) => Some(size.max(egui::vec2(1.0, 1.0))),
+        _ => None,
+    }
+}
+
+/// Whether a ready picture is big enough to draw in a card.
+fn fits_card(size: egui::Vec2) -> bool {
+    size.x >= PICTURE_MIN_WIDTH && size.y >= PICTURE_MIN_HEIGHT
+}
+
+/// The ready size a card may draw for `data` and `mode`: a pair uses After's size, else the side
+/// that is ready; anything under 240x120 points is left to the message.
+fn card_picture_size(
+    media: &MediaCache,
+    data: &TurnResultData,
+    mode: CardMode,
+) -> Option<egui::Vec2> {
+    let size = if let Some(ba) = picture_pair(data, mode) {
+        ready_key_size(media, &ba.after).or_else(|| ready_key_size(media, &ba.before))
+    } else {
+        single_picture(data, mode).and_then(|(key, ..)| ready_key_size(media, &key))
+    }?;
+    fits_card(size).then_some(size)
+}
+
+/// Whether `key` is a ready picture too small for a card, so it stays in its message.
+fn is_tiny_ready(media: &MediaCache, key: &MediaKey) -> bool {
+    ready_key_size(media, key).is_some_and(|size| !fits_card(size))
+}
+
+/// The Before/After pair a mode draws, never for a checks-only row.
+fn picture_pair(data: &TurnResultData, mode: CardMode) -> Option<&BeforeAfter> {
+    match mode {
+        CardMode::Full => data.shown_before_after(),
+        CardMode::Row => None,
+        CardMode::PictureOnly => data.before_after.as_ref(),
+    }
+}
+
+/// The single picture a mode draws as `(key, title, svg source)`.
+fn single_picture(
+    data: &TurnResultData,
+    mode: CardMode,
+) -> Option<(MediaKey, String, Option<String>)> {
+    match mode {
+        CardMode::Full => data
+            .shown_last_visual()
+            .map(|(key, title)| (key.clone(), title.to_string(), None)),
+        CardMode::Row => None,
+        CardMode::PictureOnly => data
+            .last_visual
+            .as_ref()
+            .map(|(key, title, source)| (key.clone(), title.clone(), source.clone())),
+    }
+}
+
+/// Whether the turn's final assistant reply holds nothing but its checks block.
+pub fn reply_is_only_checks(turn: &[Message]) -> bool {
+    let Some(reply) = turn.iter().rev().find(|m| m.role == Role::Assistant) else {
+        return false;
+    };
+    let text = reply.content_text.as_str();
+    let mut cache = RichBlocksCache::default();
+    let mut saw_checks = false;
+    for block in cache.blocks(reply.id, text) {
+        match block.view(text) {
+            RichBlock::Checks { .. } => saw_checks = true,
+            RichBlock::Markdown(markdown) if markdown.trim().is_empty() => {}
+            _ => return false,
         }
     }
+    saw_checks
 }
 
 /// What the user clicked on the card.
@@ -171,6 +260,7 @@ static EMPTY: TurnResultData = TurnResultData {
     checks_cut: 0,
     view: false,
     checks_off: false,
+    reported: false,
     saw_failure: false,
     before_after: None,
     last_visual: None,
@@ -189,39 +279,48 @@ impl ResultCardCache {
     }
 }
 
-/// Card layout mode: the full result card, or the picture-only card for `view` / visual turns.
+/// Card layout mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardMode {
+    /// Picture, checks and files.
     Full,
+    /// Checks and files; the picture stays in its message.
+    Row,
+    /// Picture and files, for `view` and visual turns.
     PictureOnly,
+}
+
+impl CardMode {
+    fn has_checks(self) -> bool {
+        matches!(self, Self::Full | Self::Row)
+    }
 }
 
 /// Row estimate for the virtualized transcript: the new 42 px row, the picture cap and
 /// expanded checks/files under the same arrow. Closed by default; matches the drawn heights.
-pub fn row_estimate(data: &TurnResultData, files: usize, open: bool, mode: CardMode) -> f32 {
-    let row_present = mode == CardMode::Full || files > 0;
+pub fn row_estimate(
+    data: &TurnResultData,
+    files: usize,
+    open: bool,
+    mode: CardMode,
+    media: &MediaCache,
+) -> f32 {
+    let row_present = mode.has_checks() || files > 0;
     let mut height = if row_present {
         changes_summary::CARD_ROW_HEIGHT
     } else {
         0.0
     };
-    let has_picture = match mode {
-        CardMode::Full => data.has_picture(),
-        CardMode::PictureOnly => data.has_any_picture(),
-    };
-    if has_picture {
+    if data.picture_ready(media, mode) {
         height += PICTURE_MAX_HEIGHT;
     }
     if open && row_present {
-        let checks_rows = match mode {
-            CardMode::Full => data.checks.len(),
-            CardMode::PictureOnly => 0,
+        let (checks_rows, checks_cut) = if mode.has_checks() {
+            (data.checks.len(), data.checks_cut)
+        } else {
+            (0, 0)
         };
-        let checks_cut = match mode {
-            CardMode::Full => data.checks_cut,
-            CardMode::PictureOnly => 0,
-        };
-        let has_checks = mode == CardMode::Full && (checks_rows > 0 || checks_cut > 0);
+        let has_checks = checks_rows > 0 || checks_cut > 0;
         let has_files = files > 0;
         if has_checks || has_files {
             height += changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
@@ -251,6 +350,7 @@ fn extract(turn: &[Message], cwd: &Path, provider: ProviderId) -> TurnResultData
     let observed = observed_shell_checks(turn, provider);
     let (view, checks_off, report) = extract_checks_report(turn);
     let checks_cut = report.as_ref().map_or(0, |report| report.cut);
+    let reported = report.is_some();
     let checks = resolve_checks(report.map(|report| report.checks), &observed);
     let saw_failure = checks.iter().any(|row| row.status == CheckStatus::Failed);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
@@ -259,6 +359,7 @@ fn extract(turn: &[Message], cwd: &Path, provider: ProviderId) -> TurnResultData
         checks_cut,
         view,
         checks_off,
+        reported,
         saw_failure,
         before_after,
         last_visual,
@@ -1452,6 +1553,8 @@ pub struct CardOut {
 }
 
 const PICTURE_MAX_HEIGHT: f32 = 480.0;
+/// Smallest ready picture, in points, a card draws; smaller ones stay in their message.
+const PICTURE_MIN_WIDTH: f32 = 240.0;
 const PICTURE_MIN_HEIGHT: f32 = 120.0;
 const PICTURE_CONTROL_INSET: f32 = 12.0;
 const PICTURE_CONTROL: f32 = 30.0;
@@ -1467,9 +1570,8 @@ struct RowLayout {
     arrow: egui::Rect,
     shield: Option<egui::Rect>,
     review: Option<egui::Rect>,
-    added: egui::Rect,
-    removed: egui::Rect,
-    files: Option<egui::Rect>,
+    /// The file count, added and removed lines.
+    files: [egui::Rect; 3],
     left_edge: f32,
 }
 
@@ -1490,7 +1592,7 @@ fn layout_right(
     inner: egui::Rect,
     added: usize,
     removed: usize,
-    files_visual: Option<&str>,
+    files_visual: &str,
     review_width: f32,
     has_shield: bool,
 ) -> RowLayout {
@@ -1543,23 +1645,18 @@ fn layout_right(
         egui::pos2((added_right - added_width).max(inner.left()), inner.top()),
         egui::pos2(added_right, inner.bottom()),
     );
-    let files = files_visual.map(|text| {
-        let width = text_width(ui, text, &font);
-        let right = (added_rect.left() - FILES_TOTALS_GAP).max(inner.left());
-        egui::Rect::from_min_max(
-            egui::pos2((right - width).max(inner.left()), inner.top()),
-            egui::pos2(right, inner.bottom()),
-        )
-    });
-    let left_edge = files.map_or(added_rect.left(), |rect| rect.left());
+    let width = text_width(ui, files_visual, &font);
+    let right = (added_rect.left() - FILES_TOTALS_GAP).max(inner.left());
+    let files_rect = egui::Rect::from_min_max(
+        egui::pos2((right - width).max(inner.left()), inner.top()),
+        egui::pos2(right, inner.bottom()),
+    );
     RowLayout {
         arrow,
         shield,
         review,
-        added: added_rect,
-        removed: removed_rect,
-        files,
-        left_edge,
+        files: [files_rect, added_rect, removed_rect],
+        left_edge: files_rect.left(),
     }
 }
 
@@ -1784,11 +1881,9 @@ fn fit_picture(size: egui::Vec2, width: f32) -> egui::Vec2 {
     fit_inside(size, width, PICTURE_MAX_HEIGHT)
 }
 
-fn ready_size(media: &MediaCache, spec: &PictureSpec) -> Option<egui::Vec2> {
-    match media.state(&spec.key, false) {
-        Some(MediaState::Ready { size, .. }) => Some(size.max(egui::vec2(1.0, 1.0))),
-        _ => None,
-    }
+/// The ready size of a picture spec when it is big enough for a card.
+fn card_ready_size(media: &MediaCache, spec: &PictureSpec) -> Option<egui::Vec2> {
+    ready_key_size(media, &spec.key).filter(|size| fits_card(*size))
 }
 
 /// Round only the corners where the picture itself touches the card's outer corners.
@@ -2053,67 +2148,38 @@ fn show_picture_content(
     pair: Option<(&str, &str, bool)>,
     out: &mut PictureOut,
 ) {
-    let t = &crate::i18n::t().chat;
     media.show(ui.ctx(), &spec.key, false, spec.source.as_deref());
+    let Some(MediaState::Ready { texture, size, .. }) = media.state(&spec.key, false) else {
+        return;
+    };
     let (area, _) = ui.allocate_exact_size(
         egui::vec2(card_width.max(1.0), area_height.max(1.0)),
         egui::Sense::hover(),
     );
-    match media.state(&spec.key, false) {
-        Some(MediaState::Ready { texture, size, .. }) => {
-            let size = size.max(egui::vec2(1.0, 1.0));
-            let fitted = fit_inside(size, area.width(), area.height());
-            let img_rect = egui::Rect::from_center_size(area.center(), fitted);
-            let corners = picture_corners(img_rect, area, has_row);
-            ui.painter()
-                .rect_filled(img_rect, corners, theme::media_bg());
-            let response = {
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(img_rect).layout(
-                    egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                ));
-                child.add(
-                    egui::Image::new((texture.id(), fitted))
-                        .fit_to_exact_size(fitted)
-                        .alt_text(spec.title.clone())
-                        .corner_radius(corners)
-                        .sense(egui::Sense::click()),
-                )
-            };
-            let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn);
-            let controls = picture_controls(ui, area, id, spec, pair, out);
-            let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
-            let over_controls =
-                pointer.is_some_and(|pos| controls.iter().any(|rect| rect.contains(pos)));
-            if response.clicked() && !over_controls {
-                out.zoom = Some(spec.clone());
-            }
-        }
-        Some(MediaState::Failed(reason)) => {
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::centered_and_justified(
-                        egui::Direction::TopDown,
-                    )),
-                |ui| {
-                    ui.colored_label(theme::danger(), (t.rich_image_failed)(&reason));
-                },
-            );
-            picture_controls(ui, area, id, spec, pair, out);
-        }
-        None | Some(MediaState::Loading) => {
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::centered_and_justified(
-                        egui::Direction::TopDown,
-                    )),
-                |ui| {
-                    ui.label(RichText::new(t.rich_loading_image).color(theme::text_muted()));
-                },
-            );
-            picture_controls(ui, area, id, spec, pair, out);
-        }
+    let size = size.max(egui::vec2(1.0, 1.0));
+    let fitted = fit_inside(size, area.width(), area.height());
+    let img_rect = egui::Rect::from_center_size(area.center(), fitted);
+    let corners = picture_corners(img_rect, area, has_row);
+    ui.painter()
+        .rect_filled(img_rect, corners, theme::media_bg());
+    let response = {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(img_rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        child.add(
+            egui::Image::new((texture.id(), fitted))
+                .fit_to_exact_size(fitted)
+                .alt_text(spec.title.clone())
+                .corner_radius(corners)
+                .sense(egui::Sense::click()),
+        )
+    };
+    let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn);
+    let controls = picture_controls(ui, area, id, spec, pair, out);
+    let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+    let over_controls = pointer.is_some_and(|pos| controls.iter().any(|rect| rect.contains(pos)));
+    if response.clicked() && !over_controls {
+        out.zoom = Some(spec.clone());
     }
 }
 
@@ -2167,7 +2233,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         inner,
         added,
         removed,
-        Some(&files_visual),
+        &files_visual,
         review_width,
         has_shield,
     );
@@ -2180,7 +2246,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             inner,
             added,
             removed,
-            Some(&files_visual),
+            &files_visual,
             review_width,
             has_shield,
         );
@@ -2292,20 +2358,19 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         }
     }
 
-    if let Some(files_rect) = layout.files {
-        paint_text_cell(
-            ui,
-            files_rect,
-            egui::Id::unique(("result_files", view.id)),
-            &files_visual,
-            &full_files,
-            theme::text(),
-            true,
-        );
-    }
+    let [files_rect, added_rect, removed_rect] = layout.files;
     paint_text_cell(
         ui,
-        layout.added,
+        files_rect,
+        egui::Id::unique(("result_files", view.id)),
+        &files_visual,
+        &full_files,
+        theme::text(),
+        true,
+    );
+    paint_text_cell(
+        ui,
+        added_rect,
         egui::Id::unique(("result_added", view.id)),
         &format!("+{added}"),
         &format!("+{added}"),
@@ -2314,7 +2379,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     );
     paint_text_cell(
         ui,
-        layout.removed,
+        removed_rect,
         egui::Id::unique(("result_removed", view.id)),
         &format!("\u{2212}{removed}"),
         &format!("\u{2212}{removed}"),
@@ -2407,6 +2472,7 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
     let t = &crate::i18n::t().chat;
     let pair_ba = match view.mode {
         CardMode::Full => view.data.shown_before_after(),
+        CardMode::Row => None,
         CardMode::PictureOnly => view.data.before_after.as_ref(),
     };
     let single_spec = match view.mode {
@@ -2419,6 +2485,7 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
                 source: None,
                 before_after: None,
             }),
+        CardMode::Row => None,
         CardMode::PictureOnly => {
             view.data
                 .last_visual
@@ -2446,15 +2513,49 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
         source: None,
         before_after: Some((ba.before.clone(), ba.after.clone())),
     });
-    let selected_spec = match (&before_spec, &after_spec) {
-        (Some(before), Some(after)) => Some(if show_before { before } else { after }),
-        _ => single_spec.as_ref(),
+    // Ask for every candidate picture even while it has no area yet.
+    if let (Some(before), Some(after)) = (&before_spec, &after_spec) {
+        media.show(ui.ctx(), &before.key, false, before.source.as_deref());
+        media.show(ui.ctx(), &after.key, false, after.source.as_deref());
+    } else if let Some(spec) = single_spec.as_ref() {
+        media.show(ui.ctx(), &spec.key, false, spec.source.as_deref());
+    }
+    let pair_size = pair_ba.and_then(|_| card_picture_size(media, view.data, view.mode));
+    let before_ready = before_spec
+        .as_ref()
+        .and_then(|spec| card_ready_size(media, spec));
+    let after_ready = after_spec
+        .as_ref()
+        .and_then(|spec| card_ready_size(media, spec));
+    let (selected_spec, show_switch) = match (&before_spec, &after_spec) {
+        (Some(before), Some(after)) if pair_size.is_some() => {
+            match (before_ready.is_some(), after_ready.is_some()) {
+                (true, true) => (Some(if show_before { before } else { after }), true),
+                (true, false) => (Some(before), false),
+                (false, true) => (Some(after), false),
+                (false, false) => (None, false),
+            }
+        }
+        (Some(_), Some(_)) => (None, false),
+        _ => (
+            single_spec
+                .as_ref()
+                .filter(|spec| card_ready_size(media, spec).is_some()),
+            false,
+        ),
     };
+    let selected_spec = selected_spec.cloned().map(|mut spec| {
+        if !show_switch {
+            spec.before_after = None;
+        }
+        spec
+    });
+    let selected_spec = selected_spec.as_ref();
     let avail = ui.available_width().max(1.0);
-    let width_size = if let (Some(before), Some(after)) = (&before_spec, &after_spec) {
-        ready_size(media, after).or_else(|| ready_size(media, before))
+    let width_size = if before_spec.is_some() && after_spec.is_some() {
+        pair_size
     } else {
-        selected_spec.and_then(|spec| ready_size(media, spec))
+        selected_spec.and_then(|spec| card_ready_size(media, spec))
     };
     let (card_width, area_height) = if let Some(size) = width_size {
         let fitted = fit_picture(size, avail);
@@ -2466,13 +2567,16 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
     } else {
         (avail, PICTURE_MIN_HEIGHT)
     };
-    let has_row = view.mode == CardMode::Full || !view.files.is_empty();
+    let has_row = view.mode.has_checks() || !view.files.is_empty();
+    if selected_spec.is_none() && !has_row {
+        return out;
+    }
     let mut open = changes_summary::is_expanded(ui.ctx(), view.id);
 
     let (pic_out, content) =
         changes_summary::card_frame(ui, card_width, theme::card_fill(), |ui| {
             let mut pic_out = PictureOut::default();
-            let pair = pair_ba.map(|_| (t.result_before, t.result_after, show_before));
+            let pair = show_switch.then_some((t.result_before, t.result_after, show_before));
             if let Some(spec) = selected_spec {
                 show_picture_content(
                     ui,
@@ -2491,7 +2595,7 @@ pub fn show(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOu
             }
             let content = if has_row {
                 match view.mode {
-                    CardMode::Full => show_full_content(ui, &view, &mut open),
+                    CardMode::Full | CardMode::Row => show_full_content(ui, &view, &mut open),
                     CardMode::PictureOnly => {
                         let card =
                             changes_summary::body(ui, view.id, view.cwd, view.files, view.source);
@@ -4007,7 +4111,7 @@ mod tests {
 
     #[test]
     fn picture_only_helpers_include_svgs_and_raw_pairs() {
-        let svg = "```svg\n<svg/>\n```";
+        let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"160\"><rect width=\"320\" height=\"160\" fill=\"red\"/></svg>\n```";
         let turn = vec![
             msg(Role::User, "draw", None, None),
             msg(Role::Assistant, svg, None, None),
@@ -4022,7 +4126,15 @@ mod tests {
             data.last_visual,
             Some((MediaKey::Svg(_), _, Some(_)))
         ));
-        assert_eq!(data.suppressed_media_picture_only().len(), 1);
+        let (key, _, source) = data.last_visual.as_ref().unwrap();
+        let no_media = MediaCache::default();
+        assert!(!data.picture_ready(&no_media, CardMode::PictureOnly));
+        let ready = ready_media(&[(key.clone(), source.as_deref())]);
+        assert!(data.picture_ready(&ready, CardMode::PictureOnly));
+        assert_eq!(
+            data.suppressed_media(&ready, CardMode::PictureOnly).len(),
+            1
+        );
     }
 
     #[test]
@@ -4148,6 +4260,7 @@ mod tests {
             h.state().files.len(),
             false,
             CardMode::Full,
+            &h.state().media,
         );
         let closed_drawn = drawn_height(&h);
         assert!(
@@ -4157,7 +4270,13 @@ mod tests {
         h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
             .click();
         h.run_steps(2);
-        let open_est = row_estimate(&h.state().data, h.state().files.len(), true, CardMode::Full);
+        let open_est = row_estimate(
+            &h.state().data,
+            h.state().files.len(),
+            true,
+            CardMode::Full,
+            &h.state().media,
+        );
         let open_drawn = drawn_height(&h);
         assert!(
             (open_drawn - open_est).abs() < 0.5,
@@ -4168,30 +4287,45 @@ mod tests {
     #[test]
     fn row_estimate_uses_the_collapsed_height_and_expands_with_the_file_rows() {
         let base = TurnResultData::default();
-        let collapsed_one = row_estimate(&base, 1, false, CardMode::Full);
-        let collapsed_six = row_estimate(&base, 6, false, CardMode::Full);
+        let no_media = MediaCache::default();
+        let collapsed_one = row_estimate(&base, 1, false, CardMode::Full, &no_media);
+        let collapsed_six = row_estimate(&base, 6, false, CardMode::Full, &no_media);
         assert_eq!(collapsed_one, 42.0);
         assert_eq!(
             collapsed_one, collapsed_six,
             "the list is collapsed by default"
         );
-        let open_one = row_estimate(&base, 1, true, CardMode::Full);
-        let open_six = row_estimate(&base, 6, true, CardMode::Full);
+        let open_one = row_estimate(&base, 1, true, CardMode::Full, &no_media);
+        let open_six = row_estimate(&base, 6, true, CardMode::Full, &no_media);
         assert!(open_one > collapsed_one, "{open_one} vs {collapsed_one}");
         assert!(open_six > open_one, "{open_six} vs {open_one}");
         assert!(
             open_six - open_one >= 24.0 * 4.0,
             "five visible rows and show more"
         );
+        let dir = std::env::temp_dir().join(format!("xade-est-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = dir.join("before.png");
+        let after = dir.join("after.png");
+        image::RgbaImage::new(400, 200).save(&before).unwrap();
+        image::RgbaImage::new(400, 200).save(&after).unwrap();
+        let before_key = MediaKey::image(&before.to_string_lossy(), &dir);
+        let after_key = MediaKey::image(&after.to_string_lossy(), &dir);
         let mut with_picture = base.clone();
         with_picture.before_after = Some(BeforeAfter {
-            before: MediaKey::Url("https://example.invalid/before.png".into()),
-            after: MediaKey::Url("https://example.invalid/after.png".into()),
+            before: before_key.clone(),
+            after: after_key.clone(),
             before_title: "Before".into(),
             after_title: "After".into(),
         });
+        assert_eq!(
+            row_estimate(&with_picture, 1, false, CardMode::Full, &no_media),
+            collapsed_one,
+            "a loading picture has no height yet"
+        );
+        let ready = ready_media(&[(before_key, None), (after_key, None)]);
         assert!(
-            row_estimate(&with_picture, 1, false, CardMode::Full)
+            row_estimate(&with_picture, 1, false, CardMode::Full, &ready)
                 >= collapsed_one + PICTURE_MAX_HEIGHT
         );
 
@@ -4200,14 +4334,14 @@ mod tests {
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, false, CardMode::Full)
+            row_estimate(&data, 1, false, CardMode::Full, &no_media)
         };
         let with_rows_open = |n: usize| {
             let mut data = base.clone();
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, true, CardMode::Full)
+            row_estimate(&data, 1, true, CardMode::Full, &no_media)
         };
         assert!(
             with_rows_open(1) > with_rows(1),
@@ -4217,9 +4351,152 @@ mod tests {
             with_rows_open(5) > with_rows_open(2),
             "each expanded check row adds height"
         );
-        let picture_only = row_estimate(&with_picture, 1, false, CardMode::PictureOnly);
+        let picture_only = row_estimate(&with_picture, 1, false, CardMode::PictureOnly, &ready);
         assert!(picture_only > PICTURE_MAX_HEIGHT);
-        assert!(picture_only < row_estimate(&with_picture, 2, true, CardMode::Full));
+        assert!(picture_only < row_estimate(&with_picture, 2, true, CardMode::Full, &ready));
+        assert_eq!(
+            row_estimate(&with_picture, 0, false, CardMode::PictureOnly, &no_media),
+            0.0,
+            "a picture-only card with nothing ready draws nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ready_media(keys: &[(MediaKey, Option<&str>)]) -> MediaCache {
+        let ctx = egui::Context::default();
+        let media = MediaCache::default();
+        for (key, source) in keys {
+            media.show(&ctx, key, false, *source);
+        }
+        let loaded: Vec<_> = media
+            .take_jobs()
+            .into_iter()
+            .filter_map(|job| job.run())
+            .collect();
+        for loaded in loaded {
+            media.on_loaded(&ctx, loaded);
+        }
+        media
+    }
+
+    #[test]
+    fn failed_pictures_are_not_suppressed_and_picture_only_draws_nothing_until_ready() {
+        struct OnlyState {
+            data: TurnResultData,
+            media: MediaCache,
+        }
+        let dir = std::env::temp_dir().join(format!("xade-pic-only-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.png");
+        let bad = dir.join("bad.png");
+        image::RgbaImage::new(400, 200).save(&good).unwrap();
+        std::fs::write(&bad, b"not an image").unwrap();
+        let frames = |h: &egui_kittest::Harness<'static, OnlyState>| {
+            h.output()
+                .shapes
+                .iter()
+                .filter(|clipped| {
+                    matches!(&clipped.shape,
+                        egui::Shape::Rect(rect) if rect.fill == theme::card_fill())
+                })
+                .count()
+        };
+        let harness = |data: TurnResultData| {
+            egui_kittest::Harness::builder()
+                .with_size([700.0, 500.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut OnlyState| {
+                        let _ = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &[],
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::PictureOnly,
+                                checks_enabled: true,
+                                show_checks_switch: false,
+                            },
+                        );
+                    },
+                    OnlyState {
+                        data,
+                        media: MediaCache::default(),
+                    },
+                )
+        };
+
+        let single = |path: &Path| TurnResultData {
+            last_visual: Some((shot_key(path), "Shot".into(), None)),
+            last_picture: Some((shot_key(path), "Shot".into())),
+            ..TurnResultData::default()
+        };
+        let load = |h: &mut egui_kittest::Harness<'static, OnlyState>| {
+            for _ in 0..8 {
+                let jobs = h.state().media.take_jobs();
+                if jobs.is_empty() {
+                    h.run_steps(1);
+                    continue;
+                }
+                let ctx = h.ctx.clone();
+                let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+                for loaded in loaded {
+                    h.state().media.on_loaded(&ctx, loaded);
+                }
+                h.run_steps(1);
+            }
+            h.run_steps(1);
+        };
+        // Loading: requested, no frame, not suppressed from the message.
+        let mut h = harness(single(&good));
+        h.run_steps(1);
+        let key = shot_key(&good);
+        assert!(matches!(
+            h.state().media.state(&key, false),
+            Some(MediaState::Loading)
+        ));
+        assert_eq!(frames(&h), 0, "no frame while loading");
+        assert_eq!(
+            h.state()
+                .data
+                .suppressed_media(&h.state().media, CardMode::PictureOnly),
+            vec![key.clone()],
+            "loading stays hidden in the message while the card waits"
+        );
+        load(&mut h);
+        assert_eq!(frames(&h), 1, "picture-only frame once ready");
+
+        // Failed: no frame, and the message keeps its small error.
+        let mut h = harness(single(&bad));
+        h.run_steps(1);
+        load(&mut h);
+        let bad_key = shot_key(&bad);
+        assert!(matches!(
+            h.state().media.state(&bad_key, false),
+            Some(MediaState::Failed(_))
+        ));
+        assert_eq!(frames(&h), 0, "no frame on a failed picture");
+        assert!(
+            h.state()
+                .data
+                .suppressed_media(&h.state().media, CardMode::PictureOnly)
+                .is_empty(),
+            "a failed picture is not suppressed"
+        );
+        assert!(h
+            .state()
+            .data
+            .suppressed_media(&h.state().media, CardMode::Full)
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4513,84 +4790,90 @@ mod tests {
     }
 
     #[test]
-    fn a_64px_picture_is_not_upscaled_and_sits_in_a_120px_picture_area() {
+    fn a_tiny_picture_is_never_drawn_in_a_card() {
         use egui_kittest::kittest::{NodeT as _, Queryable};
         let dir = std::env::temp_dir().join(format!("xade-card-tiny-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tiny.png");
-        image::RgbaImage::new(64, 64).save(&path).unwrap();
-        let key = shot_key(&path);
-        let data = TurnResultData {
-            last_visual: Some((key.clone(), "Tiny icon".into(), None)),
-            last_picture: Some((key, "Tiny icon".into())),
-            ..TurnResultData::default()
+        let tiny = dir.join("tiny.png");
+        let edge = dir.join("edge.png");
+        image::RgbaImage::new(64, 64).save(&tiny).unwrap();
+        image::RgbaImage::new(240, 120).save(&edge).unwrap();
+        let harness = |path: &Path, label: &str| {
+            let key = shot_key(path);
+            let data = TurnResultData {
+                last_visual: Some((key.clone(), label.into(), None)),
+                last_picture: Some((key, label.into())),
+                ..TurnResultData::default()
+            };
+            let state = ShotState {
+                data,
+                files: shot_files(),
+                reviewers: Vec::new(),
+                review: ReviewState::Idle,
+                owner: ShaderOwner::None,
+                media: MediaCache::default(),
+                card: ShotCard::Result,
+                over_bg: false,
+                margin: 24.0,
+                checks_enabled: true,
+                show_checks_switch: true,
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([760.0, 500.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut ShotState| {
+                        let rect = ui
+                            .max_rect()
+                            .shrink2(egui::vec2(state.margin, state.margin));
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                        );
+                        child.set_width(rect.width());
+                        let _ = show(
+                            &mut child,
+                            &state.media,
+                            CardView {
+                                id: Uuid::new_v4(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.files,
+                                source: Source::Edits,
+                                reviewers: &state.reviewers,
+                                review: state.review,
+                                owner: state.owner,
+                                mode: CardMode::Full,
+                                checks_enabled: true,
+                                show_checks_switch: true,
+                            },
+                        );
+                    },
+                    state,
+                );
+            h.run_steps(1);
+            shot_load_media(&mut h);
+            h.run_steps(2);
+            h
         };
-        let state = ShotState {
-            data,
-            files: shot_files(),
-            reviewers: Vec::new(),
-            review: ReviewState::Idle,
-            owner: ShaderOwner::None,
-            media: MediaCache::default(),
-            card: ShotCard::Result,
-            over_bg: false,
-            margin: 24.0,
-            checks_enabled: true,
-            show_checks_switch: true,
-        };
-        let mut h = egui_kittest::Harness::builder()
-            .with_size([760.0, 500.0])
-            .with_context_setup(theme::apply)
-            .build_ui_state(
-                |ui, state: &mut ShotState| {
-                    let rect = ui
-                        .max_rect()
-                        .shrink2(egui::vec2(state.margin, state.margin));
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect)
-                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
-                    );
-                    child.set_width(rect.width());
-                    let _ = show(
-                        &mut child,
-                        &state.media,
-                        CardView {
-                            id: Uuid::new_v4(),
-                            data: &state.data,
-                            cwd: Path::new("/tmp"),
-                            workspace_last_edit: None,
-                            app_started_at: OffsetDateTime::UNIX_EPOCH,
-                            files: &state.files,
-                            source: Source::Edits,
-                            reviewers: &state.reviewers,
-                            review: state.review,
-                            owner: state.owner,
-                            mode: CardMode::Full,
-                            checks_enabled: true,
-                            show_checks_switch: true,
-                        },
-                    );
-                },
-                state,
-            );
-        h.run_steps(1);
-        shot_load_media(&mut h);
-        h.run_steps(2);
-        let image = h
-            .query_all_by_label("Tiny icon")
+
+        // Under 240x120: loaded, but never drawn in the card.
+        let h = harness(&tiny, "Tiny icon");
+        assert!(h.query_by_label("Tiny icon").is_none());
+        assert!(h
+            .query_by_label(crate::i18n::EN.chat.rich_canvas_open_window)
+            .is_none());
+        assert!(h.query_by_label("3 files").is_some());
+
+        // At the exact 240x120 edge it is drawn.
+        let h = harness(&edge, "Edge icon");
+        assert!(h
+            .query_all_by_label("Edge icon")
             .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Image)
-            .expect("tiny picture");
-        let rect = image.rect();
-        assert!(
-            (rect.width() - 64.0).abs() < 0.6 && (rect.height() - 64.0).abs() < 0.6,
-            "a 64 px picture stays 64 px, never upscaled: {rect:?}"
-        );
-        let row_top = h.get_by_label("3 files").rect().top();
-        assert!(
-            (row_top - rect.center().y - PICTURE_MIN_HEIGHT / 2.0).abs() < 0.6,
-            "the picture is centered in a 120 px picture area: row top {row_top}, picture {rect:?}"
-        );
+            .is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5082,8 +5365,9 @@ mod tests {
         ];
         let data = extract(&pair, Path::new("/w"), ProviderId::Claude);
         assert!(data.shown_before_after().is_some());
+        let no_media = MediaCache::default();
         assert_eq!(
-            data.suppressed_media(),
+            data.suppressed_media(&no_media, CardMode::Full),
             vec![
                 MediaKey::image("/w/before.png", Path::new("/w")),
                 MediaKey::image("/w/after.png", Path::new("/w")),
@@ -5097,7 +5381,7 @@ mod tests {
         let data = extract(&only_svg, Path::new("/w"), ProviderId::Claude);
         assert!(!data.has_picture());
         assert!(data.shown_last_visual().is_none());
-        assert!(data.suppressed_media().is_empty());
+        assert!(data.suppressed_media(&no_media, CardMode::Full).is_empty());
         assert!(matches!(
             data.last_visual,
             Some((MediaKey::Svg(_), _, Some(_)))

@@ -933,15 +933,15 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
             state,
         );
     h.run_steps(3);
-    assert!(h.query_by_label_contains(t.checks_on).is_some());
-    h.get_by_label_contains(t.checks_on).click();
+    assert!(h.query_by_label(t.checks_switch_on_tip).is_some());
+    h.get_by_label(t.checks_switch_on_tip).click();
     h.run_steps(2);
     assert!(h
         .state()
         .members
         .values()
         .all(|m| !m.session.checks_enabled));
-    assert!(h.query_by_label_contains(t.checks_off).is_some());
+    assert!(h.query_by_label(t.checks_switch_off_tip).is_some());
     let mut toggled = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
         if let ManagerCmd::SetChecksEnabled { session_id, on } = cmd {
@@ -953,4 +953,389 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
     let mut expected = ids;
     expected.sort_by_key(|id| id.0);
     assert_eq!(toggled, expected);
+}
+
+struct TeamCaseState {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    media: crate::chat::media::MediaCache,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    _rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+}
+
+fn team_case_harness(member: SessionVm) -> egui_kittest::Harness<'static, TeamCaseState> {
+    use xade_core::MultiSession;
+    let sid = member.session.id;
+    let now = member.session.created_at;
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: member.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
+    let members = HashMap::from([(sid, member)]);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = TeamCaseState {
+        vm,
+        members,
+        cache: CommonMarkCache::default(),
+        media: Default::default(),
+        tx,
+        _rx: rx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 900.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            move |ui, w: &mut TeamCaseState| {
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: false,
+                    media: &w.media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    h
+}
+
+fn load_team_media(h: &mut egui_kittest::Harness<'static, TeamCaseState>) {
+    for _ in 0..8 {
+        let jobs = h.state().media.take_jobs();
+        if jobs.is_empty() {
+            h.run_steps(1);
+            continue;
+        }
+        let ctx = h.ctx.clone();
+        let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+        for loaded in loaded {
+            h.state().media.on_loaded(&ctx, loaded);
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+#[ignore = "writes no-ghost card screenshots when XADE_SHOT_DIR is set"]
+fn no_ghost_card_screenshots_in_team_tab() {
+    use crate::chat::conversation::card_cases;
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::settings::theme::set_palette(
+        crate::settings::theme::Mode::Dark,
+        crate::settings::theme::Palette::preset(crate::settings::theme::Mode::Dark),
+    );
+    let pictures = card_cases::Pictures::new();
+    for case in card_cases::CASES {
+        let mut member = crate::chat::composer::test_support::vm(String::new());
+        member.session.agent_handle = Some("opus-1".into());
+        if case.antigravity {
+            member.session.provider_id = ProviderId::Antigravity;
+        }
+        member.messages = card_cases::messages(case, &pictures);
+        member.status = SessionStatus::Idle;
+        let mut h = team_case_harness(member);
+        if card_cases::loads_media(case) {
+            load_team_media(&mut h);
+        }
+        card_cases::save_png(&mut h, &dir.join(format!("team-{}.png", case.name)));
+    }
+}
+
+#[test]
+fn no_ghost_cards_case_table_in_team_tab() {
+    use crate::chat::conversation::card_cases::{self, Expect, Picture, CHECK_LABEL, CHECK_NAME};
+    use egui_kittest::kittest::Queryable;
+    let pictures = card_cases::Pictures::new();
+    let t = &crate::i18n::EN.chat;
+    for case in card_cases::CASES {
+        let mut member = crate::chat::composer::test_support::vm(String::new());
+        member.session.agent_handle = Some("opus-1".into());
+        if case.antigravity {
+            member.session.provider_id = ProviderId::Antigravity;
+        }
+        member.messages = card_cases::messages(case, &pictures);
+        member.status = SessionStatus::Idle;
+        let mut h = team_case_harness(member);
+        if card_cases::loads_media(case) {
+            load_team_media(&mut h);
+        }
+        let count = |label: &str| h.query_all_by_label(label).count();
+        let has = |label: &str| count(label) > 0;
+        let count_has = |needle: &str| h.query_all_by_label_contains(needle).count();
+        let context = case.name;
+        assert!(!has("0 files"), "{context}: no 0 files");
+        assert!(!has("0 files changed"), "{context}: no 0 files changed");
+        let show_checks = count(t.result_show_checks_files);
+        let show_files = count(t.result_show_files);
+        // The Team composer carries its own checks switch.
+        let switches = count(t.checks_switch_on_tip) + count(t.checks_switch_off_tip);
+        let card_picture = has(t.rich_canvas_open_window);
+        let error = count_has("Could not load image") > 0;
+        let loading = has(t.rich_loading_image);
+        match case.expect {
+            Expect::Full {
+                picture,
+                checks,
+                off,
+            } => {
+                assert_eq!(show_checks, 1, "{context}: full card arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: files row");
+                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert_eq!(card_picture, picture, "{context}: card picture={picture}");
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                    assert!(!has("ready shot"), "{context}: no big picture");
+                } else {
+                    assert_eq!(
+                        count_has("ready shot") > 0,
+                        picture,
+                        "{context}: picture drawn={picture}"
+                    );
+                }
+                if off {
+                    assert!(has("Checks off"), "{context}: checks off item");
+                    assert!(!has("No checks reported"), "{context}: no checks none");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks off hides rows");
+                } else if checks {
+                    assert_eq!(count_has(CHECK_LABEL), 1, "{context}: card check row");
+                    assert!(!has("No checks reported"), "{context}: report present");
+                } else {
+                    assert!(has("No checks reported"), "{context}: no report row");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: no check rows");
+                }
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                assert!(!loading, "{context}: card hides its loading picture");
+            }
+            Expect::DocsRow => {
+                assert_eq!(show_checks, 1, "{context}: thin row arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: thin row files count");
+                assert_eq!(count_has(CHECK_LABEL), 1, "{context}: thin row check");
+                assert_eq!(switches, 1, "{context}: docs row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: report present");
+            }
+            Expect::FilesRow => {
+                assert_eq!(show_files, 1, "{context}: files row arrow");
+                assert_eq!(show_checks, 0, "{context}: files row is not a checks row");
+                assert!(has("1 file changed"), "{context}: files row title");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert_eq!(switches, 1, "{context}: files row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+            }
+            Expect::Nothing => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("1 file changed"), "{context}: no files title");
+                assert!(!has("2 files"), "{context}: no files title");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert_eq!(switches, 1, "{context}: only composer switch");
+                assert!(!card_picture, "{context}: no picture");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no loose chips");
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                }
+                if case.picture == Picture::Loading {
+                    assert!(loading, "{context}: loading stays in the message");
+                }
+            }
+            Expect::PictureOnly => {
+                assert!(card_picture, "{context}: picture-only card picture");
+                assert!(has("ready shot"), "{context}: picture-only image");
+                assert_eq!(show_checks + show_files, 0, "{context}: no row");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+                assert_eq!(switches, 1, "{context}: no shield");
+                assert!(!has("Checks off"), "{context}: no off item");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks hidden");
+            }
+            Expect::ChipsOnly => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert_eq!(switches, 1, "{context}: only composer switch");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert_eq!(count_has(CHECK_LABEL), 0, "{context}: chips not in a card");
+                assert!(
+                    count_has(CHECK_NAME) >= 1,
+                    "{context}: chips in the message"
+                );
+            }
+            Expect::OlderReported => {
+                assert_eq!(show_checks, 2, "{context}: thin row and full card arrows");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 2, "{context}: both rows list their file");
+                assert_eq!(
+                    count_has(CHECK_LABEL),
+                    1,
+                    "{context}: older row keeps its check"
+                );
+                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+                assert!(
+                    !has("1 file changed"),
+                    "{context}: older reported row is a thin row"
+                );
+            }
+            Expect::OlderFiles => {
+                assert_eq!(show_checks, 1, "{context}: newer full card arrow");
+                assert_eq!(show_files, 1, "{context}: older files row arrow");
+                assert_eq!(count("1 file"), 1, "{context}: newer full card files");
+                assert_eq!(count("1 file changed"), 1, "{context}: older files row");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert_eq!(switches, 2, "{context}: composer and card switches");
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+            }
+        }
+    }
+}
+
+/// Role, second, text, and a tool's name and payload.
+type Said = (
+    Role,
+    i64,
+    &'static str,
+    Option<(&'static str, &'static str)>,
+);
+
+/// The Team feed ends a member's finished turn with the same result card its own tab shows, right
+/// after its reply even when another member wrote later, and leaves no loose checks in the reply.
+#[test]
+fn the_team_feed_ends_a_members_turn_with_its_result_card() {
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let member = |handle: &str, turn: Vec<Said>| {
+        let mut vm = crate::chat::composer::test_support::vm(String::new());
+        vm.session.id = SessionId::new();
+        vm.session.provider_id = ProviderId::Antigravity;
+        vm.session.agent_handle = Some(handle.into());
+        vm.status = SessionStatus::Idle;
+        for (role, at, text, tool) in turn {
+            let mut m = crate::app::new_message(&vm, role, text.into(), None);
+            m.created_at = start + time::Duration::seconds(at);
+            if let Some((name, payload)) = tool {
+                m.tool_use_id = Some(name.into());
+                m.tool_payload_json = Some(payload.into());
+                m.tool_name = (role == Role::ToolCall).then(|| name.into());
+            }
+            vm.messages.push(m);
+        }
+        vm
+    };
+    let reply =
+        "Bumped the version.\n\n```checks\npass | changelog tests | Notes match | cargo test\n```";
+    let neon = || {
+        let mut vm = member(
+            "neon",
+            vec![
+                (Role::User, 0, "bump it", None),
+                (
+                    Role::ToolCall,
+                    1,
+                    "",
+                    Some(("run_command", r#"{"CommandLine":"cargo test"}"#)),
+                ),
+                (
+                    Role::ToolResult,
+                    2,
+                    "test result: ok. 8 passed; 0 failed",
+                    Some(("run_command", r#"{"exit_code":0}"#)),
+                ),
+                (Role::Assistant, 3, reply, None),
+            ],
+        );
+        let last = vm.messages.last().unwrap().id;
+        vm.turn_files.insert(
+            last,
+            crate::chat::turn_files::TurnChanges {
+                files: vec![crate::chat::turn_files::TurnFile {
+                    path: "/tmp/Cargo.toml".into(),
+                    added: 1,
+                    removed: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        vm
+    };
+    let opus = member(
+        "opus",
+        vec![
+            (Role::User, 4, "and you", None),
+            (Role::Assistant, 5, "Nothing to do.", None),
+        ],
+    );
+    let texts = painted_members(MultiTab::Team, vec![neon(), opus], Vec::new());
+    let y = |needle: &str| {
+        let found: Vec<f32> = texts
+            .iter()
+            .filter(|(t, _)| t.contains(needle))
+            .map(|(_, r)| r.min.y)
+            .collect();
+        assert_eq!(found.len(), 1, "{needle}: {texts:?}");
+        found[0]
+    };
+    let card = y("1 file");
+    assert!(y("Bumped the version") < card && card < y("Nothing to do"));
+    assert!((y("changelog tests") - card).abs() < 20.0, "in the card");
+
+    // A reopened shell-only session no longer knows the files: no card and no loose chips.
+    let mut reopened = neon();
+    reopened.turn_files.clear();
+    let texts = painted_members(MultiTab::Team, vec![reopened], Vec::new());
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("Bumped the version."), "{texts:?}");
+    assert!(
+        !has("changelog tests") && !has("1 file") && !has("Show checks and files"),
+        "{texts:?}"
+    );
+
+    // Not before the turn is over.
+    let mut busy = neon();
+    busy.status = SessionStatus::Streaming;
+    let texts = painted_members(MultiTab::Team, vec![busy], Vec::new());
+    assert!(
+        !texts.iter().any(|(t, _)| t.contains("1 file")),
+        "{texts:?}"
+    );
 }

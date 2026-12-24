@@ -15,7 +15,10 @@ const MAX_READ_BYTES: u64 = 2_000_000;
 const MAX_INLINE_BYTES: usize = 1_024;
 
 pub fn is_code_change(tool: &str) -> bool {
-    matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+    matches!(
+        tool,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit_file"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,10 +140,10 @@ impl DiffData {
         let read = |p: &Path| if disk { read_capped(p) } else { None };
         let input: Value = serde_json::from_str(input_json).ok()?;
         let result: Option<Value> = result_json.and_then(|s| serde_json::from_str(s).ok());
-        let key = if tool == "NotebookEdit" {
-            "notebook_path"
-        } else {
-            "file_path"
+        let key = match tool {
+            "NotebookEdit" => "notebook_path",
+            "edit_file" => "Path",
+            _ => "file_path",
         };
         let path = PathBuf::from(input.get(key)?.as_str()?);
         let abs = if path.is_absolute() {
@@ -162,6 +165,11 @@ impl DiffData {
                     let old = str_of(&input, "old_string");
                     let start = read(&abs).and_then(|f| start_line(&f, &old)).unwrap_or(1);
                     rows_from_text(&old, &str_of(&input, "new_string"), start)
+                }
+                "edit_file" => {
+                    let old = str_of(&input, "Target");
+                    let start = read(&abs).and_then(|f| start_line(&f, &old)).unwrap_or(1);
+                    rows_from_text(&old, &str_of(&input, "Replacement"), start)
                 }
                 "MultiEdit" => multi_edit_rows(&input, read(&abs)),
                 "Write" => {
@@ -624,6 +632,23 @@ mod tests {
         let created = r#"{"type":"create","structuredPatch":[],"originalFile":null}"#;
         let d = DiffData::build("Write", input, Some(created), Path::new("/")).unwrap();
         assert_eq!(pair(&d.rows[0]), (None, Some((1, "hi", Kind::Add))));
+    }
+
+    #[test]
+    fn antigravity_edit_file_uses_its_path_target_and_replacement() {
+        assert!(is_code_change("edit_file"));
+        let input = r#"{"Path":"/nonexistent/readme.txt","Target":"a sample file","Replacement":"a example file"}"#;
+        let d = DiffData::build("edit_file", input, None, Path::new("/")).unwrap();
+        assert_eq!(d.path, PathBuf::from("/nonexistent/readme.txt"));
+        assert_eq!(d.language, "");
+        assert_eq!(
+            pair(&d.rows[0]),
+            (
+                Some((1, "a sample file", Kind::Del)),
+                Some((1, "a example file", Kind::Add))
+            )
+        );
+        assert_eq!((d.added, d.removed), (1, 1));
     }
 
     #[test]

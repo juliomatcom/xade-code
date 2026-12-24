@@ -69,6 +69,7 @@ pub fn summary(name: &str, input_json: &str) -> String {
         "Bash" => field("command").map(|c| clip(c.lines().next().unwrap_or(""), SUMMARY_LIMIT)),
         "Read" | "Edit" | "MultiEdit" | "Write" => field("file_path"),
         "NotebookEdit" => field("notebook_path"),
+        "edit_file" => field("Path"),
         _ => None,
     };
     found.unwrap_or_else(|| clip(input_json, SUMMARY_LIMIT))
@@ -572,6 +573,13 @@ mod tests {
         assert_eq!(
             summary("Write", r#"{"file_path":"/a/d.md","content":"x"}"#),
             "/a/d.md"
+        );
+        assert_eq!(
+            summary(
+                "edit_file",
+                r#"{"Path":"/a/e.rs","Target":"x","Replacement":"y"}"#
+            ),
+            "/a/e.rs"
         );
         let long = format!(r#"{{"pattern":"{}"}}"#, "x".repeat(200));
         let s = summary("Grep", &long);

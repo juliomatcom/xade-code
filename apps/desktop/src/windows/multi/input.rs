@@ -351,9 +351,7 @@ pub(super) fn unified_composer(
                     steer = alt_steer;
                 }
             }
-            if composer::checks_pill(ui, checks_on).clicked() {
-                toggle_checks = Some(!checks_on);
-            }
+            toggle_checks = composer::checks_switch(ui, checks_on);
             if let Some((usage, working, rate, ttft)) = tab_usage {
                 composer::session_stats(ui, usage, working, rate, ttft);
             }

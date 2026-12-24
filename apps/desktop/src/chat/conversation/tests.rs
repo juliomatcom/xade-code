@@ -1169,24 +1169,125 @@ fn no_looks_good_or_fix_something_button_appears_on_a_card() {
 #[test]
 fn the_result_card_shows_before_after_only_with_explicit_alt_text() {
     use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-before-after-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = dir.join("before.png");
+    let after = dir.join("after.png");
+    for path in [&before, &after] {
+        image::RgbaImage::new(400, 200).save(path).unwrap();
+    }
     let t = &crate::i18n::EN.chat;
     let mut explicit = edited_turn("first", "/tmp/a.rs", "e1", "done");
     if let Some(last) = explicit.last_mut() {
-        last.content_text = "![Before the fix](before.png)\n\n![After the fix](after.png)".into();
+        last.content_text = format!(
+            "![Before the fix]({})\n\n![After the fix]({})",
+            before.display(),
+            after.display()
+        );
     }
-    let h = card_harness(vm(explicit));
+    let mut h = card_harness(vm(explicit));
+    load_card_media(&mut h);
     assert!(h.query_by_label(t.result_before).is_some());
     assert!(h.query_by_label(t.result_after).is_some());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
 
     let mut plain = edited_turn("first", "/tmp/a.rs", "e1", "done");
     if let Some(last) = plain.last_mut() {
-        last.content_text = "![left picture](before.png)\n\n![right picture](after.png)".into();
+        last.content_text = format!(
+            "![left picture]({})\n\n![right picture]({})",
+            before.display(),
+            after.display()
+        );
     }
-    let h = card_harness(vm(plain));
+    let mut h = card_harness(vm(plain));
+    load_card_media(&mut h);
     assert!(h.query_by_label(t.result_before).is_none());
     assert!(h.query_by_label(t.result_after).is_none());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn before_after_shows_the_ready_side_alone_and_no_area_until_one_is_ready() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-pair-ready-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("good.png");
+    let missing = dir.join("missing.png");
+    image::RgbaImage::new(400, 200).save(&good).unwrap();
+    let t = &crate::i18n::EN.chat;
+    let pair = |before: &std::path::Path, after: &std::path::Path| {
+        edited_turn(
+            "go",
+            "/tmp/a.rs",
+            "e1",
+            &format!(
+                "![Before fix]({})\n\n![After fix]({})",
+                before.display(),
+                after.display()
+            ),
+        )
+    };
+
+    // Only Before is ready: show it without the switch; After's error stays in the message.
+    let mut h = card_harness(vm(pair(&good, &missing)));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("Before fix").is_some());
+    assert!(h.query_by_label(t.result_before).is_none());
+    assert!(h.query_by_label(t.result_after).is_none());
+    assert!(h.query_by_label(t.rich_canvas_open_window).is_some());
+    assert!(h.query_by_label_contains("Could not load image").is_some());
+
+    // Only After is ready: same, showing After alone.
+    let mut h = card_harness(vm(pair(&missing, &good)));
+    load_card_media(&mut h);
+    assert!(h.query_by_label("After fix").is_some());
+    assert!(h.query_by_label(t.result_before).is_none());
+    assert!(h.query_by_label(t.result_after).is_none());
+    assert!(h.query_by_label(t.rich_canvas_open_window).is_some());
+    assert!(h.query_by_label_contains("Could not load image").is_some());
+
+    // Neither side ready: no picture area, no switch, both errors in the message.
+    let other = dir.join("other-missing.png");
+    let mut h = card_harness(vm(pair(&missing, &other)));
+    load_card_media(&mut h);
+    assert!(h.query_by_label(t.rich_canvas_open_window).is_none());
+    assert!(h.query_by_label(t.result_before).is_none());
+    assert!(h.query_by_label(t.result_after).is_none());
+    assert!(h.query_by_label("No checks reported").is_some());
+    assert!(
+        h.query_all_by_label_contains("Could not load image")
+            .count()
+            >= 2
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writes a PNG of every no-ghost card case through the real chat.
+#[test]
+#[ignore = "writes no-ghost card screenshots when XADE_SHOT_DIR is set"]
+fn no_ghost_card_screenshots_in_chat() {
+    use crate::chat::conversation::card_cases;
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::settings::theme::set_palette(
+        crate::settings::theme::Mode::Dark,
+        crate::settings::theme::Palette::preset(crate::settings::theme::Mode::Dark),
+    );
+    let pictures = card_cases::Pictures::new();
+    for case in card_cases::CASES {
+        let mut v = vm(card_cases::messages(case, &pictures));
+        if case.antigravity {
+            v.session.provider_id = ProviderId::Antigravity;
+        }
+        let mut h = card_harness(v);
+        if card_cases::loads_media(case) {
+            load_card_media(&mut h);
+        }
+        card_cases::save_png(&mut h, &dir.join(format!("chat-{}.png", case.name)));
+    }
 }
 
 /// Frame cost of a 500-message chat; see `crate::bench`.
@@ -1604,12 +1705,27 @@ fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
         .query_by_label_contains("uniquebadge  Unique check description")
         .is_none());
 
-    // Without a changed-file card, the message draws the same collapsed badges.
+    // Without files or a picture, a reply with text shows no card and no loose chips.
     let messages = vec![
         msg(Role::User, "go", None, None),
         msg(
             Role::Assistant,
             "done\n\n```checks\npass | standalone | Standalone check | cargo test -p xade\n```",
+            None,
+            None,
+        ),
+    ];
+    let h = card_harness(vm(messages));
+    assert!(h.query_by_label_contains("standalone").is_none());
+    assert!(h.query_by_label(t.result_show_checks_files).is_none());
+    assert!(h.query_by_label("No checks reported").is_none());
+
+    // A reply that is only the checks block keeps its chips in the message.
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::Assistant,
+            "```checks\npass | standalone | Standalone check | cargo test -p xade\n```",
             None,
             None,
         ),
@@ -1891,7 +2007,7 @@ fn checks_without_a_report_show_observed_command_badge_or_no_checks_reported() {
 }
 
 #[test]
-fn docs_only_turns_show_the_framed_row_and_inline_checks_without_a_card() {
+fn docs_only_turns_get_a_row_and_never_the_full_card() {
     use egui_kittest::kittest::Queryable;
     let messages = edited_turn(
         "write docs",
@@ -1900,12 +2016,22 @@ fn docs_only_turns_show_the_framed_row_and_inline_checks_without_a_card() {
         "done\n\n```checks\npass | linter | Style clean | cargo fmt --check\n```",
     );
     let mut h = card_harness(vm(messages));
-    assert!(h.query_by_label_contains("1 file changed").is_some());
-    assert!(h.query_by_label_contains("No checks reported").is_none());
-    assert!(h.query_by_label("linter").is_some(), "message draws checks");
-    h.get_by_label("linter").click();
+    let t = &crate::i18n::EN.chat;
+    assert!(h.query_by_label("1 file").is_some());
+    assert_eq!(
+        h.query_all_by_label_contains(": linter").count(),
+        1,
+        "only in the row"
+    );
+    assert!(h.query_by_label(t.checks_switch_on_tip).is_none());
+    h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
-    assert!(h.query_by_label_contains("linter  Style clean").is_some());
+    assert!(h.query_by_label_contains("Style clean").is_some());
+
+    // Without a report it only lists its files.
+    let h = card_harness(vm(edited_turn("docs", "/tmp/README.md", "e1", "done")));
+    assert!(h.query_by_label("1 file changed").is_some());
+    assert!(h.query_by_label_contains("No checks reported").is_none());
 
     // A config file counts as code and gets the full card.
     let h = card_harness(vm(edited_turn("config", "/tmp/Cargo.toml", "e1", "done")));
@@ -1971,7 +2097,7 @@ fn picture_only_cards_cover_images_svgs_pairs_docs_and_canvas_only() {
     let before = dir.join("before.png");
     let after = dir.join("after.png");
     for path in [&shot, &other, &before, &after] {
-        image::RgbaImage::new(200, 100).save(path).unwrap();
+        image::RgbaImage::new(400, 200).save(path).unwrap();
     }
 
     // Image only: picture card, no checks/files/review/actions, image not drawn twice.
@@ -2030,7 +2156,7 @@ fn picture_only_cards_cover_images_svgs_pairs_docs_and_canvas_only() {
     );
 
     // SVG only: allowed for the picture card (the full card still rejects SVGs).
-    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"red\"/></svg>\n```";
+    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"160\"><rect width=\"320\" height=\"160\" fill=\"red\"/></svg>\n```";
     let messages = vec![
         msg(Role::User, "draw", None, None),
         msg(Role::Assistant, svg, None, None),
@@ -2115,12 +2241,217 @@ fn picture_only_cards_cover_images_svgs_pairs_docs_and_canvas_only() {
 }
 
 #[test]
+fn a_reported_turn_keeps_its_checks_in_a_row_without_known_files_or_once_older() {
+    use egui_kittest::kittest::Queryable;
+    let report = "done\n\n```checks\npass | linter | Style clean | cargo fmt --check\n```";
+    let t = &crate::i18n::EN.chat;
+
+    // Reopened session: the working-tree list is gone and no edit tool named the files, so there
+    // is no card and no loose chips.
+    let h = card_harness(vm(vec![
+        msg(Role::User, "fix it", None, None),
+        msg(
+            Role::Assistant,
+            "done\n\n```checks\npass | linter | Style clean | cargo fmt --check\n```",
+            None,
+            None,
+        ),
+    ]));
+    assert_eq!(h.query_all_by_label_contains(": linter").count(), 0);
+    assert!(h.query_by_label(t.result_show_checks_files).is_none());
+    assert!(h.query_by_label("0 files").is_none());
+    assert!(h.query_by_label("+0").is_none());
+
+    // An older code turn keeps its report in its own row.
+    let mut messages = edited_turn("first", "/tmp/a.rs", "e1", report);
+    messages.extend(edited_turn("second", "/tmp/b.rs", "e2", "done"));
+    let h = card_harness(vm(messages));
+    assert_eq!(h.query_all_by_label_contains(": linter").count(), 1);
+    assert_eq!(h.get_all_by_label("1 file").count(), 2);
+    assert_eq!(h.get_all_by_label(t.checks_switch_on_tip).count(), 1);
+}
+
+/// The no-ghost-card table in a chat: every case has its card exactly when files or a ready
+/// picture exist, with no loose chips and no "0 files".
+#[test]
+fn no_ghost_cards_case_table_in_chat() {
+    use crate::chat::conversation::card_cases::{self, Expect, Picture, CHECK_LABEL, CHECK_NAME};
+    use egui_kittest::kittest::Queryable;
+    let pictures = card_cases::Pictures::new();
+    let t = &crate::i18n::EN.chat;
+    for case in card_cases::CASES {
+        let mut v = vm(card_cases::messages(case, &pictures));
+        if case.antigravity {
+            v.session.provider_id = ProviderId::Antigravity;
+        }
+        let mut h = card_harness(v);
+        if card_cases::loads_media(case) {
+            load_card_media(&mut h);
+        }
+        let count = |label: &str| h.query_all_by_label(label).count();
+        let has = |label: &str| count(label) > 0;
+        let count_has = |needle: &str| h.query_all_by_label_contains(needle).count();
+        let context = case.name;
+        assert!(!has("0 files"), "{context}: no 0 files");
+        assert!(!has("0 files changed"), "{context}: no 0 files changed");
+        let show_checks = count(t.result_show_checks_files);
+        let show_files = count(t.result_show_files);
+        let shield = count(t.checks_switch_on_tip) + count(t.checks_switch_off_tip) > 0;
+        let card_picture = has(t.rich_canvas_open_window);
+        let error = count_has("Could not load image") > 0;
+        let loading = has(t.rich_loading_image);
+        match case.expect {
+            Expect::Full {
+                picture,
+                checks,
+                off,
+            } => {
+                assert_eq!(show_checks, 1, "{context}: full card arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: files row");
+                assert!(shield, "{context}: shield switch");
+                assert_eq!(card_picture, picture, "{context}: card picture={picture}");
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                    assert!(!has("ready shot"), "{context}: no big picture");
+                } else {
+                    assert_eq!(
+                        count_has("ready shot") > 0,
+                        picture,
+                        "{context}: picture drawn={picture}"
+                    );
+                }
+                if off {
+                    assert!(has("Checks off"), "{context}: checks off item");
+                    assert!(!has("No checks reported"), "{context}: no checks none");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks off hides rows");
+                } else if checks {
+                    assert_eq!(count_has(CHECK_LABEL), 1, "{context}: card check row");
+                    assert!(!has("No checks reported"), "{context}: report present");
+                } else {
+                    assert!(has("No checks reported"), "{context}: no report row");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: no check rows");
+                }
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                assert!(!loading, "{context}: card hides its loading picture");
+            }
+            Expect::DocsRow => {
+                assert_eq!(show_checks, 1, "{context}: thin row arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: thin row files count");
+                assert_eq!(count_has(CHECK_LABEL), 1, "{context}: thin row check");
+                assert!(!shield, "{context}: docs row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: report present");
+            }
+            Expect::FilesRow => {
+                assert_eq!(show_files, 1, "{context}: files row arrow");
+                assert_eq!(show_checks, 0, "{context}: files row is not a checks row");
+                assert!(has("1 file changed"), "{context}: files row title");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert!(!shield, "{context}: files row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+            }
+            Expect::Nothing => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("1 file changed"), "{context}: no files title");
+                assert!(!has("2 files"), "{context}: no files title");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert!(!shield, "{context}: no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no loose chips");
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                }
+                if case.picture == Picture::Loading {
+                    assert!(loading, "{context}: loading stays in the message");
+                }
+            }
+            Expect::PictureOnly => {
+                assert!(card_picture, "{context}: picture-only card picture");
+                assert!(has("ready shot"), "{context}: picture-only image");
+                assert_eq!(show_checks + show_files, 0, "{context}: no row");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+                assert!(!shield, "{context}: no shield");
+                assert!(!has("Checks off"), "{context}: no off item");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks hidden");
+            }
+            Expect::ChipsOnly => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert!(!shield, "{context}: no shield");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert_eq!(count_has(CHECK_LABEL), 0, "{context}: chips not in a card");
+                assert!(
+                    count_has(CHECK_NAME) >= 1,
+                    "{context}: chips in the message"
+                );
+            }
+            Expect::OlderReported => {
+                assert_eq!(show_checks, 2, "{context}: thin row and full card arrows");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 2, "{context}: both rows list their file");
+                assert_eq!(
+                    count_has(CHECK_LABEL),
+                    1,
+                    "{context}: older row keeps its check"
+                );
+                assert_eq!(
+                    count_has(t.checks_switch_on_tip),
+                    1,
+                    "{context}: one shield"
+                );
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+                assert!(
+                    !has("1 file changed"),
+                    "{context}: older reported row is a thin row"
+                );
+            }
+            Expect::OlderFiles => {
+                assert_eq!(show_checks, 1, "{context}: newer full card arrow");
+                assert_eq!(show_files, 1, "{context}: older files row arrow");
+                assert_eq!(count("1 file"), 1, "{context}: newer full card files");
+                assert_eq!(count("1 file changed"), 1, "{context}: older files row");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert_eq!(
+                    count_has(t.checks_switch_on_tip),
+                    1,
+                    "{context}: one shield"
+                );
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn picture_turn_after_latest_code_turn_keeps_both_cards() {
     use egui_kittest::kittest::Queryable;
     let dir = std::env::temp_dir().join(format!("xade-pic-after-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let shot = dir.join("shot.png");
-    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
     let mut messages = edited_turn("fix code", "/tmp/a.rs", "e1", "done");
     messages.extend(vec![
         msg(Role::User, "show me", None, None),
@@ -2146,7 +2477,7 @@ fn view_marker_table_matches_the_card_rules_and_anchor() {
     let dir = std::env::temp_dir().join(format!("xade-view-card-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let shot = dir.join("shot.png");
-    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
 
     // view + picture, no code changed -> picture only; marker hidden.
     let messages = vec![
@@ -2271,7 +2602,7 @@ fn a_view_turn_with_a_fixed_failure_stays_picture_only() {
     let dir = std::env::temp_dir().join(format!("xade-view-fixed-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let shot = dir.join("shot.png");
-    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
     let mut messages = edited_turn(
         "build it",
         "/tmp/a.rs",
@@ -2310,7 +2641,7 @@ fn a_view_turn_with_an_unfixed_failure_gets_the_full_card() {
     let dir = std::env::temp_dir().join(format!("xade-view-unfixed-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let shot = dir.join("shot.png");
-    image::RgbaImage::new(200, 100).save(&shot).unwrap();
+    image::RgbaImage::new(400, 200).save(&shot).unwrap();
     let mut messages = edited_turn(
         "build it",
         "/tmp/a.rs",
@@ -2515,40 +2846,62 @@ fn a_result_card_shows_the_picture_with_zoom_and_point_and_fix() {
 #[test]
 fn a_newer_code_turn_collapses_the_older_card_and_restores_its_pictures() {
     use egui_kittest::kittest::Queryable;
-    let before = MediaKey::image("/tmp/before.png", Path::new("/tmp"));
-    let after = MediaKey::image("/tmp/after.png", Path::new("/tmp"));
-    let mut messages = edited_turn(
-        "first",
-        "/tmp/a.rs",
-        "e1",
-        "![Before the fix](before.png)\n\n![After the fix](after.png)",
+    let dir = std::env::temp_dir().join(format!("xade-older-card-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let before_path = dir.join("before.png");
+    let after_path = dir.join("after.png");
+    for path in [&before_path, &after_path] {
+        image::RgbaImage::new(400, 200).save(path).unwrap();
+    }
+    let before = MediaKey::image(&before_path.to_string_lossy(), &dir);
+    let after = MediaKey::image(&after_path.to_string_lossy(), &dir);
+    let reply = format!(
+        "![Before the fix]({})\n\n![After the fix]({})",
+        before_path.display(),
+        after_path.display()
     );
-    let h = card_harness(vm(std::mem::take(&mut messages)));
-    assert!(
-        h.state().media.state(&before, false).is_none(),
-        "before hidden by the latest code card"
-    );
-    assert!(
-        h.state().media.state(&after, false).is_some(),
-        "after shown by the card"
-    );
+    let mut messages = edited_turn("first", "/tmp/a.rs", "e1", &reply);
+    let mut h = card_harness(vm(std::mem::take(&mut messages)));
+    // Nothing is drawn in the card's picture area until a side is ready; the message keeps the
+    // pictures hidden while the card is open.
+    assert!(h.query_by_label("Zoom").is_none());
+    assert!(h
+        .query_by_label(crate::i18n::EN.chat.result_before)
+        .is_none());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
+    load_card_media(&mut h);
+    assert!(matches!(
+        h.state().media.state(&before, false),
+        Some(MediaState::Ready { .. })
+    ));
+    assert!(matches!(
+        h.state().media.state(&after, false),
+        Some(MediaState::Ready { .. })
+    ));
+    assert!(h.query_by_label("Zoom").is_some());
+    assert!(h
+        .query_by_label(crate::i18n::EN.chat.result_before)
+        .is_some());
+    assert_eq!(h.get_all_by_label("After the fix").count(), 1);
 
     // A newer code turn takes over the full card; the older turn's pictures return to its
     // message and its card becomes only the framed files row.
-    let mut first = edited_turn(
-        "first",
-        "/tmp/a.rs",
-        "e1",
-        "![Before the fix](before.png)\n\n![After the fix](after.png)",
-    );
+    let mut first = edited_turn("first", "/tmp/a.rs", "e1", &reply);
     first.extend(edited_turn("second", "/tmp/b.rs", "e2", "done"));
-    let h = card_harness(vm(first));
-    assert!(h.state().media.state(&before, false).is_some());
-    assert!(h.state().media.state(&after, false).is_some());
+    let mut h = card_harness(vm(first));
+    load_card_media(&mut h);
+    assert!(h
+        .query_all_by_label_contains("Before the fix")
+        .next()
+        .is_some());
+    assert!(h
+        .query_all_by_label_contains("After the fix")
+        .next()
+        .is_some());
     assert_eq!(h.get_all_by_label("No checks reported").count(), 1);
     assert_eq!(h.get_all_by_label("1 file changed").count(), 1);
     assert_eq!(h.get_all_by_label("1 file").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2874,7 +3227,7 @@ fn a_before_after_pair_keeps_after_picture_area_and_row_when_toggling() {
     std::fs::create_dir_all(&dir).unwrap();
     let before = dir.join("before.png");
     let after = dir.join("after.png");
-    image::RgbaImage::new(200, 800).save(&before).unwrap();
+    image::RgbaImage::new(300, 1200).save(&before).unwrap();
     image::RgbaImage::new(800, 200).save(&after).unwrap();
     let mut h = card_harness(vm(edited_turn(
         "first",
@@ -3240,8 +3593,8 @@ fn tall_and_wide_pictures_keep_their_proportions() {
     std::fs::create_dir_all(&dir).unwrap();
     let tall = dir.join("tall.png");
     let wide = dir.join("wide.png");
-    image::RgbaImage::new(200, 800).save(&tall).unwrap();
-    image::RgbaImage::new(800, 100).save(&wide).unwrap();
+    image::RgbaImage::new(300, 1200).save(&tall).unwrap();
+    image::RgbaImage::new(1600, 200).save(&wide).unwrap();
 
     let mut h = card_harness(vm(edited_turn(
         "tall",
@@ -3298,7 +3651,7 @@ fn tall_and_wide_pictures_keep_their_proportions() {
 #[test]
 fn a_result_card_does_not_use_an_svg_as_its_picture() {
     use egui_kittest::kittest::Queryable;
-    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\" fill=\"red\"/></svg>\n```";
+    let svg = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"160\"><rect width=\"320\" height=\"160\" fill=\"red\"/></svg>\n```";
     let mut h = card_harness(vm(edited_turn("first", "/tmp/a.rs", "e1", svg)));
     load_card_media(&mut h);
     assert_eq!(

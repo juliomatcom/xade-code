@@ -17,7 +17,6 @@ use crate::agents::memory::card::{self, Chat};
 use crate::agents::memory::{self, Place, SharedMemory};
 use crate::agents::teams;
 use crate::app::SessionVm;
-use crate::chat::media::MediaCache;
 use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::PathLinks;
@@ -273,7 +272,7 @@ pub fn show(
             scroll_nav::set_top_inset(ui, bar_height);
             match vm.active_tab {
                 MultiTab::Team => {
-                    out.open_file = team_feed(ui, vm, members, md_cache, env.media);
+                    out.open_file = team_feed(ui, vm, members, md_cache, env);
                 }
                 MultiTab::Member(sid) => {
                     if let Some(member) = members.get_mut(&sid) {

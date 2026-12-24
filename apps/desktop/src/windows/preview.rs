@@ -87,7 +87,7 @@ impl PreviewContent {
         }
     }
 
-    pub fn canvas_card_key(&self) -> Option<LiveCardKey> {
+    pub(crate) fn canvas_card_key(&self) -> Option<LiveCardKey> {
         match self {
             PreviewContent::Canvas {
                 owner, source_hash, ..

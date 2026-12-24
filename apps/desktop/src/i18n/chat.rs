@@ -325,9 +325,7 @@ pub struct Strings {
     pub checks_reported_by_model: &'static str,
     /// Checks report: nothing reported or observed.
     pub checks_none: &'static str,
-    /// Checks switch and badge: checks are on.
-    pub checks_on: &'static str,
-    /// Checks switch and badge: checks are off.
+    /// Card row while checks are off.
     pub checks_off: &'static str,
     /// Tooltip while checks are on.
     pub checks_switch_on_tip: &'static str,
@@ -563,7 +561,6 @@ pub const EN: Strings = Strings {
     checks_ran: "Ran",
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_none: "No checks reported",
-    checks_on: "Checks on",
     checks_off: "Checks off",
     checks_switch_on_tip: "Checks are on. Click to skip tests, builds and linters.",
     checks_switch_off_tip:

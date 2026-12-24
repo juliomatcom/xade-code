@@ -383,7 +383,7 @@ fn show_cut_and_rows(
     }
 }
 
-/// The shield switch in the card's checks row; returns the state it asks for when clicked.
+/// The shield switch of the card's checks row and the composers; returns the state it asks for when clicked.
 pub(crate) fn shield_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -417,6 +417,12 @@ pub(crate) fn shield_button(
         );
     }
     controls::paint_centered_glyph(ui, rect, icons::SECURE, 13.0, color);
+    if !on {
+        let half = egui::Vec2::splat(6.0);
+        let slash = [rect.center() - half, rect.center() + half];
+        ui.painter()
+            .line_segment(slash, egui::Stroke::new(1.5, color));
+    }
     let keyboard = response.has_focus()
         && ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)

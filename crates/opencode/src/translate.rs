@@ -398,8 +398,7 @@ impl Translator {
         if status == "in_progress" {
             return;
         }
-        // The text so far was shown before this result.
-        self.flush(out);
+        // Text buffered here was written while the tool ran and may stop mid-word: it stays open.
         let Some(tool) = self.tools.get_mut(acp_id) else {
             return;
         };
@@ -626,6 +625,29 @@ mod tests {
         ev.extend(t.on_update(&running("c", input)));
         ev.extend(t.on_update(&done("c", "completed", content)));
         ev
+    }
+
+    #[test]
+    fn a_result_arriving_mid_sentence_does_not_split_the_text() {
+        let mut t = Translator::new();
+        t.on_update(&pending("c1", "bash", json!({})));
+        t.on_update(&running("c1", json!({"command": "ls"})));
+        t.on_update(&text("see file:///ho"));
+        let ev = t.on_update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                                       "status": "completed"}),
+        );
+        assert!(
+            matches!(&ev[..], [ProviderEvent::ToolResult { .. }]),
+            "{ev:?}"
+        );
+        t.on_update(&text("me/a.rs"));
+        assert_eq!(
+            t.flush_text(),
+            vec![ProviderEvent::AssistantText {
+                text: "see file:///home/a.rs".into()
+            }]
+        );
     }
 
     #[test]
@@ -960,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_flushed_before_a_thought_a_tool_and_a_result() {
+    fn text_is_flushed_before_a_thought_and_a_tool() {
         let mut t = Translator::new();
         let flushed = |ev: &[ProviderEvent], want: &str| matches!(ev.first(), Some(ProviderEvent::AssistantText { text }) if text == want);
         assert_eq!(
@@ -975,11 +997,6 @@ mod tests {
         assert!(flushed(
             &t.on_update(&running("c", json!({"command": "ls"}))),
             "bc"
-        ));
-        t.on_update(&text("d"));
-        assert!(flushed(
-            &t.on_update(&done("c", "completed", said("ok"))),
-            "d"
         ));
     }
 
