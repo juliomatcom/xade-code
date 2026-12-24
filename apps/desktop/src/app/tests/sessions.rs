@@ -603,6 +603,7 @@ fn a_turn_the_ui_did_not_send_blocks_rewinding_what_came_before_only_if_it_chang
             old_state: crate::chat::turn_files::FileState::Missing,
             new_state: crate::chat::turn_files::FileState::Text("x\n".into()),
             committed: false,
+            owner: Default::default(),
         }],
     );
     assert!(app.sessions[&sid]
@@ -615,35 +616,33 @@ fn a_turn_the_ui_did_not_send_blocks_rewinding_what_came_before_only_if_it_chang
 }
 
 #[test]
-fn a_turn_card_lists_only_the_files_this_sessions_edit_calls_name() {
+fn a_turn_card_keeps_owned_and_shared_files_and_drops_other_sessions() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
-    let (mut vm, ids) = rewind_vm(&app, 1);
+    let (vm, ids) = rewind_vm(&app, 1);
     let sid = vm.session.id;
     let cwd = vm.cwd.clone();
-    let mut call = vm.messages[0].clone();
-    call.id = uuid::Uuid::new_v4();
-    call.role = xade_core::Role::ToolCall;
-    call.tool_name = Some("Edit".into());
-    call.tool_use_id = Some("t1".into());
-    call.tool_payload_json =
-        Some(serde_json::json!({ "file_path": cwd.join("mine.rs").to_string_lossy() }).to_string());
-    let anchor = call.id;
-    vm.messages.push(call);
+    let anchor = ids[0];
     app.sessions.insert(sid, vm);
-    let file = |name: &str| crate::chat::turn_files::TurnFile {
-        path: cwd.join(name),
-        added: 1,
-        new: "x\n".into(),
-        ..Default::default()
-    };
+    let file =
+        |name: &str, owner: xade_runtime::write_ledger::Owner| crate::chat::turn_files::TurnFile {
+            path: cwd.join(name),
+            added: 1,
+            new: "x\n".into(),
+            owner,
+            ..Default::default()
+        };
     app.on_msg(crate::app::msg::UiMsg::TurnFiles {
         session: sid,
         anchor,
         changes: crate::chat::turn_files::TurnChanges {
             prompt_id: Some(ids[0]),
             // The other file changed under another session in the same folder.
-            files: vec![file("other_session.rs"), file("mine.rs")],
+            files: vec![
+                file("mine.rs", xade_runtime::write_ledger::Owner::Own),
+                file("shared.rs", xade_runtime::write_ledger::Owner::Shared),
+                file("other_session.rs", xade_runtime::write_ledger::Owner::Other),
+            ],
             ..Default::default()
         },
         stored: None,
@@ -654,7 +653,7 @@ fn a_turn_card_lists_only_the_files_this_sessions_edit_calls_name() {
         .iter()
         .map(|f| f.path.clone())
         .collect();
-    assert_eq!(kept, vec![cwd.join("mine.rs")]);
+    assert_eq!(kept, vec![cwd.join("mine.rs"), cwd.join("shared.rs")]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

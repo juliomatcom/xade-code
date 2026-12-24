@@ -104,8 +104,15 @@ pub async fn toplevel(dir: &Path) -> Option<PathBuf> {
 /// Whether `dir` is inside a git work tree according to the filesystem (`.git` in an ancestor
 /// of its canonical path, so a symlinked workspace is recognized).
 pub fn is_inside_repo(dir: &Path) -> bool {
+    repo_root(dir).is_some()
+}
+
+/// The canonical root of the innermost git work tree around `dir`, read from the filesystem.
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    dir.ancestors().any(|a| a.join(".git").exists())
+    dir.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// The innermost repository around `dir`: the nearest ancestor holding `.git` (a folder, or a

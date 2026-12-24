@@ -14,6 +14,7 @@ mod team;
 mod throwaway;
 mod transcript;
 pub mod turn_files;
+pub mod write_ledger;
 
 use std::path::PathBuf;
 
@@ -34,8 +35,8 @@ pub use memory::{
     MemoryUpdate, Place as MemoryPlace, TeamRef,
 };
 pub use review::{
-    named_by_edit_calls, parse_review_suggested_prompt, parse_review_usage, ReviewUsage,
-    BUNDLED_DIFF_REVIEW_PROMPT, DIFF_REVIEW_TOOL,
+    parse_review_suggested_prompt, parse_review_usage, ReviewUsage, BUNDLED_DIFF_REVIEW_PROMPT,
+    DIFF_REVIEW_TOOL,
 };
 pub use schedule::{next_after, within_grace, ScheduleStore, ScheduleStoreError, GRACE_WINDOW};
 pub use team::{TeamStore, TeamStoreError};

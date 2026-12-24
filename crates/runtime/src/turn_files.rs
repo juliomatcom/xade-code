@@ -5,14 +5,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use similar::{ChangeTag, TextDiff};
 use tokio::process::Command;
 use tokio::time::timeout;
 use xade_core::proc::LeadGroup;
+use xade_core::SessionId;
 
 use crate::git::{git_status, toplevel, GitState};
+use crate::write_ledger::{ledger, written_at, Owner};
 
 /// Bigger or non-UTF-8 files are left out.
 const MAX_BYTES: u64 = 512 * 1024;
@@ -44,6 +46,8 @@ impl FileState {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     top: PathBuf,
+    /// When the snapshot was taken, read before asking git.
+    taken_at: SystemTime,
     /// `HEAD` at the snapshot, or `None` for an unborn repository or an unreadable HEAD.
     head: Option<String>,
     /// `HEAD` is absent because the repository has no commits yet (not because git failed).
@@ -62,6 +66,13 @@ pub struct TurnChanges {
     pub files: Vec<TurnFile>,
 }
 
+impl TurnChanges {
+    /// Keeps only the files this session changed, alone or with another.
+    pub fn drop_others(&mut self) {
+        self.files.retain(|f| f.owner != Owner::Other);
+    }
+}
+
 /// One file a turn changed, with both versions for the diff.
 #[derive(Clone, Debug, Default)]
 pub struct TurnFile {
@@ -75,6 +86,8 @@ pub struct TurnFile {
     pub new_state: FileState,
     /// Found only through the commit range between the two snapshots; never rewound.
     pub committed: bool,
+    /// Whose change it is, as the session that asks sees it.
+    pub owner: Owner,
 }
 
 impl TurnFile {
@@ -159,6 +172,7 @@ async fn head(top: &Path) -> Head {
 
 /// The repo's changed files and their state; `None` outside a git repo.
 pub async fn snapshot(dir: &Path) -> Option<Snapshot> {
+    let taken_at = SystemTime::now();
     let GitState::Repo { changed, .. } = git_status(dir).await else {
         return None;
     };
@@ -185,6 +199,7 @@ pub async fn snapshot(dir: &Path) -> Option<Snapshot> {
     };
     Some(Snapshot {
         top,
+        taken_at,
         head,
         unborn,
         files,
@@ -290,6 +305,70 @@ async fn commit_files(top: &Path, base: &str, now: &str) -> Option<Vec<PathBuf>>
     Some(entries)
 }
 
+/// How long after its commit a file's change time may still be its own commit, not a later write.
+const COMMIT_GRACE: Duration = Duration::from_secs(2);
+
+/// The newest commit time touching each file in `base..now`; `None` when git could not list them.
+async fn commit_times(top: &Path, base: &str, now: &str) -> Option<HashMap<PathBuf, SystemTime>> {
+    let range = format!("{base}..{now}");
+    let out = timeout(
+        GIT_TIMEOUT,
+        git_cmd(
+            top,
+            &[
+                "log",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                "--format=%x01%ct",
+                &range,
+            ],
+        )
+        .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut times: HashMap<PathBuf, SystemTime> = HashMap::new();
+    let mut at = None;
+    for token in raw.split('\0') {
+        let token = token.strip_prefix('\n').unwrap_or(token);
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(secs) = token.strip_prefix('\x01') {
+            let secs: u64 = secs.parse().ok()?;
+            at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        } else if let Some(t) = at {
+            times.entry(top.join(token)).or_insert(t);
+        }
+    }
+    Some(times)
+}
+
+/// Whether a committed file was changed locally (its ctime is at its commit) or came in with a
+/// pull or checkout (it is missing, or written well after its commit).
+fn commit_owner(path: &Path, commit_time: Option<SystemTime>) -> Owner {
+    let Some(commit_time) = commit_time else {
+        return Owner::Other;
+    };
+    match written_at(path) {
+        Some(written)
+            if written
+                .duration_since(commit_time)
+                .is_ok_and(|d| d >= COMMIT_GRACE) =>
+        {
+            Owner::Other
+        }
+        Some(_) => Owner::Own,
+        None => Owner::Other,
+    }
+}
+
 /// Files whose state differs from `base`, by path. A file that was clean at `base` is compared
 /// with `base.head` (or `now.head` when the commit range was skipped); one dirty then, with its
 /// state then. Created and deleted files are included, as are files changed only by commits
@@ -309,10 +388,17 @@ pub async fn since(base: &Snapshot, dir: &Path) -> TurnDiff {
     // range keeps `base.head`.
     let mut commit_range_skipped = false;
     let mut commit_entries = Vec::new();
+    let mut commit_times_by_path = None;
     if base.head != now.head {
         let union = match (base.head.as_deref(), now.head.as_deref()) {
             (Some(old), Some(new)) if is_ancestor(&base.top, old, new).await => {
-                commit_files(&base.top, old, new).await
+                match commit_files(&base.top, old, new).await {
+                    Some(entries) => {
+                        commit_times_by_path = commit_times(&base.top, old, new).await;
+                        Some(entries)
+                    }
+                    None => None,
+                }
             }
             _ => None,
         };
@@ -358,6 +444,7 @@ pub async fn since(base: &Snapshot, dir: &Path) -> TurnDiff {
             old_state,
             new_state,
             committed: false,
+            owner: Owner::Own,
         });
     }
 
@@ -401,6 +488,12 @@ pub async fn since(base: &Snapshot, dir: &Path) -> TurnDiff {
                 continue;
             }
             let (added, removed) = count(old_state.text(), new_state.text());
+            let owner = commit_owner(
+                &path,
+                commit_times_by_path
+                    .as_ref()
+                    .and_then(|times| times.get(&path).copied()),
+            );
             out.push(TurnFile {
                 path,
                 added,
@@ -410,6 +503,7 @@ pub async fn since(base: &Snapshot, dir: &Path) -> TurnDiff {
                 old_state,
                 new_state,
                 committed: true,
+                owner,
             });
         }
     }
@@ -418,6 +512,17 @@ pub async fn since(base: &Snapshot, dir: &Path) -> TurnDiff {
         next: Some(now),
         commit_range_skipped,
     }
+}
+
+/// [`since`], with each file's owner as `session` sees it.
+pub async fn since_owned(base: &Snapshot, dir: &Path, session: SessionId) -> TurnDiff {
+    let mut diff = since(base, dir).await;
+    if let Some(root) = crate::git::repo_root(dir) {
+        for f in diff.files.iter_mut().filter(|f| f.owner != Owner::Other) {
+            f.owner = ledger().owner(session, &root, &f.path, base.taken_at);
+        }
+    }
+    diff
 }
 
 /// `[Changed in the workspace during #handle's turn: M path, A path]`, capped at ~15 paths.
@@ -809,5 +914,91 @@ mod tests {
         assert!(diff.commit_range_skipped);
         assert!(diff.files.iter().all(|f| !f.committed));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn git_at(dir: &Path, date: &str, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .env("GIT_COMMITTER_DATE", date)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[tokio::test]
+    async fn a_committed_local_edit_is_not_owned_by_another() {
+        let dir = repo(&[("a.txt", "one\n")]);
+        let base = snapshot(&dir).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "local edit"]);
+        let diff = since(&base, &dir).await;
+        let file = diff
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("a.txt"))
+            .unwrap();
+        assert!(file.committed);
+        assert_eq!(file.owner, crate::write_ledger::Owner::Own);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_pulled_file_is_owned_by_another() {
+        let dir = repo(&[("a.txt", "one\n")]);
+        let base = snapshot(&dir).await.unwrap();
+        std::fs::write(dir.join("pulled.txt"), "from remote\n").unwrap();
+        git(&dir, &["add", "pulled.txt"]);
+        git_at(
+            &dir,
+            "Tue Feb 3 04:05:06 2001 +0000",
+            &["commit", "-qm", "pulled"],
+        );
+        let diff = since(&base, &dir).await;
+        let file = diff
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("pulled.txt"))
+            .unwrap();
+        assert!(file.committed);
+        assert_eq!(file.owner, crate::write_ledger::Owner::Other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_others_keeps_own_and_shared_files() {
+        type Owner = crate::write_ledger::Owner;
+        let file = |name: &str, owner: Owner| TurnFile {
+            path: PathBuf::from(name),
+            owner,
+            ..Default::default()
+        };
+        let mut changes = TurnChanges {
+            files: vec![
+                file("own.rs", Owner::Own),
+                file("shared.rs", Owner::Shared),
+                file("other.rs", Owner::Other),
+            ],
+            ..Default::default()
+        };
+        changes.drop_others();
+        let kept: Vec<&str> = changes
+            .files
+            .iter()
+            .map(|f| f.path.to_str().unwrap())
+            .collect();
+        assert_eq!(kept, ["own.rs", "shared.rs"]);
     }
 }

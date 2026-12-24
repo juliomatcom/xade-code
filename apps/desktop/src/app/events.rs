@@ -590,7 +590,7 @@ impl App {
                 if let Some(vm) = self.sessions.get_mut(&id) {
                     if let Some(anchor) = vm.messages.last().map(|m| m.id) {
                         let mut changes = changes;
-                        crate::app::rewind::keep_own_files(vm, anchor, &mut changes);
+                        changes.drop_others();
                         if !changes.files.is_empty() {
                             vm.turn_files.insert(anchor, changes);
                         }

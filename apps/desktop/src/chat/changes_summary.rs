@@ -18,6 +18,8 @@ pub struct FileChange {
     pub removed: usize,
     /// `tool_use_id`s of the edits, in order.
     pub calls: Vec<String>,
+    /// Another session may also have changed it.
+    pub shared: bool,
 }
 
 impl From<&crate::chat::turn_files::TurnFile> for FileChange {
@@ -28,6 +30,7 @@ impl From<&crate::chat::turn_files::TurnFile> for FileChange {
             added: f.added,
             removed: f.removed,
             calls: Vec::new(),
+            shared: f.owner == xade_runtime::write_ledger::Owner::Shared,
         }
     }
 }
@@ -75,6 +78,7 @@ pub fn turn_changes(turn: &[Message], cwd: &Path) -> Vec<FileChange> {
                 added: d.added,
                 removed: d.removed,
                 calls: vec![id.to_string()],
+                shared: false,
             }),
         }
     }
@@ -177,6 +181,10 @@ pub fn show_with_review(
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             counts(ui, f.added, f.removed);
+                            if f.shared {
+                                ui.weak(t.changes_shared)
+                                    .on_hover_text(t.changes_shared_tip);
+                            }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 let name =
                                     RichText::new(rel.display().to_string()).color(theme::accent());
@@ -335,11 +343,16 @@ mod tests {
             added: 1,
             removed: 0,
             calls: Vec::new(),
+            shared: false,
         });
+        card_texts_of(&files, source)
+    }
+
+    fn card_texts_of(files: &[FileChange], source: Source) -> String {
         let ctx = egui::Context::default();
         crate::settings::theme::apply(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show_with_review(ui, Uuid::nil(), Path::new("/w"), &files, source, &[]);
+            show_with_review(ui, Uuid::nil(), Path::new("/w"), files, source, &[]);
         });
         out.textures_delta.clear();
         fn walk(s: &egui::Shape, t: &mut Vec<String>) {
@@ -367,5 +380,19 @@ mod tests {
             "{tree}"
         );
         assert!(!tree.contains("Another session"), "{tree}");
+    }
+
+    #[test]
+    fn a_shared_file_change_comes_from_a_shared_owner() {
+        use crate::chat::turn_files::TurnFile;
+        use xade_runtime::write_ledger::Owner;
+
+        let file = |owner| TurnFile {
+            owner,
+            ..Default::default()
+        };
+        assert!(!FileChange::from(&file(Owner::Own)).shared);
+        assert!(!FileChange::from(&file(Owner::Other)).shared);
+        assert!(FileChange::from(&file(Owner::Shared)).shared);
     }
 }

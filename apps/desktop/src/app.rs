@@ -1110,7 +1110,7 @@ impl App {
                     vm.rewind.settling = false;
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
-                    rewind::keep_own_files(vm, anchor, &mut changes);
+                    changes.drop_others();
                     if !changes.files.is_empty() {
                         vm.turn_files.insert(anchor, changes);
                     }

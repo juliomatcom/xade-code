@@ -124,8 +124,9 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
             rt.spawn(async move {
                 // A comparison that panics or hangs must not strand the queued prompts waiting
                 // on it: the turn is logged as untracked and they go out without a base.
-                let job =
-                    tokio::spawn(async move { crate::chat::turn_files::since(&base, &dir).await });
+                let job = tokio::spawn(async move {
+                    crate::chat::turn_files::since_owned(&base, &dir, session).await
+                });
                 let done = tokio::time::timeout(COMPARE_WAIT, job).await;
                 let (files, next_base) = match done {
                     Ok(Ok(diff)) => (Some(diff.files), diff.next),
@@ -173,28 +174,6 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
         }
         _ => {}
     }
-}
-
-/// Drops from the turn's changes the files the session's own edit tool calls do not name: the
-/// working tree also moves under other sessions in the same folder. The rewind store keeps the
-/// full list; only what is shown, and what a review is scoped to, is narrowed.
-pub fn keep_own_files(vm: &SessionVm, anchor: uuid::Uuid, changes: &mut TurnChanges) {
-    let Some(end) = vm.messages.iter().position(|m| m.id == anchor) else {
-        return;
-    };
-    let start = changes
-        .prompt_id
-        .and_then(|id| vm.messages[..=end].iter().position(|m| m.id == id))
-        .or_else(|| {
-            vm.messages[..=end]
-                .iter()
-                .rposition(|m| m.role == xade_core::Role::User)
-        })
-        .unwrap_or(0);
-    let paths: Vec<std::path::PathBuf> = changes.files.iter().map(|f| f.path.clone()).collect();
-    let mut own =
-        xade_runtime::named_by_edit_calls(&vm.messages[start..=end], &vm.cwd, &paths).into_iter();
-    changes.files.retain(|_| own.next().unwrap_or(false));
 }
 
 /// Sends the oldest queued message as a turn of its own. `base` is the snapshot the previous
