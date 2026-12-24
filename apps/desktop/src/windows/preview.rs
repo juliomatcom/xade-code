@@ -635,7 +635,7 @@ mod tests {
             source: "<p>hi</p>".into(),
             source_hash: hash,
         });
-        let mut h = preview_harness(vm, MediaCache::default());
+        let mut h = preview_harness(vm, crate::chat::canvas::media_without_browser_for_test());
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         let card = LiveCardKey::new(owner, hash);
         h.state().media.canvases.live.simulate_live_for_test(
@@ -692,7 +692,7 @@ mod tests {
             source: "<p>hi</p>".into(),
             source_hash: hash,
         });
-        let mut h = preview_harness(vm, MediaCache::default());
+        let mut h = preview_harness(vm, crate::chat::canvas::media_without_browser_for_test());
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         let image = Arc::new(egui::ColorImage::filled(
             [8, 5],
@@ -774,7 +774,7 @@ mod tests {
             source: source.into(),
             source_hash: hash,
         });
-        let mut h = preview_harness(vm, MediaCache::default());
+        let mut h = preview_harness(vm, crate::chat::canvas::media_without_browser_for_test());
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         h.state().media.canvases.install_snapshot_for_test(
             &h.ctx,

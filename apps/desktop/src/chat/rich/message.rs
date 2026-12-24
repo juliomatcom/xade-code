@@ -1683,7 +1683,11 @@ mod tests {
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let mut h = unstepped_chat(text, owner, MediaCache::default());
+        let mut h = unstepped_chat(
+            text,
+            owner,
+            crate::chat::canvas::media_without_browser_for_test(),
+        );
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         h.state().media.canvases.install_snapshot_for_test(
             &h.ctx,
@@ -1725,7 +1729,11 @@ mod tests {
         use crate::chat::canvas::snapshot_key;
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let mut h = unstepped_chat(text, ShaderOwner::None, MediaCache::default());
+        let mut h = unstepped_chat(
+            text,
+            ShaderOwner::None,
+            crate::chat::canvas::media_without_browser_for_test(),
+        );
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         h.state()
             .media
@@ -1767,7 +1775,7 @@ mod tests {
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let media = MediaCache::default();
+        let media = crate::chat::canvas::media_without_browser_for_test();
         let mut h = unstepped_chat(text, owner, media);
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         let image = std::sync::Arc::new(egui::ColorImage::filled(
@@ -1867,7 +1875,7 @@ mod tests {
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let media = MediaCache::default();
+        let media = crate::chat::canvas::media_without_browser_for_test();
         let mut h = unstepped_chat(text, owner, media);
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         let card = crate::chat::canvas::live::LiveCardKey::new(owner, hash);
@@ -1916,7 +1924,7 @@ mod tests {
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let media = MediaCache::default();
+        let media = crate::chat::canvas::media_without_browser_for_test();
         let mut h = unstepped_chat(text, owner, media);
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         let image = std::sync::Arc::new(egui::ColorImage::filled(
@@ -1981,7 +1989,11 @@ mod tests {
         let owner = ShaderOwner::Session(xade_core::SessionId::new());
         let text = "```canvas Demo\n<p>hi</p>\n```";
         let hash = canvas_hash(text);
-        let mut h = unstepped_chat(text, owner, MediaCache::default());
+        let mut h = unstepped_chat(
+            text,
+            owner,
+            crate::chat::canvas::media_without_browser_for_test(),
+        );
         let key = snapshot_key(hash, h.ctx.pixels_per_point());
         h.state().media.canvases.install_snapshot_for_test(
             &h.ctx,

@@ -283,6 +283,18 @@ pub struct Canvases {
     snapshots: RefCell<Snapshots>,
     worker: RefCell<Option<snapshot::Worker>>,
     pub(crate) live: live::LiveHost,
+    /// Leaves requested snapshots loading instead of starting a browser.
+    #[cfg(test)]
+    no_browser: std::cell::Cell<bool>,
+}
+
+/// A cache whose canvases never start a browser, for tests that install their own pictures: a
+/// machine without Chromium would otherwise mark snapshots unavailable while the test runs.
+#[cfg(test)]
+pub(crate) fn media_without_browser_for_test() -> crate::chat::media::MediaCache {
+    let media = crate::chat::media::MediaCache::default();
+    media.canvases.no_browser.set(true);
+    media
 }
 
 impl Canvases {
@@ -466,6 +478,10 @@ impl Canvases {
                 return false;
             }
         };
+        #[cfg(test)]
+        if self.no_browser.get() {
+            return true;
+        }
         let mut worker = self.worker.borrow_mut();
         if worker.is_none() {
             match snapshot::Worker::spawn() {
