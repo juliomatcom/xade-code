@@ -72,7 +72,8 @@ WHISPER_SHA256="6896da37782405144d9c26160d51bac9eca265dfe6b15c744b25342aa46fd56b
 build_whisper() {
   local src="$WORK/whisper-src" build="$WORK/whisper-build"
   mkdir -p "$src" &&
-    curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/$WHISPER_TAG.tar.gz" -o "$WORK/whisper.tar.gz" &&
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/$WHISPER_TAG.tar.gz" -o "$WORK/whisper.tar.gz" &&
     [ "$(shasum -a 256 "$WORK/whisper.tar.gz" | cut -d' ' -f1)" = "$WHISPER_SHA256" ] &&
     tar -xzf "$WORK/whisper.tar.gz" -C "$src" --strip-components=1 &&
     cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
