@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.55.1 - 2026-12-24
+
+### Improvements 🙌
+- **Result card**: click anywhere on the summary row to open or close it, with clearer contrast, a cleaner max width on wide windows, and customizable card colors in **Settings > Colors** (`bg_card`, `border_card`).
+
+### Bug Fixes 🐛
+- **Checks stay confirmed after a quick follow-up**: sending a message while an agent's checks are still running no longer splits the turn or leaves those checks marked unconfirmed.
+
 ## 0.55.0 - 2026-12-24
 
 ### New ✨
