@@ -374,7 +374,7 @@ fn file_summary_row(
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
     let width = ui.available_width();
-    let (row_rect, _) =
+    let (row_rect, row_resp) =
         ui.allocate_exact_size(egui::vec2(width, CARD_ROW_HEIGHT), egui::Sense::hover());
     let inner = egui::Rect::from_min_max(
         egui::pos2(row_rect.left() + CARD_ROW_PAD, row_rect.top()),
@@ -407,7 +407,11 @@ fn file_summary_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     title_ui.set_clip_rect(title_rect);
-    title_ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+    title_ui.add(
+        egui::Label::new(RichText::new(title).strong())
+            .truncate()
+            .selectable(false),
+    );
 
     let counts_rect = egui::Rect::from_min_max(
         egui::pos2(totals_left, inner.top()),
@@ -418,33 +422,37 @@ fn file_summary_row(
             .max_rect(counts_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
+    totals_ui.style_mut().interaction.selectable_labels = false;
     totals_ui.spacing_mut().item_spacing.x = CARD_COUNT_GAP;
     counts(&mut totals_ui, added, removed);
 
     let mut review = None;
     let mut scroll_to = None;
-    if review_width > 0.0 {
-        let review_rect = egui::Rect::from_min_max(
+    let review_rect = if review_width > 0.0 {
+        let rect = egui::Rect::from_min_max(
             egui::pos2(review_left.max(inner.left()), inner.top()),
             egui::pos2(review_right.max(inner.left()), inner.bottom()),
         );
         let mut review_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(review_rect)
+                .max_rect(rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         review_ui.spacing_mut().item_spacing.x = REVIEW_ICON_GAP;
         let control = review_icons(&mut review_ui, state, reviewers);
         review = control.review;
         scroll_to = control.scroll_to;
-    }
+        Some(rect)
+    } else {
+        None
+    };
 
     let (glyph, label) = if open {
         (icons::EXPANDED, t.result_hide_files)
     } else {
         (icons::COLLAPSED, t.result_show_files)
     };
-    let toggled = controls::card_icon_button(
+    let arrow_clicked = controls::card_icon_button(
         ui,
         arrow_rect,
         egui::Id::unique(("files_arrow", id)),
@@ -452,6 +460,20 @@ fn file_summary_row(
         label,
         theme::text_muted(),
     );
+    let (pointer, primary_clicked) = ui.input(|i| {
+        (
+            i.pointer.interact_pos().or(i.pointer.hover_pos()),
+            i.pointer.primary_clicked(),
+        )
+    });
+    let over_other = pointer.is_some_and(|pos| {
+        review_rect.is_some_and(|r| r.contains(pos)) || arrow_rect.contains(pos)
+    });
+    if row_resp.contains_pointer() && !over_other {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let row_clicked = row_resp.contains_pointer() && primary_clicked && !over_other;
+    let toggled = arrow_clicked || row_clicked;
     SummaryOut {
         toggled,
         review,
@@ -1121,6 +1143,25 @@ mod tests {
         assert_eq!(added_color(2), theme::ok());
         assert_eq!(removed_color(3), theme::danger());
     }
+    #[test]
+    fn clicking_anywhere_on_the_summary_row_toggles_open() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = body_harness(vec![file("a.rs", 2, 1)], 500.0);
+        assert!(h.query_by_label_contains("a.rs").is_none());
+        h.get_by_label_contains("1 file changed").click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label_contains("a.rs").is_some(),
+            "clicking the row title opens the card"
+        );
+        h.get_all_by_label("+2").next().unwrap().click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label_contains("a.rs").is_none(),
+            "clicking the totals closes the card"
+        );
+    }
+
     #[test]
     fn a_shared_file_change_comes_from_a_shared_owner() {
         use crate::chat::turn_files::TurnFile;

@@ -2209,7 +2209,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let full_files = (t.result_files)(files_count);
     let number_only = files_count.to_string();
     let row_width = ui.available_width().max(1.0);
-    let (row_rect, _) = ui.allocate_exact_size(
+    let (row_rect, row_resp) = ui.allocate_exact_size(
         egui::vec2(row_width, changes_summary::CARD_ROW_HEIGHT),
         egui::Sense::hover(),
     );
@@ -2259,6 +2259,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             inner.bottom(),
         ),
     );
+    let mut checks_off_rect = None;
     if view.data.checks.is_empty() {
         if off {
             let width = CHECK_DOT + CHECK_DOT_GAP + text_width(ui, t.checks_off, &body_font(ui));
@@ -2266,6 +2267,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 egui::pos2(left_rect.left(), row_rect.center().y - 12.0),
                 egui::vec2(width.min(left_rect.width()), 24.0),
             );
+            checks_off_rect = Some(rect);
             if checks_off_item(
                 ui,
                 rect,
@@ -2284,7 +2286,8 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             child.set_clip_rect(left_rect);
             child.add(
                 egui::Label::new(RichText::new(t.checks_none).color(theme::text_muted()))
-                    .truncate(),
+                    .truncate()
+                    .selectable(false),
             );
         }
     } else {
@@ -2417,14 +2420,31 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     } else {
         t.result_show_checks_files
     };
-    if controls::card_icon_button(
+    let arrow_clicked = controls::card_icon_button(
         ui,
         layout.arrow,
         egui::Id::unique(("result_arrow", view.id)),
         glyph,
         label,
         theme::text_muted(),
-    ) {
+    );
+    let (pointer, primary_clicked) = ui.input(|i| {
+        (
+            i.pointer.interact_pos().or(i.pointer.hover_pos()),
+            i.pointer.primary_clicked(),
+        )
+    });
+    let over_other = pointer.is_some_and(|pos| {
+        checks_off_rect.is_some_and(|r| r.contains(pos))
+            || layout.review.is_some_and(|r| r.contains(pos))
+            || layout.shield.is_some_and(|r| r.contains(pos))
+            || layout.arrow.contains(pos)
+    });
+    if row_resp.contains_pointer() && !over_other {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let row_clicked = row_resp.contains_pointer() && primary_clicked && !over_other;
+    if arrow_clicked || row_clicked {
         *open = !*open;
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
@@ -5338,6 +5358,98 @@ mod tests {
         crate::settings::background::set(&egui::Context::default(), None);
         let _ = std::fs::remove_file(bright);
         let _ = std::fs::remove_file(tall);
+    }
+
+    #[test]
+    fn clicking_anywhere_on_the_result_row_toggles_without_stealing_button_clicks() {
+        use egui_kittest::kittest::Queryable;
+        struct State {
+            data: TurnResultData,
+            files: Vec<FileChange>,
+            media: MediaCache,
+            checks_enabled: bool,
+            last_action: Option<ResultCardAction>,
+        }
+        let data = TurnResultData {
+            checks: vec![CheckRow {
+                status: CheckStatus::Passed,
+                name: "lint".into(),
+                description: "Lint".into(),
+                detail: "cargo clippy".into(),
+                detail_is_command: true,
+                started_at: None,
+            }],
+            ..TurnResultData::default()
+        };
+        let files = vec![FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 2,
+            removed: 1,
+            calls: Vec::new(),
+            shared: false,
+        }];
+        let state = State {
+            data,
+            files,
+            media: MediaCache::default(),
+            checks_enabled: true,
+            last_action: None,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 400.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let out = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            mode: CardMode::Row,
+                            review: ReviewState::Idle,
+                            reviewers: &[],
+                            owner: ShaderOwner::None,
+                            checks_enabled: state.checks_enabled,
+                            show_checks_switch: true,
+                        },
+                    );
+                    if let Some(action) = out.action {
+                        if let ResultCardAction::SetChecksEnabled(on) = action {
+                            state.checks_enabled = on;
+                        }
+                        state.last_action = Some(action);
+                    }
+                },
+                state,
+            );
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("a.rs").is_none());
+
+        // Clicking a check badge opens the card.
+        h.get_by_label("Passed: lint").click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("a.rs").is_some());
+
+        // Clicking the file count closes the card.
+        h.get_by_label("1 file").click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("a.rs").is_none());
+
+        // Clicking the shield toggle runs its own action without opening the card.
+        h.get_by_label(crate::i18n::EN.chat.checks_switch_on_tip)
+            .click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().last_action,
+            Some(ResultCardAction::SetChecksEnabled(false))
+        );
+        assert!(h.query_by_label_contains("a.rs").is_none());
     }
 
     #[test]
