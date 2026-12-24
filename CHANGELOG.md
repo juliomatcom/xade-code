@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.57.2 - 2026-12-24
+
+### Improvements 🙌
+- **Tool calls grouped on your phone**: several tool calls in a row show as one row, like on your computer, with failures counted while it is closed.
+
+### Bug Fixes 🐛
+- **Fewer false alarms on the result card**: a command printing `failed=0` no longer counts as a failure, and a check run right after a reformat in the same batch is no longer shown as out of date.
+
 ## 0.57.1 - 2026-12-24
 
 ### Improvements 🙌
