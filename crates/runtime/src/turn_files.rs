@@ -525,7 +525,7 @@ pub async fn since_owned(base: &Snapshot, dir: &Path, session: SessionId) -> Tur
     diff
 }
 
-/// `[Changed in the workspace during #handle's turn: M path, A path]`, capped at ~15 paths.
+/// `[Changed in the workspace during @handle's turn: M path, A path]`, capped at ~15 paths.
 pub fn format_change_digest(handle: &str, entries: &[(char, String)]) -> Option<String> {
     if entries.is_empty() {
         return None;
@@ -540,7 +540,7 @@ pub fn format_change_digest(handle: &str, entries: &[(char, String)]) -> Option<
         listed.push(format!("… (+{} more)", entries.len() - MAX_PATHS));
     }
     Some(format!(
-        "[Changed in the workspace during #{handle}'s turn: {}]",
+        "[Changed in the workspace during @{handle}'s turn: {}]",
         listed.join(", ")
     ))
 }

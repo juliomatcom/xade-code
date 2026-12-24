@@ -20,10 +20,10 @@ export function Card({ accent, className = "", children }: { accent: string; cla
 
 // Each CLI as a team member: the handle its model gets, and an accent colour.
 const team = {
-  claude: { ...clis.claude, handle: "#opus-1", color: "#fb923c" },
-  codex: { ...clis.codex, handle: "#gpt-sol-1", color: "#a78bfa" },
-  antigravity: { ...clis.antigravity, handle: "#neon-1", color: "#22d3ee" },
-  opencode: { ...clis.opencode, handle: "#v4-flash-1", color: "#34d399" },
+  claude: { ...clis.claude, handle: "@opus-1", color: "#fb923c" },
+  codex: { ...clis.codex, handle: "@gpt-sol-1", color: "#a78bfa" },
+  antigravity: { ...clis.antigravity, handle: "@neon-1", color: "#22d3ee" },
+  opencode: { ...clis.opencode, handle: "@v4-flash-1", color: "#34d399" },
 };
 
 /** Two bars on one zero-based scale: Xade Code highlighted, the other in neutral grey. */

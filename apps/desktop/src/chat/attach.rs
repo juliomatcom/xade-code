@@ -1,5 +1,6 @@
-//! Attaching points the CLI at a file: it expands `@path` and reads what it can, so any size and
-//! type may be attached, as long as it is there. Also saves pasted clipboard images.
+//! Attaching points the CLI at a file: the message stores `#path` and the provider prompt expands
+//! it as `@path`, so any size and type may be attached, as long as it is there. Also saves pasted
+//! clipboard images.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

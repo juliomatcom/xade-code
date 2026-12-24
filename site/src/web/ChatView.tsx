@@ -3,7 +3,7 @@ import { CodeBlock, Markdown } from "./Markdown.tsx";
 import { rich, useT } from "./useT.ts";
 import { Dot } from "./Sidebar.tsx";
 import { CliIcon } from "./Providers.tsx";
-import { buildTeamFeed, handleCompletions, hasTeamBody, liveMembers, setTargetPrefix } from "./team.ts";
+import { buildTeamFeed, handleCompletions, hasTeamBody, liveMembers, setTargetPrefix, wireText } from "./team.ts";
 import { MAX_UPLOAD } from "./upload.ts";
 import { olderCursors } from "./store.ts";
 import { MicButton, RetryButton, useVoice, VoicePanel } from "./Voice.tsx";
@@ -46,7 +46,7 @@ function Transcript({ thread, showSender, provider }: { thread: Thread; showSend
         if (m.role === "tool_result") return <ToolCard key={m.id} call={{ ...m, tool_name: "result" }} />;
         return (
           <div key={m.id} className={`msg ${m.role}`}>
-            {showSender && m.sender_handle && <div className="sender">#{m.sender_handle}</div>}
+            {showSender && m.sender_handle && <div className="sender">@{m.sender_handle}</div>}
             {m.role === "assistant" ? <Markdown text={m.text} /> : <p className="plain">{m.text}</p>}
           </div>
         );
@@ -88,8 +88,10 @@ function PermissionBanner({ p, send }: { p: RemotePermission; send(m: ClientMsg)
 export function ChatView(props: {
   summary: RemoteSessionSummary | undefined;
   opened: Opened;
+  /** The desktop's protocol version from its `hello`. */
+  protocol: number;
   send(m: ClientMsg): void;
-  /** Sends a file to the desktop and resolves with its `@path` mention; absent on older desktops. */
+  /** Sends a file to the desktop and resolves with its `#path` mention; absent on older desktops. */
   attach?: (file: File) => Promise<string>;
   /** Closes the session on the desktop, its window included; absent on older desktops. */
   close?: () => void;
@@ -161,7 +163,7 @@ export function ChatView(props: {
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [text]);
 
-  // `#` at the start of a team message offers the members' handles, as on the desktop.
+  // `@` at the start of a team message offers the members' handles, as on the desktop.
   const handles = memberIds.map((id) => opened.members[id].handle);
   const completions = isMulti ? handleCompletions(text, handles) : [];
   const pickHandle = (h: string) => {
@@ -208,7 +210,8 @@ export function ChatView(props: {
     if (!t) return;
     setNote(null);
     voice.forget();
-    send({ type: "send", id: opened.id, kind: opened.kind, text: t, steer: !isMulti && running });
+    const message = isMulti ? wireText(t, handles, props.protocol) : t;
+    send({ type: "send", id: opened.id, kind: opened.kind, text: message, steer: !isMulti && running });
     setText("");
     stick.current = true;
   };
@@ -247,7 +250,7 @@ export function ChatView(props: {
           </button>
           {memberIds.map((id) => (
             <button key={id} className={activeTab === id ? "tab on" : "tab"} onClick={() => setTab(id)}>
-              <Dot status={opened.members[id].thread.status} /> #{opened.members[id].handle}
+              <Dot status={opened.members[id].thread.status} /> @{opened.members[id].handle}
             </button>
           ))}
         </nav>
@@ -282,22 +285,22 @@ export function ChatView(props: {
                 <div key={m.id} className="msg user">
                   <div className="sender">
                     {t("you")}
-                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(", ")}</span>}
+                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `@${x}`).join(", ")}</span>}
                   </div>
                   <p className="plain">{m.text}</p>
                 </div>
               ) : m.kind === "broadcast" ? (
                 <div key={m.id} className="msg broadcast">
                   <div className="sender">
-                    #{m.handle}
-                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `#${x}`).join(" ")}</span>}
+                    @{m.handle}
+                    {m.targets.length > 0 && <span className="muted"> → {m.targets.map((x) => `@${x}`).join(" ")}</span>}
                   </div>
                   <Markdown text={m.text} />
                 </div>
               ) : (
                 <div key={m.id} className="msg assistant">
                   <div className="sender">
-                    <CliIcon provider={providerOf(m.sessionId)} size={14} /> #{m.handle}
+                    <CliIcon provider={providerOf(m.sessionId)} size={14} /> @{m.handle}
                   </div>
                   <Markdown text={m.text} />
                 </div>
@@ -306,7 +309,7 @@ export function ChatView(props: {
             {live.map((m) => (
               <div key={m.sessionId} className="msg assistant">
                 <div className="sender">
-                  <CliIcon provider={providerOf(m.sessionId)} size={14} jump /> #{m.handle}
+                  <CliIcon provider={providerOf(m.sessionId)} size={14} jump /> @{m.handle}
                 </div>
                 {m.text && <Markdown text={m.text} />}
               </div>
@@ -326,7 +329,7 @@ export function ChatView(props: {
           <div className="handle-pop" role="listbox">
             {completions.map((h) => (
               <button key={h} type="button" role="option" aria-selected={false} onClick={() => pickHandle(h)}>
-                #{h}
+                @{h}
               </button>
             ))}
           </div>

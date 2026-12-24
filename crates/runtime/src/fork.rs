@@ -55,7 +55,7 @@ impl RefreshJob {
             .await
             .map_err(|e| e.to_string())?;
         let handle = session.agent_handle.as_deref().unwrap_or("assistant");
-        let label = format!("#{handle}");
+        let label = format!("@{handle}");
         let history = transcript_capped(&messages, &label, REFRESH_TRANSCRIPT_MAX_BYTES);
         if history.trim().is_empty() {
             return Err("the member has no conversation to summarize".into());

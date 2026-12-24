@@ -456,7 +456,7 @@ async fn a_named_member_is_addressed_by_its_name() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#ada: say hi".into(),
+        text: "@ada: say hi".into(),
         steer: false,
         context: None,
     })
@@ -524,10 +524,10 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
     assert_eq!(claude.inner.spawns.lock().unwrap().len(), 0, "all dormant");
     assert_eq!(agy.inner.spawns.lock().unwrap().len(), 0);
 
-    // Send targeted message to #opus-1 only: Opus broadcasts, waking Sonnet and Neon.
+    // Send targeted message to @opus-1 only: Opus broadcasts, waking Sonnet and Neon.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: Plan Feature X".into(),
+        text: "@opus-1: Plan Feature X".into(),
         steer: false,
         context: None,
     })
@@ -557,18 +557,18 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
     // Opus got the user prompt + team preamble; Sonnet & Neon got ONLY the broadcast + preamble.
     let opus_prompts = claude.inner.prompts_for("claude-opus-4-6");
     assert_eq!(opus_prompts.len(), 1);
-    assert!(opus_prompts[0].contains("You are #opus-1"));
+    assert!(opus_prompts[0].contains("You are @opus-1"));
     assert!(opus_prompts[0].contains("Plan Feature X"));
 
     let sonnet_prompts = claude.inner.prompts_for("claude-sonnet-4-6");
     assert_eq!(sonnet_prompts.len(), 1);
-    assert!(sonnet_prompts[0].contains("You are #sonnet-1"));
+    assert!(sonnet_prompts[0].contains("You are @sonnet-1"));
     assert!(sonnet_prompts[0].contains("Sonnet do A, Neon do B"));
     assert!(!sonnet_prompts[0].contains("Planning for the user"));
 
     let neon_prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon_prompts.len(), 1);
-    assert!(neon_prompts[0].contains("You are #neon-1"));
+    assert!(neon_prompts[0].contains("You are @neon-1"));
     assert!(neon_prompts[0].contains("Sonnet do A, Neon do B"));
 
     // Store persisted title derivation, team messages, and sender attribution on member messages.
@@ -646,7 +646,7 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     };
     assert!(at("[Team Session Instructions]") < at("[note]"));
     assert!(at("[note]") < at("[checks]"));
-    assert!(at("[checks]") < at("You are #opus-1"));
+    assert!(at("[checks]") < at("You are @opus-1"));
     assert!(prompt.contains(
         "Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
     ));
@@ -775,7 +775,7 @@ async fn a_member_reached_only_by_a_broadcast_hears_that_checks_are_off_once() {
             _ => None,
         })
         .unwrap();
-    for text in ["#opus-1: go", "#opus-1: again"] {
+    for text in ["@opus-1: go", "@opus-1: again"] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
             text: text.into(),
@@ -839,7 +839,7 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     // Start a held turn on sonnet-1.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#sonnet-1: long task".into(),
+        text: "@sonnet-1: long task".into(),
         steer: false,
         context: None,
     })
@@ -851,7 +851,7 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     .await;
 
     // While sonnet-1 is busy, opus-1 sends two broadcasts in separate turns.
-    for msg in ["#opus-1: send 1", "#opus-1: send 2"] {
+    for msg in ["@opus-1: send 1", "@opus-1: send 2"] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
             text: msg.into(),
@@ -872,7 +872,7 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     // User CAN steer sonnet-1 mid-turn.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#sonnet-1: user steer now".into(),
+        text: "@sonnet-1: user steer now".into(),
         steer: true,
         context: None,
     })
@@ -946,7 +946,7 @@ async fn hop_cap_pauses_broadcast_loops_and_interrupt_clears_queues() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: start ping pong".into(),
+        text: "@opus-1: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1017,7 +1017,7 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
     h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(3))).unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: start ping pong".into(),
+        text: "@opus-1: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1107,7 +1107,7 @@ async fn broadcast_hop_cap_is_off_by_default() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: start ping pong".into(),
+        text: "@opus-1: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1174,7 +1174,7 @@ async fn close_reopen_model_lock_and_delete_multi() {
     .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: hello".into(),
+        text: "@opus-1: hello".into(),
         steer: false,
         context: None,
     })
@@ -1258,7 +1258,7 @@ async fn close_reopen_model_lock_and_delete_multi() {
         "resumed member should not repeat preamble"
     );
     let sonnet_prompts = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(sonnet_prompts[0].contains("You are #sonnet-1"));
+    assert!(sonnet_prompts[0].contains("You are @sonnet-1"));
 
     // DeleteMulti deletes provider transcript(s) and cascades DB rows.
     h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
@@ -1340,7 +1340,7 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
     // Hold sonnet-1 busy, enqueue a broadcast first, then a non-steering user message.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#sonnet-1: first".into(),
+        text: "@sonnet-1: first".into(),
         steer: false,
         context: None,
     })
@@ -1353,7 +1353,7 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: broadcast now".into(),
+        text: "@opus-1: broadcast now".into(),
         steer: false,
         context: None,
     })
@@ -1369,7 +1369,7 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#sonnet-1: user queued".into(),
+        text: "@sonnet-1: user queued".into(),
         steer: false,
         context: None,
     })
@@ -1514,11 +1514,11 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     assert_eq!(orig.multi_session_id, None);
     assert_eq!(orig_msgs.len(), 4);
 
-    // Send only to #opus-1 first, then close and reopen the multi-session so #neon-1's first
+    // Send only to @opus-1 first, then close and reopen the multi-session so @neon-1's first
     // prompt happens after a reopen.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: opus-private-followup".into(),
+        text: "@opus-1: opus-private-followup".into(),
         steer: false,
         context: None,
     })
@@ -1535,7 +1535,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     let opus_prompts = claude.inner.prompts_for("claude-opus-4-6");
     assert_eq!(opus_prompts.len(), 1);
     assert!(opus_prompts[0].contains("[user] help me design auth"));
-    assert!(opus_prompts[0].contains("[#opus-1] Here is the plan"));
+    assert!(opus_prompts[0].contains("[@opus-1] Here is the plan"));
     assert!(
         !opus_prompts[0].contains("tool_call") && !opus_prompts[0].contains("secret.rs"),
         "tool calls must be omitted: {}",
@@ -1549,11 +1549,11 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     h.until(5, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
         .await;
 
-    // Now address #neon-1 for the first time after reopen: it must still receive the pre-promotion
+    // Now address @neon-1 for the first time after reopen: it must still receive the pre-promotion
     // conversation without tool calls (and not opus-1's private turn).
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#neon-1: review the plan".into(),
+        text: "@neon-1: review the plan".into(),
         steer: false,
         context: None,
     })
@@ -1570,7 +1570,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     let neon_prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon_prompts.len(), 1);
     assert!(neon_prompts[0].contains("[user] help me design auth"));
-    assert!(neon_prompts[0].contains("[#opus-1] Here is the plan"));
+    assert!(neon_prompts[0].contains("[@opus-1] Here is the plan"));
     assert!(!neon_prompts[0].contains("[assistant]"));
     assert!(!neon_prompts[0].contains("tool_call"));
     assert!(!neon_prompts[0].contains("opus-private-followup"));
@@ -1665,7 +1665,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         })
         .unwrap();
 
-    // Close and simulate a failed first turn on #neon-1 that persisted a user row without ever
+    // Close and simulate a failed first turn on @neon-1 that persisted a user row without ever
     // receiving a provider_session_id.
     h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
     h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
@@ -1695,7 +1695,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#neon-1: try again".into(),
+        text: "@neon-1: try again".into(),
         steer: false,
         context: None,
     })
@@ -1712,7 +1712,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
     let prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(prompts.len(), 1);
     let p = &prompts[0];
-    let seeded_idx = p.find("[#opus-1] Plan A").expect("seeded history present");
+    let seeded_idx = p.find("[@opus-1] Plan A").expect("seeded history present");
     let own_idx = p
         .find("[user] earlier failed attempt")
         .expect("own message present");
@@ -1906,7 +1906,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#neon-1: continue".into(),
+        text: "@neon-1: continue".into(),
         steer: false,
         context: None,
     })
@@ -1923,7 +1923,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
     let prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("[claude-opus-4-6] Opus reply"));
-    assert!(!prompts[0].contains("[#neon-1] Opus reply"));
+    assert!(!prompts[0].contains("[@neon-1] Opus reply"));
 }
 
 #[tokio::test]
@@ -1995,7 +1995,7 @@ async fn team_prompts_to_busy_members_are_marked_queued_or_steered() {
 
     // An idle member takes it as a normal turn: no mark.
     assert_eq!(
-        sent(&mut h, multi_id, "#sonnet-1: long task", false).await,
+        sent(&mut h, multi_id, "@sonnet-1: long task", false).await,
         None
     );
     h.until(5, |e| {
@@ -2005,11 +2005,11 @@ async fn team_prompts_to_busy_members_are_marked_queued_or_steered() {
     .await;
     // Busy: queued, or steered into the running turn.
     assert_eq!(
-        sent(&mut h, multi_id, "#sonnet-1: later", false).await,
+        sent(&mut h, multi_id, "@sonnet-1: later", false).await,
         Some(Delivery::Queued)
     );
     assert_eq!(
-        sent(&mut h, multi_id, "#sonnet-1: now", true).await,
+        sent(&mut h, multi_id, "@sonnet-1: now", true).await,
         Some(Delivery::Steered)
     );
 
@@ -2081,7 +2081,7 @@ async fn directed_broadcast_wakes_only_the_named_members() {
     let agy = SharedProvider::new(ProviderId::Antigravity);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r##"<broadcast to="#sonnet-1, #neon-1">Do B</broadcast>"##],
+        vec![r##"<broadcast to="@sonnet-1, @neon-1">Do B</broadcast>"##],
     );
     let mut h = common::start_with(
         dir.path(),
@@ -2100,7 +2100,7 @@ async fn directed_broadcast_wakes_only_the_named_members() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2111,10 +2111,10 @@ async fn directed_broadcast_wakes_only_the_named_members() {
 
     let sonnet = claude.inner.prompts_for("claude-sonnet-4-6");
     assert_eq!(sonnet.len(), 1);
-    assert!(sonnet[0].contains("Direct message from #opus-1 (to #sonnet-1, #neon-1):\nDo B"));
+    assert!(sonnet[0].contains("Direct message from @opus-1 (to @sonnet-1, @neon-1):\nDo B"));
     let neon = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon.len(), 1);
-    assert!(neon[0].contains("Direct message from #opus-1 (to #sonnet-1, #neon-1)"));
+    assert!(neon[0].contains("Direct message from @opus-1 (to @sonnet-1, @neon-1)"));
     // The unaddressed member never woke: no prompt and no spawn.
     assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
     assert!(!claude
@@ -2152,7 +2152,7 @@ async fn single_target_is_a_private_direct_message() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2162,7 +2162,7 @@ async fn single_target_is_a_private_direct_message() {
     xade_runtime::flush(&h.writer).await;
 
     let sonnet = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(sonnet[0].contains("Direct message from #opus-1 (only you see this):\njust you"));
+    assert!(sonnet[0].contains("Direct message from @opus-1 (only you see this):\njust you"));
     assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
     let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
     assert_eq!(broadcast_kinds(&loaded), [vec!["sonnet-1".to_string()]]);
@@ -2174,7 +2174,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     let claude = SharedProvider::new(ProviderId::Claude);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r##"<broadcast to="ghost-9, #opus-1">everyone</broadcast>"##],
+        vec![r##"<broadcast to="ghost-9, @opus-1">everyone</broadcast>"##],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let multi_id = create_team(
@@ -2188,7 +2188,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2199,7 +2199,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     for model in ["claude-sonnet-4-6", "claude-haiku-4-5"] {
         let prompts = claude.inner.prompts_for(model);
         assert!(
-            prompts[0].contains("Broadcast from #opus-1 (whole team):\neveryone"),
+            prompts[0].contains("Broadcast from @opus-1 (whole team):\neveryone"),
             "{model}"
         );
     }
@@ -2232,7 +2232,7 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: start".into(),
+        text: "@opus-1: start".into(),
         steer: false,
         context: None,
     })
@@ -2288,7 +2288,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
     // The message enters the Team feed at once, but nobody receives it until the turn ends.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2330,7 +2330,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
         .set_after_text_gate("claude-opus-4-6", interrupt_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: interrupt me".into(),
+        text: "@opus-1: interrupt me".into(),
         steer: false,
         context: None,
     })
@@ -2368,7 +2368,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
     claude.inner.exit_after_text("claude-opus-4-6");
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: error turn".into(),
+        text: "@opus-1: error turn".into(),
         steer: false,
         context: None,
     })
@@ -2417,7 +2417,7 @@ async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2462,7 +2462,7 @@ async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2536,7 +2536,7 @@ async fn a_broadcast_handoff_carries_the_turns_changed_files_digest() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2548,7 +2548,7 @@ async fn a_broadcast_handoff_carries_the_turns_changed_files_digest() {
     }
     let prompt = &claude.inner.prompts_for("claude-sonnet-4-6")[0];
     assert!(
-        prompt.contains("[Changed in the workspace during #opus-1's turn: A turn.txt]"),
+        prompt.contains("[Changed in the workspace during @opus-1's turn: A turn.txt]"),
         "{prompt}"
     );
     let evs = h
@@ -2600,7 +2600,7 @@ async fn a_second_turn_without_edits_does_not_repeat_the_first_digest() {
     for (turn_text, want) in [("first", 1usize), ("second", 2usize)] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: format!("#opus-1: {turn_text}"),
+            text: format!("@opus-1: {turn_text}"),
             steer: false,
             context: None,
         })
@@ -2615,7 +2615,7 @@ async fn a_second_turn_without_edits_does_not_repeat_the_first_digest() {
         }
     }
     let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(prompts[0].contains("[Changed in the workspace during #opus-1's turn: A turn.txt]"));
+    assert!(prompts[0].contains("[Changed in the workspace during @opus-1's turn: A turn.txt]"));
     assert!(prompts[1].contains("second turn"), "{}", prompts[1]);
     assert!(
         !prompts[1].contains("[Changed in the workspace during"),
@@ -2692,9 +2692,9 @@ async fn two_members_woken_together_share_a_snapshot_with_their_own_digests() {
     }
     opus_gate.notify_one();
     sonnet_gate.notify_one();
-    let opus_digest = "[Changed in the workspace during #opus-1's turn: A opus.txt, A sonnet.txt]";
+    let opus_digest = "[Changed in the workspace during @opus-1's turn: A opus.txt, A sonnet.txt]";
     let sonnet_digest =
-        "[Changed in the workspace during #sonnet-1's turn: A opus.txt, A sonnet.txt]";
+        "[Changed in the workspace during @sonnet-1's turn: A opus.txt, A sonnet.txt]";
     let start = std::time::Instant::now();
     loop {
         let seen = {
@@ -2761,7 +2761,7 @@ async fn a_digest_survives_a_stale_idle() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: first".into(),
+        text: "@opus-1: first".into(),
         steer: false,
         context: None,
     })
@@ -2778,7 +2778,7 @@ async fn a_digest_survives_a_stale_idle() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: second".into(),
+        text: "@opus-1: second".into(),
         steer: true,
         context: None,
     })
@@ -2796,11 +2796,11 @@ async fn a_digest_survives_a_stale_idle() {
     assert_eq!(prompts.len(), 1, "the two held broadcasts did not coalesce");
     let prompt = &prompts[0];
     assert!(
-        prompt.contains("[Changed in the workspace during #opus-1's turn: A f00.txt"),
+        prompt.contains("[Changed in the workspace during @opus-1's turn: A f00.txt"),
         "first digest lost: {prompt}"
     );
     assert!(
-        prompt.contains("[Changed in the workspace during #opus-1's turn: A second.txt]"),
+        prompt.contains("[Changed in the workspace during @opus-1's turn: A second.txt]"),
         "second digest missing: {prompt}"
     );
     if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
@@ -2819,7 +2819,7 @@ async fn team_scratchpad_is_in_the_preamble_and_removed_on_delete_multi() {
     assert!(scratch.is_dir(), "team scratchpad was not created");
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: go".into(),
+        text: "@opus-1: go".into(),
         steer: false,
         context: None,
     })
@@ -2891,7 +2891,7 @@ async fn send_and_idle(
 ) -> Vec<AppEvent> {
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: format!("#opus-1: {text}"),
+        text: format!("@opus-1: {text}"),
         steer: false,
         context: None,
     })
@@ -2947,7 +2947,7 @@ async fn high_context_fill_refreshes_lazily_and_deletes_the_old_session_after_fi
     claude.inner.set_gate("claude-opus-4-6", gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: second".into(),
+        text: "@opus-1: second".into(),
         steer: false,
         context: None,
     })
@@ -3253,7 +3253,7 @@ async fn an_import_before_the_refreshed_sessions_first_output_skips_the_old_one(
     claude.inner.set_gate("claude-opus-4-6", gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: second".into(),
+        text: "@opus-1: second".into(),
         steer: false,
         context: None,
     })
@@ -3323,7 +3323,7 @@ async fn stop_cancels_a_pending_refresh_without_delivering_the_prompt() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "#opus-1: second".into(),
+        text: "@opus-1: second".into(),
         steer: false,
         context: None,
     })
@@ -3410,7 +3410,7 @@ async fn close_and_delete_cancel_a_pending_refresh() {
         send_and_idle(&mut h, multi_id, sid, "first").await;
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "#opus-1: second".into(),
+            text: "@opus-1: second".into(),
             steer: false,
             context: None,
         })

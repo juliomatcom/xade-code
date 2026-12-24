@@ -7,12 +7,12 @@ use super::*;
 #[test]
 fn handle_completion_and_target_prefix_stripping() {
     let handles = vec!["opus-1".into(), "sonnet-1".into(), "neon-1".into()];
-    assert_eq!(handle_completions("#", &handles), handles);
-    assert_eq!(handle_completions("#so", &handles), ["sonnet-1"]);
-    assert!(handle_completions("#opus-1: hi", &handles).is_empty());
+    assert_eq!(handle_completions("@", &handles), handles);
+    assert_eq!(handle_completions("@so", &handles), ["sonnet-1"]);
+    assert!(handle_completions("@opus-1: hi", &handles).is_empty());
     assert!(handle_completions("hello", &handles).is_empty());
 
-    let mut input = "#opus-1: plan feature x".to_string();
+    let mut input = "@opus-1: plan feature x".to_string();
     strip_target_prefix(&mut input, &handles);
     assert_eq!(input, "plan feature x");
 }
@@ -128,7 +128,7 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
             .unwrap_or_else(|| panic!("{needle} missing: {texts:?}"))
     };
     let team = at("Team");
-    let member = at("#opus-1");
+    let member = at("@opus-1");
     assert!(
         team.max.x < member.min.x,
         "tab order changed: {team:?} {member:?}"
@@ -157,7 +157,7 @@ fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
     let texts = painted(MultiTab::Member(SessionId::new()), member());
     assert!(find(&texts, "Cache expired").is_some(), "{texts:?}");
     assert!(
-        find(&texts, "Cache expired for #opus-1").is_some(),
+        find(&texts, "Cache expired for @opus-1").is_some(),
         "{texts:?}"
     );
     let stats = find(&texts, "in 1.2k").unwrap();
@@ -169,7 +169,7 @@ fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
 
     let texts = painted(MultiTab::Team, member());
     assert!(
-        find(&texts, "Cache expired for #opus-1").is_some(),
+        find(&texts, "Cache expired for @opus-1").is_some(),
         "{texts:?}"
     );
     assert!(find(&texts, "in 1.2k").is_none(), "{texts:?}");
@@ -344,7 +344,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         "broadcast must not pull a scrolled-up reader down"
     );
 
-    // 3. Individual `#opus-1:` prompt while scrolled up jumps to the bottom and re-arms
+    // 3. Individual `@opus-1:` prompt while scrolled up jumps to the bottom and re-arms
     //    `stick_to_bottom` for the reply arriving 16ms later.
     vm.team_messages.push(team_msg(
         32,
@@ -358,7 +358,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
     step(&mut vm, &mut members, vec![], "zzindiv_prompt");
     assert!(
         visible(step(&mut vm, &mut members, vec![], "zzindiv_prompt")),
-        "individual #handle prompt jumps to bottom"
+        "individual @handle prompt jumps to bottom"
     );
     members
         .get_mut(&opus_id)
@@ -527,7 +527,7 @@ fn bench_team_feed_3_members_150_messages() {
         for i in 0..150_usize {
             let text = if i % 3 == 0 {
                 format!(
-                    "{}\n\n<broadcast>\nupdate {i} from #{handle}\n</broadcast>",
+                    "{}\n\n<broadcast>\nupdate {i} from @{handle}\n</broadcast>",
                     crate::bench::reply(i)
                 )
             } else {
@@ -596,7 +596,7 @@ fn the_team_feed_shows_a_row_for_a_member_with_only_a_live_rate() {
     let now = std::time::Instant::now();
     let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, now))));
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("#opus-1"), "{texts:?}");
+    assert!(has("@opus-1"), "{texts:?}");
     assert!(has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
     assert!(has("~130 tok/s"), "{texts:?}");
 }
@@ -610,8 +610,8 @@ fn two_members_writing_at_once_show_separate_live_rates() {
     b.live_text = "writing b".into();
     let texts = painted_members(MultiTab::Team, vec![a, b], Vec::new());
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("#opus-1"), "{texts:?}");
-    assert!(has("#sonnet-1"), "{texts:?}");
+    assert!(has("@opus-1"), "{texts:?}");
+    assert!(has("@sonnet-1"), "{texts:?}");
     assert!(has("~42 tok/s"), "{texts:?}");
     assert!(has("~195 tok/s"), "{texts:?}");
 }
@@ -804,7 +804,7 @@ fn the_handle_popup_keeps_names_side_by_side_after_a_shorter_list() {
         .iter()
         .map(|(t, lines, _)| (t.clone(), *lines))
         .collect();
-    assert_eq!(texts, names.map(|n| (format!("#{n}"), 1)));
+    assert_eq!(texts, names.map(|n| (format!("@{n}"), 1)));
     assert!(
         rows.windows(2)
             .all(|w| w[0].2.y == w[1].2.y && w[0].2.x < w[1].2.x),
@@ -866,10 +866,10 @@ fn team_cache_warning_lists_only_expired_idle_members() {
         (ids[3], closed),
     ]);
     let note = cache_expired_note(&vm, &members, now).expect("expired member warning");
-    assert!(note.contains("#opus-1"), "{note}");
-    assert!(!note.contains("#sonnet-1"), "{note}");
-    assert!(!note.contains("#haiku-1"), "{note}");
-    assert!(!note.contains("#neon-1"), "{note}");
+    assert!(note.contains("@opus-1"), "{note}");
+    assert!(!note.contains("@sonnet-1"), "{note}");
+    assert!(!note.contains("@haiku-1"), "{note}");
+    assert!(!note.contains("@neon-1"), "{note}");
 }
 
 struct TeamInput {

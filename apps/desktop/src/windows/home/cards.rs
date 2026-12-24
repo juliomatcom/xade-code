@@ -430,7 +430,7 @@ pub(super) fn card_ui(
             let handles = card
                 .members
                 .iter()
-                .map(|m| format!("#{}", m.handle))
+                .map(|m| format!("@{}", m.handle))
                 .collect::<Vec<_>>()
                 .join(" \u{00B7} ");
             if !handles.is_empty() {

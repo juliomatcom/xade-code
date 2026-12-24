@@ -16,7 +16,7 @@ pub struct Strings {
     pub bubble_rewind_tip: &'static str,
     /// Label over a broadcast segment of an assistant message.
     pub bubble_broadcast_to: &'static str,
-    /// Label over a broadcast segment addressed to specific teammates (`#a, #b`).
+    /// Label over a broadcast segment addressed to specific teammates (`@a, @b`).
     pub bubble_broadcast_to_members: fn(&str) -> String,
     /// Delivery badge of a message waiting for the turn to end.
     pub bubble_queued: &'static str,
@@ -393,7 +393,7 @@ pub const EN: Strings = Strings {
     attach_not_found: |names| format!("Not attached, file not found: {names}"),
     attachment_image_missing: |name| format!("{name} \u{2014} image no longer available"),
     attach_save_failed: |e| format!("Could not save the image: {e}"),
-    bubble_broadcast_from: |sender| format!("Broadcast from #{sender}"),
+    bubble_broadcast_from: |sender| format!("Broadcast from @{sender}"),
     bubble_rewind: "Rewind",
     bubble_rewind_tip:
         "Erase this message and everything after it, and put the files this session changed back.",
@@ -430,7 +430,7 @@ pub const EN: Strings = Strings {
         }
     },
     composer_agent: "agent",
-    composer_attach_tip: "Attach files (or type @ or drop files here): adds @path mentions",
+    composer_attach_tip: "Attach files (or type # or drop files here): adds #path mentions",
     composer_auto_off: "Auto: OFF",
     composer_auto_on: "Auto: ON",
     composer_cancel_queued: "Cancel this queued message",

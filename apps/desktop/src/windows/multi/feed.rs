@@ -166,7 +166,7 @@ pub(super) fn collect_combined_feed(
                     let label = msg
                         .sender_handle
                         .clone()
-                        .unwrap_or_else(|| format!("#{handle}"));
+                        .unwrap_or_else(|| format!("@{handle}"));
                     entries.push(CombinedEntry {
                         id,
                         created_at: msg.created_at,
@@ -452,7 +452,7 @@ pub(super) fn team_feed(
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format!("#{handle}"))
+                                    RichText::new(format!("@{handle}"))
                                         .small()
                                         .strong()
                                         .color(theme::text()),
@@ -636,11 +636,11 @@ pub(super) fn combined_entry_row(
     })
 }
 
-/// `#a, #b` for a directed broadcast's targets.
+/// `@a, @b` for a directed broadcast's targets.
 pub(crate) fn handles_label(targets: &[String]) -> String {
     targets
         .iter()
-        .map(|h| format!("#{h}"))
+        .map(|h| format!("@{h}"))
         .collect::<Vec<_>>()
         .join(", ")
 }

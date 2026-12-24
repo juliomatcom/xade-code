@@ -44,9 +44,9 @@ fn capture_png(x: &mut Xade) {
     let draft = x.draft();
     let mention = draft
         .split_whitespace()
-        .find(|word| word.starts_with('@') && word.ends_with(".png"))
+        .find(|word| word.starts_with('#') && word.ends_with(".png"))
         .unwrap_or_else(|| panic!("no PNG mention in the composer draft: {draft:?}"));
-    let path = Path::new(mention.trim_start_matches('@').trim_matches('"'));
+    let path = Path::new(mention.trim_start_matches('#').trim_matches('"'));
     assert!(path.is_file(), "captured PNG missing: {}", path.display());
     assert!(
         std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0),
@@ -73,7 +73,7 @@ fn a_team_window_drafts_fix_and_capture_into_its_own_composer() {
 
     x.write_where(
         w.multi_tab_team,
-        &format!("#fake-model-1: {BROKEN_SHADER_PROMPT}"),
+        &format!("@fake-model-1: {BROKEN_SHADER_PROMPT}"),
     );
     x.press(Modifiers::COMMAND, Key::Enter);
     x.wait_for("the broken shader in the Team feed", |ui| {
@@ -81,7 +81,7 @@ fn a_team_window_drafts_fix_and_capture_into_its_own_composer() {
     });
     x.ui.get_by_label(t.rich_hide_source).click();
     x.settle();
-    x.write_where(w.multi_tab_team, &format!("#fake-model-1: {SHADER_PROMPT}"));
+    x.write_where(w.multi_tab_team, &format!("@fake-model-1: {SHADER_PROMPT}"));
     x.press(Modifiers::COMMAND, Key::Enter);
     x.wait_for("the valid shader in the Team feed", |ui| {
         ui.query_by_label(t.rich_shader_run).is_some()
@@ -97,7 +97,7 @@ fn a_team_window_drafts_fix_and_capture_into_its_own_composer() {
         let draft = x.draft();
         assert!(draft.contains("missing_symbol"), "Capture keeps the draft");
         assert!(
-            draft.contains("\n```\n\n@"),
+            draft.contains("\n```\n\n#"),
             "the mention stays outside the error's code block: {draft:?}"
         );
     }

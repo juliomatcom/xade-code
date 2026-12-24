@@ -158,7 +158,7 @@
       "pause": "暫停",
       "multi": {
         "label": "Multi-Session",
-        "alt": "Xade Code 示範：由 #neon-1（Antigravity）、#opus-1（Claude Code）與 #v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段同時修正一則緩慢的查詢"
+        "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段同時修正一則緩慢的查詢"
       },
       "terminals": {
         "label": "終端機",
@@ -279,7 +279,7 @@
       },
       "direct": {
         "title": "團隊直接訊息",
-        "desc": "在 Multi-Session 中，模型可以訊息整個團隊，或透過 #代號 只訊息一位隊友。"
+        "desc": "在 Multi-Session 中，模型可以訊息整個團隊，或透過 @代號 只訊息一位隊友。"
       },
       "voice": {
         "title": "語音輸入",
@@ -379,7 +379,7 @@
         },
         "multi": {
           "q": "什麼是 Multi-Session？",
-          "a": "Multi-Session 是在同一視窗中工作的模型團隊，於同一個資料夾中協作。你可以對全部成員發訊息，或透過其 #handle 指定單一成員，它們會透過廣播彼此傳遞規劃與結果。成員於啟動時選定，除非你關閉，否則每位成員的自動模式都是開啟的。"
+          "a": "Multi-Session 是在同一視窗中工作的模型團隊，於同一個資料夾中協作。你可以對全部成員發訊息，或透過其 @handle 指定單一成員，它們會透過廣播彼此傳遞規劃與結果。成員於啟動時選定，除非你關閉，否則每位成員的自動模式都是開啟的。"
         },
         "broadcasts": {
           "q": "Multi-Session 中的模型能看到彼此寫的所有內容嗎？",
@@ -436,7 +436,7 @@
     "reasons": {
       "team": {
         "title": "打造模型團隊",
-        "text": "Claude、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 在同一個對話與同一個資料夾中工作。可一次訊息給全部，或以 #代號 將任務交給其中一位。它們會把計畫、程式碼與測試結果互相交接，可交給整個團隊，也可直接交給某個 #代號，而同一個動態會顯示每一則回覆。"
+        "text": "Claude、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 在同一個對話與同一個資料夾中工作。可一次訊息給全部，或以 @代號 將任務交給其中一位。它們會把計畫、程式碼與測試結果互相交接，可交給整個團隊，也可直接交給某個 @代號，而同一個動態會顯示每一則回覆。"
       },
       "small": {
         "title": "小巧的原生應用程式",
@@ -468,7 +468,7 @@
     "rows": {
       "models": {
         "topic": "同時使用多個模型",
-        "xade": "同一個聊天室、同一個資料夾。可同時對所有模型發訊息，或以 #handle 指定單一模型",
+        "xade": "同一個聊天室、同一個資料夾。可同時對所有模型發訊息，或以 @handle 指定單一模型",
         "t3": "每個代理在各自的討論串中運作"
       },
       "size": {
@@ -660,7 +660,7 @@
       },
       "talk": {
         "title": "與全部或單一成員交談",
-        "text": "訊息會傳送給所有人。以 #handle: 開頭，即可只向單一成員下達指示，例如負責規劃與交接的主導者。"
+        "text": "訊息會傳送給所有人。以 @handle: 開頭，即可只向單一成員下達指示，例如負責規劃與交接的主導者。"
       },
       "share": {
         "title": "彼此溝通",
@@ -871,7 +871,7 @@
       },
       "handles": {
         "title": "來自模型的代號",
-        "text": "每位成員都會依其模型與其在已儲存順序中的位置取得代號，例如 #opus-1 或 #sonnet-1。指示可以參照它們，例如：#opus-1 主導。"
+        "text": "每位成員都會依其模型與其在已儲存順序中的位置取得代號，例如 @opus-1 或 @sonnet-1。指示可以參照它們，例如：@opus-1 主導。"
       },
       "instructions": {
         "title": "你撰寫的指示",
@@ -887,7 +887,7 @@
       },
       "direct": {
         "title": "與一位隊友對話",
-        "text": "除了告知整個團隊之外，成員還可以寫入 <broadcast to=\"#sonnet-1\"> 以傳給一位或多位隊友（#sonnet-1、#neon-1）。只有這些成員會收到，而團隊動態會顯示誰傳給了誰。代號使用 #，絕不使用 @。"
+        "text": "除了告知整個團隊之外，成員還可以寫入 <broadcast to=\"@sonnet-1\"> 以傳給一位或多位隊友（@sonnet-1、@neon-1）。只有這些成員會收到，而團隊動態會顯示誰傳給了誰。代號使用 @；# 用於檔案。"
       },
       "hops": {
         "title": "可選的失控對話上限",
@@ -1643,7 +1643,7 @@
     "resume_broadcasts": "恢復廣播",
     "paused_after": "廣播已在 {{n}} 次跳轉後暫停。",
     "you": "你",
-    "placeholder_team": "傳訊息給團隊（#代號 可指定對象）",
+    "placeholder_team": "傳訊息給團隊（@代號 可指定對象）",
     "attach": "附加檔案",
     "attaching": "正在附加 {{name}}…",
     "attach_failed": "無法附加 {{name}}：{{error}}",

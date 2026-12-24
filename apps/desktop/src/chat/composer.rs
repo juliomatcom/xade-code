@@ -61,7 +61,7 @@ const CONTROLS_GAP: i8 = 4;
 pub struct ComposerOut {
     /// The attach button was clicked.
     pub attach: bool,
-    /// The `@` popup is open and needs the folder's file list.
+    /// The `#` popup is open and needs the folder's file list.
     pub index: bool,
     /// An image pasted from the clipboard, still to be encoded and saved.
     pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,

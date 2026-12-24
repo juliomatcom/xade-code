@@ -13,7 +13,7 @@ Select a workspace in the sidebar, then click the team button (two people) in th
 To keep a team for next time, save it; see [Saved Teams](teams.md).
 
 - Each row is one member: provider, model, thinking level and Auto. Members can mix providers, use only one, or repeat a model.
-- Each member gets a handle from its model name and a number, such as `#opus-1`, `#sonnet-1` or `#opus-2`. To pick your own, name the member in a saved team (see [Saved Teams](teams.md#handles)).
+- Each member gets a handle from its model name and a number, such as `@opus-1`, `@sonnet-1` or `@opus-2`. To pick your own, name the member in a saved team (see [Saved Teams](teams.md#handles)).
 - The members, their models and their handles are fixed once the team starts. Thinking level and Auto can still be changed.
 - The title is optional; without one, your first message names the team.
 - **Auto starts on for every member.** Turn it off in the dialog to approve tool calls and review code changes before they are applied.
@@ -21,14 +21,14 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 ## Send messages
 
 - A message targets the **To:** pill: **All** by default, or a saved team's lead on a new window. The pill stays selected across sends until you pick another.
-- Start it with `#handle:` to send it to one for that message only, for example `#opus-1: plan this and hand off the tests`, without moving the pill. Typing `#` suggests handles, and the **To:** buttons under the box set the sticky target.
+- Start it with `@handle:` to send it to one for that message only, for example `@opus-1: plan this and hand off the tests`, without moving the pill. Typing `@` suggests handles, and the **To:** buttons under the box set the sticky target.
 - If a member is busy, your message follows the [`send_while_running` setting](settings.md#general-keys): it is queued, or it steers the running turn. Cmd+Enter (or `send_other` when `send_on_enter` is `false`) does the other one.
 
 ## How the models talk
 
 - A member's normal reply is shown only to you. Its teammates do not see it.
 - To reach the team, a member wraps text in `<broadcast>...</broadcast>`. Every other running member receives it. The Team feed shows it in a bluish box marked **Model-to-model**.
-- To reach only some teammates, put their handles in the tag: `<broadcast to="#sonnet-1, #neon-1">...</broadcast>`. Only those members receive it, and the Team feed and the sender's message show who it went to (`#opus-1 → #sonnet-1`). Handles are written with `#`, never `@` (that is for files). Unknown or ambiguous handles, or a sender mixed with unknown names, send it to the whole team; a `to` naming only the sender keeps the message in the Team feed addressed to the sender and delivers it to nobody. Handles match exactly, by a unique prefix, or within one edit for four or more characters.
+- To reach only some teammates, put their handles in the tag: `<broadcast to="@sonnet-1, @neon-1">...</broadcast>`. Only those members receive it, and the Team feed and the sender's message show who it went to (`@opus-1 → @sonnet-1`). Handles are written with `@`; `#` is for files. Unknown or ambiguous handles, or a sender mixed with unknown names, send it to the whole team; a `to` naming only the sender keeps the message in the Team feed addressed to the sender and delivers it to nobody. Handles match exactly, by a unique prefix, or within one edit for four or more characters.
 - Xade Code explains these rules, and who is on the team, in each member's first prompt. It adds no tools or MCP servers to your CLIs. When to broadcast is each model's own call.
 - Broadcasts are delivered when the sender's turn ends, not mid-turn. A broadcast never interrupts a busy member: it waits until that recipient's turn ends, and several waiting ones arrive together.
 - Broadcast rounds are not limited by default. To make delivery pause after a run of agent-to-agent broadcasts without a message from you, set [`max_broadcast_hops`](settings.md#general-keys) to a whole number from 1 to 1000; clicking **Resume broadcasts** or sending a message continues.
@@ -36,8 +36,8 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 ## Follow the work
 
 - **Team** shows your messages, every reply and every broadcast, including replies still being written.
-- Each **#handle** tab shows that member's own conversation with its tool calls and code changes. There you can change its thinking level or Auto, see how full its context is, and stop just that member. Cmd+Shift+A toggles Auto for the open tab.
-- When a member waits for approval, the Team tab shows a **Review #handle** button.
+- Each **@handle** tab shows that member's own conversation with its tool calls and code changes. There you can change its thinking level or Auto, see how full its context is, and stop just that member. Cmd+Shift+A toggles Auto for the open tab.
+- When a member waits for approval, the Team tab shows a **Review @handle** button.
 - **Stop All**, or Cmd+period, stops every member and drops queued messages and broadcasts.
 
 ![A member's tab: the broadcast it received, then its tool calls](images/multi-session-member.webp)

@@ -1,6 +1,6 @@
 //! Voice input from the phone: its recording arrives in pieces, is checked, then queued on the
 //! app's `VoiceWorker` like the desktop's own dictation. The text goes back to the phone only; it
-//! never reaches a desktop composer, is never saved, and is not an upload (no `@path` mention).
+//! never reaches a desktop composer, is never saved, and is not an upload (no `#path` mention).
 
 use std::collections::HashMap;
 use std::sync::Arc;

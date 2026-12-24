@@ -144,8 +144,8 @@ mod tests {
             rich_output: part("[Xade Rich Output]"),
             checks: part("[Xade Checks]"),
             common_instructions: part("[Team Instructions]\nshared"),
-            identity: part("You are #a-1"),
-            member_instructions: part("Only for you (#a-1):\nown"),
+            identity: part("You are @a-1"),
+            member_instructions: part("Only for you (@a-1):\nown"),
             memory: part("[Xade Memory]\n- k: v"),
         })
         .unwrap();
@@ -153,8 +153,8 @@ mod tests {
         assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
         assert!(at("[Xade Rich Output]") < at("[Xade Checks]"));
         assert!(at("[Xade Checks]") < at("[Team Instructions]"));
-        assert!(at("[Team Instructions]") < at("You are #a-1"));
-        assert!(at("You are #a-1") < at("Only for you"));
+        assert!(at("[Team Instructions]") < at("You are @a-1"));
+        assert!(at("You are @a-1") < at("Only for you"));
         assert!(at("Only for you") < at("[Xade Memory]"));
 
         let sparse = compose(Blocks {

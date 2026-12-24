@@ -164,7 +164,7 @@ fn background_screenshot() {
         x.wait_for("the Multi-Session window", |ui| {
             ui.query_by_label(w.multi_tab_team).is_some()
         });
-        x.write_where(w.multi_tab_team, "#fake-model-1: TRIGGER_BROADCAST");
+        x.write_where(w.multi_tab_team, "-model-1: TRIGGER_BROADCAST");
         x.press(Modifiers::COMMAND, Key::Enter);
         x.wait_for("the team's replies", |ui| {
             ui.query_by_label_contains("Received team broadcast!")

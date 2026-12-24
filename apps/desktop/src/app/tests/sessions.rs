@@ -76,7 +76,7 @@ fn multi_events_only_scroll_to_end_on_user_prompts() {
     });
     assert!(!app.multi_sessions[&multi_id].scroll_to_end);
 
-    // User prompt (To: All or `#handle:`) arms `scroll_to_end` on Team feed.
+    // User prompt (To: All or `@handle:`) arms `scroll_to_end` on Team feed.
     for target in [None, Some("opus-1".to_string())] {
         app.multi_sessions.get_mut(&multi_id).unwrap().scroll_to_end = false;
         app.on_app_event(AppEvent {
@@ -383,7 +383,7 @@ fn an_attached_image_focuses_the_end_of_a_pick_draft() {
         "the cursor moves after the appended mention"
     );
     assert!(vm.input.starts_with("Pinned point (x=42%, y=18%): "));
-    assert!(vm.input.ends_with("@pasted.png "), "got {:?}", vm.input);
+    assert!(vm.input.ends_with("#pasted.png "), "got {:?}", vm.input);
 
     let multi_id = xade_core::MultiSessionId::new();
     let now = time::OffsetDateTime::now_utc();
@@ -415,7 +415,7 @@ fn an_attached_image_focuses_the_end_of_a_pick_draft() {
     assert!(vm
         .input
         .starts_with("Pinned area (x=42%, y=18%, w=24%, h=16%): "));
-    assert!(vm.input.ends_with("@pasted2.png "), "got {:?}", vm.input);
+    assert!(vm.input.ends_with("#pasted2.png "), "got {:?}", vm.input);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1029,7 +1029,7 @@ fn live_assistant_reply_sorts_before_its_broadcast_despite_ui_delay() {
         session_id: Some(member_id),
         kind: AppEventKind::Provider(
             ProviderEvent::AssistantText {
-                text: "Phase 3 complete.\n\n<broadcast to=\"#sonnet-1\">handing off phase 4</broadcast>"
+                text: "Phase 3 complete.\n\n<broadcast to=\"@sonnet-1\">handing off phase 4</broadcast>"
                     .into(),
             },
             t1,

@@ -51,7 +51,7 @@ impl Rig {
 #[tokio::test]
 async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
     let mut rig = rig().await;
-    let team = rig.saved("QA", "#a-1 leads.").await;
+    let team = rig.saved("QA", "@a-1 leads.").await;
     rig.h
         .tx
         .send(ManagerCmd::SetPreamble(Some("[Xade Rich Output]".into())))
@@ -65,7 +65,7 @@ async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
     .unwrap();
 
     let (multi, ids) = rig.team_of(&["a", "b"], Some(team.id)).await;
-    rig.send_team(multi, "#a-1: go");
+    rig.send_team(multi, "@a-1: go");
     rig.idle(ids[0]).await;
     let prompt = rig.script.prompts_for("a")[0].clone();
     let at = |what: &str| {
@@ -76,10 +76,10 @@ async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
     assert_eq!(at("[Team Session Instructions]"), 0);
     assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
     assert!(
-        at("[Xade Rich Output]") < at("[Team Instructions]\n#a-1 leads.\n[End Team Instructions]")
+        at("[Xade Rich Output]") < at("[Team Instructions]\n@a-1 leads.\n[End Team Instructions]")
     );
-    assert!(at("[Team Instructions]\n#a-1 leads.\n[End Team Instructions]") < at("You are #a-1"));
-    assert!(at("You are #a-1") < at("[Xade Memory]"));
+    assert!(at("[Team Instructions]\n@a-1 leads.\n[End Team Instructions]") < at("You are @a-1"));
+    assert!(at("You are @a-1") < at("[Xade Memory]"));
     assert!(prompt.contains("Team:\n- style: be terse\n"), "{prompt}");
     assert!(prompt.contains("workspace|global|team"));
     assert!(prompt.ends_with("go"));
@@ -88,7 +88,7 @@ async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
     rig.store()
         .write_instructions(team.id, "new rules", None)
         .unwrap();
-    rig.send_team(multi, "#a-1: more");
+    rig.send_team(multi, "@a-1: more");
     rig.idle(ids[0]).await;
     assert_eq!(rig.script.prompts_for("a")[1], "more");
 }
@@ -97,12 +97,12 @@ async fn a_saved_teams_first_prompt_leads_with_its_instructions() {
 async fn each_member_gets_the_common_block_and_only_its_own() {
     let mut rig = rig().await;
     rig.h.tx.send(ManagerCmd::SetMemoryEnabled(false)).unwrap();
-    let raw = "All: be brief.\n\n[#A-1]\nOnly a.\n\n[#c-1]\nNobody here.";
+    let raw = "All: be brief.\n\n[@A-1]\nOnly a.\n\n[@c-1]\nNobody here.";
     let team = rig.saved("QA", raw).await;
     let (multi, ids) = rig.team_of(&["a", "b"], Some(team.id)).await;
-    rig.send_team(multi, "#a-1: go");
+    rig.send_team(multi, "@a-1: go");
     rig.idle(ids[0]).await;
-    rig.send_team(multi, "#b-1: go");
+    rig.send_team(multi, "@b-1: go");
     rig.idle(ids[1]).await;
     let first = |m: &str| rig.script.prompts_for(m)[0].clone();
     assert!(
@@ -111,11 +111,11 @@ async fn each_member_gets_the_common_block_and_only_its_own() {
         first("a")
     );
     assert!(first("a")
-        .contains("[Team Instructions]\nAll: be brief.\n[End Team Instructions]\n\nYou are #a-1"));
-    assert!(first("a").contains("You are #a-1"));
+        .contains("[Team Instructions]\nAll: be brief.\n[End Team Instructions]\n\nYou are @a-1"));
+    assert!(first("a").contains("You are @a-1"));
     assert!(
-        first("a").find("You are #a-1").unwrap()
-            < first("a").find("Only for you (#a-1):\nOnly a.").unwrap()
+        first("a").find("You are @a-1").unwrap()
+            < first("a").find("Only for you (@a-1):\nOnly a.").unwrap()
     );
     // A member without a block of its own gets the common part only.
     assert!(
@@ -130,7 +130,7 @@ async fn each_member_gets_the_common_block_and_only_its_own() {
 #[tokio::test]
 async fn a_roster_and_its_instructions_are_saved_all_or_nothing() {
     let mut rig = rig().await;
-    let team = rig.saved("QA", "[#a-1]\nLead.").await;
+    let team = rig.saved("QA", "[@a-1]\nLead.").await;
     let (_, hash) = rig.store().read_instructions(team.id).unwrap();
     let mut renamed = team.clone();
     renamed.members[0].name = "lead".into();
@@ -139,7 +139,7 @@ async fn a_roster_and_its_instructions_are_saved_all_or_nothing() {
             .tx
             .send(ManagerCmd::SaveTeamWithInstructions {
                 team: renamed.clone(),
-                text: "[#lead]\nLead.".into(),
+                text: "[@lead]\nLead.".into(),
                 expected_hash,
             })
             .unwrap();
@@ -159,9 +159,9 @@ async fn a_roster_and_its_instructions_are_saved_all_or_nothing() {
         let (text, _) = rig.store().read_instructions(team.id).unwrap();
         let roster = rig.store().get(team.id).unwrap().unwrap();
         if saved {
-            assert_eq!((text.as_str(), roster), ("[#lead]\nLead.", renamed.clone()));
+            assert_eq!((text.as_str(), roster), ("[@lead]\nLead.", renamed.clone()));
         } else {
-            assert_eq!((text.as_str(), roster), ("[#a-1]\nLead.", team.clone()));
+            assert_eq!((text.as_str(), roster), ("[@a-1]\nLead.", team.clone()));
         }
     }
 }
@@ -205,7 +205,7 @@ async fn team_memory_is_only_proposed_by_models_and_typed_by_the_user() {
 async fn a_one_off_team_has_team_memory_once_saved() {
     let mut rig = rig().await;
     let (multi, ids) = rig.team(&["a", "b"]).await;
-    rig.send_team(multi, "#a-1: hi");
+    rig.send_team(multi, "@a-1: hi");
     rig.idle(ids[0]).await;
     rig.send_team(multi, "/remember -t k: v");
     let ev = rig.memory_event().await;
@@ -225,10 +225,10 @@ async fn a_one_off_team_has_team_memory_once_saved() {
     let ev = rig.memory_event().await;
     assert!(matches!(&ev.kind, AppEventKind::MemoryUpdated(u) if u.changed));
     // The member already talking hears nothing; the one that starts now gets it all.
-    rig.send_team(multi, "#a-1: again");
+    rig.send_team(multi, "@a-1: again");
     rig.idle(ids[0]).await;
     assert_eq!(rig.script.prompts_for("a")[1], "again");
-    rig.send_team(multi, "#b-1: start");
+    rig.send_team(multi, "@b-1: start");
     rig.idle(ids[1]).await;
     let first = &rig.script.prompts_for("b")[0];
     assert!(first.starts_with("[Team Session Instructions]"), "{first}");
