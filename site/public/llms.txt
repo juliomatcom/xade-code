@@ -9,6 +9,7 @@
 - [Rewind](https://xadecode.com/rewind/)
 - [Scheduled Tasks](https://xadecode.com/schedules/)
 - [Teams](https://xadecode.com/teams/)
+- [Evaluation and Proof](https://xadecode.com/evaluation-and-proof/)
 - [Local AI](https://xadecode.com/local-ai/)
 - [Computer Use](https://xadecode.com/computer-use/)
 - [Remote Relay: control Xade Code from a phone on your local network](https://xadecode.com/remote/)
@@ -18,11 +19,13 @@
 - [Source code](https://github.com/juliomatcom/xade-code)
 - [Download the latest release](https://github.com/juliomatcom/xade-code/releases/latest)
 - [Multi-Session guide](https://github.com/juliomatcom/xade-code/blob/main/docs/multi-session.md)
+- [Evaluation and Proof guide](https://github.com/juliomatcom/xade-code/blob/main/docs/evaluation-and-proof.md)
 - [Scheduled Tasks guide](https://github.com/juliomatcom/xade-code/blob/main/docs/schedules.md)
 - [Remote Relay guide](https://github.com/juliomatcom/xade-code/blob/main/docs/remote.md)
 - Install: curl -fsSL https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.sh | sh
 
 ## Key facts
+- Evaluation and Proof: every finished code or visual turn in solo chats and Multi-Session teams ends with one compact Result Card. Checks turn green only when Xade observed them pass (unconfirmed claims say so, missed failures stay red, stale checks fade, and a shield switch pauses checks per chat or team). Changed files list only what that turn edited, flagging files touched by another session as shared. Visual turns render before/after screenshots, live interactive pages and GPU shaders inline or in a Preview tab, with Point-and-Fix to mark what looks wrong and one-click cross-model diff review. Guide: https://xadecode.com/evaluation-and-proof/
 - Remote Relay: a phone or browser on the same local network opens xadecode.com/remote, scans the QR code Xade Code shows and confirms a 4-digit code to list, read and drive open and recent sessions, send prompts, stop turns and approve permissions. Pairing happens on the local network; the link is then a direct encrypted peer-to-peer WebRTC connection with no account and no cloud relay. One STUN lookup (stun.cloudflare.com) finds each side's public address; no session data goes through any server.
 - Multi-Session: a team of models, from one or several providers, in one window and one working folder. The user messages all members or one with `#handle:`. Normal replies are shown only to the user; `<broadcast>` blocks reach the teammates, or only chosen ones with `<broadcast to="#handle">`. A Team feed plus a tab per member, Stop All, and no limit by default on agent-to-agent broadcast rounds (`max_broadcast_hops` in `settings.json` adds an optional pause after that many rounds in a row). Guide: https://github.com/juliomatcom/xade-code/blob/main/docs/multi-session.md
 - Runs multiple Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot sessions in side-by-side windows; sessions are saved locally (SQLite) and searchable. Existing Claude Code and Codex sessions are imported.

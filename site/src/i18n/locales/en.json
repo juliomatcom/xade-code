@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | Code with Multi-Model AI Teams. Open, Free, Independent",
-      "description": "Xade Code gives you open, free and independent multi-model AI teams. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one native Rust app.",
-      "ogTitle": "Xade Code | Code with Multi-Model AI Teams. Open, Free, Independent",
-      "ogDescription": "Xade Code gives you open, free and independent multi-model AI teams. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one native Rust app."
+      "title": "Xade Code | Code with Multi-Model AI Teams. Built-in Evaluation and Proof.",
+      "description": "Your vendor-free AI Software Factory. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok, Copilot and Local AI with built-in Evaluation and Proof in one native Rust app.",
+      "ogTitle": "Xade Code | Code with Multi-Model AI Teams. Built-in Evaluation and Proof.",
+      "ogDescription": "Your vendor-free AI Software Factory. Built-in Evaluation and Proof. Bring your own subscriptions and continue from your phone."
     },
     "t3": {
       "title": "T3 Code alternative: Xade Code, native and 10x smaller",
@@ -65,6 +65,12 @@
       "description": "Control your Xade Code sessions from a phone or browser over Wi-Fi or mobile data, on a direct encrypted peer-to-peer link. No account.",
       "ogTitle": "Xade Code Remote: control Xade Code from your phone",
       "ogDescription": "List, read and drive your Xade Code sessions from your phone. Direct and encrypted, no account."
+    },
+    "proof": {
+      "title": "Evaluation and Proof | Agents Claim. Xade Proves. — Xade Code",
+      "description": "Built-in Evaluation and Proof for coding agents. Every finished turn in Xade Code lands with verified checks, exact changed files, live visual proof, Point-and-Fix, and one-click cross-model review.",
+      "ogTitle": "Agents Claim. Xade Proves. — Evaluation and Proof in Xade Code",
+      "ogDescription": "Every agent turn ends with verified checks, exact file diffs, live visual previews you can click to fix, and one-click cross-model review."
     }
   },
   "layout": {
@@ -91,7 +97,8 @@
       "openMenu": "Open menu",
       "computerUse": "Computer Use",
       "features": "Highlights",
-      "remote": "Remote"
+      "remote": "Remote",
+      "proof": "Evaluation & Proof"
     },
     "footer": {
       "tagline": "Multi-Model AI Teams. A team of coding agents in one window. Native Rust, open, free and independent.",
@@ -114,7 +121,8 @@
       "rights": "© {{year}} {{owner}}. All rights reserved.",
       "licenseNote": "The Xade Code source code is released under the <license>MITNC-1.0 License</license>. Xade Code and the Xade Code logo are trademarks of {{owner}}; the license does not grant rights to the name or logo.",
       "computerUse": "Computer Use",
-      "x": "X"
+      "x": "X",
+      "proof": "Evaluation & Proof"
     },
     "featuresMenu": {
       "teams": "Several models, one window and one working folder",
@@ -122,14 +130,15 @@
       "rewind": "Time travel your working tree to any turn",
       "schedules": "Run agent prompts in the background on a schedule",
       "computerUse": "Let an agent see and control desktop apps",
-      "sharedMemory": "Persistent notes shared across every provider"
+      "sharedMemory": "Persistent notes shared across every provider",
+      "proof": "Verified checks, exact diffs, and live visual proof on every turn"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "Open, Free and Independent",
       "title": "Code with Multi-Model <gradient>AI Teams</gradient>",
-      "subtitle": "Bring your own subscription. Orchestrate your Coding Agents in one place. Build your own AI Software Factory, vendor-free. Continue from your phone.",
+      "subtitle": "Your vendor-free AI Software Factory. Built-in Evaluation and Proof. Bring your own subscriptions and continue from your phone.",
       "installIn": "Install in {{os}}",
       "installXade": "Install Xade Code",
       "installTip": "One command to install in seconds.",
@@ -216,8 +225,12 @@
           "desc": "Fork a session to another provider when you hit a rate limit or want a second opinion. The new agent starts from a summary of the work, without leaving the workspace."
         },
         "free": {
-          "title": "100% free, local & source-available",
-          "desc": "MITNC-1.0 licensed, with zero telemetry, no Xade Code account, and no paywall. Session history, saved teams and memory stay on your machine in SQLite and plain Markdown files."
+          "title": "100% free, native & vendor-free",
+          "desc": "MITNC-1.0 licensed, zero telemetry, no Xade Code account. Drives the official CLIs you already have—your login, rules, teams and history stay on your machine."
+        },
+        "proof": {
+          "title": "Built-in Evaluation & Proof",
+          "desc": "Checks turn green only when Xade saw them pass. Every turn ends with exact changed files, live visual previews you can click to fix, and one-click cross-model review."
         }
       }
     },
@@ -275,6 +288,10 @@
       "usage": {
         "title": "Usage history",
         "desc": "See tokens, cache reads, prompts and estimated cost by provider, model and workspace, from the last 7 days to a full year. Counted on your computer."
+      },
+      "proof": {
+        "title": "Evaluation & Proof",
+        "desc": "Agents claim, Xade proves: independently verified checks, exact per-turn file lists, live visual previews with Point-and-Fix, and one-click cross-model review in one Result Card."
       }
     },
     "accountSafety": {
@@ -396,6 +413,12 @@
       "text": "Xade Code is licensed under MITNC-1.0 and written in Rust. Read the code, file an issue, or send a pull request.",
       "viewOnGithub": "View on GitHub",
       "reportIssue": "Report an issue"
+    },
+    "proof": {
+      "eyebrow": "Evaluation & Proof",
+      "title": "Agents Claim. Xade Proves.",
+      "text": "Every agent says \"tests pass.\" Xade verifies it. Each finished turn lands in one Result Card with checks Xade actually saw pass, the exact files that turn changed, live visual previews you can click to fix, and one-click cross-model review.",
+      "cta": "See Evaluation & Proof"
     }
   },
   "t3": {
@@ -1217,7 +1240,8 @@
       "accountSafety": "Account safety",
       "install": "Install",
       "faq": "FAQ",
-      "openSource": "Source-available"
+      "openSource": "Source-available",
+      "proof": "Proof"
     },
     "teams": {
       "hero": "Teams",
@@ -1274,6 +1298,12 @@
       "how": "How it works",
       "when": "When it runs",
       "limits": "Limits",
+      "questions": "FAQ"
+    },
+    "proof": {
+      "hero": "Overview",
+      "what": "What you get",
+      "scenarios": "Claim vs. proof",
       "questions": "FAQ"
     }
   },
@@ -1668,5 +1698,91 @@
     "st_streaming": "running",
     "st_needs_approval": "needs approval",
     "st_error": "error"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "Evaluation & Proof",
+      "heading": "Agents Claim.",
+      "headingAccent": "Xade Proves.",
+      "intro": "Stop taking an agent's word for it. Every finished turn in Xade Code lands in one compact Result Card with verified checks, exact changed files, live visual proof you can click to fix, and one-click cross-model review.",
+      "cta": "Install Xade Code",
+      "github": "View on GitHub",
+      "imageAlt": "Xade Code Evaluation and Proof: verified checks, exact file diffs, and live visual proof in one Result Card"
+    },
+    "what": {
+      "title": "What every turn gives you",
+      "items": {
+        "checks": {
+          "title": "Verified checks, never blind trust",
+          "text": "A check turns green only when Xade saw it pass. Unconfirmed claims say so, missed failures stay red at the top, and older checks fade once new edits land."
+        },
+        "files": {
+          "title": "Exact changed files, even in teams",
+          "text": "One list of the files that turn actually changed—including shell edits—with exact added and removed counts. When teammates share a repo, shared files are flagged automatically."
+        },
+        "visual": {
+          "title": "Live visual proof & Point-and-Fix",
+          "text": "Before/after screenshots, interactive web pages, and GPU shaders render right in chat or in a side-by-side Preview tab. Click or drag a box on anything that looks wrong and Xade drafts the fix prompt for you."
+        },
+        "review": {
+          "title": "One-click cross-model review",
+          "text": "Right from the Result Card, summon any other installed model or provider for an independent diff review, and send its findings straight back to the author."
+        }
+      }
+    },
+    "table": {
+      "title": "From claim to proof",
+      "situation": "What happens",
+      "result": "What Xade shows you",
+      "rows": {
+        "claim": {
+          "situation": "An agent says \"all tests pass\"",
+          "result": "Green only when Xade saw the check pass; otherwise clearly marked as not confirmed."
+        },
+        "omitted": {
+          "situation": "A test or build failed and wasn't fixed",
+          "result": "Surfaced in red at the top of the Result Card so nothing slips past you."
+        },
+        "parallel": {
+          "situation": "Multiple agents edit the same repo at once",
+          "result": "Each turn shows only its own changed files, with a shared badge whenever another session touched the same file."
+        },
+        "visualBug": {
+          "situation": "Something looks off in a screenshot or live page",
+          "result": "Click the spot or drag a box with Point-and-Fix; Xade drafts an annotated fix prompt for you to review and send."
+        },
+        "pause": {
+          "situation": "You want a quick turn without running checks",
+          "result": "Flip the shield switch next to the message box to pause checks for a chat or an entire team."
+        }
+      }
+    },
+    "docsLink": "Read the Evaluation & Proof guide",
+    "teamsLink": "See how it works with Agent Teams",
+    "faq": {
+      "title": "Frequently asked questions",
+      "items": {
+        "providers": {
+          "q": "Does Evaluation & Proof work with every provider?",
+          "a": "Yes. Result Cards, verified checks, changed-file attribution, live visuals, Point-and-Fix, and cross-model review work across Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot, and Local AI."
+        },
+        "teams": {
+          "q": "Does it work in Multi-Session teams?",
+          "a": "Yes. Every teammate's finished turn gets its own Result Card in the Team feed, with its own verified checks and its own changed files—even when several models work in the same repository."
+        },
+        "toggle": {
+          "q": "Can I turn checks off when I just want a fast answer?",
+          "a": "Yes. Click the shield button next to the composer to turn checks off for a single chat or a whole team, or change the default in Settings > Chat."
+        },
+        "visuals": {
+          "q": "What kinds of visuals can an agent show?",
+          "a": "Before/after screenshots, diagrams, live interactive HTML/CSS/JS pages, and interactive GPU shader views—all right in chat or popped out into a side-by-side Preview tab."
+        },
+        "overhead": {
+          "q": "Does this require extra setup or cloud services?",
+          "a": "No. Evaluation & Proof is built directly into Xade Code and runs 100% locally on your machine with zero extra configuration."
+        }
+      }
+    }
   }
 }

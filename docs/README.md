@@ -4,6 +4,7 @@ Xade Code focuses on **Teams and cross-provider interaction**: making coding age
 
 ## Using Xade Code
 
+- [Evaluation and Proof](evaluation-and-proof.md): verified checks, exact changed files, live visual proof, Point-and-Fix, and one-click cross-model review on every turn.
 - [Multi-Session](multi-session.md): several models in one window and one folder.
 - [Saved Teams](teams.md): reusable rosters with their own instructions and memory.
 - [Rewind](rewind.md): take a chat back to one of your messages and put the files it changed back.

@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | Programa con Equipos de IA multimodelo. Abierto, gratis, independiente",
-      "description": "Xade Code ofrece equipos de IA multimodelo abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust.",
-      "ogTitle": "Xade Code | Programa con Equipos de IA multimodelo. Abierto, gratis, independiente",
-      "ogDescription": "Xade Code ofrece equipos de IA multimodelo abiertos, gratuitos e independientes. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola app nativa en Rust."
+      "title": "Xade Code | Programa con Equipos de IA Multimodelo. Evaluación y Prueba integradas.",
+      "description": "Tu fábrica de software con IA, libre de proveedores. Orquesta Claude Code, Codex, Antigravity, OpenCode, Grok, Copilot e IA Local con Evaluación y Prueba integradas en una app nativa en Rust.",
+      "ogTitle": "Xade Code | Programa con Equipos de IA Multimodelo. Evaluación y Prueba integradas.",
+      "ogDescription": "Tu fábrica de software con IA, libre de proveedores. Evaluación y Prueba integradas. Trae tus suscripciones y sigue desde tu teléfono."
     },
     "t3": {
       "title": "Alternativa a T3 Code: Xade Code, nativo y 10x más pequeño",
@@ -65,6 +65,12 @@
       "description": "Controla tus sesiones de Xade Code desde un teléfono o navegador, por Wi-Fi o datos móviles, en un enlace directo y cifrado punto a punto. Sin cuenta.",
       "ogTitle": "Xade Code Remote: controla Xade Code desde tu teléfono",
       "ogDescription": "Lista, lee y dirige tus sesiones de Xade Code desde tu teléfono. Directo y cifrado, sin cuenta."
+    },
+    "proof": {
+      "title": "Evaluación y Prueba | Los agentes afirman. Xade demuestra. — Xade Code",
+      "description": "Evaluación y Prueba integradas para agentes de código. Cada turno terminado en Xade Code entrega comprobaciones verificadas, archivos exactos, prueba visual en vivo, Point-and-Fix y revisión entre modelos en un clic.",
+      "ogTitle": "Los agentes afirman. Xade demuestra. — Evaluación y Prueba en Xade Code",
+      "ogDescription": "Cada turno termina con comprobaciones verificadas, diffs exactos, vistas previas en vivo donde señalar fallos y revisión con otro modelo en un clic."
     }
   },
   "layout": {
@@ -91,7 +97,8 @@
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "Destacados",
-      "remote": "Remoto"
+      "remote": "Remoto",
+      "proof": "Evaluación y Prueba"
     },
     "footer": {
       "tagline": "Equipos de IA multimodelo. Un equipo de agentes de programación en una sola ventana. Nativo en Rust, abierto, gratuito e independiente.",
@@ -114,7 +121,8 @@
       "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
-      "schedules": "Tareas programadas"
+      "schedules": "Tareas programadas",
+      "proof": "Evaluación y Prueba"
     },
     "featuresMenu": {
       "teams": "Varios modelos, una ventana y una carpeta de trabajo",
@@ -122,14 +130,15 @@
       "rewind": "Viaja en el tiempo por tu código hasta cualquier turno",
       "schedules": "Ejecuta prompts de agentes en segundo plano según un horario",
       "computerUse": "Deja que un agente vea y controle apps de escritorio",
-      "sharedMemory": "Notas persistentes compartidas entre proveedores"
+      "sharedMemory": "Notas persistentes compartidas entre proveedores",
+      "proof": "Comprobaciones verificadas, diffs exactos y prueba visual en cada turno"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "Abierto, gratuito e independiente",
       "title": "Programa con Equipos de IA <gradient>multimodelo</gradient>",
-      "subtitle": "Trae tu propia suscripción. Orquesta tus agentes de programación en un solo lugar. Construye tu propia fábrica de software con IA, sin depender de un proveedor. Continúa desde tu móvil.",
+      "subtitle": "Tu fábrica de software con IA, libre de proveedores. Evaluación y Prueba integradas. Trae tus suscripciones y sigue desde tu teléfono.",
       "installIn": "Instalar en {{os}}",
       "installXade": "Instalar Xade Code",
       "installTip": "Un solo comando para instalar en segundos.",
@@ -216,8 +225,12 @@
           "desc": "Bifurca una sesión hacia otro proveedor cuando alcances un límite de tasa o quieras una segunda opinión. El nuevo agente arranca con un resumen del trabajo, sin salir del espacio de trabajo."
         },
         "free": {
-          "title": "100 % gratis, local y con código fuente disponible",
-          "desc": "Licencia MITNC-1.0, cero telemetría, sin cuenta de Xade Code y sin muro de pago. El historial de sesiones, los equipos guardados y la memoria permanecen en tu computadora, en SQLite y en archivos Markdown simples."
+          "title": "100% gratis, nativo y sin ataduras",
+          "desc": "Licencia MITNC-1.0, cero telemetría y sin cuenta de Xade Code. Usa las CLIs oficiales que ya tienes: tu sesión, reglas, equipos e historial se quedan en tu máquina."
+        },
+        "proof": {
+          "title": "Evaluación y Prueba integradas",
+          "desc": "Una comprobación se pone verde solo cuando Xade la vio pasar. Cada turno termina con sus archivos exactos, vistas previas en vivo con Point-and-Fix y revisión con otro modelo en un clic."
         }
       }
     },
@@ -275,6 +288,10 @@
       "usage": {
         "title": "Historial de uso",
         "desc": "Consulta tokens, lecturas de caché, prompts y coste estimado por proveedor, modelo y espacio de trabajo, desde los últimos 7 días hasta un año entero. Se cuenta en tu equipo."
+      },
+      "proof": {
+        "title": "Evaluación y Prueba",
+        "desc": "Los agentes afirman, Xade demuestra: comprobaciones verificadas, lista exacta de archivos por turno, vistas previas en vivo con Point-and-Fix y revisión entre modelos en una sola tarjeta."
       }
     },
     "accountSafety": {
@@ -396,6 +413,12 @@
       "text": "Xade Code tiene licencia MITNC-1.0 y está escrito en Rust. Lee el código, abre un issue o envía un pull request.",
       "viewOnGithub": "Ver en GitHub",
       "reportIssue": "Reportar un problema"
+    },
+    "proof": {
+      "eyebrow": "Evaluación y Prueba",
+      "title": "Los agentes afirman. Xade demuestra.",
+      "text": "Todos los agentes dicen «los tests pasan». Xade lo verifica. Cada turno terminado llega en una sola tarjeta con las comprobaciones que Xade vio pasar, los archivos exactos que ese turno cambió, vistas previas en vivo donde señalar fallos y revisión con otro modelo en un clic.",
+      "cta": "Ver Evaluación y Prueba"
     }
   },
   "t3": {
@@ -1217,7 +1240,8 @@
       "accountSafety": "Seguridad de la cuenta",
       "install": "Instalar",
       "faq": "Preguntas",
-      "openSource": "Código fuente disponible"
+      "openSource": "Código fuente disponible",
+      "proof": "Prueba"
     },
     "teams": {
       "hero": "Equipos",
@@ -1275,6 +1299,12 @@
       "when": "Cuándo se ejecuta",
       "limits": "Límites",
       "questions": "Preguntas frecuentes"
+    },
+    "proof": {
+      "hero": "Resumen",
+      "what": "Qué obtienes",
+      "scenarios": "Afirmación vs. prueba",
+      "questions": "Preguntas"
     }
   },
   "rewind": {
@@ -1668,5 +1698,91 @@
     "st_streaming": "ejecutando",
     "st_needs_approval": "necesita aprobación",
     "st_error": "error"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "Evaluación y Prueba",
+      "heading": "Los agentes afirman.",
+      "headingAccent": "Xade demuestra.",
+      "intro": "Deja de confiar a ciegas en lo que dice un agente. Cada turno terminado en Xade Code entrega una tarjeta compacta con comprobaciones verificadas, archivos exactos, prueba visual en vivo donde señalar fallos y revisión con otro modelo en un clic.",
+      "cta": "Instalar Xade Code",
+      "github": "Ver en GitHub",
+      "imageAlt": "Evaluación y Prueba en Xade Code: comprobaciones verificadas, diffs exactos y prueba visual en vivo en una sola tarjeta"
+    },
+    "what": {
+      "title": "Lo que te entrega cada turno",
+      "items": {
+        "checks": {
+          "title": "Comprobaciones verificadas, no fe ciega",
+          "text": "Una comprobación solo se marca verde si Xade la vio pasar. Lo no confirmado se indica, los fallos sin corregir quedan en rojo arriba y lo desactualizado se atenúa tras nuevos cambios."
+        },
+        "files": {
+          "title": "Archivos exactos, incluso en equipo",
+          "text": "Una sola lista con los archivos que ese turno realmente modificó —incluidos cambios por consola— con líneas añadidas y borradas. Si otro compañero tocó el mismo archivo, aparece marcado como compartido."
+        },
+        "visual": {
+          "title": "Prueba visual en vivo y Point-and-Fix",
+          "text": "Capturas antes/después, páginas web interactivas y shaders GPU se muestran en el chat o en una pestaña de Vista previa. Haz clic o traza un recuadro sobre lo que se vea mal y Xade redacta el mensaje de corrección."
+        },
+        "review": {
+          "title": "Revisión entre modelos en un clic",
+          "text": "Desde la misma tarjeta, llama a cualquier otro modelo o proveedor instalado para una revisión independiente del diff y devuelve sus hallazgos al autor."
+        }
+      }
+    },
+    "table": {
+      "title": "De la afirmación a la prueba",
+      "situation": "Qué ocurre",
+      "result": "Qué te muestra Xade",
+      "rows": {
+        "claim": {
+          "situation": "Un agente dice «todos los tests pasan»",
+          "result": "Verde solo cuando Xade vio pasar la comprobación; si no, se marca claramente como no confirmada."
+        },
+        "omitted": {
+          "situation": "Un test o build falló y no se corrigió",
+          "result": "Aparece en rojo arriba de la tarjeta para que nada se te escape."
+        },
+        "parallel": {
+          "situation": "Varios agentes editan el mismo repositorio a la vez",
+          "result": "Cada turno muestra solo sus propios archivos y marca como compartidos los tocados por otra sesión."
+        },
+        "visualBug": {
+          "situation": "Algo se ve mal en una captura o página en vivo",
+          "result": "Señala el punto o traza un recuadro con Point-and-Fix; Xade prepara el prompt anotado listo para enviar."
+        },
+        "pause": {
+          "situation": "Quieres un turno rápido sin ejecutar comprobaciones",
+          "result": "Pulsa el botón de escudo junto al cuadro de mensaje para pausarlas en un chat o en todo el equipo."
+        }
+      }
+    },
+    "docsLink": "Leer la guía de Evaluación y Prueba",
+    "teamsLink": "Ver cómo funciona con Equipos de Agentes",
+    "faq": {
+      "title": "Preguntas frecuentes",
+      "items": {
+        "providers": {
+          "q": "¿Funciona Evaluación y Prueba con todos los proveedores?",
+          "a": "Sí. Las tarjetas de resultado, comprobaciones verificadas, atribución de archivos, vistas visuales, Point-and-Fix y revisión entre modelos funcionan con Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot e IA Local."
+        },
+        "teams": {
+          "q": "¿Funciona en equipos Multi-Session?",
+          "a": "Sí. Cada turno terminado de un miembro genera su propia tarjeta en el hilo del equipo, con sus comprobaciones verificadas y sus propios archivos modificados."
+        },
+        "toggle": {
+          "q": "¿Puedo desactivar las comprobaciones cuando solo quiero una respuesta rápida?",
+          "a": "Sí. Usa el botón de escudo junto al cuadro de mensaje para desactivarlas en un chat o en todo el equipo, o cambia el valor por defecto en Ajustes > Chat."
+        },
+        "visuals": {
+          "q": "¿Qué tipo de visuales puede mostrar un agente?",
+          "a": "Capturas antes/después, diagramas, páginas HTML/CSS/JS interactivas y shaders GPU en vivo, directamente en el chat o en una pestaña de Vista previa al lado."
+        },
+        "overhead": {
+          "q": "¿Requiere configuración extra o servicios en la nube?",
+          "a": "No. Evaluación y Prueba viene integrada en Xade Code y se ejecuta 100% en local en tu máquina sin configuración adicional."
+        }
+      }
+    }
   }
 }

@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
-      "description": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust.",
-      "ogTitle": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
-      "ogDescription": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust."
+      "title": "Xade Code | Koduj z wielomodelowymi zespołami AI. Wbudowana ewaluacja i dowód.",
+      "description": "Twoja niezależna fabryka oprogramowania AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok, Copilot i Local AI z wbudowaną ewaluacją i dowodem w jednej natywnej aplikacji Rust.",
+      "ogTitle": "Xade Code | Koduj z wielomodelowymi zespołami AI. Wbudowana ewaluacja i dowód.",
+      "ogDescription": "Twoja niezależna fabryka oprogramowania AI. Wbudowana ewaluacja i dowód. Używaj własnych subskrypcji i kontynuuj z telefonu."
     },
     "t3": {
       "title": "Alternatywa dla T3 Code: Xade Code, natywna i 10x mniejsza",
@@ -65,6 +65,12 @@
       "description": "Steruj sesjami Xade Code z telefonu lub przeglądarki przez Wi-Fi lub dane komórkowe, na bezpośrednim, szyfrowanym połączeniu peer-to-peer. Bez konta.",
       "ogTitle": "Xade Code Remote: steruj Xade Code z telefonu",
       "ogDescription": "Przeglądaj, czytaj i prowadź swoje sesje Xade Code z telefonu. Bezpośrednio i szyfrowane, bez konta."
+    },
+    "proof": {
+      "title": "Ewaluacja i dowód | Agenci twierdzą. Xade udowadnia. — Xade Code",
+      "description": "Wbudowana ewaluacja i dowód dla agentów kodujących. Każda zakończona tura w Xade Code daje zweryfikowane testy, dokładne zmiany plików, podgląd na żywo z Point-and-Fix oraz przegląd innym modelem jednym kliknięciem.",
+      "ogTitle": "Agenci twierdzą. Xade udowadnia. — Ewaluacja i dowód w Xade Code",
+      "ogDescription": "Każda tura kończy się zweryfikowanymi testami, dokładną listą plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem."
     }
   },
   "layout": {
@@ -91,7 +97,8 @@
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "Najważniejsze",
-      "remote": "Zdalnie"
+      "remote": "Zdalnie",
+      "proof": "Ewaluacja i dowód"
     },
     "footer": {
       "tagline": "Wielomodelowe zespoły AI. Zespół agentów kodujących w jednym oknie. Natywne Rust, otwarte, darmowe i niezależne.",
@@ -114,7 +121,8 @@
       "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
-      "schedules": "Zaplanowane zadania"
+      "schedules": "Zaplanowane zadania",
+      "proof": "Ewaluacja i dowód"
     },
     "featuresMenu": {
       "teams": "Wiele modeli, jedno okno i jeden folder roboczy",
@@ -122,14 +130,15 @@
       "rewind": "Cofnij drzewo robocze w czasie do dowolnej tury",
       "schedules": "Uruchamiaj prompty agentów w tle według harmonogramu",
       "computerUse": "Pozwól agentowi widzieć i obsługiwać aplikacje",
-      "sharedMemory": "Trwałe notatki współdzielone między dostawcami"
+      "sharedMemory": "Trwałe notatki współdzielone między dostawcami",
+      "proof": "Zweryfikowane testy, dokładne diffy i wizualny dowód w każdej turze"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "Otwarte, darmowe i niezależne",
       "title": "Koduj z wielomodelowymi <gradient>zespołami AI</gradient>",
-      "subtitle": "Użyj własnej subskrypcji. Orkiestruj agentów kodujących w jednym miejscu. Zbuduj własną fabrykę oprogramowania AI, niezależną od dostawców. Kontynuuj z telefonu.",
+      "subtitle": "Twoja niezależna fabryka oprogramowania AI. Wbudowana ewaluacja i dowód. Używaj własnych subskrypcji i kontynuuj z telefonu.",
       "installIn": "Zainstaluj w {{os}}",
       "installXade": "Zainstaluj Xade Code",
       "installTip": "Jedno polecenie, instalacja w kilka sekund.",
@@ -216,8 +225,12 @@
           "desc": "Przenieś sesję do innego dostawcy, gdy trafisz na limit szybkości lub chcesz drugiej opinii. Nowy agent zaczyna od podsumowania pracy, bez wychodzenia z obszaru roboczego."
         },
         "free": {
-          "title": "100% darmowe, lokalne i z dostępnym kodem źródłowym",
-          "desc": "Licencja MITNC-1.0, zero telemetrii, bez konta Xade Code i bez paywalla. Historia sesji, zapisane zespoły i pamięć zostają na Twoim komputerze w SQLite i zwykłych plikach Markdown."
+          "title": "100% darmowy, natywny i niezależny",
+          "desc": "Licencja MITNC-1.0, zero telemetrii i bez konta Xade Code. Uruchamia oficjalne CLI, które już masz — Twoje logowanie, reguły, zespoły i historia zostają na Twoim komputerze."
+        },
+        "proof": {
+          "title": "Wbudowana ewaluacja i dowód",
+          "desc": "Test świeci się na zielono tylko wtedy, gdy Xade widział jego sukces. Każda tura kończy się dokładną listą plików, podglądem na żywo z Point-and-Fix i przeglądem innym modelem jednym kliknięciem."
         }
       }
     },
@@ -275,6 +288,10 @@
       "usage": {
         "title": "Historia użycia",
         "desc": "Sprawdź tokeny, odczyty z cache, prompty i szacowany koszt według dostawcy, modelu i obszaru roboczego, od ostatnich 7 dni do całego roku. Liczone na Twoim komputerze."
+      },
+      "proof": {
+        "title": "Ewaluacja i dowód",
+        "desc": "Agenci twierdzą, Xade udowadnia: niezależnie zweryfikowane testy, dokładne listy plików na turę, podglądy na żywo z Point-and-Fix i przegląd innym modelem na jednej karcie."
       }
     },
     "accountSafety": {
@@ -396,6 +413,12 @@
       "text": "Xade Code jest objęte licencją MITNC-1.0 i napisane w Rust. Czytaj kod, zgłaszaj problemy albo wysyłaj pull requesty.",
       "viewOnGithub": "Zobacz na GitHub",
       "reportIssue": "Zgłoś problem"
+    },
+    "proof": {
+      "eyebrow": "Ewaluacja i dowód",
+      "title": "Agenci twierdzą. Xade udowadnia.",
+      "text": "Każdy agent mówi «testy przechodzą». Xade to sprawdza. Każda zakończona tura trafia na jedną kartę z testami, które Xade naprawdę widział na zielono, dokładną listą zmienionych plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem.",
+      "cta": "Zobacz Ewaluację i dowód"
     }
   },
   "t3": {
@@ -1217,7 +1240,8 @@
       "accountSafety": "Bezpieczeństwo konta",
       "install": "Instalacja",
       "faq": "FAQ",
-      "openSource": "Dostępny kod źródłowy"
+      "openSource": "Dostępny kod źródłowy",
+      "proof": "Dowód"
     },
     "teams": {
       "hero": "Zespoły",
@@ -1274,6 +1298,12 @@
       "how": "Jak to działa",
       "when": "Kiedy się uruchamia",
       "limits": "Ograniczenia",
+      "questions": "FAQ"
+    },
+    "proof": {
+      "hero": "Przegląd",
+      "what": "Co zyskujesz",
+      "scenarios": "Twierdzenie vs. dowód",
       "questions": "FAQ"
     }
   },
@@ -1668,5 +1698,91 @@
     "st_streaming": "uruchomione",
     "st_needs_approval": "wymaga zatwierdzenia",
     "st_error": "błąd"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "Ewaluacja i dowód",
+      "heading": "Agenci twierdzą.",
+      "headingAccent": "Xade udowadnia.",
+      "intro": "Przestań wierzyć agentom na słowo. Każda zakończona tura w Xade Code daje jedną zwięzłą kartę ze zweryfikowanymi testami, dokładną listą zmienionych plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem.",
+      "cta": "Zainstaluj Xade Code",
+      "github": "Zobacz na GitHubie",
+      "imageAlt": "Ewaluacja i dowód w Xade Code: zweryfikowane testy, dokładne diffy i wizualny dowód na jednej karcie"
+    },
+    "what": {
+      "title": "Co daje Ci każda tura",
+      "items": {
+        "checks": {
+          "title": "Zweryfikowane testy zamiast ślepego zaufania",
+          "text": "Test jest zielony tylko wtedy, gdy Xade widział, że przeszedł. Niepotwierdzone deklaracje są wyraźnie oznaczone, nienaprawione błędy zostają na czerwono na górze, a starsze wyniki blakną po nowych zmianach."
+        },
+        "files": {
+          "title": "Dokładne pliki, nawet w pracy zespołowej",
+          "text": "Jedna lista plików faktycznie zmienionych w tej turze — łącznie z edycjami z powłoki — z liczbą dodanych i usuniętych linii. Pliki edytowane równolegle przez inną sesję są oznaczane jako współdzielone."
+        },
+        "visual": {
+          "title": "Wizualny dowód na żywo i Point-and-Fix",
+          "text": "Zrzuty przed/po, interaktywne strony WWW i shadery GPU działają prosto na czacie lub w karcie Podgląd obok. Kliknij lub zaznacz ramką to, co wygląda źle, a Xade przygotuje gotowy prompt z poprawką."
+        },
+        "review": {
+          "title": "Przegląd innym modelem jednym kliknięciem",
+          "text": "Prosto z karty wyników wezwij dowolny inny zainstalowany model lub dostawcę do niezależnego przeglądu zmian i odeślij uwagi autorowi."
+        }
+      }
+    },
+    "table": {
+      "title": "Od twierdzenia do dowodu",
+      "situation": "Co się dzieje",
+      "result": "Co pokazuje Xade",
+      "rows": {
+        "claim": {
+          "situation": "Agent twierdzi, że «wszystkie testy przeszły»",
+          "result": "Zielony znacznik tylko wtedy, gdy Xade widział sukces; w przeciwnym razie wyraźne oznaczenie braku potwierdzenia."
+        },
+        "omitted": {
+          "situation": "Test lub kompilacja nie powiodły się i nie zostały naprawione",
+          "result": "Wyświetlone na czerwono na górze karty wyników, żeby nic Ci nie umknęło."
+        },
+        "parallel": {
+          "situation": "Kilku agentów edytuje to samo repozytorium naraz",
+          "result": "Każda tura pokazuje wyłącznie własne zmienione pliki i oznacza współdzielone pliki dotknięte przez inną sesję."
+        },
+        "visualBug": {
+          "situation": "Coś wygląda źle na zrzucie ekranu lub żywej stronie",
+          "result": "Kliknij miejsce lub zaznacz obszar przez Point-and-Fix — Xade przygotuje wiadomość z zaznaczonym obrazem do wysłania."
+        },
+        "pause": {
+          "situation": "Chcesz szybkiej tury bez uruchamiania testów",
+          "result": "Przełącz ikonę tarczy przy polu wiadomości, aby wstrzymać sprawdzanie dla czatu lub całego zespołu."
+        }
+      }
+    },
+    "docsLink": "Przeczytaj przewodnik Ewaluacja i dowód",
+    "teamsLink": "Zobacz, jak to działa z Zespołami Agentów",
+    "faq": {
+      "title": "Często zadawane pytania",
+      "items": {
+        "providers": {
+          "q": "Czy Ewaluacja i dowód działa z każdym dostawcą?",
+          "a": "Tak. Karty wyników, zweryfikowane testy, przypisywanie plików, podglądy na żywo, Point-and-Fix i przegląd innym modelem działają w Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot i Local AI."
+        },
+        "teams": {
+          "q": "Czy działa w zespołach Multi-Session?",
+          "a": "Tak. Każda zakończona tura członka zespołu dostaje własną kartę wyników z własnymi zweryfikowanymi testami i zmienionymi plikami, nawet gdy kilka modeli pracuje w jednym repozytorium."
+        },
+        "toggle": {
+          "q": "Czy mogę wyłączyć testy, gdy chcę tylko szybkiej odpowiedzi?",
+          "a": "Tak. Kliknij ikonę tarczy obok pola wiadomości, aby wyłączyć sprawdzanie dla jednego czatu lub całego zespołu, albo zmień ustawienie domyślne w Ustawienia > Czat."
+        },
+        "visuals": {
+          "q": "Jakie materiały wizualne może pokazać agent?",
+          "a": "Zrzuty przed/po, diagramy, interaktywne strony HTML/CSS/JS oraz widoki shaderów GPU na żywo — bezpośrednio na czacie lub w karcie Podgląd obok."
+        },
+        "overhead": {
+          "q": "Czy wymaga to dodatkowej konfiguracji albo usług w chmurze?",
+          "a": "Nie. Ewaluacja i dowód jest wbudowana w Xade Code i działa w 100% lokalnie na Twoim komputerze bez żadnej dodatkowej konfiguracji."
+        }
+      }
+    }
   }
 }

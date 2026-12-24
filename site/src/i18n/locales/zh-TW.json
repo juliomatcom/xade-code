@@ -1,10 +1,10 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
-      "description": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。",
-      "ogTitle": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
-      "ogDescription": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。"
+      "title": "Xade Code | 與多模型 AI 團隊一起寫程式。內建評估與實證。",
+      "description": "不受廠商綁定的 AI 軟體工廠。在單一原生 Rust 應用中協作 Claude Code、Codex、Antigravity、OpenCode、Grok、Copilot 與本地 AI，並內建評估與實證。",
+      "ogTitle": "Xade Code | 與多模型 AI 團隊一起寫程式。內建評估與實證。",
+      "ogDescription": "不受廠商綁定的 AI 軟體工廠。內建評估與實證。使用你原有的訂閱，並可從手機接續掌控。"
     },
     "t3": {
       "title": "T3 Code 替代方案：Xade Code，原生且小 10 倍以上",
@@ -65,6 +65,12 @@
       "description": "透過 Wi-Fi 或行動數據，從手機或瀏覽器控制你的 Xade Code 工作階段，使用直接加密的點對點連線。無需帳號。",
       "ogTitle": "Xade Code Remote：從手機控制 Xade Code",
       "ogDescription": "在手機上列出、閱讀並操控你的 Xade Code 工作階段。直接且加密，無需帳號。"
+    },
+    "proof": {
+      "title": "評估與實證 | 代理口說無憑，Xade 拿出實證 — Xade Code",
+      "description": "為程式代理內建評估與實證。每次回合結束都會產出精簡結果卡：獨立驗證的檢查、精確的異動檔案、可點選標記的即時視覺預覽，以及一鍵跨模型審查。",
+      "ogTitle": "代理口說無憑，Xade 拿出實證 — Xade Code 評估與實證",
+      "ogDescription": "每次代理回合結束都附帶已驗證檢查、精確檔案差異、可點選修正的即時視覺預覽與一鍵跨模型審查。"
     }
   },
   "layout": {
@@ -91,7 +97,8 @@
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "亮點功能",
-      "remote": "遠端"
+      "remote": "遠端",
+      "proof": "評估與實證"
     },
     "footer": {
       "tagline": "多模型 AI 團隊。在同一個視窗中統籌多個程式代理。原生 Rust、開放、免費且獨立。",
@@ -114,7 +121,8 @@
       "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
-      "schedules": "排程任務"
+      "schedules": "排程任務",
+      "proof": "評估與實證"
     },
     "featuresMenu": {
       "teams": "多個模型，同一視窗、同一工作資料夾",
@@ -122,14 +130,15 @@
       "rewind": "將你的工作樹時光倒流至任意回合",
       "schedules": "依排程在背景執行代理提示",
       "computerUse": "讓代理檢視並操作桌面應用程式",
-      "sharedMemory": "跨所有供應商共用的持久化筆記"
+      "sharedMemory": "跨所有供應商共用的持久化筆記",
+      "proof": "每回合皆附驗證檢查、精確差異與即時視覺實證"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "開放、免費且獨立",
       "title": "用多模型 <gradient>AI 團隊</gradient> 寫程式",
-      "subtitle": "自備訂閱。在同一處統籌你的程式代理。打造屬於你、不綁定供應商的 AI 軟體工廠。也能用手機接續工作。",
+      "subtitle": "不受廠商綁定的 AI 軟體工廠。內建評估與實證。使用你原有的訂閱，並可從手機接續掌控。",
       "installIn": "在 {{os}} 上安裝",
       "installXade": "安裝 Xade Code",
       "installTip": "一行指令，幾秒內完成安裝。",
@@ -216,8 +225,12 @@
           "desc": "當你遇到速率限制，或想聽取第二意見時，可將工作階段分支到另一個供應商。新的代理會從工作摘要開始，無需離開工作區。"
         },
         "free": {
-          "title": "100% 免費、本機且原始碼可用",
-          "desc": "採用 MITNC-1.0 授權，零遙測、無需 Xade Code 帳號，也沒有付費牆。工作階段紀錄、已儲存的團隊與記憶都以 SQLite 與純 Markdown 檔案形式，保存在你的電腦上。"
+          "title": "100% 免費、原生且不受廠商綁定",
+          "desc": "MITNC-1.0 授權、零遙測、免註冊 Xade Code 帳號。直接驅動你已安裝的官方 CLI，登入狀態、規則、團隊與紀錄全留在你的電腦上。"
+        },
+        "proof": {
+          "title": "內建評估與實證",
+          "desc": "檢查只有在 Xade 親眼見證通過時才亮綠燈。每回合結束即呈現精確異動檔案、可點選修正的即時畫面，以及一鍵跨模型審查。"
         }
       }
     },
@@ -275,6 +288,10 @@
       "usage": {
         "title": "用量紀錄",
         "desc": "依供應商、模型與工作區查看 Token、快取讀取、提示與估算費用，範圍從最近 7 天到一整年。全部在你的電腦上計算。"
+      },
+      "proof": {
+        "title": "評估與實證",
+        "desc": "代理口說無憑，Xade 拿出實證：獨立驗證的檢查、每回合精確檔案清單、支援點選標記修正的即時畫面與一鍵跨模型審查，全在一張結果卡中。"
       }
     },
     "accountSafety": {
@@ -396,6 +413,12 @@
       "text": "Xade Code 採用 MITNC-1.0 授權，以 Rust 撰寫。歡迎閱讀程式碼、回報議題，或送出 Pull Request。",
       "viewOnGithub": "在 GitHub 上查看",
       "reportIssue": "回報議題"
+    },
+    "proof": {
+      "eyebrow": "評估與實證",
+      "title": "代理口說無憑。Xade 拿出實證。",
+      "text": "每個代理都會說「測試全過」。Xade 幫你查證。每次回合結束都匯總在一張結果卡中：只有 Xade 親眼確認通過的檢查才會亮綠燈、只列出該回合實際改動的檔案、附上可點選標記修正的即時畫面，還能一鍵請其他模型審查。",
+      "cta": "了解評估與實證"
     }
   },
   "t3": {
@@ -1217,7 +1240,8 @@
       "accountSafety": "帳號安全",
       "install": "安裝",
       "faq": "常見問題",
-      "openSource": "原始碼可用"
+      "openSource": "原始碼可用",
+      "proof": "實證"
     },
     "teams": {
       "hero": "團隊",
@@ -1274,6 +1298,12 @@
       "how": "運作方式",
       "when": "執行時機",
       "limits": "限制",
+      "questions": "常見問題"
+    },
+    "proof": {
+      "hero": "概覽",
+      "what": "你能獲得什麼",
+      "scenarios": "口頭宣稱 vs. 實證",
       "questions": "常見問題"
     }
   },
@@ -1668,5 +1698,91 @@
     "st_streaming": "執行中",
     "st_needs_approval": "需要核准",
     "st_error": "錯誤"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "評估與實證",
+      "heading": "代理口說無憑。",
+      "headingAccent": "Xade 拿出實證。",
+      "intro": "別再盲信代理的口頭回報。Xade Code 每次回合結束都會呈現一張精簡的結果卡：獨立驗證的檢查、精確的異動檔案、可點選標記的即時視覺實證，以及一鍵跨模型審查。",
+      "cta": "安裝 Xade Code",
+      "github": "前往 GitHub",
+      "imageAlt": "Xade Code 評估與實證：在一張結果卡中呈現已驗證檢查、精確檔案差異與即時視覺實證"
+    },
+    "what": {
+      "title": "每個回合都為你呈現",
+      "items": {
+        "checks": {
+          "title": "經過查證的檢查，而非盲目信任",
+          "text": "只有在 Xade 親眼確認通過時檢查才會亮綠燈。無法確認的回報會明確標示，未修復的失敗會置頂標紅，後續有新修改時舊結果會自動淡化。"
+        },
+        "files": {
+          "title": "精確的異動檔案，多人協作也不混淆",
+          "text": "清楚列出該回合真正改動的檔案（包含透過終端命令寫入的變更）與增刪行數；多位隊友同時修改同一專案時，會自動標記共用檔案。"
+        },
+        "visual": {
+          "title": "即時視覺實證與點選標記修正",
+          "text": "前後對比截圖、互動網頁與 GPU 著色器可直接顯示在對話中或並排預覽分頁。畫面哪裡不對勁，直接點選或框選，Xade 立刻為你草擬附標記圖片的修正提示。"
+        },
+        "review": {
+          "title": "一鍵跨模型審查",
+          "text": "直接從結果卡呼叫其他已安裝的模型或供應商進行獨立差異審查，並把審查結果一鍵交回原作者修正。"
+        }
+      }
+    },
+    "table": {
+      "title": "從口頭宣稱到實證",
+      "situation": "發生什麼事",
+      "result": "Xade 為你呈現",
+      "rows": {
+        "claim": {
+          "situation": "代理宣稱「所有測試都通過了」",
+          "result": "只有 Xade 親眼確認通過才會亮綠燈；否則明確標示為未確認。"
+        },
+        "omitted": {
+          "situation": "有測試或建置失敗卻未修復",
+          "result": "以紅字置頂顯示在結果卡上，不漏掉任何問題。"
+        },
+        "parallel": {
+          "situation": "多個代理同時修改同一個專案",
+          "result": "每個回合只顯示自己的異動檔案，並為其他工作階段也改動的檔案加上共用標記。"
+        },
+        "visualBug": {
+          "situation": "截圖或即時頁面中某處看起來不對勁",
+          "result": "用點選標記修正點一下或拉出框線，Xade 會草擬附標記圖片的修正訊息等你確認送出。"
+        },
+        "pause": {
+          "situation": "想要快速回覆、暫不執行檢查",
+          "result": "點擊輸入框旁的盾牌開關，即可為單一對話或整個團隊暫停檢查。"
+        }
+      }
+    },
+    "docsLink": "閱讀評估與實證指南",
+    "teamsLink": "查看如何搭配代理團隊使用",
+    "faq": {
+      "title": "常見問題",
+      "items": {
+        "providers": {
+          "q": "評估與實證支援所有供應商嗎？",
+          "a": "支援。結果卡、驗證檢查、精確檔案歸屬、即時視覺畫面、點選標記修正與跨模型審查皆適用於 Claude Code、Codex、Antigravity、OpenCode、Grok、GitHub Copilot 與本地 AI。"
+        },
+        "teams": {
+          "q": "在 Multi-Session 團隊中也能使用嗎？",
+          "a": "可以。團隊動態中每位成員完成的回合都有專屬結果卡，各自呈現已驗證的檢查與該回合修改的檔案，即使多位模型同時操作同一專案也井然有序。"
+        },
+        "toggle": {
+          "q": "只想快速提問時，可以關閉檢查嗎？",
+          "a": "可以。點擊輸入框旁的盾牌按鈕即可為單一對話或整個團隊關閉檢查，也可在「設定 > 對話」中變更預設狀態。"
+        },
+        "visuals": {
+          "q": "代理可以展示哪些視覺內容？",
+          "a": "前後對比截圖、圖表、可互動的 HTML/CSS/JS 頁面以及即時 GPU 著色器，全都能在對話內直接使用或開啟至並排預覽分頁。"
+        },
+        "overhead": {
+          "q": "這需要額外設定或雲端服務嗎？",
+          "a": "不需要。評估與實證直接內建於 Xade Code，100% 在你的本機運作，無須任何額外設定。"
+        }
+      }
+    }
   }
 }

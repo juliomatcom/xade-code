@@ -258,6 +258,17 @@ function useFeatureMenuItems() {
       icon: <TeamsIcon className="size-4 shrink-0 text-jade" />,
     },
     {
+      href: href("/evaluation-and-proof/"),
+      title: t("layout.header.proof"),
+      desc: t("layout.featuresMenu.proof"),
+      icon: (
+        <svg viewBox="0 0 16 16" className="size-4 shrink-0 text-jade" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 1.8 13.2 4v3.8c0 3.3-2.2 5.4-5.2 6.4-3-1-5.2-3.1-5.2-6.4V4L8 1.8z" />
+          <path d="m5.8 8.1 1.5 1.5 3-3.2" />
+        </svg>
+      ),
+    },
+    {
       href: href("/local-ai/"),
       title: t("layout.header.localAi"),
       desc: t("layout.featuresMenu.localAi"),
@@ -526,6 +537,7 @@ export function Footer() {
             <h2 className="text-sm font-semibold text-white">{t("layout.nav.product")}</h2>
             <ul className="mt-4 space-y-3 text-sm text-slate-400">
               <li><a href={href("/teams/")} className="hover:text-white">{t("layout.footer.teams")}</a></li>
+              <li><a href={href("/evaluation-and-proof/")} className="hover:text-white">{t("layout.footer.proof")}</a></li>
               <li><a href={href("/local-ai/")} className="hover:text-white">{t("layout.footer.localAi")}</a></li>
               <li><a href={href("/computer-use/")} className="hover:text-white">{t("layout.footer.computerUse")}</a></li>
               <li><a href={href("/rewind/")} className="hover:text-white">{t("layout.footer.rewind")}</a></li>
