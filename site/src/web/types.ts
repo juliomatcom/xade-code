@@ -39,7 +39,7 @@ export interface RemoteMessage {
   text: string;
   /// Assistant text without its checks block, for turns that have a result card.
   body?: string | null;
-  /// Opaque ids of the images a user message attaches (protocol 5).
+  /// Opaque ids of the images a user message attaches (protocol 6).
   images?: string[];
   thinking?: string | null;
   tool_name?: string | null;
@@ -75,7 +75,7 @@ export interface RemoteCardFile {
   owner: RemoteOwner;
 }
 
-/// A finished turn's result card (protocol 5).
+/// A finished turn's result card (protocol 6).
 export interface RemoteCard {
   /// The user message that started the turn.
   prompt_id: string;
@@ -88,9 +88,9 @@ export interface RemoteCard {
   /// Totals over every changed file, including those beyond the 50 in `files`.
   added: number;
   removed: number;
-  /// Card picture id, the After side of a Before/After pair (protocol 5).
+  /// Card picture id, the After side of a Before/After pair (protocol 6).
   picture?: string | null;
-  /// Before side image id when `picture` is a Before/After pair (protocol 5).
+  /// Before side image id when `picture` is a Before/After pair (protocol 6).
   picture_before?: string | null;
 }
 

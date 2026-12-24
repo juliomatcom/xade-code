@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ChatView } from "./ChatView.tsx";
 import { ImageProvider } from "./Image.tsx";
-import { ImageLoader } from "./images.ts";
+import { ImageLoader, canLoadImages } from "./images.ts";
 import { unpackOffer } from "./codec.ts";
 import type { Offer } from "./codec.ts";
 import { href } from "../i18n";
@@ -148,7 +148,7 @@ export default function App() {
   const images = useRef<ImageLoader>(null as unknown as ImageLoader);
   if (!images.current) {
     images.current = new ImageLoader((m) => link.current?.send(m), {
-      canLoad: () => protocolRef.current >= 5,
+      canLoad: () => canLoadImages(protocolRef.current),
     });
   }
   const reconnectLoopRef = useRef<ReconnectLoop | null>(null);

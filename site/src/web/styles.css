@@ -232,7 +232,7 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .tool-name { font-family: var(--font-mono); font-size: 13px; flex: 1; }
 .tool-error { border-color: var(--bad); }
 .tool-body { padding: 0 12px 10px; }
-/* Result card of a finished turn (protocol 5) */
+/* Result card of a finished turn (protocol 6) */
 .rcard { flex: none; max-width: 760px; min-width: 0; background: var(--glass-card); border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden; }
 .rhead { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 0; border-radius: 0; background: transparent; color: var(--fg); text-align: left; }
 .rhead:hover:not(:disabled) { border: 0; background: rgba(255, 255, 255, .04); }
@@ -375,7 +375,7 @@ button.voice-btn.stop-rec:hover:not(:disabled) { background: var(--accent-hover)
 }
 
 
-/* Pictures from the desktop (protocol 5) */
+/* Pictures from the desktop (protocol 6) */
 .rimg { display: inline-flex; flex-direction: column; max-width: 100%; min-width: 0; vertical-align: top; }
 .rimg-btn { display: block; max-width: 100%; padding: 0; border: 0; border-radius: 10px; background: none; overflow: hidden; line-height: 0; }
 .rimg-btn:hover:not(:disabled) { border: 0; background: none; }

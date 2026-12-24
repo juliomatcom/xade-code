@@ -8,6 +8,9 @@ export const XADE_IMAGE_PREFIX = "xade-image:";
 export const MAX_IMAGE_LOADS = 2;
 export const MAX_IMAGE_URLS = 40;
 
+/** Protocol 6 is the first desktop that answers image ids with `load_image`. */
+export const canLoadImages = (protocol: number): boolean => protocol >= 6;
+
 /** Only short opaque ids cross the wire; a path or URL is never sent as an image id. */
 export function isOpaqueImageId(id: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(id);

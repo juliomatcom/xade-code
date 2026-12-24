@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ImageLoader, MAX_IMAGE_LOADS, MAX_IMAGE_URLS, xadeImageId } from "./images.ts";
+import { ImageLoader, MAX_IMAGE_LOADS, MAX_IMAGE_URLS, canLoadImages, xadeImageId } from "./images.ts";
 
 const reply = (id, full = false, bytes = "AA==") => ({
   type: "image",
@@ -108,12 +108,18 @@ test("a path or URL in an image id is refused before any load is sent", () => {
   assert.equal(images.get("https://example.com/a.png").status, "failed");
 });
 
-test("an older desktop is never sent load_image and shows the alt text instead", () => {
-  const sent = [];
-  const images = new ImageLoader((m) => sent.push(m), { canLoad: () => false });
-  images.request("i1", false);
-  assert.equal(sent.length, 0);
-  assert.equal(images.get("i1").status, "failed");
+test("with protocol 5 no load_image is sent; with protocol 6 it is", () => {
+  const sent5 = [];
+  const desk5 = new ImageLoader((m) => sent5.push(m), { canLoad: () => canLoadImages(5) });
+  desk5.request("i1", false);
+  assert.equal(sent5.length, 0);
+  assert.equal(desk5.get("i1").status, "failed");
+
+  const sent6 = [];
+  const desk6 = new ImageLoader((m) => sent6.push(m), { canLoad: () => canLoadImages(6) });
+  desk6.request("i1", false);
+  assert.deepEqual(sent6, [{ type: "load_image", image_id: "i1", full: false }]);
+  assert.equal(desk6.get("i1").status, "loading");
 });
 
 test("a failed full view does not settle the preview of the same id", () => {

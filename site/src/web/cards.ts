@@ -1,4 +1,4 @@
-// Placement of a turn's result card in a transcript and in the Team feed (protocol 5).
+// Placement of a turn's result card in a transcript and in the Team feed (protocol 6).
 
 import { cardList } from "./store.ts";
 import type { Opened } from "./store.ts";

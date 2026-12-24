@@ -202,7 +202,7 @@ test("snapshots, deltas and older pages carry cards, and an old desktop snapshot
   assert.equal(old.opened.staleBefore, null);
   assert.equal(old.opened.thread.messages[1].body, undefined);
 
-  let state = reduce(old, { type: "hello", xade_version: "0.55.1", protocol_version: 5 });
+  let state = reduce(old, { type: "hello", xade_version: "0.57.0", protocol_version: 6 });
   state = reduce(state, {
     type: "session_snapshot",
     id: "s",

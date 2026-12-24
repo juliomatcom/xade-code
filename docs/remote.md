@@ -37,12 +37,12 @@ The phone can dictate a prompt. Transcription is local only: audio goes from the
 - Client `transcribe` {job_id, index, total, data}: ordered base64 WAV pieces (16 kHz mono, 10 MB cap, held in memory). Client `cancel_transcribe` stops a job. A pause, a lost link or a disconnect also cancels the connection's jobs.
 - Host `transcribed` {job_id, text} on success; `transcribe_failed` {job_id, error} with one of `not_ready`, `busy`, `nothing_heard`, `invalid_audio`, `too_large`, `bad_pieces`, `failed`.
 
-## Result cards and pictures (protocol 5)
+## Result cards and pictures (protocol 6)
 
 - Snapshots, older pages and live updates carry each finished turn's result card: its check rows and when Xade saw them, the changed files relative to the session folder (at most 50, the rest counted), added and removed totals, and a picture id when the desktop shows one. A Before/After card carries `picture` (After) and `picture_before`; the phone shows After first with a switch. Passes older than the desktop start or the workspace's last edit are shown as out of date.
 - The phone receives pictures only as opaque ids: Markdown images and `svg` fences become `xade-image:<id>`, user attachments arrive as `images` ids, and cards use the picture ids above. The phone never receives a path or URL in a picture request and never fetches a remote URL in the page. `load_image {image_id, full}` asks the desktop for the preview or full-size picture; the desktop answers `image` (base64 JPEG, or PNG when transparent, with its pixel size) or `image_failed`.
 - The desktop serves a file only inside the session folder or temp (`may_read`, re-checked after resolving links), rasterizes SVG on the media background, fetches remote image URLs through its usual image fetcher and limits, and uses an already-cached live-page snapshot only. Previews are at most 900 px on the long side and 1 MiB; full views at most 2400 px and 2 MiB, shrinking to fit. The id map is bounded and cleared with the subscription. Tool-result images and Computer Use screenshots never reach the phone.
-- The page requests pictures within one screen of the view, at most two at a time, keeps the newest 40 blob URLs and revokes older ones. Tap opens the full picture; tap, Escape or Back closes it. Older desktops and pages keep working: `xade-image:` links show their alt text, and the page sends no `load_image` before protocol 5.
+- The page requests pictures within one screen of the view, at most two at a time, keeps the newest 40 blob URLs and revokes older ones. Tap opens the full picture; tap, Escape or Back closes it. Older desktops and pages keep working: `xade-image:` links show their alt text, and the page sends no `load_image` before protocol 6.
 
 ## Privacy
 

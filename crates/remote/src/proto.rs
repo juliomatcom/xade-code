@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use xade_core::ids::ProviderId;
 use xade_core::model::SessionStatus;
 
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,7 +117,8 @@ pub struct RemoteMessage {
     /// shows `body` for a turn that has a card.
     #[serde(default)]
     pub body: Option<String>,
-    /// Opaque ids of the images a user message attaches (`@path` mentions).
+    /// Opaque ids of the images a user message attaches (`#path` mentions, or `@path` in old
+    /// chats, protocol 6).
     #[serde(default)]
     pub images: Vec<String>,
     #[serde(default)]
@@ -176,7 +177,7 @@ pub struct RemoteCardFile {
     pub owner: RemoteOwner,
 }
 
-/// The result card of one finished turn, sent with a snapshot/page or live (protocol 5).
+/// The result card of one finished turn, sent with a snapshot/page or live (protocol 6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteCard {
     /// The user message that started the turn.
@@ -198,10 +199,10 @@ pub struct RemoteCard {
     /// Total removed lines over every file the turn changed, before the 50-file cut.
     #[serde(default)]
     pub removed: usize,
-    /// Image id of the card's picture (protocol 5), the After side of a Before/After pair.
+    /// Image id of the card's picture (protocol 6), the After side of a Before/After pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
-    /// Image id of the Before side when `picture` is a Before/After pair (protocol 5).
+    /// Image id of the Before side when `picture` is a Before/After pair (protocol 6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture_before: Option<String>,
 }
@@ -243,7 +244,7 @@ pub struct RemoteMemberSnapshot {
     /// Older messages are stored than the snapshot carries (since protocol 3).
     #[serde(default)]
     pub has_older: bool,
-    /// Cards of the member's finished turns in this page (since protocol 5).
+    /// Cards of the member's finished turns in this page (since protocol 6).
     #[serde(default)]
     pub cards: Vec<RemoteCard>,
 }
@@ -267,7 +268,7 @@ pub struct OlderPage {
     pub messages: Vec<RemoteMessage>,
     #[serde(default)]
     pub team_messages: Vec<RemoteTeamMessage>,
-    /// Cards of the finished turns ending in this page (since protocol 5).
+    /// Cards of the finished turns ending in this page (since protocol 6).
     #[serde(default)]
     pub cards: Vec<RemoteCard>,
     pub has_older: bool,
@@ -296,14 +297,14 @@ pub enum RemoteDelta {
         member_id: Option<String>,
         message: RemoteMessage,
     },
-    /// A finished turn's card, built from the saved turn log (since protocol 5).
+    /// A finished turn's card, built from the saved turn log (since protocol 6).
     Card {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         member_id: Option<String>,
         card: RemoteCard,
     },
     /// The time (unix milliseconds) before which passing checks are out of date: the later of
-    /// the desktop start and the workspace's last edit. Since protocol 5.
+    /// the desktop start and the workspace's last edit. Since protocol 6.
     StaleBefore {
         at: i64,
     },
@@ -366,7 +367,7 @@ pub enum HostMsg {
         messages: Vec<RemoteMessage>,
         #[serde(default)]
         cards: Vec<RemoteCard>,
-        /// Unix milliseconds before which passing checks are out of date (since protocol 5).
+        /// Unix milliseconds before which passing checks are out of date (since protocol 6).
         #[serde(default)]
         stale_before: Option<i64>,
         #[serde(default)]
@@ -435,7 +436,7 @@ pub enum HostMsg {
         job_id: String,
         error: String,
     },
-    /// A picture for a `LoadImage`, base64 bytes and its pixel size. Since protocol 5.
+    /// A picture for a `LoadImage`, base64 bytes and its pixel size. Since protocol 6.
     Image {
         image_id: String,
         full: bool,
@@ -445,7 +446,7 @@ pub enum HostMsg {
         data: String,
     },
     /// The image id is unknown, outside what the relay may read, or could not be loaded.
-    /// Since protocol 5.
+    /// Since protocol 6.
     ImageFailed {
         image_id: String,
         /// Which size failed: full-screen view or inline preview.
@@ -546,7 +547,7 @@ pub enum ClientMsg {
         job_id: String,
     },
     /// Loads a picture the relay named by its opaque id. `full` asks for the large view.
-    /// Since protocol 5.
+    /// Since protocol 6.
     LoadImage {
         image_id: String,
         #[serde(default)]
