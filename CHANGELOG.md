@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.57.0 - 2026-12-24
+
+### New ✨
+- **Result cards on your phone**: each finished turn shows its checks, changed files and picture, with a Before/After switch when there is a pair and a count of extra checks hidden on the summary row.
+- **Pictures on your phone**: chats, attachments and result cards show the pictures your computer shows. Tap one for full screen; files, live-page snapshots and web images load through your computer with its usual limits, while Computer Use screenshots and tool-result images stay on the desktop.
+- **File changes survive a restart**: reopening a chat or team shows the files each turn changed, including changes made by scripts (for turns recorded from this version on).
+- **Unknown file changes**: files changed outside a model's tool calls (for example by you, another app or a background process) are marked `unknown` on the result card.
+
+### Improvements 🙌
+- **Calmer result card row**: the colored dot alone shows how each check went, next to its plain name. Hover or open the card for the words.
+- **Toggle Checks in the menu**: the **Sessions** menu can turn checks on or off for the focused chat or the whole team.
+
+### Bug Fixes 🐛
+- **Close is always the X in the top right corner**: zoomed pictures and the diff windows now use the same X as the rest of the app, and **Mark what looks wrong** lines up with it.
+- **Whole rings on the result card**: the ring beside a check that has not run is no longer cut on one side, and matches the size of the dots.
+- **Remote page shows when it is reconnecting**: coming back to the page now says **Reconnecting…** until your computer answers, instead of **Paused**.
+
 ## 0.56.0 - 2026-12-24
 
 ### New ✨
@@ -9,18 +26,9 @@
 
 ### Improvements 🙌
 - **Result card**: click anywhere on the summary row to open or close it, with clearer contrast, a cleaner max width on wide windows, and customizable card colors in **Settings > Colors** (`bg_card`, `border_card`).
-- **Result cards on your phone**: each finished turn shows its checks, changed files and picture, with a Before/After switch when there is a pair and a count of extra checks hidden on the summary row.
-- **Pictures on your phone**: chats, attachments and result cards show the pictures your computer shows. Tap one for full screen; files, live-page snapshots and web images load through your computer with its usual limits, while Computer Use screenshots and tool-result images stay on the desktop.
-- **Calmer result card row**: the colored dot alone shows how each check went, next to its plain name. Hover or open the card for the words.
-- **Unknown file changes**: files changed outside a model's tool calls (for example by you, another app or a background process) are marked `unknown` on the result card.
-- **File changes survive a restart**: reopening a chat or team shows the files each turn changed, including changes made by scripts (for turns recorded from this version on).
-- **Toggle Checks in the menu**: the **Sessions** menu can turn checks on or off for the focused chat or the whole team.
 
 ### Bug Fixes 🐛
 - **Checks stay confirmed after a quick follow-up**: sending a message while an agent's checks are still running no longer splits the turn or leaves those checks marked unconfirmed.
-- **Close is always the X in the top right corner**: zoomed pictures and the diff windows now use the same X as the rest of the app, and **Mark what looks wrong** lines up with it.
-- **Whole rings on the result card**: the ring beside a check that has not run is no longer cut on one side, and matches the size of the dots.
-- **Remote page shows when it is reconnecting**: coming back to the page now says **Reconnecting…** until your computer answers, instead of **Paused**.
 
 ## 0.55.0 - 2026-12-24
 
