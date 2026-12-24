@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.57.1 - 2026-12-24
+
+### Improvements 🙌
+- **One icon for review**: the review button at the top of the window now shows the same eye as the one on the result card.
+
+### Bug Fixes 🐛
+- **Text stays inside the chat**: scrolling a chat no longer draws a card's title over the tabs and the window header.
+
 ## 0.57.0 - 2026-12-24
 
 ### New ✨
