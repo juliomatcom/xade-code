@@ -401,6 +401,12 @@ pub struct Strings {
     pub menu_prev_window: &'static str,
     /// View submenu: close window.
     pub menu_close_window: &'static str,
+    /// View submenu: make the text larger.
+    pub menu_zoom_in: &'static str,
+    /// View submenu: make the text smaller.
+    pub menu_zoom_out: &'static str,
+    /// View submenu: reset the text size.
+    pub menu_zoom_reset: &'static str,
     /// Memory submenu: global memory.
     pub menu_global_memory: &'static str,
     /// Memory submenu: workspace memory.
@@ -1184,6 +1190,9 @@ pub const EN: Strings = Strings {
     menu_next_window: "Next Window",
     menu_prev_window: "Previous Window",
     menu_close_window: "Close Window",
+    menu_zoom_in: "Zoom In",
+    menu_zoom_out: "Zoom Out",
+    menu_zoom_reset: "Reset Zoom",
     menu_global_memory: "Global memory",
     menu_workspace_memory: "Workspace memory",
     menu_workspace_memory_tip: "Select a workspace in the sidebar first.",

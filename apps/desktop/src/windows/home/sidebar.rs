@@ -1391,6 +1391,10 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             action_item(app, ui, w.menu_next_window, Action::NextWindow);
             action_item(app, ui, w.menu_prev_window, Action::PrevWindow);
             action_item(app, ui, w.menu_close_window, Action::CloseWindow);
+            ui.separator();
+            action_item(app, ui, w.menu_zoom_in, Action::ZoomIn);
+            action_item(app, ui, w.menu_zoom_out, Action::ZoomOut);
+            action_item(app, ui, w.menu_zoom_reset, Action::ZoomReset);
         });
         ui.menu_button(icons::with(icons::MEMORY, w.sidebar_memory), |ui| {
             if ui.button(w.menu_global_memory).clicked() {

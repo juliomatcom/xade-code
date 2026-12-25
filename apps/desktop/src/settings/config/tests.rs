@@ -613,6 +613,64 @@ fn saving_the_theme_mode_changes_only_that_value() {
 }
 
 #[test]
+fn saving_the_font_size_changes_only_that_value() {
+    let set = |text: &str| with_font_size(text, 14.5).unwrap();
+    // Replaced in place; a nested key, a string of the same name and unknown keys stay.
+    assert_eq!(
+        set("{\n  \"a\": {\"font_size\": 1},\n  \"font_size\" :  13.5,\n  \"mine\": [1, 2],\n  \"b\": \"font_size\"\n}\n"),
+        "{\n  \"a\": {\"font_size\": 1},\n  \"font_size\" :  14.5,\n  \"mine\": [1, 2],\n  \"b\": \"font_size\"\n}\n"
+    );
+    // Added to a file that does not have it yet.
+    assert_eq!(
+        set("{\n  \"theme_mode\": \"light\"\n}"),
+        "{\n  \"font_size\": 14.5,\n  \"theme_mode\": \"light\"\n}"
+    );
+    assert_eq!(set("{}"), "{\n  \"font_size\": 14.5\n}");
+    // A whole number stays a plain number.
+    assert_eq!(
+        with_font_size(r#"{"font_size":14.5}"#, 13.0).unwrap(),
+        r#"{"font_size":13.0}"#
+    );
+    for bad in ["{", "[]", ""] {
+        assert!(with_font_size(bad, 14.5).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn save_font_size_keeps_every_other_key_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("xade-font-size-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let before = "{\n  \"theme_mode\": \"light\",\n  \"font_size\": 13.5,\n  \"shortcuts\": {\"save\": \"cmd+s\"},\n  \"unknown\": {\"x\": [1]}\n}\n";
+    std::fs::write(&path, before).unwrap();
+    save_font_size(&path, 16.0).unwrap();
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(after, before.replace("13.5", "16.0"));
+    assert_eq!(Config::parse(&after).unwrap().font_size, 16.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zoom_steps_one_point_within_the_font_size_range() {
+    assert_eq!(FontZoom::In.apply(13.5), 14.5);
+    assert_eq!(FontZoom::Out.apply(13.5), 12.5);
+    assert_eq!(FontZoom::Reset.apply(20.0), DEFAULT_FONT_SIZE);
+    assert_eq!(FontZoom::Reset.apply(MIN_FONT_SIZE), DEFAULT_FONT_SIZE);
+    // At a limit the size stays, so the key does nothing; a step that overshoots lands on it.
+    assert_eq!(FontZoom::In.apply(MAX_FONT_SIZE), MAX_FONT_SIZE);
+    assert_eq!(FontZoom::In.apply(MAX_FONT_SIZE - 0.5), MAX_FONT_SIZE);
+    assert_eq!(FontZoom::Out.apply(MIN_FONT_SIZE), MIN_FONT_SIZE);
+    assert_eq!(FontZoom::Out.apply(MIN_FONT_SIZE + 0.5), MIN_FONT_SIZE);
+    // From the lowest size, every step in is one point.
+    let mut size = MIN_FONT_SIZE;
+    while size < MAX_FONT_SIZE {
+        let next = FontZoom::In.apply(size);
+        assert_eq!(next, (size + 1.0).min(MAX_FONT_SIZE));
+        size = next;
+    }
+}
+
+#[test]
 fn restore_defaults_backs_up_the_old_file_and_parses_back_to_defaults() {
     let dir = std::env::temp_dir().join(format!("xade-cfg-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();

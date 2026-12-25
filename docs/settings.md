@@ -147,6 +147,9 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `toggle_view` | `cmd+shift+h` | Home / Workspace |
 | `shortcuts` | `cmd+k cmd+s` | Keyboard shortcuts |
 | `open_settings` | `cmd+comma` | Open settings |
+| `zoom_in` | `cmd+equals` | Make the text one point larger (`font_size`, up to 28) |
+| `zoom_out` | `cmd+minus` | Make the text one point smaller (`font_size`, down to 9) |
+| `zoom_reset` | `cmd+0` | Back to the default text size |
 
 ## Theme
 

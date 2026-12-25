@@ -439,6 +439,44 @@ impl App {
         });
     }
 
+    /// Steps the text size for a zoom shortcut; at the end of the range it does nothing.
+    pub fn zoom_font(&mut self, zoom: config::FontZoom) {
+        let size = zoom.apply(self.latest_config().font_size);
+        if size != self.latest_config().font_size {
+            self.set_font_size(size);
+        }
+    }
+
+    /// Applies the text `size` and records it in `settings.json` off the UI thread, changing only
+    /// the `font_size` key.
+    pub fn set_font_size(&mut self, size: f32) {
+        let old_disk = self.disk_config.font_size;
+        let next = {
+            let latest = self.latest_config();
+            (latest.font_size != size).then(|| Config {
+                font_size: size,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.font_size = size;
+        let stripped = self.strip_ai_patch_key("font_size");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == size && !stripped {
+            return;
+        }
+        let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
+            return;
+        };
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            if let Err(e) = config::save_font_size(&path, size) {
+                bridge.send(UiMsg::Warn((crate::i18n::t().app.font_size_not_saved)(&e)));
+            }
+        });
+    }
+
     /// Switches the interface to `language` (`None` follows the system) and records it in
     /// `settings.json` off the UI thread.
     pub fn set_language(&mut self, language: Option<crate::i18n::Locale>) {
