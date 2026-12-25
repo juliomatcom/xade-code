@@ -4,25 +4,25 @@ WEBVTT
 Włącz Computer Use dla tej sesji
 
 00:01.730 --> 00:04.230 line:84%
-Sprawdź profil bezpieczeństwa, tryb Tło i zrzuty ekranu
+Sprawdź bezpieczeństwo modelu, tryb w tle i zrzuty ekranu
 
 00:04.230 --> 00:05.200 line:84%
-Włączono — przycisk sesji zmienia kolor na bursztynowy
+Włączone: przycisk sesji robi się bursztynowy
 
-00:05.200 --> 00:08.430 line:84%
-Poproś agenta o opublikowanie notatki o wydaniu
+00:05.200 --> 00:14.400 line:84%
+Poproś głosem o publikację informacji o wydaniu
 
-00:08.430 --> 00:09.770 line:84%
-observe: odczytaj okno Team Chat
+00:14.400 --> 00:15.770 line:84%
+observe: odczyt okna Team Chat
 
-00:09.770 --> 00:11.100 line:84%
-click: wybierz pole wiadomości
+00:15.770 --> 00:17.100 line:84%
+click: wybór pola wiadomości
 
-00:11.100 --> 00:12.230 line:84%
-type: wpisz notatkę o wydaniu
+00:17.100 --> 00:18.230 line:84%
+type: wpisanie informacji o wydaniu
 
-00:12.230 --> 00:13.600 line:84%
-key: naciśnij Enter, aby wysłać
+00:18.230 --> 00:19.570 line:84%
+key: Enter wysyła wiadomość
 
-00:13.600 --> 00:15.530 line:84%
-Gotowe — agent potwierdza wykonanie
+00:19.570 --> 00:21.500 line:84%
+Gotowe: agent zdaje raport

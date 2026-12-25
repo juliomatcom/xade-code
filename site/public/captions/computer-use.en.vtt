@@ -4,25 +4,25 @@ WEBVTT
 Turn on Computer Use for this session
 
 00:01.730 --> 00:04.230 line:84%
-Check model security, Background mode, and screenshots
+Check model security, Background mode and screenshots
 
 00:04.230 --> 00:05.200 line:84%
-Enabled — the session pill turns amber
+Enabled: the session's button turns amber
 
-00:05.200 --> 00:08.430 line:84%
-Ask the agent to post the release note
+00:05.200 --> 00:14.400 line:84%
+Ask by voice to post the release note
 
-00:08.430 --> 00:09.770 line:84%
+00:14.400 --> 00:15.770 line:84%
 observe: read the Team Chat window
 
-00:09.770 --> 00:11.100 line:84%
+00:15.770 --> 00:17.100 line:84%
 click: focus the message box
 
-00:11.100 --> 00:12.230 line:84%
+00:17.100 --> 00:18.230 line:84%
 type: enter the release note
 
-00:12.230 --> 00:13.600 line:84%
+00:18.230 --> 00:19.570 line:84%
 key: press Enter to send
 
-00:13.600 --> 00:15.530 line:84%
-Done — the agent reports back
+00:19.570 --> 00:21.500 line:84%
+Done: the agent reports back

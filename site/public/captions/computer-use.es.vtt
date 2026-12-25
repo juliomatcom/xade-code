@@ -4,25 +4,25 @@ WEBVTT
 Activa Computer Use para esta sesión
 
 00:01.730 --> 00:04.230 line:84%
-Revisa seguridad del modelo, modo en segundo plano y capturas
+Revisa la seguridad del modelo, el modo en segundo plano y las capturas
 
 00:04.230 --> 00:05.200 line:84%
-Activado — el botón de la sesión cambia a ámbar
+Activado: el botón de la sesión se pone ámbar
 
-00:05.200 --> 00:08.430 line:84%
-Pide al agente publicar las notas de versión
+00:05.200 --> 00:14.400 line:84%
+Pide por voz que publique la nota de versión
 
-00:08.430 --> 00:09.770 line:84%
+00:14.400 --> 00:15.770 line:84%
 observe: lee la ventana de Team Chat
 
-00:09.770 --> 00:11.100 line:84%
-click: enfoca la caja de mensaje
+00:15.770 --> 00:17.100 line:84%
+click: selecciona el cuadro de mensaje
 
-00:11.100 --> 00:12.230 line:84%
+00:17.100 --> 00:18.230 line:84%
 type: escribe la nota de versión
 
-00:12.230 --> 00:13.600 line:84%
+00:18.230 --> 00:19.570 line:84%
 key: pulsa Enter para enviar
 
-00:13.600 --> 00:15.530 line:84%
-Listo — el agente informa el resultado
+00:19.570 --> 00:21.500 line:84%
+Listo: el agente informa del resultado
