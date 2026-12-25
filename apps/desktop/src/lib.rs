@@ -334,7 +334,9 @@ pub fn backend(
         tracing::info!(stopped, "stopped llama-server processes left by a crash");
     }
     let local = Arc::new(LocalProvider::new(store));
-    let (rt, mut launch) = backend_with(
+    // Capture once at startup, before a self-update can unlink the running executable.
+    let tools_exe = std::env::current_exe().ok();
+    let (rt, mut launch) = backend_with_exe(
         dir,
         vec![
             Arc::new(ClaudeProvider::new()),
@@ -345,16 +347,25 @@ pub fn backend(
             Arc::new(CopilotProvider::new()),
             local.clone(),
         ],
+        tools_exe,
     )?;
     launch.local = Some(local);
     Ok((rt, launch))
 }
 
 /// Like `backend`, over the given providers: the one place a model can be swapped, which the
-/// e2e tests use to run the whole app against a scripted provider.
+/// e2e tests use to run the whole app against a scripted provider. Tests pass no tools executable.
 pub fn backend_with(
     dir: &Path,
     providers: Vec<Arc<dyn AgentProvider>>,
+) -> Result<(tokio::runtime::Runtime, Launch), Box<dyn std::error::Error>> {
+    backend_with_exe(dir, providers, None)
+}
+
+fn backend_with_exe(
+    dir: &Path,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    tools_exe: Option<PathBuf>,
 ) -> Result<(tokio::runtime::Runtime, Launch), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     let db = dir.join("workspace.db");
@@ -374,6 +385,7 @@ pub fn backend_with(
             reader.clone(),
             dir.join("memory"),
             Some(dir.join("schedules.json")),
+            tools_exe,
         )
     };
     let launch = Launch {

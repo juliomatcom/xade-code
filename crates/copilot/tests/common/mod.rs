@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::time::timeout;
 use xade_copilot::CopilotProvider;
-use xade_core::{AgentProvider, Effort, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig};
+use xade_core::{
+    AgentProvider, Effort, McpSpec, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+};
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
@@ -52,6 +54,17 @@ impl Fake {
         auto: bool,
         resume: Option<&str>,
     ) -> SessionHandle {
+        self.spawn_effort_tools(model, effort, auto, resume, None)
+    }
+
+    pub fn spawn_effort_tools(
+        &self,
+        model: &str,
+        effort: Effort,
+        auto: bool,
+        resume: Option<&str>,
+        tools: Option<McpSpec>,
+    ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
                 cwd: std::env::temp_dir(),
@@ -60,6 +73,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                tools,
                 instructions: None,
             })
             .expect("spawn")

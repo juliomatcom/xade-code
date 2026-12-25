@@ -10,7 +10,7 @@ use egui::RichText;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use xade_computer::{ComputerController, ControlMode, Preflight, Settings};
-use xade_core::{ComputerMcpSpec, ProviderId, SessionId, SessionStatus};
+use xade_core::{McpSpec, ProviderId, SessionId, SessionStatus};
 use xade_runtime::ManagerCmd;
 
 use crate::app::{App, Bridge, UiMsg};
@@ -57,7 +57,7 @@ pub enum ComputerMsg {
     Preflight(Result<Preflight, String>),
     Progress(u64, u64),
     Installed(Result<(), String>),
-    Enabled(SessionId, Result<ComputerMcpSpec, String>),
+    Enabled(SessionId, Result<McpSpec, String>),
     /// The stop shortcut took control back from this session.
     Stopped(SessionId),
 }
@@ -273,7 +273,7 @@ impl App {
         });
     }
 
-    fn computer_enabled(&mut self, session: SessionId, spec: ComputerMcpSpec) {
+    fn computer_enabled(&mut self, session: SessionId, spec: McpSpec) {
         let Some(vm) = self.sessions.get_mut(&session) else {
             // Closed while the driver started.
             self.computer.forget(session);

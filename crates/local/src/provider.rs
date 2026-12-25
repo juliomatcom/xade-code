@@ -309,6 +309,10 @@ impl AgentProvider for LocalProvider {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     /// Returns at once; the model loads in the session's task. Must be called inside a tokio
     /// runtime.
     fn spawn(&self, mut cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
@@ -829,6 +833,7 @@ mod tests {
             auto_mode: auto,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         }
     }
@@ -1037,7 +1042,8 @@ mod tests {
             seed(&rig.store, "unsloth", "Inkling-2-Mini-GGUF", "UD-Q4_K_M");
             let provider = rig.provider(fake_binary(rig.tmp.path(), "llama", 0), 60_000);
             let mut config = cfg(model_id, auto);
-            config.computer_use = Some(xade_core::ComputerMcpSpec {
+            config.computer_use = Some(xade_core::McpSpec {
+                name: xade_core::computer::SERVER_NAME.to_string(),
                 command: "/apps/xade".into(),
                 args: vec!["--mcp-computer".into()],
                 env: Vec::new(),
@@ -1085,6 +1091,70 @@ mod tests {
                 .map(|f| f["params"]["value"].as_str().unwrap().to_string())
                 .collect();
             assert_eq!(chosen, [format!("local/{model_id}")]);
+            handle.commands.send(SessionCommand::Shutdown).unwrap();
+            until(&mut handle, is_exit).await;
+            provider.shutdown();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_config_carries_zero_one_or_both_mcp_servers() {
+        let computer = xade_core::McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: Vec::new(),
+        };
+        let tools = xade_core::McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+        for (has_computer, has_tools) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let rig = Rig::new(&script());
+            let model = seed(&rig.store, "o", "A-GGUF", "Q4_K_M");
+            let provider = rig.provider(fake_binary(rig.tmp.path(), "llama", 0), 60_000);
+            let mut config = cfg(&model.id, false);
+            if has_computer {
+                config.computer_use = Some(computer.clone());
+            }
+            if has_tools {
+                config.tools = Some(tools.clone());
+            }
+            let mut handle = provider.spawn(config).unwrap();
+            let env_path = rig.tmp.path().join("opencode-home/env.json");
+            let mut parsed = None;
+            let start = Instant::now();
+            while parsed.is_none() {
+                assert!(start.elapsed() < WAIT, "env not written");
+                if let Ok(text) = std::fs::read_to_string(&env_path) {
+                    parsed =
+                        serde_json::from_str::<Value>(&text)
+                            .ok()
+                            .and_then(|value| match value {
+                                Value::String(inner) => serde_json::from_str(&inner).ok(),
+                                value if value.is_object() => Some(value),
+                                _ => None,
+                            });
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let config = parsed.expect("json");
+            let servers = config
+                .get("mcp")
+                .and_then(|m| m.get("servers"))
+                .and_then(Value::as_object);
+            let expected = usize::from(has_computer) + usize::from(has_tools);
+            assert_eq!(servers.map_or(0, |s| s.len()), expected);
+            if has_computer {
+                assert!(servers.unwrap().contains_key("xade_computer"));
+            }
+            if has_tools {
+                assert!(servers.unwrap().contains_key("xade_tools"));
+            }
             handle.commands.send(SessionCommand::Shutdown).unwrap();
             until(&mut handle, is_exit).await;
             provider.shutdown();
@@ -1248,6 +1318,7 @@ mod tests {
         assert_eq!(provider.display_name(), "Local AI");
         assert!(provider.effort_levels().is_empty());
         assert!(provider.respawn_on_auto_change());
+        assert!(provider.supports_tools());
         assert_eq!(provider.account_label(), None);
         assert_eq!(provider.hardware_if_known(), Some(&hw));
 

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 use xade_core::computer::SERVER_NAME;
-use xade_core::{ProviderEvent, UsageTotals};
+use xade_core::{ProviderEvent, UsageTotals, CHECK_TOOL_NAME, TOOLS_MCP_SERVER_NAME};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct TokenBreakdown {
@@ -35,6 +35,28 @@ fn computer_tool_name() -> String {
     format!("mcp__{SERVER_NAME}__computer")
 }
 
+fn check_tool_name() -> String {
+    format!("mcp__{TOOLS_MCP_SERVER_NAME}__{CHECK_TOOL_NAME}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpTool {
+    Computer,
+    Check,
+}
+
+fn mcp_tool(item: &Value) -> Option<McpTool> {
+    let server = item["server"].as_str()?;
+    let tool = item["tool"].as_str()?;
+    if server == SERVER_NAME && tool == "computer" {
+        Some(McpTool::Computer)
+    } else if server == TOOLS_MCP_SERVER_NAME && tool == CHECK_TOOL_NAME {
+        Some(McpTool::Check)
+    } else {
+        None
+    }
+}
+
 /// The text of a finished `computer` call (its image is not kept), and whether it failed.
 fn computer_result(item: &Value) -> (String, bool) {
     if let Some(message) = item["error"]["message"].as_str() {
@@ -47,6 +69,26 @@ fn computer_result(item: &Value) -> (String, bool) {
         .filter_map(|part| part["text"].as_str())
         .collect();
     (text.join("\n"), item["status"] != "completed")
+}
+
+/// The complete text of a finished `xade_check` call and its error flag.
+fn check_result(item: &Value) -> (String, bool) {
+    let text: Vec<&str> = item["result"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    let joined = text.join("\n");
+    let message = item["error"]["message"].as_str().filter(|m| !m.is_empty());
+    let error = item.get("error").is_some_and(|e| !e.is_null());
+    let output = if joined.is_empty() {
+        message.unwrap_or_default().to_string()
+    } else {
+        joined
+    };
+    let is_error = error || item["status"] != "completed";
+    (output, is_error)
 }
 
 #[derive(Debug, Default)]
@@ -211,9 +253,21 @@ impl Translator {
                 self.flush(out);
                 self.ensure_file_change_tool(item, out);
             }
-            "mcpToolCall" if item["server"] == SERVER_NAME => {
-                self.flush(out);
-                self.ensure_computer_tool(item, out);
+            "mcpToolCall" => {
+                if let Some(tool) = mcp_tool(item) {
+                    self.flush(out);
+                    let (name, computer) = match tool {
+                        McpTool::Computer => (computer_tool_name(), true),
+                        McpTool::Check => (check_tool_name(), false),
+                    };
+                    self.ensure_mcp_tool(item, &name, computer, out);
+                } else {
+                    tracing::debug!(
+                        server = %item["server"],
+                        tool = %item["tool"],
+                        "skipped Codex MCP tool"
+                    );
+                }
             }
             other => tracing::debug!(item_type = other, "skipped Codex item/started"),
         }
@@ -270,15 +324,26 @@ impl Translator {
                     structured_json,
                 });
             }
-            // Only our own MCP tool is shown; the user's servers are not translated.
-            "mcpToolCall" if item["server"] == SERVER_NAME => {
+            // Only our own MCP tools are shown; the user's servers are not translated.
+            "mcpToolCall" => {
+                let Some(tool) = mcp_tool(item) else {
+                    tracing::debug!(
+                        server = %item["server"],
+                        tool = %item["tool"],
+                        "skipped Codex MCP result"
+                    );
+                    return;
+                };
                 let id = str_field(item, "id");
                 if id.is_empty() || !self.finished_tools.insert(id.clone()) {
                     return;
                 }
-                self.ensure_computer_tool(item, out);
+                let (name, computer, (output, is_error)) = match tool {
+                    McpTool::Computer => (computer_tool_name(), true, computer_result(item)),
+                    McpTool::Check => (check_tool_name(), false, check_result(item)),
+                };
+                self.ensure_mcp_tool(item, &name, computer, out);
                 self.flush(out);
-                let (output, is_error) = computer_result(item);
                 out.push(ProviderEvent::ToolResult {
                     tool_use_id: id,
                     output,
@@ -291,17 +356,25 @@ impl Translator {
         }
     }
 
-    fn ensure_computer_tool(&mut self, item: &Value, out: &mut Vec<ProviderEvent>) {
+    fn ensure_mcp_tool(
+        &mut self,
+        item: &Value,
+        name: &str,
+        computer: bool,
+        out: &mut Vec<ProviderEvent>,
+    ) {
         let id = str_field(item, "id");
         if id.is_empty() {
             return;
         }
-        self.computer_item = Some(id.clone());
+        if computer {
+            self.computer_item = Some(id.clone());
+        }
         if self.tools.contains_key(&id) {
             return;
         }
         let meta = ToolMeta {
-            name: computer_tool_name(),
+            name: name.to_string(),
             input_json: item["arguments"].to_string(),
         };
         self.tools.insert(id.clone(), meta.clone());
@@ -885,5 +958,81 @@ mod tests {
         assert!(t
             .on_notification("item/completed", &json!({"item": {"type": "futureTool"}}))
             .is_empty());
+    }
+
+    #[test]
+    fn xade_tools_call_uses_the_check_tool_name_and_full_result_text() {
+        let mut t = Translator::new();
+        let started = t.on_notification(
+            "item/started",
+            &json!({"item": {
+                "type": "mcpToolCall",
+                "id": "check1",
+                "server": "xade_tools",
+                "tool": "xade_check",
+                "status": "inProgress",
+                "arguments": {"paths": ["a.md", "b.md"]}
+            }}),
+        );
+        assert!(matches!(
+            started.as_slice(),
+            [ProviderEvent::ToolUse { tool_use_id, name, input_json }]
+                if tool_use_id == "check1"
+                    && name == "mcp__xade_tools__xade_check"
+                    && input_json == &json!({"paths": ["a.md", "b.md"]}).to_string()
+        ));
+        let full = "Report as: xade check a.md b.md\\nxade-check: failed files=2 issues=3";
+        let done = t.on_notification(
+            "item/completed",
+            &json!({"item": {
+                "type": "mcpToolCall",
+                "id": "check1",
+                "server": "xade_tools",
+                "tool": "xade_check",
+                "status": "completed",
+                "arguments": {"paths": ["a.md", "b.md"]},
+                "result": {"content": [{"type": "text", "text": full}]},
+                "error": null
+            }}),
+        );
+        assert!(matches!(
+            done.as_slice(),
+            [ProviderEvent::ToolResult { tool_use_id, output, is_error: false, .. }]
+                if tool_use_id == "check1" && output == full
+        ));
+    }
+
+    #[test]
+    fn failed_xade_tools_result_keeps_its_text_and_sets_is_error() {
+        let mut t = Translator::new();
+        let text = "xade-check: error timed out";
+        let done = t.on_notification(
+            "item/completed",
+            &json!({"item": {
+                "type": "mcpToolCall",
+                "id": "check2",
+                "server": "xade_tools",
+                "tool": "xade_check",
+                "status": "failed",
+                "arguments": {"paths": ["bad.sh"]},
+                "result": {"content": [{"type": "text", "text": text}]},
+                "error": null
+            }}),
+        );
+        assert!(matches!(
+            done.last(),
+            Some(ProviderEvent::ToolResult { output, is_error: true, .. }) if output == text
+        ));
+        let other = t.on_notification(
+            "item/started",
+            &json!({"item": {
+                "type": "mcpToolCall",
+                "id": "other",
+                "server": "user_server",
+                "tool": "thing",
+                "arguments": {}
+            }}),
+        );
+        assert!(other.is_empty(), "other MCP servers stay untranslated");
     }
 }

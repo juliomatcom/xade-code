@@ -39,6 +39,7 @@ fn spawn(provider: &CopilotProvider, dir: &std::path::Path, auto: bool) -> Sessi
             auto_mode: auto,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         })
         .expect("spawn")
@@ -205,6 +206,7 @@ async fn a_chosen_model_and_effort_are_set_before_the_prompt() {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         })
         .expect("spawn");

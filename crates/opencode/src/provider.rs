@@ -190,6 +190,10 @@ impl AgentProvider for OpenCodeProvider {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     /// Starts a session process. Must be called inside a tokio runtime.
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let binary = self.binary().ok_or(ProviderError::NotInstalled)?;
@@ -350,6 +354,7 @@ mod tests {
                 auto_mode: false,
                 resume: None,
                 computer_use: None,
+                tools: None,
                 instructions: None,
             }),
             Err(ProviderError::NotInstalled)

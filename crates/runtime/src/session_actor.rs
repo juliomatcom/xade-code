@@ -13,7 +13,7 @@ use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
     extract_broadcasts, extract_memory_tags, is_background_result, set_subagent_shell,
-    AgentProvider, ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session,
+    AgentProvider, Delivery, Effort, McpSpec, Message, ProviderEvent, Role, Session,
     SessionCommand, SessionHandle, SessionId, SessionStatus, SpawnConfig, SubagentShell, TaskEnd,
     TokenMeter, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_MAX,
 };
@@ -78,7 +78,7 @@ pub(crate) enum ActorCmd {
     SetChecksEnabled(bool),
     /// One hidden check-only turn; no user message is stored.
     RunChecks,
-    SetComputerUse(Option<ComputerMcpSpec>),
+    SetComputerUse(Option<McpSpec>),
     SetModel(String),
     SetEffort(Effort),
     Rename(String),
@@ -123,9 +123,11 @@ pub(crate) struct Actor {
     /// Auto changed on a provider that needs a new process for it.
     pending_auto: bool,
     /// What the next process gets.
-    computer_use: Option<ComputerMcpSpec>,
+    computer_use: Option<McpSpec>,
+    /// The built-in tools server for every process of this session, when supported.
+    tools: Option<McpSpec>,
     /// What the running process was started with.
-    computer_attached: Option<ComputerMcpSpec>,
+    computer_attached: Option<McpSpec>,
     /// Calls of the `computer` tool awaiting their result, which is cleaned before storing.
     computer_calls: HashSet<String>,
     /// Tool calls whose background command the running process has not reported the end of.
@@ -266,6 +268,7 @@ impl Actor {
             pending_effort: None,
             pending_auto: false,
             computer_use: None,
+            tools: None,
             computer_attached: None,
             computer_calls: HashSet::new(),
             background_tasks: HashSet::new(),
@@ -369,9 +372,15 @@ impl Actor {
     }
 
     /// The spec the process handed to `new` was started with.
-    pub(crate) fn with_computer_use(mut self, spec: Option<ComputerMcpSpec>) -> Self {
+    pub(crate) fn with_computer_use(mut self, spec: Option<McpSpec>) -> Self {
         self.computer_use.clone_from(&spec);
         self.computer_attached = spec;
+        self
+    }
+
+    /// The built-in tools server for this session's processes.
+    pub(crate) fn with_tools(mut self, tools: Option<McpSpec>) -> Self {
+        self.tools = tools;
         self
     }
 
@@ -1176,6 +1185,7 @@ impl Actor {
             auto_mode: self.session.auto_mode,
             resume,
             computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
             instructions,
         };
         match self.provider.spawn(cfg) {
@@ -1829,6 +1839,7 @@ impl Actor {
             auto_mode: self.session.auto_mode,
             resume,
             computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
             instructions,
         };
         self.computer_attached.clone_from(&self.computer_use);
@@ -1888,6 +1899,7 @@ impl Actor {
             auto_mode: self.session.auto_mode,
             resume,
             computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
             instructions: None,
         };
         let handle = self.provider.spawn(cfg).map_err(|e| e.to_string())?;

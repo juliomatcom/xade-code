@@ -18,7 +18,7 @@ pub mod team;
 pub mod token_rate;
 pub mod tools;
 
-pub use computer::ComputerMcpSpec;
+pub use computer::McpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
 pub use events::{
     background_end, is_background_result, set_background_end, set_subagent_shell, set_tree_print,

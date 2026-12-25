@@ -11,11 +11,10 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::timeout;
 use tracing::debug;
-use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle,
-    SpawnConfig, UsageTotals,
+    Effort, McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    UsageTotals,
 };
 
 use crate::models::{effort_option, model_option, option_id, select_values, Catalog, AUTO};
@@ -56,11 +55,17 @@ pub fn spawn_session(
     for var in APPROVAL_ENV {
         command.env_remove(var);
     }
-    if let Some(spec) = &cfg.computer_use {
+    let specs: Vec<&McpSpec> = [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !specs.is_empty() {
         command
             .arg("--additional-mcp-config")
-            .arg(mcp_config(spec))
-            .envs(spec.env.iter().map(|(k, v)| (k, v)));
+            .arg(mcp_config(&specs));
+        for spec in &specs {
+            command.envs(spec.env.iter().map(|(k, v)| (k, v)));
+        }
     }
     let mut child = command
         .lead_group()
@@ -101,26 +106,89 @@ pub fn spawn_session(
 
 // ---- pure helpers -------------------------------------------------------------------------
 
-/// Xade Code's `computer` server for `--additional-mcp-config`: Copilot refuses stdio servers sent
-/// over ACP. The environment values are references it expands, so the token is not an argument.
-fn mcp_config(spec: &ComputerMcpSpec) -> String {
-    let env: serde_json::Map<String, Value> = spec
-        .env
-        .iter()
-        .map(|(name, _)| (name.clone(), Value::String(format!("${{{name}}}"))))
-        .collect();
+/// Xade Code's MCP servers for `--additional-mcp-config`: Copilot refuses stdio servers sent over
+/// ACP. The environment values are references it expands, so tokens are not arguments.
+fn mcp_config(specs: &[&McpSpec]) -> String {
     let mut servers = serde_json::Map::new();
-    servers.insert(
-        SERVER_NAME.to_string(),
-        json!({
-            "type": "local",
-            "command": spec.command.to_string_lossy(),
-            "args": spec.args,
-            "env": env,
-            "tools": ["*"],
-        }),
-    );
+    for spec in specs {
+        let env: serde_json::Map<String, Value> = spec
+            .env
+            .iter()
+            .map(|(name, _)| (name.clone(), Value::String(format!("${{{name}}}"))))
+            .collect();
+        servers.insert(
+            spec.name.clone(),
+            json!({
+                "type": "local",
+                "command": spec.command.to_string_lossy(),
+                "args": spec.args,
+                "env": env,
+                "tools": ["*"],
+            }),
+        );
+    }
     json!({ "mcpServers": servers }).to_string()
+}
+
+/// Remember the name of the first `tool_call` seen for an id. `tool_call_update` titles and
+/// later renames are ignored: a shell call's title can be its command text.
+fn remember_tool_name(update: &Value, names: &mut HashMap<String, String>) {
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
+        return;
+    }
+    let Some(id) = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+    if names.contains_key(id) {
+        return;
+    }
+    let Some(title) = update
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty())
+    else {
+        return;
+    };
+    names.insert(id.to_string(), title.to_string());
+}
+
+/// Whether a `session/request_permission` is for the exact read-only check tool, using the name
+/// remembered from the first `tool_call` and the call's own read-only shape.
+fn is_read_only_check_tool(remembered: Option<&str>, call: &Value) -> bool {
+    let Some(name) = remembered else {
+        return false;
+    };
+    if name
+        != format!(
+            "{}-{}",
+            xade_core::TOOLS_MCP_SERVER_NAME,
+            xade_core::CHECK_TOOL_NAME
+        )
+    {
+        return false;
+    }
+    let shape_ok = call.get("kind").and_then(Value::as_str) == Some("other")
+        && call
+            .get("rawInput")
+            .and_then(Value::as_object)
+            .is_some_and(|raw| {
+                raw.len() == 1
+                    && raw
+                        .get("paths")
+                        .and_then(Value::as_array)
+                        .is_some_and(|paths| paths.iter().all(Value::is_string))
+            });
+    shape_ok
+}
+
+/// Whether a permission request is answered without asking: everything in Auto, or only the
+/// exact `xade_tools-xade_check` call when `xade_tools` is attached and Auto is off.
+fn auto_allows(auto: bool, tools_attached: bool, remembered: Option<&str>, call: &Value) -> bool {
+    auto || tools_attached && is_read_only_check_tool(remembered, call)
 }
 
 /// The next `session/set_config_option` a fresh or loaded session needs, as `(configId, value)`:
@@ -222,6 +290,8 @@ struct Agent {
     replaying: bool,
     /// Permission requests shown to the user: key -> (original JSON id, options).
     permissions: HashMap<String, (Value, Vec<PermOption>)>,
+    /// MCP/tool names seen in `tool_call` updates, by tool call id, for exact permission checks.
+    tool_names: HashMap<String, String>,
     translator: Translator,
     /// Latest `configOptions` from copilot.
     options: Value,
@@ -252,6 +322,7 @@ impl Agent {
             interrupted: false,
             replaying: false,
             permissions: HashMap::new(),
+            tool_names: HashMap::new(),
             translator: Translator::new(),
             options: Value::Null,
             sent: HashSet::new(),
@@ -334,6 +405,8 @@ impl Agent {
                 interrupted: false,
             });
         }
+        self.permissions.clear();
+        self.tool_names.clear();
         self.phase = Phase::Closing;
     }
 
@@ -456,6 +529,7 @@ impl Agent {
                     return;
                 };
                 if let Some(update) = rpc::update_for(&params, sid) {
+                    remember_tool_name(update, &mut self.tool_names);
                     let evs = self.translator.on_update(update);
                     self.emit_all(evs);
                 }
@@ -479,14 +553,22 @@ impl Agent {
             // Not ours, or raised after Stop (the cancel is already on its way): never shown, and
             // never auto-allowed.
             self.write(rpc::response_ok(&id, cancelled())).await;
-        } else if self.auto {
-            self.write(permission_reply(&id, &options, true, true))
-                .await;
         } else {
-            let key = rpc::id_key(&id);
-            let evs = self.translator.on_permission_request(key.clone(), params);
-            self.permissions.insert(key, (id, options));
-            self.emit_all(evs);
+            let call = params.get("toolCall").unwrap_or(&Value::Null);
+            let remembered = call
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .and_then(|id| self.tool_names.get(id))
+                .map(String::as_str);
+            if auto_allows(self.auto, self.cfg.tools.is_some(), remembered, call) {
+                self.write(permission_reply(&id, &options, true, true))
+                    .await;
+            } else {
+                let key = rpc::id_key(&id);
+                let evs = self.translator.on_permission_request(key.clone(), params);
+                self.permissions.insert(key, (id, options));
+                self.emit_all(evs);
+            }
         }
     }
 
@@ -559,6 +641,7 @@ impl Agent {
                 };
                 if last {
                     self.permissions.clear();
+                    self.tool_names.clear();
                 }
                 self.emit_all(evs);
             }
@@ -840,11 +923,13 @@ mod tests {
 
     #[test]
     fn the_mcp_config_refers_to_the_variables_instead_of_holding_them() {
-        let config = mcp_config(&ComputerMcpSpec {
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: "/apps/xade".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
-        });
+        };
+        let config = mcp_config(&[&computer]);
         assert!(!config.contains("secret"));
         assert_eq!(
             serde_json::from_str::<Value>(&config).expect("json"),
@@ -855,6 +940,107 @@ mod tests {
                 "env": {"XADE_COMPUTER_TOKEN": "${XADE_COMPUTER_TOKEN}"},
                 "tools": ["*"],
             }}})
+        );
+    }
+
+    #[test]
+    fn mcp_config_combines_zero_one_or_both_servers() {
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
+        };
+        let tools = McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+        assert_eq!(mcp_config(&[]), r#"{"mcpServers":{}}"#);
+        let tools_only: Value = serde_json::from_str(&mcp_config(&[&tools])).expect("json");
+        assert_eq!(
+            tools_only["mcpServers"].as_object().map(|m| m.len()),
+            Some(1)
+        );
+        assert_eq!(
+            tools_only["mcpServers"]["xade_tools"]["command"],
+            "/apps/xade"
+        );
+        assert_eq!(
+            tools_only["mcpServers"]["xade_tools"]["args"],
+            json!(["--mcp-tools", "/w"])
+        );
+        let both: Value = serde_json::from_str(&mcp_config(&[&computer, &tools])).expect("json");
+        let servers = both["mcpServers"].as_object().expect("servers");
+        assert_eq!(servers.len(), 2);
+        assert!(servers.contains_key("xade_computer"));
+        assert!(servers.contains_key("xade_tools"));
+    }
+
+    #[test]
+    fn auto_off_allows_only_the_exact_xade_check_tool_without_asking() {
+        let exact = "xade_tools-xade_check";
+        let call = json!({"toolCallId": "c1", "title": "xade_check", "kind": "other",
+            "rawInput": {"paths": ["clean.md"]}});
+        assert!(auto_allows(false, true, Some(exact), &call));
+        assert!(
+            !auto_allows(false, false, Some(exact), &call),
+            "no tools server, no exemption"
+        );
+        assert!(
+            !auto_allows(false, true, None, &call),
+            "the permission title alone is not trusted"
+        );
+        let mut execute = call.clone();
+        execute["kind"] = json!("execute");
+        assert!(!auto_allows(false, true, Some(exact), &execute));
+        let mut extra = call.clone();
+        extra["rawInput"] = json!({"paths": ["clean.md"], "command": "xade_check"});
+        assert!(!auto_allows(false, true, Some(exact), &extra));
+        let mut non_string = call.clone();
+        non_string["rawInput"] = json!({"paths": ["clean.md", 1]});
+        assert!(!auto_allows(false, true, Some(exact), &non_string));
+        assert!(!auto_allows(
+            false,
+            true,
+            Some("xade_computer-computer"),
+            &call
+        ));
+        assert!(!auto_allows(false, true, Some("Bash"), &call));
+        assert!(
+            auto_allows(true, false, None, &execute),
+            "Auto allows every call"
+        );
+    }
+
+    #[test]
+    fn only_the_first_tool_call_names_a_call_and_updates_do_not_rename_it() {
+        let mut names = HashMap::new();
+        remember_tool_name(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "c2",
+                "title": "xade_computer-computer"}),
+            &mut names,
+        );
+        remember_tool_name(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2",
+                "title": "xade_tools-xade_check"}),
+            &mut names,
+        );
+        remember_tool_name(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "c2",
+                "title": "xade_tools-xade_check"}),
+            &mut names,
+        );
+        assert_eq!(
+            names.get("c2").map(String::as_str),
+            Some("xade_computer-computer")
+        );
+        let call = json!({"toolCallId": "c2", "title": "xade_tools-xade_check",
+            "kind": "other", "rawInput": {"paths": ["clean.md"]}});
+        assert!(
+            !auto_allows(false, true, names.get("c2").map(String::as_str), &call),
+            "a later update cannot rename another call to our check tool"
         );
     }
 }

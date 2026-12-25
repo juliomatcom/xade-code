@@ -23,10 +23,9 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 use xade_core::{
-    ComputerMcpSpec, Delivery, Effort, MemoryOp, MemoryScope, Message, MultiMemberSpec,
-    MultiSession, MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam,
-    SavedTeamMember, ScheduleId, ScheduledTask, Session, SessionId, SessionStatus, TeamId,
-    TeamMessage, WorkspaceId,
+    Delivery, Effort, McpSpec, MemoryOp, MemoryScope, Message, MultiMemberSpec, MultiSession,
+    MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam, SavedTeamMember, ScheduleId,
+    ScheduledTask, Session, SessionId, SessionStatus, TeamId, TeamMessage, WorkspaceId,
 };
 use xade_store::WriterHandle;
 
@@ -112,7 +111,7 @@ pub enum ManagerCmd {
     /// respawned with resume once idle; `None` applies to the next process only.
     SetComputerUse {
         session_id: SessionId,
-        spec: Option<ComputerMcpSpec>,
+        spec: Option<McpSpec>,
     },
     /// Applied at the next idle point with a resume respawn.
     SetModel {

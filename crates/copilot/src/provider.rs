@@ -239,6 +239,10 @@ impl AgentProvider for CopilotProvider {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let binary = self.binary().ok_or(ProviderError::NotInstalled)?;
         spawn_session(binary, cfg, self.catalog.clone())
@@ -312,6 +316,7 @@ mod tests {
                 auto_mode: false,
                 resume: None,
                 computer_use: None,
+                tools: None,
                 instructions: None,
             }),
             Err(ProviderError::NotInstalled)
@@ -327,6 +332,7 @@ mod tests {
         assert_eq!(p.display_name(), "Copilot");
         assert!(p.effort_levels().is_empty());
         assert!(!p.respawn_on_auto_change());
+        assert!(p.supports_tools());
         assert_eq!(p.account_label(), None);
         assert_eq!(p.quota(), Ok(Vec::new()));
         // No way to remove a Copilot conversation: the default no-op stands.

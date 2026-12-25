@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::computer::ComputerMcpSpec;
+use crate::computer::McpSpec;
 use crate::ids::{MultiSessionId, ProviderId, SessionId, WorkspaceId};
 use crate::schedule::ScheduleStatus;
 
@@ -308,7 +308,9 @@ pub struct SpawnConfig {
     /// `provider_session_id` to resume.
     pub resume: Option<String>,
     /// The `computer` tool, only for a session with Computer Use enabled.
-    pub computer_use: Option<ComputerMcpSpec>,
+    pub computer_use: Option<McpSpec>,
+    /// The built-in read-only `xade_tools` server, when the provider supports it.
+    pub tools: Option<McpSpec>,
     /// Always-on top instructions delivered through the provider's own instruction channel.
     pub instructions: Option<String>,
 }

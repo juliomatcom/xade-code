@@ -19,8 +19,8 @@ use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle,
-    SpawnConfig, UsageTotals,
+    Effort, McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    UsageTotals,
 };
 
 use crate::translate::Translator;
@@ -154,7 +154,7 @@ pub fn spawn_session_with_config_and_instructions(
                 .map_err(|_| config_error(what(!cfg.auto_mode), "it is not UTF-8"))
         })
         .transpose()?;
-    let extra_config = with_computer(extra_config, cfg.computer_use.as_ref());
+    let extra_config = with_servers(extra_config, cfg.computer_use.as_ref(), cfg.tools.as_ref());
     let (mut extra_config, written_instruction_path) =
         with_instructions(extra_config, cfg.instructions.as_deref());
     let instruction_path = written_instruction_path
@@ -216,25 +216,31 @@ fn what(auto_off: bool) -> &'static str {
     }
 }
 
-/// `extra` plus Xade Code's `computer` server. It goes in the config, not in ACP's `mcpServers`:
+/// `extra` plus Xade Code's MCP servers. They go in the config, not in ACP's `mcpServers`:
 /// there OpenCode only offers MCP tools inside Code Mode scripts, which would also store what
-/// the model types.
-fn with_computer(extra: Option<Value>, spec: Option<&ComputerMcpSpec>) -> Option<Value> {
-    let Some(spec) = spec else {
-        return extra;
-    };
-    let mut command = vec![spec.command.to_string_lossy().into_owned()];
-    command.extend(spec.args.iter().cloned());
-    let environment: Map<String, Value> = spec
-        .env
-        .iter()
-        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-        .collect();
+/// the model types. User-configured servers in `extra` and the environment are kept.
+fn with_servers(
+    extra: Option<Value>,
+    computer_use: Option<&McpSpec>,
+    tools: Option<&McpSpec>,
+) -> Option<Value> {
     let mut servers = Map::new();
-    servers.insert(
-        SERVER_NAME.to_string(),
-        json!({"type": "local", "command": command, "environment": environment, "codemode": false}),
-    );
+    for spec in [computer_use, tools].into_iter().flatten() {
+        let mut command = vec![spec.command.to_string_lossy().into_owned()];
+        command.extend(spec.args.iter().cloned());
+        let environment: Map<String, Value> = spec
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        servers.insert(
+            spec.name.clone(),
+            json!({"type": "local", "command": command, "environment": environment, "codemode": false}),
+        );
+    }
+    if servers.is_empty() {
+        return extra;
+    }
     let mut extra = extra.unwrap_or_else(|| json!({}));
     deep_merge(&mut extra, &json!({"mcp": {"servers": servers}}));
     Some(extra)
@@ -1550,13 +1556,14 @@ mod tests {
 
     #[test]
     fn computer_use_is_a_config_server_outside_code_mode_with_its_own_ask_rule() {
-        let spec = ComputerMcpSpec {
+        let spec = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: "/apps/xade".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_PORT".into(), "1".into())],
         };
-        assert_eq!(with_computer(None, None), None);
-        let extra = with_computer(Some(json!({"model": "m"})), Some(&spec)).expect("extra");
+        assert_eq!(with_servers(None, None, None), None);
+        let extra = with_servers(Some(json!({"model": "m"})), Some(&spec), None).expect("extra");
         for auto_off in [false, true] {
             let theirs = r#"{"mcp":{"servers":{"mine":{"type":"local","command":["x"]}}}}"#;
             let text = merge_config_json(Some(theirs), Some(&extra), auto_off)
@@ -1587,5 +1594,83 @@ mod tests {
             .expect("merge")
             .expect("config");
         assert!(!plain.contains(COMPUTER_ACTION));
+    }
+
+    #[test]
+    fn tools_server_is_added_beside_computer_and_user_servers_without_an_ask_rule() {
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_PORT".into(), "1".into())],
+        };
+        let tools = McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+        assert_eq!(with_servers(None, None, None), None);
+        for (computer_use, tools, expect) in [
+            (None, Some(&tools), 1),
+            (Some(&computer), None, 1),
+            (Some(&computer), Some(&tools), 2),
+        ] {
+            let extra =
+                with_servers(Some(json!({"model": "m"})), computer_use, tools).expect("extra");
+            let theirs = r#"{"mcp":{"servers":{"mine":{"type":"local","command":["x"]}}}}"#;
+            for auto_off in [false, true] {
+                let text = merge_config_json(Some(theirs), Some(&extra), auto_off)
+                    .expect("merge")
+                    .expect("config");
+                let config: Value = serde_json::from_str(&text).expect("json");
+                let servers = config["mcp"]["servers"].as_object().expect("servers");
+                assert_eq!(servers.len(), expect + 1, "{servers:?}");
+                assert!(servers.contains_key("mine"), "the user's server stays");
+                if computer_use.is_some() {
+                    assert_eq!(
+                        servers["xade_computer"]["command"],
+                        json!(["/apps/xade", "--mcp-computer"])
+                    );
+                }
+                if tools.is_some() {
+                    assert_eq!(
+                        servers["xade_tools"],
+                        json!({
+                            "type": "local",
+                            "command": ["/apps/xade", "--mcp-tools", "/w"],
+                            "environment": {},
+                            "codemode": false,
+                        })
+                    );
+                }
+                let rules = config
+                    .get("permissions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let tools_ask = rules.iter().any(|r| {
+                    r["action"]
+                        .as_str()
+                        .is_some_and(|a| a.contains("xade_tools"))
+                        && r["effect"] == "ask"
+                });
+                assert!(!tools_ask, "no ask rule for xade_tools: {rules:?}");
+                let computer_ask = rules
+                    .iter()
+                    .any(|r| r["action"] == COMPUTER_ACTION && r["effect"] == "ask");
+                assert_eq!(computer_ask, auto_off && computer_use.is_some());
+                let guarded_ask = rules
+                    .iter()
+                    .filter(|r| {
+                        r["effect"] == "ask"
+                            && r["action"]
+                                .as_str()
+                                .is_some_and(|a| ASK_ACTIONS.contains(&a))
+                    })
+                    .count();
+                assert_eq!(guarded_ask, if auto_off { ASK_ACTIONS.len() } else { 0 });
+            }
+        }
     }
 }

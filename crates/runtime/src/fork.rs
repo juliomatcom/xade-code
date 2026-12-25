@@ -74,6 +74,7 @@ impl RefreshJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         };
         let prompt = format!("{}\n\n{REFRESH_SNAPSHOT_PROMPT}", mention(&path));
@@ -384,6 +385,7 @@ impl ForkJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         };
         let prompt = format!("{}\n\n{handoff_prompt}", mention(&path));

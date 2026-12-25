@@ -263,6 +263,7 @@ impl ReviewJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         };
         let throwaway = Throwaway {
@@ -373,6 +374,7 @@ impl AskJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         };
         let throwaway = Throwaway {

@@ -37,6 +37,7 @@ async fn auto_mode_leaves_a_question_to_the_user_and_the_answer_goes_back_as_the
         auto_mode: true,
         resume: None,
         computer_use: None,
+        tools: None,
         instructions: None,
     };
     let mut handle = spawn_session(&asking_cli(dir), cfg).unwrap();
@@ -105,6 +106,7 @@ async fn an_unwritable_instruction_root_starts_without_the_flag_and_reports_not_
         auto_mode: true,
         resume: None,
         computer_use: None,
+        tools: None,
         instructions: Some("[Xade Checks]".into()),
     };
     let args =

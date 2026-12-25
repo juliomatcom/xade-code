@@ -34,6 +34,7 @@ async fn main() {
         auto_mode: false,
         resume: args.next(),
         computer_use: None,
+        tools: None,
         instructions: None,
     }) {
         Ok(h) => h,

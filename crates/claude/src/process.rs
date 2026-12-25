@@ -16,7 +16,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
 };
 
 use crate::frames::{parse_line, ControlRequest, InFrame, OutFrame};
@@ -73,30 +73,36 @@ pub fn build_args(cfg: &SpawnConfig) -> Vec<String> {
         }
     }
     // Last: the flag takes every value after it.
-    if let Some(spec) = &cfg.computer_use {
-        args.extend(["--mcp-config".to_string(), mcp_config(spec)]);
+    let specs: Vec<&McpSpec> = [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !specs.is_empty() {
+        args.extend(["--mcp-config".to_string(), mcp_config(&specs)]);
     }
     args
 }
 
-/// Adds Xade Code's server beside the user's own (no `--strict-mcp-config`). The environment values
-/// are references the CLI expands, so the token is never on a command line.
-fn mcp_config(spec: &ComputerMcpSpec) -> String {
-    let env: serde_json::Map<String, Value> = spec
-        .env
-        .iter()
-        .map(|(name, _)| (name.clone(), Value::String(format!("${{{name}}}"))))
-        .collect();
+/// Adds Xade Code's servers beside the user's own (no `--strict-mcp-config`). The environment
+/// values are references the CLI expands, so tokens are never on a command line.
+fn mcp_config(specs: &[&McpSpec]) -> String {
     let mut servers = serde_json::Map::new();
-    servers.insert(
-        xade_core::computer::SERVER_NAME.to_string(),
-        json!({
-            "type": "stdio",
-            "command": spec.command.to_string_lossy(),
-            "args": spec.args,
-            "env": env,
-        }),
-    );
+    for spec in specs {
+        let env: serde_json::Map<String, Value> = spec
+            .env
+            .iter()
+            .map(|(name, _)| (name.clone(), Value::String(format!("${{{name}}}"))))
+            .collect();
+        servers.insert(
+            spec.name.clone(),
+            json!({
+                "type": "stdio",
+                "command": spec.command.to_string_lossy(),
+                "args": spec.args,
+                "env": env,
+            }),
+        );
+    }
     json!({ "mcpServers": servers }).to_string()
 }
 
@@ -156,7 +162,10 @@ fn command_with_args(
 ) -> Command {
     let mut cmd = Command::new(binary);
     cmd.args(args).current_dir(&cfg.cwd);
-    if let Some(spec) = &cfg.computer_use {
+    for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
     }
     let host_session = var("CLAUDECODE").is_some();
@@ -201,6 +210,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     let stderr_tail: StderrTail = Arc::default();
 
     let translator = Translator::new(interrupted.clone());
+    let tools_attached = cfg.tools.is_some();
     let reader = tokio::spawn(read_stdout(
         stdout,
         translator,
@@ -208,6 +218,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
         stdin.clone(),
         auto.clone(),
         pending.clone(),
+        tools_attached,
     ));
     let err_reader = tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
     tokio::spawn(run(Session {
@@ -236,6 +247,22 @@ fn asks_the_user(tool_name: &str) -> bool {
     tool_name == xade_core::question::TOOL
 }
 
+/// The exact read-only check tool Claude names for our `xade_tools` server.
+fn is_read_only_check_tool(tool_name: &str) -> bool {
+    tool_name
+        == format!(
+            "mcp__{}__{}",
+            xade_core::TOOLS_MCP_SERVER_NAME,
+            xade_core::CHECK_TOOL_NAME
+        )
+}
+
+/// Whether a `CanUseTool` request for `tool_name` is answered without asking the user. The
+/// read-only check is auto-allowed only when `xade_tools` is attached to this process.
+fn auto_allows(auto: bool, tools_attached: bool, tool_name: &str) -> bool {
+    auto && !asks_the_user(tool_name) || tools_attached && is_read_only_check_tool(tool_name)
+}
+
 async fn send(stdin: &Stdin, frame: &OutFrame) -> io::Result<()> {
     let mut line = frame.0.to_string();
     line.push('\n');
@@ -254,6 +281,7 @@ async fn read_stdout(
     stdin: Stdin,
     auto: Arc<AtomicBool>,
     pending: Pending,
+    tools_attached: bool,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     loop {
@@ -282,7 +310,7 @@ async fn read_stdout(
             },
         } = &frame
         {
-            if auto.load(Ordering::SeqCst) && !asks_the_user(tool_name) {
+            if auto_allows(auto.load(Ordering::SeqCst), tools_attached, tool_name) {
                 if let Err(e) = send(&stdin, &OutFrame::allow(request_id, input.clone())).await {
                     debug!("auto-allow write failed: {e}");
                 }
@@ -437,6 +465,7 @@ mod tests {
             auto_mode: false,
             resume: resume.map(String::from),
             computer_use: None,
+            tools: None,
             instructions: None,
         }
     }
@@ -512,7 +541,8 @@ mod tests {
     #[test]
     fn computer_use_adds_the_mcp_server_without_secrets_in_the_arguments() {
         let mut with = cfg(Effort::Default, Some("abc"));
-        with.computer_use = Some(ComputerMcpSpec {
+        with.computer_use = Some(McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: "/apps/xade".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
@@ -573,7 +603,8 @@ mod tests {
             }
             let mut with = cfg(Effort::Default, Some("abc"));
             with.instructions = Some("[Xade Checks]".into());
-            with.computer_use = Some(ComputerMcpSpec {
+            with.computer_use = Some(McpSpec {
+                name: xade_core::computer::SERVER_NAME.to_string(),
                 command: "/apps/xade".into(),
                 args: vec!["--mcp-computer".into()],
                 env: Vec::new(),
@@ -587,5 +618,93 @@ mod tests {
             assert!(at < args.len() - 2);
         });
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tool_spec() -> McpSpec {
+        McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: vec![("XADE_TOOLS_TEST".into(), "t".into())],
+        }
+    }
+
+    #[test]
+    fn mcp_config_combines_zero_one_or_both_servers() {
+        let base = build_args(&cfg(Effort::Default, None));
+        assert!(!base.contains(&"--mcp-config".to_string()));
+
+        let mut tools = cfg(Effort::Default, None);
+        tools.tools = Some(tool_spec());
+        let args = build_args(&tools);
+        assert_eq!(args[args.len() - 2], "--mcp-config");
+        let config: Value = serde_json::from_str(&args[args.len() - 1]).expect("json");
+        assert_eq!(
+            config["mcpServers"]["xade_tools"],
+            json!({
+                "type": "stdio",
+                "command": "/apps/xade",
+                "args": ["--mcp-tools", "/w"],
+                "env": {"XADE_TOOLS_TEST": "${XADE_TOOLS_TEST}"},
+            })
+        );
+        assert_eq!(config["mcpServers"].as_object().map(|m| m.len()), Some(1));
+
+        let mut both = tools;
+        both.computer_use = Some(McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
+        });
+        let args = build_args(&both);
+        assert_eq!(
+            args.iter().filter(|a| *a == "--mcp-config").count(),
+            1,
+            "one combined config"
+        );
+        assert_eq!(args[args.len() - 2], "--mcp-config");
+        assert!(args.iter().all(|a| !a.contains("secret")));
+        let config: Value = serde_json::from_str(&args[args.len() - 1]).expect("json");
+        let servers = config["mcpServers"].as_object().expect("servers");
+        assert_eq!(servers.len(), 2);
+        assert!(servers.contains_key("xade_tools"));
+        assert!(servers.contains_key("xade_computer"));
+        let cmd = command_in(Path::new("claude"), &both, |_| None);
+        assert_eq!(
+            env_of(&cmd, "XADE_TOOLS_TEST"),
+            Some(Some("t".into())),
+            "tools env reaches the child"
+        );
+        assert_eq!(
+            env_of(&cmd, "XADE_COMPUTER_TOKEN"),
+            Some(Some("secret".into()))
+        );
+    }
+
+    #[test]
+    fn auto_off_allows_only_the_exact_xade_check_tool_without_asking() {
+        let check = "mcp__xade_tools__xade_check";
+        assert!(auto_allows(false, true, check));
+        assert!(
+            !auto_allows(false, false, check),
+            "no tools server, no exemption"
+        );
+        assert!(auto_allows(true, false, check));
+        assert!(!auto_allows(false, true, "mcp__xade_computer__computer"));
+        assert!(!auto_allows(false, true, "Bash"));
+        assert!(!auto_allows(false, true, xade_core::question::TOOL));
+        assert!(!auto_allows(
+            false,
+            true,
+            "mcp__xade_tools__xade_check_extra"
+        ));
+        assert!(!auto_allows(false, true, "mcp__other__xade_check"));
+        assert!(auto_allows(true, true, "mcp__xade_computer__computer"));
+        assert!(auto_allows(true, true, "Bash"));
+        assert!(
+            !auto_allows(true, true, xade_core::question::TOOL),
+            "questions always ask the user"
+        );
     }
 }

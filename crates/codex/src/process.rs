@@ -18,8 +18,8 @@ use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle,
-    SpawnConfig, UsageTotals,
+    Effort, McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    UsageTotals,
 };
 
 use crate::rpc::{self, Incoming, RpcError};
@@ -47,11 +47,14 @@ pub fn spawn_session(
 ) -> Result<SessionHandle, ProviderError> {
     let mut command = Command::new(binary);
     command.arg("app-server");
-    if let Some(spec) = &cfg.computer_use {
-        command
-            .arg("-c")
-            .arg(mcp_override(spec, cfg.auto_mode))
-            .envs(spec.env.iter().map(|(k, v)| (k, v)));
+    for value in mcp_overrides(&cfg) {
+        command.arg("-c").arg(value);
+    }
+    for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        command.envs(spec.env.iter().map(|(k, v)| (k, v)));
     }
     let mut child = command
         .current_dir(&cfg.cwd)
@@ -143,20 +146,35 @@ async fn read_stderr(stderr: ChildStderr, tail: StderrTail) {
 
 // ---- pure helpers -------------------------------------------------------------------------
 
-/// Xade Code's `computer` server as a config override (the value is TOML; JSON strings and arrays
-/// are valid TOML). `env_vars` forwards the variables, so the token is not an argument.
-///
-/// The approval mode is fixed for the process: with `approvalPolicy: "never"` (Auto on) Codex
-/// refuses a tool that needs approval, so it is only asked for with Auto off.
-fn mcp_override(spec: &ComputerMcpSpec, auto: bool) -> String {
+/// An MCP server as a Codex config override (the value is TOML; JSON strings and arrays are valid
+/// TOML). `env_vars` forwards the variables, so tokens are not arguments.
+fn mcp_override(spec: &McpSpec, approval_mode: &str) -> String {
     let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
     format!(
-        "mcp_servers.{SERVER_NAME}={{command={},args={},env_vars={},default_tools_approval_mode={}}}",
+        "mcp_servers.{}={{command={},args={},env_vars={},default_tools_approval_mode={}}}",
+        spec.name,
         json!(spec.command.to_string_lossy()),
         json!(spec.args),
         json!(names),
-        json!(if auto { "approve" } else { "prompt" }),
+        json!(approval_mode),
     )
+}
+
+/// The `-c` overrides this process starts with: Computer Use follows Auto (with
+/// `approvalPolicy: "never"` Codex refuses a tool that needs approval, so it is only prompted for
+/// with Auto off), while the read-only `xade_tools` server is always approved.
+fn mcp_overrides(cfg: &SpawnConfig) -> Vec<String> {
+    let mut overrides = Vec::new();
+    if let Some(spec) = &cfg.computer_use {
+        overrides.push(mcp_override(
+            spec,
+            if cfg.auto_mode { "approve" } else { "prompt" },
+        ));
+    }
+    if let Some(spec) = &cfg.tools {
+        overrides.push(mcp_override(spec, "approve"));
+    }
+    overrides
 }
 
 fn approval_policy(auto: bool) -> &'static str {
@@ -984,16 +1002,17 @@ mod tests {
 
     #[test]
     fn computer_use_is_a_config_override_whose_approval_follows_auto() {
-        let spec = ComputerMcpSpec {
+        let spec = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: r"C:\Program Files\Xade Code\xade.exe".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
         };
         assert_eq!(
-            mcp_override(&spec, false),
+            mcp_override(&spec, "prompt"),
             r#"mcp_servers.xade_computer={command="C:\\Program Files\\Xade Code\\xade.exe",args=["--mcp-computer"],env_vars=["XADE_COMPUTER_TOKEN"],default_tools_approval_mode="prompt"}"#
         );
-        let auto = mcp_override(&spec, true);
+        let auto = mcp_override(&spec, "approve");
         assert!(auto.ends_with(r#"default_tools_approval_mode="approve"}"#));
         assert!(!auto.contains("secret"));
         let theirs =
@@ -1002,6 +1021,65 @@ mod tests {
             "mcpServer/elicitation/request",
             &theirs
         ));
+    }
+
+    #[test]
+    fn mcp_overrides_cover_zero_one_or_both_servers_and_tools_is_always_approved() {
+        let base = SpawnConfig {
+            cwd: ".".into(),
+            model_id: String::new(),
+            effort: Effort::Default,
+            auto_mode: false,
+            resume: None,
+            computer_use: None,
+            tools: None,
+            instructions: None,
+        };
+        assert!(mcp_overrides(&base).is_empty());
+
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
+        };
+        let tools = McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+
+        let mut tools_only = base.clone();
+        tools_only.tools = Some(tools.clone());
+        for auto in [false, true] {
+            tools_only.auto_mode = auto;
+            let overrides = mcp_overrides(&tools_only);
+            assert_eq!(overrides.len(), 1);
+            assert!(overrides[0].starts_with("mcp_servers.xade_tools={"));
+            assert!(overrides[0].ends_with("default_tools_approval_mode=\"approve\"}"));
+        }
+
+        let mut computer_only = base.clone();
+        computer_only.computer_use = Some(computer.clone());
+        assert!(mcp_overrides(&computer_only)[0].ends_with("approval_mode=\"prompt\"}"));
+        computer_only.auto_mode = true;
+        assert!(mcp_overrides(&computer_only)[0].ends_with("approval_mode=\"approve\"}"));
+
+        let mut both = base;
+        both.computer_use = Some(computer);
+        both.tools = Some(tools);
+        let overrides = mcp_overrides(&both);
+        assert_eq!(overrides.len(), 2);
+        assert!(overrides[0].starts_with("mcp_servers.xade_computer="));
+        assert!(overrides[0].ends_with("approval_mode=\"prompt\"}"));
+        assert!(overrides[1].starts_with("mcp_servers.xade_tools="));
+        assert!(overrides[1].ends_with("approval_mode=\"approve\"}"));
+        both.auto_mode = true;
+        let overrides = mcp_overrides(&both);
+        assert!(overrides
+            .iter()
+            .all(|o| o.ends_with("approval_mode=\"approve\"}")));
     }
 
     #[test]

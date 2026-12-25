@@ -41,6 +41,8 @@ struct FakeProvider {
     respawns_on_auto: AtomicBool,
     /// What `computer_use_follows_auto` answers.
     computer_follows_auto: AtomicBool,
+    /// What `supports_tools` answers.
+    supports_tools: AtomicBool,
     /// What `supports_instructions` answers.
     instructions_supported: AtomicBool,
     /// What `instructions_apply_on_resume` answers.
@@ -117,6 +119,7 @@ impl FakeProvider {
             import: Mutex::default(),
             respawns_on_auto: AtomicBool::new(false),
             computer_follows_auto: AtomicBool::new(false),
+            supports_tools: AtomicBool::new(false),
             instructions_supported: AtomicBool::new(false),
             instructions_apply_resume: AtomicBool::new(false),
             instructions_write_fails: AtomicBool::new(false),
@@ -160,6 +163,9 @@ impl AgentProvider for FakeProvider {
     }
     fn computer_use_follows_auto(&self) -> bool {
         self.computer_follows_auto.load(Ordering::SeqCst)
+    }
+    fn supports_tools(&self) -> bool {
+        self.supports_tools.load(Ordering::SeqCst)
     }
     fn supports_instructions(&self) -> bool {
         self.instructions_supported.load(Ordering::SeqCst)
@@ -1194,6 +1200,7 @@ async fn memory_harness(dir: &std::path::Path, provider: Arc<FakeProvider>) -> (
         reader.clone(),
         Some(forks.clone()),
         Some(memory.clone()),
+        None,
         None,
     );
     (
@@ -3241,15 +3248,16 @@ async fn other_providers_take_an_auto_change_without_a_respawn() {
 
 // ---- Computer Use ------------------------------------------------------------------------------
 
-fn computer_spec() -> xade_core::ComputerMcpSpec {
-    xade_core::ComputerMcpSpec {
+fn computer_spec() -> xade_core::McpSpec {
+    xade_core::McpSpec {
+        name: xade_core::computer::SERVER_NAME.to_string(),
         command: "xade".into(),
         args: vec!["--mcp-computer".into()],
         env: vec![("XADE_COMPUTER_TOKEN".into(), "t".into())],
     }
 }
 
-fn set_computer(h: &Harness, id: SessionId, spec: Option<xade_core::ComputerMcpSpec>) {
+fn set_computer(h: &Harness, id: SessionId, spec: Option<xade_core::McpSpec>) {
     h.tx.send(ManagerCmd::SetComputerUse {
         session_id: id,
         spec,
@@ -3357,6 +3365,142 @@ async fn an_auto_change_respawns_a_process_built_for_it_only_while_it_has_the_to
     set_auto(&h, id, true);
     assert_eq!(attached(&provider, 3).await, [false, true, true]);
     assert!(provider.spawns.lock().unwrap()[2].auto_mode);
+}
+
+// ---- Built-in tools server ----------------------------------------------------------------
+
+fn tools_spec_for(exe: &std::path::Path, cwd: &std::path::Path) -> (String, String, Vec<String>) {
+    (
+        xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+        exe.to_string_lossy().into_owned(),
+        vec![
+            xade_core::MCP_TOOLS_FLAG.to_string(),
+            cwd.to_string_lossy().into_owned(),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn tools_attach_at_every_session_spawn_when_the_provider_supports_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    provider.supports_tools.store(true, Ordering::SeqCst);
+    provider
+        .instructions_supported
+        .store(true, Ordering::SeqCst);
+    let exe = PathBuf::from("/apps/xade");
+    let mut h =
+        common::start_with_tools(dir.path(), vec![provider.clone()], Some(exe.clone())).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "hello").await;
+
+    h.tx.send(ManagerCmd::SetModel {
+        session_id: id,
+        model_id: "haiku".into(),
+    })
+    .unwrap();
+    for _ in 0..50 {
+        if provider.spawns.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "wake").await;
+
+    let (name, command, args) = tools_spec_for(&exe, &h.cwd);
+    let spawns = provider.spawns.lock().unwrap();
+    assert!(spawns.len() >= 3, "create, respawn, wake: {}", spawns.len());
+    for (index, spawn) in spawns.iter().enumerate() {
+        let tools = spawn
+            .tools
+            .as_ref()
+            .unwrap_or_else(|| panic!("spawn {index} lacks tools"));
+        assert_eq!(tools.name, name);
+        assert_eq!(tools.command.to_string_lossy(), command);
+        assert_eq!(tools.args, args);
+        assert!(tools.env.is_empty());
+        assert!(spawn.computer_use.is_none());
+    }
+}
+
+#[tokio::test]
+async fn tools_are_kept_on_the_startup_retry_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    provider.supports_tools.store(true, Ordering::SeqCst);
+    provider
+        .instructions_supported
+        .store(true, Ordering::SeqCst);
+    let exe = PathBuf::from("/apps/xade");
+    let mut h =
+        common::start_with_tools(dir.path(), vec![provider.clone()], Some(exe.clone())).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some("note".into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    provider.exit_before_output.store(1, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "first".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until_status(5, SessionStatus::Idle).await;
+    let (name, command, args) = tools_spec_for(&exe, &h.cwd);
+    let spawns = provider.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 2, "create then startup retry");
+    for spawn in spawns.iter() {
+        let tools = spawn.tools.as_ref().expect("tools on retry");
+        assert_eq!(tools.name, name);
+        assert_eq!(tools.command.to_string_lossy(), command);
+        assert_eq!(tools.args, args);
+    }
+}
+
+#[tokio::test]
+async fn tools_are_not_attached_without_an_executable_or_provider_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let unsupported = Arc::new(FakeProvider::default());
+    let mut h = common::start_with_tools(
+        dir.path(),
+        vec![unsupported.clone()],
+        Some(PathBuf::from("/apps/xade")),
+    )
+    .await;
+    let _id = create(&mut h, ProviderId::Claude).await;
+    assert!(unsupported.spawns.lock().unwrap()[0].tools.is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let supported = Arc::new(FakeProvider::default());
+    supported.supports_tools.store(true, Ordering::SeqCst);
+    let mut h = common::start_with(dir.path(), vec![supported.clone()]).await;
+    let _id = create(&mut h, ProviderId::Claude).await;
+    assert!(supported.spawns.lock().unwrap()[0].tools.is_none());
+}
+
+#[tokio::test]
+async fn an_auto_change_does_not_respawn_a_session_with_only_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::default());
+    provider.supports_tools.store(true, Ordering::SeqCst);
+    provider.computer_follows_auto.store(true, Ordering::SeqCst);
+    let mut h = common::start_with_tools(
+        dir.path(),
+        vec![provider.clone()],
+        Some(PathBuf::from("/apps/xade")),
+    )
+    .await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "hello").await;
+    assert!(provider.spawns.lock().unwrap()[0].tools.is_some());
+    set_auto(&h, id, false);
+    set_auto(&h, id, true);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(provider.spawns.lock().unwrap().len(), 1);
 }
 
 // ---- Diff review ----
@@ -3503,6 +3647,10 @@ async fn a_review_is_stored_in_a_live_session_as_the_guests_message() {
     assert_eq!(claude.prompts(), ["add the greeting"]);
     let cfg = agy.spawns.lock().unwrap()[0].clone();
     assert!(!cfg.auto_mode && cfg.resume.is_none() && cfg.computer_use.is_none());
+    assert!(
+        cfg.tools.is_none(),
+        "throwaway review turns carry no tools server"
+    );
     assert_eq!(cfg.cwd, h.cwd);
     // Its conversation and marker are gone.
     assert_eq!(*agy.deleted.lock().unwrap(), ["fake-session"]);

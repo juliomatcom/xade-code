@@ -23,6 +23,7 @@ async fn one_prompt_then_shutdown() {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
             instructions: None,
         })
         .expect("spawn");

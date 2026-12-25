@@ -1,7 +1,7 @@
 //! Routes `ManagerCmd`s to session actors; owns the map of live sessions.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -14,10 +14,10 @@ use uuid::Uuid;
 use xade_core::computer::{is_computer_tool, stored_input, stored_output};
 use xade_core::{
     assign_named_handles, cache_expired, extract_broadcasts, panic_message, parse_memory_slash_cmd,
-    parse_user_target, resolve_targets, AgentProvider, ComputerMcpSpec, Delivery, Effort,
-    ImportedSession, MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId,
-    ProviderId, Role, SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
-    TargetResolution, TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
+    parse_user_target, resolve_targets, AgentProvider, Delivery, Effort, ImportedSession, McpSpec,
+    MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId, ProviderId, Role,
+    SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TargetResolution,
+    TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
 };
 use xade_store::{throwaway, StoreReader, WriteOp, WriterHandle};
 
@@ -42,6 +42,8 @@ use crate::{flush, AppEvent, AppEventKind, ManagerCmd, ReviewScope};
 
 pub struct SessionManager {
     providers: Vec<Arc<dyn AgentProvider>>,
+    /// The `xade` executable for the built-in tools MCP server, captured once at startup.
+    tools_exe: Option<PathBuf>,
     writer: WriterHandle,
     reader: StoreReader,
     events: UnboundedSender<AppEvent>,
@@ -155,7 +157,7 @@ struct Dormant {
     handoff: Option<String>,
     /// Team rules and roster for a team member's top instructions.
     team_rules: Option<String>,
-    computer_use: Option<ComputerMcpSpec>,
+    computer_use: Option<McpSpec>,
     /// Set for members of a multi-session so waking attaches coordinator signals + generation.
     team: Option<(UnboundedSender<MemberSignal>, u64)>,
     /// Diff reviews stored while it was dormant, `(reviewer name, text)`: given to the provider
@@ -164,6 +166,24 @@ struct Dormant {
 }
 
 impl SessionManager {
+    /// The built-in tools server for a session, when the provider supports it and startup
+    /// captured an executable path.
+    fn tools_spec(&self, provider: &Arc<dyn AgentProvider>, cwd: &Path) -> Option<McpSpec> {
+        let exe = self.tools_exe.as_ref()?;
+        if !provider.supports_tools() {
+            return None;
+        }
+        Some(McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: exe.clone(),
+            args: vec![
+                xade_core::MCP_TOOLS_FLAG.to_string(),
+                cwd.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+        })
+    }
+
     /// Spawns the manager task; call inside a tokio runtime.
     pub fn start(
         providers: Vec<Arc<dyn AgentProvider>>,
@@ -177,6 +197,7 @@ impl SessionManager {
             handoff::default_dir(),
             None,
             None,
+            None,
         )
     }
 
@@ -187,7 +208,7 @@ impl SessionManager {
         reader: StoreReader,
         forks_dir: PathBuf,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
-        Self::start_with(providers, writer, reader, Some(forks_dir), None, None)
+        Self::start_with(providers, writer, reader, Some(forks_dir), None, None, None)
     }
 
     /// Like `start`, with shared memory kept in `memory_dir` and scheduled tasks in the file
@@ -198,6 +219,7 @@ impl SessionManager {
         reader: StoreReader,
         memory_dir: PathBuf,
         schedules_path: Option<PathBuf>,
+        tools_exe: Option<PathBuf>,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
         Self::start_with(
             providers,
@@ -206,11 +228,13 @@ impl SessionManager {
             handoff::default_dir(),
             Some(memory_dir),
             schedules_path,
+            tools_exe,
         )
     }
 
     /// Everything chosen by the caller. Without `forks_dir` fork hand-offs go inline; without
     /// `memory_dir` there is no shared memory; without `schedules_path` nothing is scheduled.
+    /// Without `tools_exe` the built-in tools MCP server is not attached.
     pub fn start_with(
         providers: Vec<Arc<dyn AgentProvider>>,
         writer: WriterHandle,
@@ -218,6 +242,7 @@ impl SessionManager {
         forks_dir: Option<PathBuf>,
         memory_dir: Option<PathBuf>,
         schedules_path: Option<PathBuf>,
+        tools_exe: Option<PathBuf>,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
@@ -240,6 +265,7 @@ impl SessionManager {
         ));
         let manager = SessionManager {
             providers,
+            tools_exe,
             writer,
             reader,
             events,
@@ -796,6 +822,7 @@ impl SessionManager {
             .flatten();
         let resume = d.session.provider_session_id.clone();
         let resumed = resume.is_some();
+        let tools = self.tools_spec(&d.provider, &d.cwd);
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
@@ -803,6 +830,7 @@ impl SessionManager {
             auto_mode: d.session.auto_mode,
             resume,
             computer_use: d.computer_use.clone(),
+            tools: tools.clone(),
             instructions,
         });
         match spawned {
@@ -826,6 +854,7 @@ impl SessionManager {
                     reported_errors,
                 })
                 .with_computer_use(d.computer_use)
+                .with_tools(tools)
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
@@ -1177,6 +1206,7 @@ impl SessionManager {
             .supports_instructions()
             .then(|| text.clone())
             .flatten();
+        let tools = self.tools_spec(&provider, &cwd);
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1184,6 +1214,7 @@ impl SessionManager {
             auto_mode: session.auto_mode,
             resume: None,
             computer_use: None,
+            tools: tools.clone(),
             instructions,
         };
         let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
@@ -1212,6 +1243,7 @@ impl SessionManager {
             fixed,
             reported_errors,
         })
+        .with_tools(tools)
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
         self.settle(id, workspace_id, &place_cwd, None);

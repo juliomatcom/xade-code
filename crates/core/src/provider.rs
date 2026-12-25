@@ -64,6 +64,10 @@ pub trait AgentProvider: Send + Sync {
     fn supports_computer_use(&self) -> bool {
         false
     }
+    /// Whether `spawn` gives the CLI `SpawnConfig::tools` (the read-only `xade_tools` server).
+    fn supports_tools(&self) -> bool {
+        false
+    }
     /// Whether a process that has the `computer` tool is built for one Auto mode.
     fn computer_use_follows_auto(&self) -> bool {
         false

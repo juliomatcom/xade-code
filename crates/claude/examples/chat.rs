@@ -32,6 +32,7 @@ async fn main() {
         auto_mode: false,
         resume: None,
         computer_use: None,
+        tools: None,
         instructions: None,
     }) {
         Ok(h) => h,

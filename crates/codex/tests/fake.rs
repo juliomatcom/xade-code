@@ -170,6 +170,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                tools: None,
                 instructions: instructions.map(String::from),
             })
             .expect("spawn")

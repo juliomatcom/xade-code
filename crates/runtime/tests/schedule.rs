@@ -152,6 +152,7 @@ async fn env_with(
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     h.tx = tx;
     h.rx = rx;
@@ -565,6 +566,7 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     let first = loop {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -602,6 +604,7 @@ async fn an_unreadable_schedules_file_is_reported_and_never_overwritten() {
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     h.tx = tx;
     h.rx = rx;

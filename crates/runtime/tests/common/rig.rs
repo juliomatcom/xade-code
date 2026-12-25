@@ -158,6 +158,7 @@ pub async fn rig() -> Rig {
         Some(h.forks.clone()),
         Some(memory.clone()),
         None,
+        None,
     );
     h.tx = tx;
     h.rx = rx;

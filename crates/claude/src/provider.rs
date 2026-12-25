@@ -267,6 +267,10 @@ impl AgentProvider for ClaudeProvider {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let binary = self.binary().ok_or(ProviderError::NotInstalled)?;
         spawn_session(binary, cfg)
@@ -422,5 +426,10 @@ mod tests {
             assert!(delete_transcript(&projects, bad).is_err(), "{bad:?}");
         }
         assert!(victim.exists());
+    }
+
+    #[test]
+    fn claude_supports_tools() {
+        assert!(ClaudeProvider::with_binary("claude".into()).supports_tools());
     }
 }

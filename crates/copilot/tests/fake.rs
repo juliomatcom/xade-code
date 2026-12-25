@@ -381,6 +381,67 @@ async fn an_edit_is_allowed_and_a_shell_command_rejected_with_the_integer_ids() 
 }
 
 #[tokio::test]
+async fn auto_off_allows_xade_check_without_asking_and_still_asks_for_other_tools() {
+    let f = fake("fake/check_permission");
+    let mut h = f.spawn_effort_tools(
+        "auto",
+        xade_core::Effort::Default,
+        false,
+        None,
+        Some(xade_core::McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        }),
+    );
+    prompt(&h, "check");
+    let evs = until(&mut h, is_permission).await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            ProviderEvent::ToolUse { name, .. } if name == "xade_tools-xade_check"
+        )),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e,
+            ProviderEvent::PermissionRequest { tool_name, .. } if tool_name.contains("xade_check")
+        )),
+        "xade_check is answered automatically with Auto off: {evs:?}"
+    );
+    assert_eq!(f.reply_to(0)["result"]["outcome"]["optionId"], "allow_once");
+    let (request_id, tool_name) = evs
+        .iter()
+        .find_map(|e| match e {
+            ProviderEvent::PermissionRequest {
+                request_id,
+                tool_name,
+                ..
+            } => Some((request_id.clone(), tool_name.clone())),
+            _ => None,
+        })
+        .expect("another tool still asks");
+    assert_ne!(tool_name, "xade_tools-xade_check");
+    send(
+        &h,
+        SessionCommand::RespondPermission {
+            request_id,
+            allow: false,
+            updated_input: None,
+        },
+    );
+    let evs = until(&mut h, is_turn).await;
+    assert!(!evs.iter().any(is_permission));
+    assert_eq!(
+        f.reply_to(1)["result"]["outcome"]["optionId"],
+        "reject_once"
+    );
+    shutdown(&mut h).await;
+}
+
+#[tokio::test]
 async fn auto_mode_answers_every_permission_without_an_event() {
     let f = fake("edit_shell_gate");
     let mut h = f.spawn("auto", true, None);
