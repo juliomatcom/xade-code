@@ -42,6 +42,7 @@ fn checks_row(status: CheckStatus, at: Option<OffsetDateTime>) -> CheckRow {
         no_tests: false,
         was_failing: false,
         output_call: None,
+        tree: None,
     }
 }
 
@@ -215,6 +216,7 @@ fn a_reproduced_failure_fixed_in_the_same_turn_ends_without_false_alarms() {
     let edited = Some(LastEdit {
         files: Some(base + Duration::seconds(102)),
         locks: None,
+        tree: None,
     });
     let shown =
         |name: &str| row_named(&data, name).shown_status(edited, OffsetDateTime::UNIX_EPOCH);
@@ -1322,6 +1324,7 @@ fn checks_report_is_out_of_date_after_an_edit_or_restore() {
         Some(LastEdit {
             files: Some(t),
             locks: None,
+            tree: None,
         })
     };
     let c = checks_row(CheckStatus::Passed, Some(at + Duration::seconds(10)));
@@ -1368,9 +1371,14 @@ fn lockfiles_only_stale_a_pass_if_changed_after_it_ended() {
         no_tests: false,
         was_failing: false,
         output_call: None,
+        tree: None,
     };
     let edit = |files: Option<OffsetDateTime>, locks: Option<OffsetDateTime>| {
-        Some(LastEdit { files, locks })
+        Some(LastEdit {
+            files,
+            locks,
+            tree: None,
+        })
     };
     let mid = || Some(start + Duration::seconds(5));
     assert_eq!(
@@ -2507,6 +2515,7 @@ fn newest_edit_time_keeps_existing_lockfiles_apart() {
         LastEdit {
             files: Some(empty_arrival),
             locks: None,
+            tree: None,
         }
     );
     assert!(is_lockfile(&dir.join("package-lock.json")));
@@ -2795,4 +2804,451 @@ fn evaluate_checks_a_plain_turn_without_desktop_code() {
     assert!(summary.reported);
     assert!(!summary.saw_failure);
     assert_eq!(summary.checks_cut, 0);
+}
+
+fn test_git(dir: &Path, args: &[&str]) -> std::process::Output {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn init_test_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    test_git(dir, &["init", "-q"]);
+    test_git(dir, &["config", "user.email", "test@example.com"]);
+    test_git(dir, &["config", "user.name", "Test"]);
+}
+
+fn print_tree(dir: &Path) -> Result<TreePrint, PrintError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(tree_print(dir))
+}
+
+fn write_file(dir: &Path, rel: &str, content: &str) {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, content).unwrap();
+}
+
+#[test]
+fn tree_print_text_round_trips_and_rejects_bad_text() {
+    let print = TreePrint {
+        files: [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0, 1, 2, 3, 4, 5, 6, 7,
+        ],
+        locks: [0xff; 16],
+    };
+    let text = print.to_text();
+    assert_eq!(text.len(), 65);
+    assert_eq!(TreePrint::parse(&text), Some(print));
+    assert_eq!(TreePrint::parse(&text.to_uppercase()), Some(print));
+    assert_eq!(TreePrint::parse("not-a-print"), None);
+    assert_eq!(TreePrint::parse(&format!("{text}:x")), None);
+    assert_eq!(
+        TreePrint::parse(&format!("{}:{}", "0".repeat(31), "0".repeat(32))),
+        None
+    );
+    assert_eq!(
+        TreePrint::parse(&format!("{}:{}", "g".repeat(32), "0".repeat(32))),
+        None
+    );
+}
+
+#[test]
+fn tree_print_sees_a_same_length_edit_right_after_git_add() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let wait = std::time::Duration::from_nanos(u64::from(1_000_000_000 - now.subsec_nanos()))
+        + std::time::Duration::from_millis(5);
+    std::thread::sleep(wait);
+    write_file(dir, "f.txt", "aaaa");
+    test_git(dir, &["add", "f.txt"]);
+    let first = print_tree(dir).unwrap();
+    write_file(dir, "f.txt", "bbbb");
+    std::thread::sleep(std::time::Duration::from_millis(1_200));
+    let second = print_tree(dir).unwrap();
+    assert_ne!(
+        first, second,
+        "a same-length edit after git add must change the print"
+    );
+}
+
+#[test]
+fn tree_print_same_clean_after_add_commit_and_touch() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "a.txt", "one\n");
+    test_git(dir, &["add", "a.txt"]);
+    test_git(dir, &["commit", "-qm", "init"]);
+
+    let clean = print_tree(dir).unwrap();
+    assert_eq!(print_tree(dir).unwrap(), clean, "clean stays the same");
+
+    write_file(dir, "a.txt", "two\n");
+    let edited = print_tree(dir).unwrap();
+    assert_ne!(edited, clean, "an edit changes the print");
+    test_git(dir, &["add", "a.txt"]);
+    assert_eq!(print_tree(dir).unwrap(), edited, "staging changes nothing");
+    test_git(dir, &["commit", "-qm", "two"]);
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        edited,
+        "committing changes nothing"
+    );
+    let now = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join("a.txt"))
+        .unwrap()
+        .set_modified(now)
+        .unwrap();
+    assert_eq!(print_tree(dir).unwrap(), edited, "touch changes nothing");
+}
+
+#[test]
+fn tree_print_changes_on_edit_new_file_delete_and_rename_and_returns_after_undo() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "a.txt", "one\n");
+    test_git(dir, &["add", "a.txt"]);
+    test_git(dir, &["commit", "-qm", "init"]);
+    let base = print_tree(dir).unwrap();
+
+    write_file(dir, "a.txt", "two\n");
+    let edited = print_tree(dir).unwrap();
+    assert_ne!(edited, base);
+    write_file(dir, "a.txt", "one\n");
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        base,
+        "undoing an edit returns the print"
+    );
+
+    write_file(dir, "b.txt", "new\n");
+    let added = print_tree(dir).unwrap();
+    assert_ne!(added, base);
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        base,
+        "removing the new file returns the print"
+    );
+
+    std::fs::remove_file(dir.join("a.txt")).unwrap();
+    assert_ne!(
+        print_tree(dir).unwrap(),
+        base,
+        "a deletion changes the print"
+    );
+    write_file(dir, "a.txt", "one\n");
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        base,
+        "restoring the deleted file returns the print"
+    );
+
+    let renamed = dir.join("renamed.txt");
+    std::fs::rename(dir.join("a.txt"), &renamed).unwrap();
+    assert_ne!(print_tree(dir).unwrap(), base, "a rename changes the print");
+    std::fs::rename(&renamed, dir.join("a.txt")).unwrap();
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        base,
+        "renaming back returns the print"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tree_print_changes_on_chmod_x_and_returns_after_undo() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "a.sh", "echo hi\n");
+    test_git(dir, &["add", "a.sh"]);
+    test_git(dir, &["commit", "-qm", "init"]);
+    let base = print_tree(dir).unwrap();
+    let path = dir.join("a.sh");
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert_ne!(print_tree(dir).unwrap(), base, "chmod +x changes the print");
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o644);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert_eq!(
+        print_tree(dir).unwrap(),
+        base,
+        "undoing chmod returns the print"
+    );
+}
+
+#[test]
+fn tree_print_moves_a_lockfile_edit_into_locks_only() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "src/a.rs", "fn a() {}\n");
+    write_file(dir, "Cargo.lock", "version = 1\n");
+    test_git(dir, &["add", "."]);
+    test_git(dir, &["commit", "-qm", "init"]);
+    let base = print_tree(dir).unwrap();
+
+    write_file(dir, "Cargo.lock", "version = 2\n");
+    let locked = print_tree(dir).unwrap();
+    assert_eq!(locked.files, base.files);
+    assert_ne!(locked.locks, base.locks);
+    write_file(dir, "Cargo.lock", "version = 1\n");
+    assert_eq!(print_tree(dir).unwrap(), base);
+
+    write_file(dir, "src/a.rs", "fn a() { b(); }\n");
+    let source = print_tree(dir).unwrap();
+    assert_ne!(source.files, base.files);
+    assert_eq!(source.locks, base.locks);
+}
+
+#[test]
+fn tree_print_leaves_the_real_index_and_object_store_untouched() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "a.txt", "one\n");
+    test_git(dir, &["add", "a.txt"]);
+    test_git(dir, &["commit", "-qm", "init"]);
+    write_file(dir, "a.txt", "two\n");
+    write_file(dir, "untracked.txt", "new\n");
+    let index = dir.join(".git/index");
+    let before_index = std::fs::read(&index).unwrap();
+    let before_objects = test_git(dir, &["count-objects"]).stdout;
+    let _ = print_tree(dir).unwrap();
+    assert_eq!(
+        std::fs::read(&index).unwrap(),
+        before_index,
+        "real index bytes stay the same"
+    );
+    assert_eq!(
+        test_git(dir, &["count-objects"]).stdout,
+        before_objects,
+        "no objects are written"
+    );
+}
+
+#[test]
+fn tree_print_handles_newline_names_and_an_unborn_repo() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "line\nbreak.txt", "one\n");
+    let first = print_tree(dir).unwrap();
+    write_file(dir, "line\nbreak.txt", "two\n");
+    let second = print_tree(dir).unwrap();
+    assert_ne!(first, second);
+    write_file(dir, "line\nbreak.txt", "one\n");
+    assert_eq!(print_tree(dir).unwrap(), first);
+}
+
+#[test]
+fn tree_print_follows_a_linked_worktree() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let main = temp.path().join("main");
+    init_test_repo(&main);
+    write_file(&main, "a.txt", "one\n");
+    test_git(&main, &["add", "a.txt"]);
+    test_git(&main, &["commit", "-qm", "init"]);
+    let wt = temp.path().join("wt");
+    let wt_str = wt.to_str().unwrap();
+    test_git(&main, &["worktree", "add", "-q", "-b", "work", wt_str]);
+    let base = print_tree(&wt).unwrap();
+    write_file(&wt, "a.txt", "two\n");
+    let changed = print_tree(&wt).unwrap();
+    assert_ne!(changed, base);
+    write_file(&main, "outside.txt", "only main\n");
+    assert_eq!(
+        print_tree(&wt).unwrap(),
+        changed,
+        "main's edits do not affect the worktree"
+    );
+}
+
+#[test]
+fn tree_print_of_a_subfolder_ignores_outside_edits() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path();
+    init_test_repo(dir);
+    write_file(dir, "sub/a.txt", "one\n");
+    write_file(dir, "outside.txt", "one\n");
+    test_git(dir, &["add", "."]);
+    test_git(dir, &["commit", "-qm", "init"]);
+    let sub = dir.join("sub");
+    let base = print_tree(&sub).unwrap();
+    write_file(dir, "outside.txt", "two\n");
+    assert_eq!(print_tree(&sub).unwrap(), base, "outside edits are ignored");
+    write_file(&sub, "a.txt", "two\n");
+    assert_ne!(print_tree(&sub).unwrap(), base, "inside edits count");
+}
+
+#[test]
+fn tree_print_rejects_nested_repos_submodules_and_non_git_folders() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let non_git = temp.path().join("plain");
+    std::fs::create_dir_all(&non_git).unwrap();
+    assert_eq!(print_tree(&non_git).unwrap_err(), PrintError::Unsupported);
+
+    let nested_root = temp.path().join("nested-root");
+    init_test_repo(&nested_root);
+    write_file(&nested_root, "a.txt", "one\n");
+    test_git(&nested_root, &["add", "a.txt"]);
+    test_git(&nested_root, &["commit", "-qm", "init"]);
+    let nested = nested_root.join("nested");
+    init_test_repo(&nested);
+    write_file(&nested, "n.txt", "n\n");
+    assert_eq!(
+        print_tree(&nested_root).unwrap_err(),
+        PrintError::Unsupported
+    );
+
+    let sub_root = temp.path().join("sub-root");
+    init_test_repo(&sub_root);
+    write_file(&sub_root, "a.txt", "one\n");
+    test_git(&sub_root, &["add", "a.txt"]);
+    test_git(&sub_root, &["commit", "-qm", "init"]);
+    std::fs::create_dir_all(sub_root.join("sub")).unwrap();
+    test_git(
+        &sub_root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,sub",
+        ],
+    );
+    assert_eq!(print_tree(&sub_root).unwrap_err(), PrintError::Unsupported);
+}
+
+#[test]
+fn shown_status_adds_the_tree_print_to_the_time_rule() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let later = at + Duration::seconds(10);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let other = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    let row = |tree| CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(at),
+        ended_at: Some(at),
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+        tree,
+    };
+    let edit = |files, locks, tree| Some(LastEdit { files, locks, tree });
+
+    assert_eq!(
+        row(Some(print)).shown_status(edit(None, None, Some((print, at))), later),
+        CheckStatus::Passed,
+        "equal prints cancel the restart rule"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(edit(None, None, Some((other, at))), at),
+        CheckStatus::OutOfDate,
+        "different prints are out of date"
+    );
+    assert_eq!(
+        row(None).shown_status(edit(None, None, Some((print, at))), later),
+        CheckStatus::OutOfDate,
+        "no stored print keeps the restart rule"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(edit(None, None, None), later),
+        CheckStatus::OutOfDate,
+        "no tree now keeps the restart rule"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(Some(LastEdit::default()), later),
+        CheckStatus::OutOfDate,
+        "no tree now keeps the restart rule"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(None, at),
+        CheckStatus::Passed,
+        "in the same app run no print either side keeps 2.8 behavior"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            edit(Some(at + Duration::seconds(1)), None, Some((print, at))),
+            at
+        ),
+        CheckStatus::OutOfDate,
+        "equal prints with a later file edit are still out of date"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            edit(None, Some(at + Duration::seconds(1)), Some((print, at))),
+            at
+        ),
+        CheckStatus::OutOfDate,
+        "equal prints with a later lockfile edit are out of date"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(edit(None, None, Some((print, later))), at),
+        CheckStatus::Passed,
+        "equal prints with a shorter time rule stay green"
+    );
+}
+
+#[test]
+fn last_edit_merge_keeps_the_later_tree_and_newest_ignores_it() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let first = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let second = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    let a = LastEdit {
+        files: None,
+        locks: None,
+        tree: Some((first, at)),
+    };
+    let b = LastEdit {
+        files: None,
+        locks: None,
+        tree: Some((second, at + Duration::seconds(1))),
+    };
+    assert_eq!(a.merge(b).tree, b.tree);
+    assert_eq!(b.merge(a).tree, b.tree);
+    assert_eq!(a.newest(), None);
 }

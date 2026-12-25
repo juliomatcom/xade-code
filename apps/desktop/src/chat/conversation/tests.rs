@@ -130,6 +130,8 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         computer_on: false,
         computer_waits: false,
         running_checks: Default::default(),
+        prints: Default::default(),
+        has_tree_print: false,
         turn_files: Default::default(),
         sent_model: String::new(),
         sent_effort: xade_core::Effort::Default,
@@ -2895,6 +2897,7 @@ fn the_result_card_review_icon_states_follow_the_review() {
             edited.map(|at| xade_proof::LastEdit {
                 files: Some(at),
                 locks: None,
+                tree: None,
             }),
             started,
         )

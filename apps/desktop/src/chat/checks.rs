@@ -1202,6 +1202,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             },
             CheckRow {
                 status: CheckStatus::Failed,
@@ -1214,6 +1215,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             },
         ];
         let mut ordered = rows;
@@ -1263,6 +1265,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         assert_eq!(tone(row.status), CheckTone::Grey);
         assert_eq!(
@@ -1347,6 +1350,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed);
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
@@ -1367,6 +1371,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed);
         assert_eq!(tip, "Passed\nAll tests\nscript (4 lines)");
@@ -1446,6 +1451,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         let long_row = row("long", long);
         let short_row = row("short", "cargo test");
@@ -1592,6 +1598,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         }
     }
 
@@ -1651,6 +1658,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         assert_eq!(
             duration_tooltip(&row(Some(start + time::Duration::milliseconds(999)))),
@@ -1684,6 +1692,7 @@ mod tests {
             no_tests: false,
             was_failing: true,
             output_call: None,
+            tree: None,
         };
         assert_eq!(
             row_tooltip(&row, CheckStatus::Passed),
@@ -1709,6 +1718,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: Some("c0".into()),
+            tree: None,
         };
         let (chip_text, _) = detail_chip_text(&row.detail, row.detail_is_command);
         assert_eq!(

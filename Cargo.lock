@@ -7084,7 +7084,10 @@ name = "xade-proof"
 version = "0.51.1"
 dependencies = [
  "serde_json",
+ "sha2",
+ "tempfile",
  "time",
+ "tokio",
  "uuid",
  "xade-core",
 ]
@@ -7166,6 +7169,7 @@ dependencies = [
  "tracing",
  "uuid",
  "xade-core",
+ "xade-proof",
 ]
 
 [[package]]

@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 
 use crate::resolve::{CheckRow, CheckStatus};
+use crate::tree_print::TreePrint;
 
 impl CheckRow {
-    /// Applies the freshness rule: an edit after the check, or a restored session, is out of date.
+    /// Applies the freshness rule: an edit after the check, a different tree print, or a
+    /// restored session without a matching print, is out of date.
     pub fn shown_status(
         &self,
         workspace_last_edit: Option<LastEdit>,
@@ -24,7 +26,15 @@ impl CheckRow {
                 let locks_changed = workspace_last_edit
                     .and_then(|edit| edit.locks)
                     .is_some_and(|t| t > self.ended_at.unwrap_or(at));
-                if at < app_started_at || files_changed || locks_changed {
+                let same = match (self.tree, workspace_last_edit.and_then(|edit| edit.tree)) {
+                    (Some(a), Some((b, _))) => Some(a == b),
+                    _ => None,
+                };
+                let out_of_date = files_changed
+                    || locks_changed
+                    || same == Some(false)
+                    || (at < app_started_at && same != Some(true));
+                if out_of_date {
                     return CheckStatus::OutOfDate;
                 }
             }
@@ -53,6 +63,8 @@ pub(crate) fn ancestor_edit_time(path: &Path, arrival: OffsetDateTime) -> Offset
 pub struct LastEdit {
     pub files: Option<OffsetDateTime>,
     pub locks: Option<OffsetDateTime>,
+    /// The latest known tree print of the root and when its print started.
+    pub tree: Option<(TreePrint, OffsetDateTime)>,
 }
 
 impl LastEdit {
@@ -64,6 +76,11 @@ impl LastEdit {
         Self {
             files: later(self.files, other.files),
             locks: later(self.locks, other.locks),
+            tree: match (self.tree, other.tree) {
+                (Some(a), Some(b)) if b.1 > a.1 => Some(b),
+                (Some(a), _) => Some(a),
+                (None, b) => b,
+            },
         }
     }
 }
@@ -109,6 +126,7 @@ pub fn newest_edit_time(files: &[(PathBuf, bool)], arrival: OffsetDateTime) -> L
         return LastEdit {
             files: Some(arrival),
             locks: None,
+            tree: None,
         };
     }
     let mut out = LastEdit::default();

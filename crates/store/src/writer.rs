@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, Message, MultiSession, MultiSessionId, QuotaWindow, Role,
     ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId, TeamMessage,
-    TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
+    TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -56,6 +56,12 @@ pub enum WriteOp {
         session_id: SessionId,
         tool_use_id: String,
         end: TaskEnd,
+    },
+    /// Records on a stored tool result the working-tree print of its passing check.
+    SetTreePrint {
+        session_id: SessionId,
+        tool_use_id: String,
+        print: String,
     },
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
@@ -172,6 +178,7 @@ impl WriteOp {
             WriteOp::InsertMessage(_)
                 | WriteOp::UpdateSession { .. }
                 | WriteOp::SetBackgroundEnd { .. }
+                | WriteOp::SetTreePrint { .. }
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
@@ -590,6 +597,24 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 tool_use_id,
                 format!("$.{BACKGROUND_END_KEY}"),
                 end.as_str()
+            ])?;
+        }
+        WriteOp::SetTreePrint {
+            session_id,
+            tool_use_id,
+            print,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{TREE_PRINT_KEY}"),
+                print
             ])?;
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {

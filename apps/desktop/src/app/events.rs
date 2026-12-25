@@ -991,6 +991,7 @@ impl App {
         let dir = vm.cwd.clone();
         let active_repo = vm.active_repo.clone();
         let workspace_id = vm.session.workspace_id;
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
         let mut touched = None;
         let mut refresh_git = false;
         let mut refresh_cards = false;
@@ -1043,6 +1044,33 @@ impl App {
                 vm.live_text.clear();
                 vm.thinking_tokens = None;
                 vm.status_text = None;
+                let timed_out = self
+                    .tree_print_timeouts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&root);
+                if dir == root && !timed_out && xade_proof::is_shell_tool(&name) {
+                    if let Some((command, background)) =
+                        xade_proof::call_command(&name, &input_json)
+                    {
+                        if !background && xade_proof::is_check(&command) {
+                            let cwd = dir.clone();
+                            let print_root = root.clone();
+                            let timeouts = Arc::clone(&self.tree_print_timeouts);
+                            let handle = self.rt.spawn(async move {
+                                let result = xade_proof::tree_print(&cwd).await;
+                                if matches!(result, Err(xade_proof::PrintError::TimedOut)) {
+                                    timeouts
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(print_root);
+                                }
+                                result
+                            });
+                            vm.prints.insert(tool_use_id.clone(), handle);
+                        }
+                    }
+                }
                 let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let mut m = super::session_vm::new_message_at(
                     vm,
@@ -1076,8 +1104,40 @@ impl App {
                 if !is_error {
                     touched = vm.touched_path(&tool_use_id);
                 }
-                if xade_core::is_background_result(structured_json.as_deref()) {
+                let background_result = xade_core::is_background_result(structured_json.as_deref());
+                if background_result {
                     vm.background_started(tool_use_id.clone());
+                }
+                if let Some(handle) = vm.prints.remove(&tool_use_id) {
+                    if !handle.is_finished() {
+                        handle.abort();
+                    } else if !background_result {
+                        let session = id;
+                        let tool_id = tool_use_id.clone();
+                        let print_root = root.clone();
+                        let cwd = dir.clone();
+                        let bridge = self.bridge.clone();
+                        self.rt.spawn(async move {
+                            let before = match handle.await {
+                                Ok(result) => result,
+                                Err(_) => Err(xade_proof::PrintError::Unsupported),
+                            };
+                            let taken_at = OffsetDateTime::now_utc();
+                            let after = if matches!(before, Err(xade_proof::PrintError::TimedOut)) {
+                                Err(xade_proof::PrintError::TimedOut)
+                            } else {
+                                xade_proof::tree_print(&cwd).await
+                            };
+                            bridge.send(UiMsg::CheckPrint {
+                                session,
+                                tool_use_id: tool_id,
+                                root: print_root,
+                                taken_at,
+                                before,
+                                after,
+                            });
+                        });
+                    }
                 }
                 let mut m = super::session_vm::new_message_at(
                     vm,
@@ -1174,6 +1234,7 @@ impl App {
             }
             ProviderEvent::TurnComplete { usage, .. } => {
                 vm.pending_turn_start = false;
+                vm.clear_prints();
                 // The turn may have redrawn a picture the chat shows.
                 self.media.refresh_files();
                 quota_stale = true;

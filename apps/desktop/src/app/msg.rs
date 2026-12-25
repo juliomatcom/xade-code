@@ -118,6 +118,15 @@ pub enum UiMsg {
         /// The tree as the turn ended: where the next turn starts.
         next_base: Option<crate::chat::turn_files::Snapshot>,
     },
+    /// A recognized check's two tree prints finished; the pass stores `after` when unchanged.
+    CheckPrint {
+        session: SessionId,
+        tool_use_id: String,
+        root: PathBuf,
+        taken_at: OffsetDateTime,
+        before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+        after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+    },
     /// The newest edit time found in a workspace after a turn's file changes.
     WorkspaceEditTime {
         root: PathBuf,

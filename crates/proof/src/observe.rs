@@ -15,6 +15,7 @@ use crate::shell::{
     call_command, command_tokens, is_command_segment, is_shell_tool, matching_tokens,
     normalize_command, shell_words, split_segments, unwrap_shell,
 };
+use crate::tree_print::TreePrint;
 
 /// One shell call Xade observed in a turn, regardless of whether it looks like a build or test.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub(crate) struct ObservedCheck {
     pub background_call: Option<String>,
     /// The tool call's id, when its output can be opened; `None` for background and subagent runs.
     pub call_id: Option<String>,
+    /// The stored working-tree print of the run, when one was saved for it.
+    pub tree: Option<TreePrint>,
 }
 
 /// Every shell tool call in the turn, including shell runs saved from subagent calls.
@@ -235,6 +238,10 @@ pub(crate) fn observe_command(
     if zero_tests && outcome == CheckOutcome::Passed {
         outcome = CheckOutcome::Ran;
     }
+    let tree = (!background && !background_result && output_call.is_some())
+        .then(|| xade_core::tree_print(structured_json))
+        .flatten()
+        .and_then(|text| TreePrint::parse(&text));
     ObservedCheck {
         normalized_cmd: normalize_command(&command),
         tokens,
@@ -250,6 +257,7 @@ pub(crate) fn observe_command(
         ended_at,
         background_call: background_result.then(|| call_id.to_string()),
         call_id: output_call,
+        tree,
     }
 }
 

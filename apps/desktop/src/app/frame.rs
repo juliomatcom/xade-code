@@ -73,6 +73,61 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The workspace root whose tree print the focused session or team shows, when it has one.
+    pub(super) fn shown_tree_print_root(&self) -> Option<PathBuf> {
+        if let Some(id) = self.focused_session() {
+            let vm = self.sessions.get(&id)?;
+            return vm.has_tree_print.then(|| {
+                workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd)
+            });
+        }
+        let mid = self.focused_multi_session()?;
+        let vm = self.multi_sessions.get(&mid)?;
+        let printed = vm
+            .member_ids
+            .iter()
+            .any(|sid| self.sessions.get(sid).is_some_and(|vm| vm.has_tree_print));
+        printed.then(|| workspace_root_for(&self.home.workspaces, vm.multi.workspace_id, &vm.cwd))
+    }
+
+    /// Takes a fresh tree print of `root` off the UI thread, one at a time per root.
+    pub(super) fn refresh_tree_print(&mut self, root: PathBuf) {
+        if self.tree_print_timed_out(&root)
+            || !self
+                .tree_print_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.clone())
+        {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let inflight = Arc::clone(&self.tree_print_inflight);
+        let timeouts = Arc::clone(&self.tree_print_timeouts);
+        self.rt.spawn(async move {
+            let started_at = OffsetDateTime::now_utc();
+            let at = match xade_proof::tree_print(&root).await {
+                Ok(print) => LastEdit {
+                    tree: Some((print, started_at)),
+                    ..Default::default()
+                },
+                Err(xade_proof::PrintError::TimedOut) => {
+                    timeouts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(root.clone());
+                    LastEdit::default()
+                }
+                Err(xade_proof::PrintError::Unsupported) => LastEdit::default(),
+            };
+            inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&root);
+            bridge.send(UiMsg::WorkspaceEditTime { root, at });
+        });
+    }
+
     /// Drains the bridge and runs timers; no painting here.
     pub(super) fn update(&mut self, ctx: &egui::Context) {
         if let Some(reason) = self.writer.take_failure() {
@@ -182,6 +237,9 @@ impl App {
                             .collect();
                         for r in others {
                             self.refresh_git(r);
+                        }
+                        if let Some(root) = self.shown_tree_print_root() {
+                            self.refresh_tree_print(root);
                         }
                     }
                     self.refresh_git(d);

@@ -213,6 +213,10 @@ pub struct App {
     pub(crate) app_started_at: OffsetDateTime,
     /// Newest edit seen in each workspace root, by root path.
     pub(crate) workspace_last_edit: HashMap<PathBuf, LastEdit>,
+    /// Workspace roots whose tree print is running now; one at a time per root.
+    tree_print_inflight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// Workspace roots whose tree print timed out in this run.
+    tree_print_timeouts: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// An initial `xade <path>` session waiting for providers still running their preflight,
     /// recording the target workspace in case `home.scope` changes while waiting.
     deferred_new_session: Option<WorkspaceId>,
@@ -478,6 +482,7 @@ pub(crate) fn spawn_turn_edit_scan(
                 at: LastEdit {
                     files: Some(arrival),
                     locks: None,
+                    tree: None,
                 },
             });
         }
@@ -500,11 +505,13 @@ pub(crate) fn spawn_turn_edit_scan(
             .unwrap_or(LastEdit {
                 files: Some(arrival),
                 locks: None,
+                tree: None,
             });
         let at = if untracked {
             LastEdit {
                 files: Some(at.files.map_or(arrival, |files| files.max(arrival))),
                 locks: at.locks,
+                tree: None,
             }
         } else {
             at
@@ -521,6 +528,7 @@ impl App {
             LastEdit {
                 files: Some(at),
                 locks: None,
+                tree: None,
             },
         );
     }
@@ -530,6 +538,66 @@ impl App {
             .entry(root)
             .and_modify(|old| *old = old.merge(at))
             .or_insert(at);
+    }
+
+    pub(crate) fn note_tree_print_timeout(&self, root: PathBuf) {
+        self.tree_print_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(root);
+    }
+
+    pub(crate) fn tree_print_timed_out(&self, root: &Path) -> bool {
+        self.tree_print_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(root)
+    }
+
+    fn on_check_print(
+        &mut self,
+        session: SessionId,
+        tool_use_id: String,
+        root: PathBuf,
+        taken_at: OffsetDateTime,
+        before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+        after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+    ) {
+        if matches!(before, Err(xade_proof::PrintError::TimedOut))
+            || matches!(after, Err(xade_proof::PrintError::TimedOut))
+        {
+            self.note_tree_print_timeout(root.clone());
+        }
+        let Ok(after) = after else {
+            return;
+        };
+        if let Ok(before) = before {
+            if before.files == after.files {
+                let text = after.to_text();
+                if let Some(vm) = self.sessions.get_mut(&session) {
+                    if let Some(result) = vm.messages.iter_mut().rev().find(|m| {
+                        m.role == Role::ToolResult
+                            && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                    }) {
+                        xade_core::set_tree_print(&mut result.tool_payload_json, &text);
+                    }
+                    vm.result_cards = Default::default();
+                    vm.has_tree_print = true;
+                }
+                let _ = self.writer.send(WriteOp::SetTreePrint {
+                    session_id: session,
+                    tool_use_id,
+                    print: text,
+                });
+            }
+        }
+        self.merge_workspace_edit(
+            root,
+            LastEdit {
+                tree: Some((after, taken_at)),
+                ..Default::default()
+            },
+        );
     }
 
     /// The newest edit seen in `workspace_id`'s root (or the session folder when absent).
@@ -642,6 +710,8 @@ impl App {
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
+            tree_print_inflight: Default::default(),
+            tree_print_timeouts: Default::default(),
             deferred_new_session: None,
             last_provider_loaded: false,
             editors: Editors::default(),
@@ -839,6 +909,8 @@ impl App {
             started_at: Instant::now(),
             app_started_at: OffsetDateTime::now_utc(),
             workspace_last_edit: HashMap::new(),
+            tree_print_inflight: Default::default(),
+            tree_print_timeouts: Default::default(),
             deferred_new_session: None,
             last_provider_loaded: true,
             editors: Editors::default(),
@@ -1282,7 +1354,19 @@ impl App {
                     }
                 }
             }
-            UiMsg::WorkspaceEditTime { root, at } => self.merge_workspace_edit(root, at),
+            UiMsg::WorkspaceEditTime { root, at } => {
+                if at != LastEdit::default() {
+                    self.merge_workspace_edit(root, at);
+                }
+            }
+            UiMsg::CheckPrint {
+                session,
+                tool_use_id,
+                root,
+                taken_at,
+                before,
+                after,
+            } => self.on_check_print(session, tool_use_id, root, taken_at, before, after),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {

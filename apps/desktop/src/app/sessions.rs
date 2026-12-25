@@ -798,6 +798,10 @@ impl App {
         } else {
             session.sent_effort
         };
+        let has_tree_print = messages.iter().any(|m| {
+            m.role == Role::ToolResult
+                && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
+        });
         SessionVm {
             cwd,
             active_repo: None,
@@ -830,6 +834,8 @@ impl App {
             computer_on: false,
             computer_waits: false,
             running_checks: Default::default(),
+            prints: Default::default(),
+            has_tree_print,
             turn_files: Default::default(),
             sent_model,
             sent_effort,

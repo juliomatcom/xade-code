@@ -130,6 +130,8 @@ fn vm() -> SessionVm {
         computer_on: false,
         computer_waits: false,
         running_checks: Default::default(),
+        prints: Default::default(),
+        has_tree_print: false,
         turn_files: Default::default(),
         sent_model: String::new(),
         sent_effort: xade_core::Effort::Default,

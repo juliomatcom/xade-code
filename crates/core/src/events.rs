@@ -9,6 +9,10 @@ pub const SHELL_EXIT_CODE_KEY: &str = "exit_code";
 /// Tool-result JSON key holding how a background call ended, added to the stored row once known.
 pub const BACKGROUND_END_KEY: &str = "xadeBackgroundEnd";
 
+/// Tool-result JSON key holding the working-tree print of a recognized check, added once the
+/// check's run is confirmed unchanged.
+pub const TREE_PRINT_KEY: &str = "xadeTreePrint";
+
 /// Tool-result JSON key holding the shell commands a subagent ran under that call.
 pub const SUBAGENT_SHELL_KEY: &str = "xadeSubagentShell";
 
@@ -110,6 +114,27 @@ pub fn set_background_end(payload: &mut Option<String>, end: TaskEnd) {
     };
     if let Some(object) = value.as_object_mut() {
         object.insert(BACKGROUND_END_KEY.to_string(), end.as_str().into());
+        *payload = Some(value.to_string());
+    }
+}
+
+/// The stored working-tree print of a tool result, when present and well-formed.
+pub fn tree_print(structured_json: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(structured_json?).ok()?;
+    value.get(TREE_PRINT_KEY)?.as_str().map(str::to_string)
+}
+
+/// Writes `print` into a tool result's payload JSON; a payload that is not an object is kept.
+pub fn set_tree_print(payload: &mut Option<String>, print: &str) {
+    let mut value = match payload.as_deref() {
+        None => serde_json::json!({}),
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) => value,
+            Err(_) => return,
+        },
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(TREE_PRINT_KEY.to_string(), print.into());
         *payload = Some(value.to_string());
     }
 }

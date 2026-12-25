@@ -2703,3 +2703,369 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn proof_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn init_proof_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    proof_git(dir, &["init", "-q"]);
+    proof_git(dir, &["config", "user.email", "test@example.com"]);
+    proof_git(dir, &["config", "user.name", "Test"]);
+}
+
+fn proof_write(dir: &std::path::Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+fn proof_session(app: &mut App, ws: WorkspaceId, sid: SessionId, cwd: &std::path::Path) {
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.workspace_id = ws;
+    vm.cwd = cwd.to_path_buf();
+    vm.status = SessionStatus::Idle;
+    app.sessions.insert(sid, vm);
+}
+
+fn send_check_tool_use(app: &mut App, sid: SessionId, id: &str, input: &str) {
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: id.into(),
+            name: "Bash".into(),
+            input_json: input.into(),
+        },
+        OffsetDateTime::now_utc(),
+    );
+}
+
+fn send_check_tool_result(app: &mut App, sid: SessionId, id: &str, structured_json: Option<&str>) {
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: id.into(),
+            output: "test result: ok. 1 passed; 0 failed".into(),
+            is_error: false,
+            structured_json: structured_json.map(str::to_string),
+        },
+        OffsetDateTime::now_utc(),
+    );
+}
+
+fn wait_print_finished(app: &App, sid: SessionId, id: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let finished = app
+            .sessions
+            .get(&sid)
+            .and_then(|vm| vm.prints.get(id))
+            .is_some_and(|handle| handle.is_finished());
+        if finished {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tree print for {id} did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn pump_until_tree(app: &mut App, ws: WorkspaceId, root: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while app
+        .workspace_last_edit_for(ws, root)
+        .and_then(|edit| edit.tree)
+        .is_none()
+    {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "CheckPrint did not arrive");
+        let msg = app
+            .events_rx
+            .recv_timeout(left)
+            .expect("CheckPrint bridge message");
+        app.on_msg(msg);
+    }
+}
+
+fn check_payload(app: &App, sid: SessionId, id: &str) -> Option<String> {
+    app.sessions.get(&sid)?.messages.iter().rev().find_map(|m| {
+        (m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(id))
+            .then(|| m.tool_payload_json.clone())
+            .flatten()
+    })
+}
+
+fn stored_check_print(app: &App, sid: SessionId, id: &str) -> Option<String> {
+    xade_core::tree_print(check_payload(app, sid, id).as_deref())
+}
+
+#[test]
+fn a_check_whose_source_changed_during_the_run_stores_no_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "src/a.rs", "fn a() {}\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(&mut app, sid, "check-1", r#"{"command":"cargo test"}"#);
+    wait_print_finished(&app, sid, "check-1");
+    proof_write(&repo, "src/a.rs", "fn a() { edited(); }\n");
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    pump_until_tree(&mut app, ws, &repo);
+
+    assert_eq!(stored_check_print(&app, sid, "check-1"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_check_that_only_changed_its_lockfile_stores_the_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "src/a.rs", "fn a() {}\n");
+    proof_write(&repo, "Cargo.lock", "version = 1\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(&mut app, sid, "check-1", r#"{"command":"cargo test"}"#);
+    wait_print_finished(&app, sid, "check-1");
+    proof_write(&repo, "Cargo.lock", "version = 2\n");
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    pump_until_tree(&mut app, ws, &repo);
+
+    let stored = stored_check_print(&app, sid, "check-1").expect("print is stored");
+    let parsed = xade_proof::TreePrint::parse(&stored).unwrap();
+    let now = rt.block_on(xade_proof::tree_print(&repo)).unwrap();
+    assert_eq!(parsed, now);
+    assert!(app.sessions[&sid].has_tree_print);
+    assert_eq!(
+        app.workspace_last_edit_for(ws, &repo)
+            .and_then(|edit| edit.tree)
+            .map(|(print, _)| print),
+        Some(parsed)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_check_or_background_result_stores_no_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "a.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(
+        &mut app,
+        sid,
+        "bg-1",
+        r#"{"command":"cargo test","run_in_background":true}"#,
+    );
+    assert!(app.sessions[&sid].prints.is_empty());
+    send_check_tool_result(&mut app, sid, "bg-1", Some(r#"{"backgroundTaskId":"b1"}"#));
+    assert_eq!(stored_check_print(&app, sid, "bg-1"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+
+    send_check_tool_use(&mut app, sid, "bg-2", r#"{"command":"cargo test"}"#);
+    wait_print_finished(&app, sid, "bg-2");
+    send_check_tool_result(&mut app, sid, "bg-2", Some(r#"{"backgroundTaskId":"b2"}"#));
+    assert_eq!(stored_check_print(&app, sid, "bg-2"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+    assert!(app.sessions[&sid].prints.is_empty());
+    std::thread::sleep(Duration::from_millis(50));
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    assert!(app.workspace_last_edit_for(ws, &repo).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_check_outside_the_workspace_root_stores_no_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "a.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let sub = repo.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let ws = WorkspaceId::new();
+    app.home.workspaces.push(xade_core::Workspace {
+        id: ws,
+        root_path: repo.clone(),
+        display_name: "repo".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    });
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &sub);
+
+    send_check_tool_use(&mut app, sid, "check-1", r#"{"command":"cargo test"}"#);
+    assert!(app.sessions[&sid].prints.is_empty());
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    assert_eq!(stored_check_print(&app, sid, "check-1"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+    std::thread::sleep(Duration::from_millis(50));
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    assert!(app.workspace_last_edit_for(ws, &repo).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_result_before_its_first_print_finished_stores_no_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, ".gitattributes", "slow.txt filter=slow\n");
+    proof_write(&repo, "slow.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    proof_git(&repo, &["config", "filter.slow.clean", "sleep 0.5; cat"]);
+    proof_git(&repo, &["config", "filter.slow.required", "true"]);
+    proof_write(&repo, "slow.txt", "two\n");
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(&mut app, sid, "check-1", r#"{"command":"cargo test"}"#);
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    assert!(app.sessions[&sid].prints.is_empty());
+    assert_eq!(stored_check_print(&app, sid, "check-1"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+    std::thread::sleep(Duration::from_millis(600));
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    assert!(
+        app.workspace_last_edit_for(ws, &repo).is_none(),
+        "aborted print sent nothing"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tree_print_timeout_is_not_retried_within_the_run() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, ".gitattributes", "slow.txt filter=slow\n");
+    proof_write(&repo, "slow.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let fifo = dir.join("blocked");
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    let calls = dir.join("calls");
+    let filter = format!(
+        "echo called >> '{}'; read line < '{}'; cat",
+        calls.display(),
+        fifo.display()
+    );
+    proof_git(&repo, &["config", "filter.slow.clean", &filter]);
+    proof_git(&repo, &["config", "filter.slow.required", "true"]);
+    proof_write(&repo, "slow.txt", "two\n");
+
+    app.refresh_tree_print(repo.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !app.tree_print_timed_out(&repo) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tree print did not time out"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .matches("called")
+            .count(),
+        1
+    );
+    {
+        use std::io::Write;
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        let _ = writer.write_all(b"\n");
+    }
+    let _ = std::fs::remove_file(&calls);
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    app.refresh_tree_print(repo.clone());
+    std::thread::sleep(Duration::from_millis(200));
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    assert!(
+        !calls.exists(),
+        "a root that timed out is not printed again until restart"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn loading_messages_sets_the_stored_print_flag() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let template = crate::chat::composer::test_support::vm(String::new());
+    let mut session = template.session.clone();
+    session.id = SessionId::new();
+    session.workspace_id = ws;
+    let mut result =
+        crate::app::new_message(&template, Role::ToolResult, "ok".into(), Some("t1".into()));
+    result.session_id = session.id;
+    let mut payload = None;
+    let print = xade_proof::TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    xade_core::set_tree_print(&mut payload, &print.to_text());
+    result.tool_payload_json = payload;
+    let vm = app.build_session_vm(session, vec![result], SessionStatus::Idle);
+    assert!(vm.has_tree_print);
+    let _ = std::fs::remove_dir_all(dir);
+}

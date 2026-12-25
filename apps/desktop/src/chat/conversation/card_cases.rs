@@ -722,6 +722,7 @@ pub(crate) fn workspace_last_edit(case: &Case) -> Option<xade_proof::LastEdit> {
     (case.group == GroupCase::SixOutOfDate).then(|| xade_proof::LastEdit {
         files: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
         locks: None,
+        tree: None,
     })
 }
 

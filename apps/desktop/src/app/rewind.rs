@@ -647,6 +647,10 @@ impl App {
             vm.sent_model.clear();
         }
         vm.session.provider_session_id = None;
+        vm.has_tree_print = messages.iter().any(|m| {
+            m.role == Role::ToolResult
+                && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
+        });
         vm.messages = messages;
         vm.changes = Default::default();
         vm.pending_permission = None;

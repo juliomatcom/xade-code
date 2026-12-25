@@ -14,7 +14,7 @@
 - Import (`WriteOp::ImportSession`) upserts the workspace by path and the session by provider id in one transaction, never touches an `xade` origin row, replaces messages (and their search rows), and keeps effort, cost and a known context max.
 - `workspaces.is_open` is what the sidebar lists: set by Add Directory and `TouchWorkspace` (any session open or create), cleared by `WriteOp::CloseWorkspace`, never set by Import; Home cards and names still use every workspace.
 - `WriteOp::InsertSessionWithMessages` stores a fork's session row and all its messages in one transaction (a failure leaves nothing); search rows come from the triggers.
-- `WriteOp::SetBackgroundEnd` is the one in-place message edit: it adds `xadeBackgroundEnd` to a tool result's `tool_payload_json`, so a background check's result survives a restart.
+- `WriteOp::SetBackgroundEnd` and `WriteOp::SetTreePrint` are the in-place message edits: they add `xadeBackgroundEnd` or `xadeTreePrint` to a tool result's `tool_payload_json`, so a background check's end or a pass's working-tree print survives a restart.
 - `messages.provider_id` (V5, nullable) is the provider that wrote a message when it is not its session's: a fork sets it on every copied message (source's own, else the source session's), so history keeps its avatar through forks; `None` is the session's provider.
 - Deltas and session status are never stored; there is no attachments table yet.
 - Every Import skips sessions whose cwd is missing or under a temp root (`throwaway::is_throwaway_dir`), first running `WriteOp::PruneThrowaway`: deletes `claude_code` sessions in throwaway workspaces, then session-less throwaway workspaces.

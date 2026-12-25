@@ -20,9 +20,10 @@ pub mod token_rate;
 pub use computer::ComputerMcpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
 pub use events::{
-    background_end, is_background_result, set_background_end, set_subagent_shell, subagent_shell,
-    ProviderEvent, SessionCommand, SubagentShell, TaskEnd, BACKGROUND_END_KEY, SHELL_EXIT_CODE_KEY,
-    SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_KEY, SUBAGENT_SHELL_MAX,
+    background_end, is_background_result, set_background_end, set_subagent_shell, set_tree_print,
+    subagent_shell, tree_print, ProviderEvent, SessionCommand, SubagentShell, TaskEnd,
+    BACKGROUND_END_KEY, SHELL_EXIT_CODE_KEY, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_KEY,
+    SUBAGENT_SHELL_MAX, TREE_PRINT_KEY,
 };
 pub use ids::{MultiSessionId, ProviderId, ScheduleId, SessionId, TeamId, WorkspaceId};
 pub use memory::{

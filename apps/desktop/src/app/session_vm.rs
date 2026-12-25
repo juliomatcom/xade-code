@@ -17,6 +17,13 @@ pub struct SessionVm {
     pub background: u32,
     /// Tool calls whose background command has not ended; their card rows spin.
     pub running_checks: std::collections::HashSet<String>,
+    /// Prints of the working tree taken before recognized shell checks, by tool call id.
+    pub prints: std::collections::HashMap<
+        String,
+        tokio::task::JoinHandle<Result<xade_proof::TreePrint, xade_proof::PrintError>>,
+    >,
+    /// Whether a message in this session carries a stored tree print.
+    pub has_tree_print: bool,
     /// Messages held while a turn runs; the oldest goes out when the session turns idle.
     pub queued: std::collections::VecDeque<String>,
     pub messages: Vec<Message>,
@@ -224,6 +231,14 @@ impl SessionVm {
         if !self.running_checks.is_empty() {
             self.running_checks.clear();
             self.result_cards = Default::default();
+        }
+        self.clear_prints();
+    }
+
+    /// Stops the check tree prints still running for the turn.
+    pub fn clear_prints(&mut self) {
+        for (_, handle) in self.prints.drain() {
+            handle.abort();
         }
     }
 

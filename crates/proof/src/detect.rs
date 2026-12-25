@@ -119,6 +119,11 @@ pub(crate) fn detect_command(command: &str) -> Option<(CheckKind, Runner)> {
     detected_segment(command).map(|(_, found)| found)
 }
 
+/// Whether the command runs a recognizable check.
+pub fn is_check(command: &str) -> bool {
+    detect_command(command).is_some()
+}
+
 /// The shell segment holding the detected check, for row names.
 pub(crate) fn detected_check_segment(command: &str) -> Option<&str> {
     detected_segment(command).map(|(segment, _)| segment)

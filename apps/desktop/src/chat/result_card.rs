@@ -1740,6 +1740,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         }
     }
 
@@ -2043,6 +2044,7 @@ mod tests {
                     no_tests: false,
                     was_failing: false,
                     output_call: None,
+                    tree: None,
                 },
                 CheckRow {
                     status: CheckStatus::Failed,
@@ -2055,6 +2057,7 @@ mod tests {
                     no_tests: false,
                     was_failing: false,
                     output_call: None,
+                    tree: None,
                 },
             ],
             ..TurnResultData::default()
@@ -2238,6 +2241,7 @@ mod tests {
                         no_tests: false,
                         was_failing: false,
                         output_call: None,
+                        tree: None,
                     }],
                     ..TurnResultData::default()
                 },
@@ -2355,6 +2359,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         let file = FileChange {
             path: PathBuf::from("/tmp/a.rs"),
@@ -2477,6 +2482,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             })
             .collect();
         for (pane, fits) in [(1600.0, true), (500.0, false)] {
@@ -2810,6 +2816,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             })
             .collect();
         let items = closed_items(&rows, &statuses);
@@ -2851,6 +2858,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             };
             let one = closed_items(&[row(0)], &[status]);
             assert!(one[0].label.starts_with("1 "), "{}", one[0].label);
@@ -3045,6 +3053,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         if review == ShotReview::Stale {
             vec![
@@ -3779,6 +3788,7 @@ mod tests {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             }],
             ..TurnResultData::default()
         };
@@ -4011,6 +4021,7 @@ mod tests {
                     no_tests: false,
                     was_failing: false,
                     output_call: None,
+                    tree: None,
                 })
                 .collect(),
             ..TurnResultData::default()
@@ -4125,6 +4136,7 @@ mod tests {
                         no_tests: false,
                         was_failing: false,
                         output_call: None,
+                        tree: None,
                     }]
                 })
                 .unwrap_or_default();
@@ -4220,6 +4232,7 @@ mod tests {
                     no_tests: false,
                     was_failing: false,
                     output_call: Some("c0".into()),
+                    tree: None,
                 }],
                 ..Default::default()
             },
@@ -4279,6 +4292,7 @@ mod tests {
             no_tests: false,
             was_failing: false,
             output_call: None,
+            tree: None,
         };
         let items = closed_items(&[row], &[CheckStatus::Passed]);
         assert_eq!(
@@ -4312,6 +4326,7 @@ mod tests {
                 no_tests: false,
                 was_failing: true,
                 output_call: Some("c0".into()),
+                tree: None,
             }],
             ..TurnResultData::default()
         };
@@ -4424,6 +4439,7 @@ mod tests {
                     no_tests: false,
                     was_failing: false,
                     output_call: Some("c0".into()),
+                    tree: None,
                 }],
                 ..Default::default()
             },

@@ -6,6 +6,7 @@ use xade_core::checks::{ReportedCheck, ReportedStatus};
 use crate::detect::{segment_check, short_command, CheckOutcome};
 use crate::observe::ObservedCheck;
 use crate::shell::{matching_tokens, split_segments, unwrap_shell};
+use crate::tree_print::TreePrint;
 
 /// A row's base status before freshness is applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub struct CheckRow {
     pub was_failing: bool,
     /// The tool call id of the matched run, to open its output; `None` when not observed.
     pub output_call: Option<String>,
+    /// The working-tree print stored with the matched run.
+    pub tree: Option<TreePrint>,
 }
 
 /// Failed, then grey, then passed; keeps model order within each group.
@@ -94,6 +97,7 @@ pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
                 no_tests: false,
                 was_failing: false,
                 output_call: None,
+                tree: None,
             }
         })
         .collect();
@@ -136,6 +140,7 @@ pub(crate) fn resolve_checks(
                 };
                 let no_tests = obs_no_tests(obs, status);
                 let ended_at = started_at.and(obs.ended_at);
+                let tree = started_at.and(obs.tree);
                 let was_failing = status == CheckStatus::Passed
                     && observed.iter().any(|failed| {
                         failed.outcome == CheckOutcome::Failed && fixes(obs, failed, observed, None)
@@ -151,6 +156,7 @@ pub(crate) fn resolve_checks(
                     no_tests,
                     was_failing,
                     output_call: obs.call_id.clone(),
+                    tree,
                 });
             }
         }
@@ -174,46 +180,49 @@ pub(crate) fn resolve_checks(
                         let output_call = latest
                             .as_ref()
                             .and_then(|matched| matched.obs.call_id.clone());
-                        let (status, started_at, ended_at, no_tests, was_failing) = match latest {
-                            None => (CheckStatus::NotConfirmed, None, None, false, false),
-                            Some(matched) => {
-                                let (status, started_at) = match matched.outcome {
-                                    CheckOutcome::Passed => {
-                                        (CheckStatus::Passed, Some(matched.obs.started_at))
-                                    }
-                                    CheckOutcome::Ran => {
-                                        (CheckStatus::PassedReported, Some(matched.obs.started_at))
-                                    }
-                                    CheckOutcome::Failed => {
-                                        if matched.exact {
-                                            (CheckStatus::Failed, Some(matched.obs.started_at))
-                                        } else {
-                                            (CheckStatus::NotConfirmed, None)
+                        let (status, started_at, ended_at, no_tests, was_failing, tree) =
+                            match latest {
+                                None => (CheckStatus::NotConfirmed, None, None, false, false, None),
+                                Some(matched) => {
+                                    let (status, started_at) = match matched.outcome {
+                                        CheckOutcome::Passed => {
+                                            (CheckStatus::Passed, Some(matched.obs.started_at))
                                         }
-                                    }
-                                    CheckOutcome::Running => (CheckStatus::Running, None),
-                                    CheckOutcome::Stopped => (CheckStatus::Stopped, None),
-                                };
-                                let ended_at = started_at.and(matched.obs.ended_at);
-                                let was_failing = status == CheckStatus::Passed
-                                    && observed.iter().any(|failed| {
-                                        failed.outcome == CheckOutcome::Failed
-                                            && fixes(
-                                                matched.obs,
-                                                failed,
-                                                observed,
-                                                Some(report.as_slice()),
-                                            )
-                                    });
-                                (
-                                    status,
-                                    started_at,
-                                    ended_at,
-                                    obs_no_tests(matched.obs, status),
-                                    was_failing,
-                                )
-                            }
-                        };
+                                        CheckOutcome::Ran => (
+                                            CheckStatus::PassedReported,
+                                            Some(matched.obs.started_at),
+                                        ),
+                                        CheckOutcome::Failed => {
+                                            if matched.exact {
+                                                (CheckStatus::Failed, Some(matched.obs.started_at))
+                                            } else {
+                                                (CheckStatus::NotConfirmed, None)
+                                            }
+                                        }
+                                        CheckOutcome::Running => (CheckStatus::Running, None),
+                                        CheckOutcome::Stopped => (CheckStatus::Stopped, None),
+                                    };
+                                    let ended_at = started_at.and(matched.obs.ended_at);
+                                    let was_failing = status == CheckStatus::Passed
+                                        && observed.iter().any(|failed| {
+                                            failed.outcome == CheckOutcome::Failed
+                                                && fixes(
+                                                    matched.obs,
+                                                    failed,
+                                                    observed,
+                                                    Some(report.as_slice()),
+                                                )
+                                        });
+                                    (
+                                        status,
+                                        started_at,
+                                        ended_at,
+                                        obs_no_tests(matched.obs, status),
+                                        was_failing,
+                                        started_at.and(matched.obs.tree),
+                                    )
+                                }
+                            };
                         rows.push(CheckRow {
                             status,
                             name,
@@ -225,6 +234,7 @@ pub(crate) fn resolve_checks(
                             no_tests,
                             was_failing,
                             output_call,
+                            tree,
                         });
                     }
                     ReportedStatus::Fail => {
@@ -241,6 +251,8 @@ pub(crate) fn resolve_checks(
                         let output_call = latest
                             .as_ref()
                             .and_then(|matched| matched.obs.call_id.clone());
+                        let tree =
+                            started_at.and(latest.as_ref().and_then(|matched| matched.obs.tree));
                         rows.push(CheckRow {
                             status,
                             name,
@@ -252,6 +264,7 @@ pub(crate) fn resolve_checks(
                             no_tests: false,
                             was_failing: false,
                             output_call,
+                            tree,
                         });
                     }
                     ReportedStatus::Skip => rows.push(CheckRow {
@@ -265,6 +278,7 @@ pub(crate) fn resolve_checks(
                         no_tests: false,
                         was_failing: false,
                         output_call: None,
+                        tree: None,
                     }),
                 }
             }
@@ -335,6 +349,7 @@ pub(crate) fn resolve_checks(
                     no_tests,
                     was_failing,
                     output_call: obs.call_id.clone(),
+                    tree: obs.tree,
                 });
             }
         }

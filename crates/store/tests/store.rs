@@ -10,6 +10,7 @@ use uuid::Uuid;
 use xade_core::{
     Delivery, Effort, Message, ProviderId, QuotaKind, QuotaWindow, Role, ScheduleStatus, Session,
     SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
+    TREE_PRINT_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -2811,6 +2812,74 @@ fn an_imported_session_counts_neither_tokens_nor_prompts() {
     assert!(report.turns.is_empty() && report.activity.is_empty());
     let (s, _) = block_on(f.reader.load_session(id)).unwrap();
     assert_eq!(s.usage.input_tokens, 17, "its own totals still grow");
+}
+
+#[test]
+fn a_tree_print_keeps_other_payload_keys_and_reloads_as_a_fresh_pass() {
+    use xade_proof::{CheckRow, CheckStatus, LastEdit, TreePrint};
+    let f = Fixture::new();
+    let sid = f.add_session("checks", 0);
+    let mut m = message(sid, 1, Role::ToolResult, "ok");
+    m.tool_use_id = Some("call-1".into());
+    m.tool_payload_json = Some(r#"{"backgroundTaskId":"keep","content":[]}"#.into());
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    f.writer
+        .send(WriteOp::SetTreePrint {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            print: print.to_text(),
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(messages[0].tool_payload_json.as_deref().unwrap()).unwrap();
+    assert_eq!(payload[TREE_PRINT_KEY], print.to_text());
+    assert_eq!(payload["backgroundTaskId"], "keep");
+    assert_eq!(payload["content"], serde_json::json!([]));
+
+    let stored =
+        TreePrint::parse(&xade_core::tree_print(messages[0].tool_payload_json.as_deref()).unwrap())
+            .unwrap();
+    let row = CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(f.base),
+        ended_at: Some(f.base),
+        no_tests: false,
+        was_failing: false,
+        output_call: Some("call-1".into()),
+        tree: Some(stored),
+    };
+    let restart = f.base + Duration::seconds(1);
+    let edit = |tree| {
+        Some(LastEdit {
+            files: None,
+            locks: None,
+            tree: Some((tree, f.base)),
+        })
+    };
+    assert_eq!(
+        row.shown_status(edit(print), restart),
+        CheckStatus::Passed,
+        "equal prints cancel the restart rule"
+    );
+    let other = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    assert_eq!(
+        row.shown_status(edit(other), restart),
+        CheckStatus::OutOfDate,
+        "a different tree print is out of date"
+    );
 }
 
 #[test]
