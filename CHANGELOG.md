@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.60.0 - 2026-12-25
+
+### New ✨
+- **Fix failed checks in one click**: expanded result cards with failing checks now show a **Fix failed** button that asks the agent to re-run them, identify which failures come from the current changes, and fix only those without weakening tests.
+- **Click to inspect check output**: click any observed check row in an expanded result card to open its full command and output in an editor window, and hover to see how long the command took.
+- **Red-to-green indicator**: when a check fails earlier in a turn and later passes, the expanded row notes `was failing` so you can see the test caught the bug before passing.
+- **Subagent checks count as proof**: checks run by foreground Claude subagents in the same workspace are now verified on the turn's result card.
+
+### Improvements 🙌
+- **Much faster result cards**: expanding large result cards and scrolling long file lists is significantly smoother.
+- **Verified passes survive restarts and catch outside edits**: Xade now fingerprints your working tree in the background when checks pass, so green checks stay green across app restarts when nothing changed and flip to out of date if files are edited outside Xade.
+- **Broader check recognition & provider accuracy**: Grok and Copilot shell exit codes are now verified directly, and more linters, typecheckers, and test runners (`cargo fmt --check`, `bun`, `deno`, `eslint`, `biome`, `prettier --check`, `ruff`, `mypy`, `pyright`, `golangci-lint`, `just`, `uv run`, and more) are recognized automatically.
+
+### Bug Fixes 🐛
+- **Lockfile updates no longer mark checks out of date**: commands that refresh a lockfile (such as `Cargo.lock`) while running checks keep their passing results fresh on both desktop and phone.
+- **More accurate pass/fail verification**: redirected commands (`2>&1`, `&>`) and quoted pipes no longer downgrade verified passes to unconfirmed, passing exit-0 checks aren't falsely marked failed by log text, test runs that execute zero tests no longer pass as green, and **Checks off** is disabled while a session is busy.
+
 ## 0.59.0 - 2026-12-25
 
 ### New ✨
