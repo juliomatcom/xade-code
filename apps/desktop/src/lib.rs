@@ -41,9 +41,17 @@ fn data_dir() -> PathBuf {
 }
 
 const USAGE: &str = "Usage: xade [PATH]
+       xade check [--] <paths...>
+       xade fmt [--check] [--] <paths...>
 
 Opens PATH (a folder, or a file's folder) as a workspace in a new Xade Code window.
 With no PATH, opens Xade Code as usual.
+
+Commands:
+  check            Check Markdown, GitHub Actions, YAML, JSON, TOML and shell files
+  fmt [--check]    Format Markdown files; --check only lists files that need it
+
+A folder named check or fmt opens with ./check or ./fmt.
 
 Options:
   -h, --help       Print this help
@@ -130,6 +138,36 @@ pub fn run_sandbox_child() -> Option<i32> {
             1
         }
     })
+}
+
+/// Runs `xade check <paths...>` headlessly; its exit code.
+pub fn run_check_cli() -> Option<i32> {
+    let first = std::env::args_os().nth(1)?;
+    if first != "check" {
+        return None;
+    }
+    #[cfg(windows)]
+    attach_parent_console();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let result = xade_tools::cli::check(&root, &args);
+    result.print();
+    Some(result.code)
+}
+
+/// Runs `xade fmt [--check] <paths...>` headlessly; its exit code.
+pub fn run_fmt_cli() -> Option<i32> {
+    let first = std::env::args_os().nth(1)?;
+    if first != "fmt" {
+        return None;
+    }
+    #[cfg(windows)]
+    attach_parent_console();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let result = xade_tools::cli::fmt(&root, &args);
+    result.print();
+    Some(result.code)
 }
 
 /// Starts Xade Code: the command line, the data folder, logging, the backend and the window.
@@ -372,6 +410,14 @@ mod tests {
     fn unknown_flags_and_extra_paths_are_errors() {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["a", "b"]).is_err());
+    }
+
+    #[test]
+    fn usage_lists_check_and_fmt() {
+        assert!(USAGE.contains("xade check"));
+        assert!(USAGE.contains("xade fmt"));
+        assert!(USAGE.contains("./check"));
+        assert!(USAGE.contains("./fmt"));
     }
 
     #[test]

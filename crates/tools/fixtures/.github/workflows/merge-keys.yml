@@ -1,0 +1,10 @@
+on: push
+x-job: &base
+  runs-on: ubuntu-latest
+  steps:
+    - run: echo base
+jobs:
+  build:
+    <<: *base
+    env:
+      FOO: bar

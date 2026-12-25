@@ -16,6 +16,7 @@ pub mod schedule;
 mod slug;
 pub mod team;
 pub mod token_rate;
+pub mod tools;
 
 pub use computer::ComputerMcpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
@@ -52,3 +53,4 @@ pub use team::{
     SavedTeam, SavedTeamMember, TeamInstructions, TeamValidationError,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
+pub use tools::{CHECK_TOOL_NAME, MCP_TOOLS_FLAG, TOOLS_MCP_SERVER_NAME};

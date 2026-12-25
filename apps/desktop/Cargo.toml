@@ -24,6 +24,7 @@ xade-runtime = { path = "../../crates/runtime" }
 xade-store = { path = "../../crates/store" }
 xade-remote = { path = "../../crates/remote" }
 xade-sandbox = { path = "../../crates/sandbox" }
+xade-tools = { path = "../../crates/tools" }
 # Remote Relay pairing QR; the modules are painted directly, no image feature.
 qrcode = { version = "=0.15.0", default-features = false }
 dirs = "=7.0.0"

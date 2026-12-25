@@ -1,0 +1,7 @@
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - if: SUCCESS() && CONTAINS(GITHUB.ref, 'main')
+        run: echo "${{ Always() }} ${{ FROMJSON('{}').a }} ${{ CASE(TRUE, 'yes', 'no') }}"
