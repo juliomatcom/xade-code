@@ -4,6 +4,7 @@ pub mod cli;
 mod expr;
 mod json_check;
 mod markdown;
+pub mod mcp;
 mod shell;
 mod toml_check;
 mod workflow;
@@ -15,6 +16,7 @@ mod tests;
 use std::fmt;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use dprint_core::configuration::NewLineKind;
 use dprint_plugin_markdown::configuration::{ConfigurationBuilder, TextWrap};
@@ -69,6 +71,8 @@ pub enum ToolsError {
     },
     #[error("shell could not run '{path}' (exit code {code})")]
     ShellCouldNotRun { path: String, code: i32 },
+    #[error("timed out")]
+    TimedOut,
 }
 
 /// A problem found in a checked file.
@@ -198,6 +202,24 @@ pub fn check_paths(root: &Path, paths: &[PathBuf]) -> CheckRun {
         return CheckRun::error(displays, ToolsError::TooManyPaths(paths.len()).to_string());
     }
     let root = absolute_root(root);
+    let entries: Vec<(PathBuf, String)> = paths
+        .iter()
+        .zip(displays.iter())
+        .map(|(path, display)| (absolute_for(&root, path), display.clone()))
+        .collect();
+    check_entries_with_deadline(&root, &entries, None)
+}
+
+/// Checks already-resolved absolute files. `deadline` bounds the whole batch (used by MCP calls).
+pub(crate) fn check_entries_with_deadline(
+    root: &Path,
+    entries: &[(PathBuf, String)],
+    deadline: Option<Instant>,
+) -> CheckRun {
+    let displays: Vec<String> = entries
+        .iter()
+        .map(|(_, display)| sanitize_text(display))
+        .collect();
     let mut run = CheckRun {
         files: 0,
         issues: 0,
@@ -205,24 +227,32 @@ pub fn check_paths(root: &Path, paths: &[PathBuf]) -> CheckRun {
         error: None,
         paths: displays.clone(),
     };
-    for (path, display) in paths.iter().zip(displays.iter()) {
-        let abs = absolute_for(&root, path);
-        match check_one_file(&root, &abs, display) {
+    for ((abs, _), safe_display) in entries.iter().zip(displays.iter()) {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return CheckRun::error(displays.clone(), ToolsError::TimedOut.to_string());
+        }
+        match check_one_file(root, abs, safe_display, deadline) {
             Ok(findings) => {
                 run.files += 1;
                 run.issues += findings.len();
                 for finding in findings {
                     if run.diagnostics.len() < MAX_DIAGNOSTICS {
                         run.diagnostics.push(Diagnostic {
-                            path: display.clone(),
+                            path: safe_display.clone(),
                             line: finding.line,
                             column: finding.column,
                             message: sanitize_text(&finding.message),
                         });
                     }
                 }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return CheckRun::error(displays.clone(), ToolsError::TimedOut.to_string());
+                }
             }
-            Err(error) => return CheckRun::error(displays, error.to_string()),
+            Err(ToolsError::TimedOut) => {
+                return CheckRun::error(displays.clone(), ToolsError::TimedOut.to_string());
+            }
+            Err(error) => return CheckRun::error(displays.clone(), error.to_string()),
         }
     }
     run
@@ -316,7 +346,12 @@ enum FileKind {
     Shell(shell::ShellKind),
 }
 
-fn check_one_file(root: &Path, abs: &Path, display: &str) -> Result<Vec<Finding>, ToolsError> {
+fn check_one_file(
+    root: &Path,
+    abs: &Path,
+    display: &str,
+    deadline: Option<Instant>,
+) -> Result<Vec<Finding>, ToolsError> {
     let bytes = read_regular_file(abs, display)?;
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
@@ -334,7 +369,7 @@ fn check_one_file(root: &Path, abs: &Path, display: &str) -> Result<Vec<Finding>
         FileKind::Yaml => Ok(yaml::check(&text)),
         FileKind::Json { jsonc } => Ok(json_check::check(&text, jsonc)),
         FileKind::Toml => Ok(toml_check::check(&text)),
-        FileKind::Shell(shell) => shell::check(shell, abs, display),
+        FileKind::Shell(shell) => shell::check(shell, abs, display, deadline),
     }
 }
 

@@ -125,6 +125,29 @@ pub fn run_tool_server() -> Option<i32> {
     (first == xade_computer::BRIDGE_FLAG).then(xade_computer::run_bridge)
 }
 
+/// Runs the read-only `xade_tools` stdio MCP server when invoked with `--mcp-tools`; its exit code.
+pub fn run_tools_server() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next()?;
+    if first != xade_core::MCP_TOOLS_FLAG {
+        return None;
+    }
+    let rest: Vec<std::ffi::OsString> = args.collect();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    let mut errors = stderr.lock();
+    Some(xade_tools::mcp::run_cli(
+        &rest,
+        &mut input,
+        &mut output,
+        &mut errors,
+        xade_tools::mcp::DEFAULT_DEADLINE,
+    ))
+}
+
 /// Runs the sandbox shader child when invoked with `--sandbox`; its exit code.
 pub fn run_sandbox_child() -> Option<i32> {
     let first = std::env::args_os().nth(1)?;

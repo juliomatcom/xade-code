@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
 
 use crate::{
     check_paths, cli, format_file, format_markdown, CheckRun, Diagnostic, ToolsError,
@@ -9,6 +12,47 @@ use crate::{
 };
 
 static SHELL_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn mcp_request(id: u64, method: &str, params: serde_json::Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+fn mcp_check(id: u64, arguments: serde_json::Value) -> String {
+    mcp_request(
+        id,
+        "tools/call",
+        json!({"name": xade_core::CHECK_TOOL_NAME, "arguments": arguments}),
+    )
+}
+
+fn run_mcp_cli(args: &[OsString], input: &str, deadline: Duration) -> (i32, String, String) {
+    let mut reader: &[u8] = input.as_bytes();
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
+    let code = crate::mcp::run_cli(args, &mut reader, &mut output, &mut errors, deadline);
+    (
+        code,
+        String::from_utf8(output).expect("mcp stdout utf8"),
+        String::from_utf8(errors).expect("mcp stderr utf8"),
+    )
+}
+
+fn mcp_run(root: &Path, input: &str, deadline: Duration) -> (i32, Vec<serde_json::Value>, String) {
+    let args = vec![OsString::from(root)];
+    let (code, stdout, stderr) = run_mcp_cli(&args, input, deadline);
+    let replies = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json-rpc line"))
+        .collect();
+    (code, replies, stderr)
+}
+
+fn tool_text(reply: &serde_json::Value) -> (&str, bool) {
+    let result = &reply["result"];
+    let text = result["content"][0]["text"].as_str().expect("text content");
+    let is_error = result["isError"].as_bool().expect("isError boolean");
+    (text, is_error)
+}
 
 fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
@@ -933,4 +977,397 @@ fn check_paths_resolves_relative_paths_against_root() {
     let run = check_paths(dir.path(), &[PathBuf::from("docs/page.md")]);
     assert_eq!(run.exit_code(), 0, "{:?}", run.diagnostics);
     assert_eq!(run.files, 1);
+}
+
+#[test]
+fn mcp_protocol_serves_xade_check() {
+    let dir = TempDir::new();
+    dir.write("docs/clean.md", "# Clean\n");
+    dir.write("docs/broken.md", "[gone](missing.md)\n");
+    let exe = std::env::current_exe().expect("current exe");
+    let expected_description = format!(
+        "Check Markdown (frontmatter, local links), YAML, GitHub Actions workflows, JSON, TOML and shell files for errors. Use it after editing such files instead of a one-off script. Paths are relative to the session folder. Report the check with the command the result prints. To format Markdown, run \"{}\" fmt <file>.",
+        exe.display()
+    );
+    let input = [
+        mcp_request(1, "initialize", json!({"protocolVersion": "2024-11-05"})),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        mcp_request(2, "ping", json!({})),
+        mcp_request(3, "tools/list", json!({})),
+        "not json".to_string(),
+        mcp_check(4, json!({"paths": ["docs/clean.md"]})),
+        mcp_check(5, json!({"paths": ["docs/broken.md"]})),
+        mcp_check(6, json!({"paths": ["missing.md"]})),
+        mcp_request(7, "resources/list", json!({})),
+        mcp_request(8, "tools/call", json!({"name": "other", "arguments": {}})),
+    ]
+    .join("\n");
+    let (code, replies, stderr) = mcp_run(dir.path(), &input, crate::mcp::DEFAULT_DEADLINE);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    let ids: Vec<u64> = replies
+        .iter()
+        .map(|reply| reply["id"].as_u64().expect("id"))
+        .collect();
+    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(replies[0]["result"]["capabilities"]["tools"], json!({}));
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "xade_tools");
+    assert_eq!(
+        replies[0]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(replies[1]["result"], json!({}));
+
+    let tools = replies[2]["result"]["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 1);
+    let tool = &tools[0];
+    assert_eq!(tool["name"], "xade_check");
+    assert_eq!(tool["description"], expected_description);
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["type"], "object");
+    assert_eq!(tool["inputSchema"]["required"], json!(["paths"]));
+    assert_eq!(tool["inputSchema"]["properties"]["paths"]["type"], "array");
+    assert_eq!(
+        tool["inputSchema"]["properties"]["paths"]["items"]["type"],
+        "string"
+    );
+    let properties = tool["inputSchema"]["properties"]
+        .as_object()
+        .expect("properties");
+    assert_eq!(properties.len(), 1);
+    assert!(!properties.contains_key("cwd"));
+    assert!(!properties.contains_key("path"));
+
+    let (clean_text, clean_error) = tool_text(&replies[3]);
+    assert!(!clean_error);
+    assert!(
+        clean_text.ends_with("xade-check: ok files=1"),
+        "{clean_text}"
+    );
+    assert!(clean_text.contains("Report as: xade check docs/clean.md"));
+
+    let (broken_text, broken_error) = tool_text(&replies[4]);
+    assert!(!broken_error);
+    assert!(
+        broken_text.ends_with("xade-check: failed files=1 issues=1"),
+        "{broken_text}"
+    );
+    assert!(broken_text.contains("docs/broken.md:1:1: broken local link: missing.md"));
+
+    let (missing_text, missing_error) = tool_text(&replies[5]);
+    assert!(missing_error);
+    assert_eq!(missing_text, "xade-check: error missing file: missing.md");
+
+    assert_eq!(replies[6]["error"]["code"], -32601);
+    assert_eq!(replies[7]["error"]["code"], -32602);
+}
+
+#[test]
+fn mcp_rejects_outside_paths_without_revealing_existence() {
+    let outer = TempDir::new();
+    let root = outer.mkdir("root");
+    outer.write("root/clean.md", "# Clean\n");
+    outer.write("outside.md", "# Outside\n");
+    let canonical_root = std::fs::canonicalize(&root).expect("canonical root");
+    let input = [
+        mcp_check(1, json!({"paths": ["../outside.md"]})),
+        mcp_check(2, json!({"paths": ["../missing.md"]})),
+        mcp_check(3, json!({"paths": ["clean.md", "../outside.md"]})),
+        mcp_check(
+            4,
+            json!({"paths": [outer.path().join("outside.md").to_string_lossy().to_string()]}),
+        ),
+        mcp_check(5, json!({"paths": []})),
+        mcp_check(
+            6,
+            json!({"paths": [canonical_root.join("clean.md").to_string_lossy().to_string()]}),
+        ),
+    ]
+    .join("\n");
+    let (code, replies, stderr) = mcp_run(&root, &input, crate::mcp::DEFAULT_DEADLINE);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    for (index, reply) in replies.iter().take(4).enumerate() {
+        let (text, is_error) = tool_text(reply);
+        assert!(is_error, "call {index}: {text}");
+        assert_eq!(
+            text, "xade-check: error outside the session folder or unreadable",
+            "call {index}"
+        );
+    }
+    let (empty_text, empty_error) = tool_text(&replies[4]);
+    assert!(empty_error);
+    assert_eq!(empty_text, "xade-check: error no paths given");
+    let (inside_text, inside_error) = tool_text(&replies[5]);
+    assert!(!inside_error, "{inside_text}");
+    assert!(inside_text.ends_with("xade-check: ok files=1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_rejects_symlink_escapes_and_allows_inside_symlinks() {
+    let outer = TempDir::new();
+    let root = outer.mkdir("root");
+    outer.write("root/clean.md", "# Clean\n");
+    let outside_dir = outer.mkdir("outside");
+    let outside_file = outer.write("outside/secret.md", "# Secret\n");
+    std::os::unix::fs::symlink(&outside_file, root.join("escape-file.md"))
+        .expect("symlink outside file");
+    std::os::unix::fs::symlink(&outside_dir, root.join("escape-dir"))
+        .expect("symlink outside folder");
+    std::os::unix::fs::symlink(outside_dir.join("gone.md"), root.join("dangling.md"))
+        .expect("dangling symlink");
+    std::os::unix::fs::symlink(root.join("clean.md"), root.join("inside-link.md"))
+        .expect("inside symlink");
+    let input = [
+        mcp_check(1, json!({"paths": ["escape-file.md"]})),
+        mcp_check(2, json!({"paths": ["escape-dir/secret.md"]})),
+        mcp_check(3, json!({"paths": ["escape-dir/missing.md"]})),
+        mcp_check(4, json!({"paths": ["dangling.md"]})),
+        mcp_check(5, json!({"paths": ["inside-link.md"]})),
+    ]
+    .join("\n");
+    let (code, replies, stderr) = mcp_run(&root, &input, crate::mcp::DEFAULT_DEADLINE);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    for (index, reply) in replies.iter().take(4).enumerate() {
+        let (text, is_error) = tool_text(reply);
+        assert!(is_error, "call {index}: {text}");
+        assert_eq!(
+            text, "xade-check: error outside the session folder or unreadable",
+            "call {index}"
+        );
+    }
+    let (inside_text, inside_error) = tool_text(&replies[4]);
+    assert!(!inside_error, "{inside_text}");
+    assert!(inside_text.ends_with("xade-check: ok files=1"));
+    assert!(inside_text.contains("Report as: xade check inside-link.md"));
+}
+
+#[test]
+fn mcp_bad_input_returns_tool_error_results() {
+    let dir = TempDir::new();
+    dir.write("clean.md", "# Clean\n");
+    let too_many: Vec<String> = (0..=MAX_PATHS).map(|_| "clean.md".to_string()).collect();
+    let input = [
+        mcp_request(1, "tools/call", json!({"name": "xade_check"})),
+        mcp_check(2, json!({})),
+        mcp_check(3, json!({"paths": "clean.md"})),
+        mcp_check(4, json!({"paths": ["clean.md", 1]})),
+        mcp_check(5, json!({"paths": []})),
+        mcp_check(6, json!({"paths": too_many})),
+    ]
+    .join("\n");
+    let (code, replies, stderr) = mcp_run(dir.path(), &input, crate::mcp::DEFAULT_DEADLINE);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    assert_eq!(replies.len(), 6);
+    let needles = [
+        "missing 'paths'",
+        "missing 'paths'",
+        "'paths' must be an array of strings",
+        "'paths' must contain only strings",
+        "no paths given",
+        "too many paths",
+    ];
+    for (reply, needle) in replies.iter().zip(needles) {
+        let (text, is_error) = tool_text(reply);
+        assert!(is_error, "{text}");
+        assert!(text.starts_with("xade-check: error "), "{text}");
+        assert!(text.contains(needle), "{text:?} missing {needle:?}");
+    }
+}
+
+#[test]
+fn mcp_cli_rejects_missing_or_invalid_root_with_exit_two_on_stderr() {
+    let dir = TempDir::new();
+    let file_root = dir.write("not-a-folder.md", "# File\n");
+    let ping = mcp_request(1, "ping", json!({}));
+    let cases = [
+        (vec![], "missing root folder"),
+        (
+            vec![OsString::from(dir.path()), OsString::from(dir.path())],
+            "expected a single root folder",
+        ),
+        (
+            vec![OsString::from(dir.path().join("missing"))],
+            "invalid root folder",
+        ),
+        (vec![OsString::from(&file_root)], "invalid root folder"),
+    ];
+    for (args, needle) in cases {
+        let (code, stdout, stderr) = run_mcp_cli(&args, &ping, crate::mcp::DEFAULT_DEADLINE);
+        assert_eq!(code, 2, "args={args:?} stderr={stderr:?}");
+        assert!(stdout.is_empty(), "{stdout:?}");
+        assert!(stderr.contains(needle), "args={args:?} stderr={stderr:?}");
+        assert!(stderr.starts_with("xade --mcp-tools:"), "{stderr:?}");
+    }
+}
+
+#[test]
+fn mcp_deadline_is_injectable() {
+    let dir = TempDir::new();
+    dir.write("clean.md", "# Clean\n");
+    let (code, replies, stderr) = mcp_run(
+        dir.path(),
+        &mcp_check(1, json!({"paths": ["clean.md"]})),
+        Duration::ZERO,
+    );
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    let (text, is_error) = tool_text(&replies[0]);
+    assert!(is_error);
+    assert_eq!(text, "xade-check: error timed out");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = SHELL_ENV_LOCK.lock().expect("shell env lock");
+        let root = TempDir::new();
+        root.write("slow.sh", "#!/bin/bash\necho ok\n");
+        let wrapper = root.write("bin/bash", "#!/bin/sh\nsleep 2\n");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod wrapper");
+        let previous_path = std::env::var_os("PATH");
+        let mut search = vec![root.path().join("bin")];
+        if let Some(previous) = &previous_path {
+            search.extend(std::env::split_paths(previous));
+        }
+        std::env::set_var("PATH", std::env::join_paths(search).expect("join PATH"));
+        let started = Instant::now();
+        let (code, replies, stderr) = mcp_run(
+            root.path(),
+            &mcp_check(1, json!({"paths": ["slow.sh"]})),
+            Duration::from_millis(100),
+        );
+        let elapsed = started.elapsed();
+        match previous_path {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+        assert_eq!(code, 0);
+        assert!(stderr.is_empty(), "{stderr:?}");
+        let (text, is_error) = tool_text(&replies[0]);
+        assert!(is_error);
+        assert_eq!(text, "xade-check: error timed out");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "deadline took {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn mcp_skips_invalid_utf8_lines_and_continues() {
+    let dir = TempDir::new();
+    dir.write("clean.md", "# Clean\n");
+    let call = mcp_check(2, json!({"paths": ["clean.md"]}));
+    let mut input: Vec<u8> = vec![0xff, 0xfe, b'\n'];
+    input.extend_from_slice(call.as_bytes());
+    input.push(b'\n');
+    let args = vec![OsString::from(dir.path())];
+    let mut reader: &[u8] = &input;
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
+    let code = crate::mcp::run_cli(
+        &args,
+        &mut reader,
+        &mut output,
+        &mut errors,
+        crate::mcp::DEFAULT_DEADLINE,
+    );
+    assert_eq!(code, 0);
+    assert!(errors.is_empty());
+    let stdout = String::from_utf8(output).expect("utf8 stdout");
+    let replies: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("json line"))
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 2);
+    let (text, is_error) = tool_text(&replies[0]);
+    assert!(!is_error, "{text}");
+    assert!(text.ends_with("xade-check: ok files=1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_symlinked_root_accepts_absolute_paths_through_the_symlink() {
+    let outer = TempDir::new();
+    let real = outer.mkdir("real");
+    outer.write("real/good.md", "# Good\n");
+    let alias = outer.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).expect("symlink root");
+    let good_abs = alias.join("good.md").to_string_lossy().to_string();
+    let missing_abs = alias.join("missing.md").to_string_lossy().to_string();
+    let input = [
+        mcp_check(1, json!({"paths": [good_abs]})),
+        mcp_check(2, json!({"paths": [missing_abs]})),
+    ]
+    .join("\n");
+    let (code, replies, stderr) = mcp_run(&alias, &input, crate::mcp::DEFAULT_DEADLINE);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    let (good_text, good_error) = tool_text(&replies[0]);
+    assert!(!good_error, "{good_text}");
+    assert!(good_text.ends_with("xade-check: ok files=1"), "{good_text}");
+    let (missing_text, missing_error) = tool_text(&replies[1]);
+    assert!(missing_error);
+    assert!(missing_text.contains("missing file: "), "{missing_text}");
+    assert!(missing_text.contains("missing.md"), "{missing_text}");
+    assert!(
+        !missing_text.contains("outside the session folder"),
+        "{missing_text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_unreadable_outside_path_uses_the_generic_outside_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let outer = TempDir::new();
+    let root = outer.mkdir("root");
+    outer.write("root/clean.md", "# Clean\n");
+    let secret = outer.mkdir("secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod secret");
+    std::os::unix::fs::symlink(&secret, root.join("secret")).expect("symlink secret");
+    let input = mcp_check(1, json!({"paths": ["secret/file.md"]}));
+    let (code, replies, stderr) = mcp_run(&root, &input, crate::mcp::DEFAULT_DEADLINE);
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o755))
+        .expect("restore secret");
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty(), "{stderr:?}");
+    let (text, is_error) = tool_text(&replies[0]);
+    assert!(is_error);
+    assert_eq!(
+        text,
+        "xade-check: error outside the session folder or unreadable"
+    );
+}
+
+#[test]
+fn yaml_nested_anchors_do_not_copy_subtrees() {
+    let dir = TempDir::new();
+    let mut text = String::new();
+    for level in 0..200 {
+        text.push_str(&"  ".repeat(level));
+        text.push_str(&format!("n{level}: &a{level}\n"));
+    }
+    let items_indent = "  ".repeat(200);
+    text.push_str(&items_indent);
+    text.push_str("items:\n");
+    let sequence_indent = "  ".repeat(201);
+    for item in 0..1000 {
+        text.push_str(&sequence_indent);
+        text.push_str(&format!("- item-{item}-abcdefghijklmnopqrstuvwxyz\n"));
+    }
+    dir.write("nested-anchors.yml", &text);
+    let run = check_paths(dir.path(), &[PathBuf::from("nested-anchors.yml")]);
+    assert_eq!(run.exit_code(), 0, "{:?}", run.diagnostics);
+    assert_eq!(run.files, 1);
+    assert_eq!(run.issues, 0);
 }

@@ -1,6 +1,7 @@
 //! YAML parsing with duplicate keys, `<<` merge keys, and bounded anchor/alias resolution.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use saphyr_parser::{Event, Parser, Span};
 
@@ -13,7 +14,7 @@ pub(crate) const MAX_ALIAS_EXPANSION_NODES: usize = 100_000;
 pub(crate) enum YamlKind {
     Null,
     Scalar(String),
-    Sequence(Vec<YamlValue>),
+    Sequence(Vec<Rc<YamlValue>>),
     Mapping(Vec<YamlEntry>),
 }
 
@@ -27,11 +28,11 @@ pub(crate) struct YamlValue {
 pub(crate) struct YamlEntry {
     pub(crate) key: String,
     pub(crate) key_pos: Pos,
-    pub(crate) value: YamlValue,
+    pub(crate) value: Rc<YamlValue>,
 }
 
 pub(crate) struct ParsedYaml {
-    pub(crate) roots: Vec<YamlValue>,
+    pub(crate) roots: Vec<Rc<YamlValue>>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) syntax_error: bool,
 }
@@ -58,7 +59,7 @@ pub(crate) fn parse(text: &str, line_offset: usize) -> ParsedYaml {
     let mut findings = Vec::new();
     let mut syntax_error = false;
     let mut stack: Vec<Frame> = Vec::new();
-    let mut anchors: HashMap<usize, YamlValue> = HashMap::new();
+    let mut anchors: HashMap<usize, Rc<YamlValue>> = HashMap::new();
     let mut alias_budget = MAX_ALIAS_EXPANSION_NODES;
 
     while let Some(next) = parser.next_event() {
@@ -99,10 +100,10 @@ pub(crate) fn parse(text: &str, line_offset: usize) -> ParsedYaml {
                     ..
                 }) = stack.pop()
                 {
-                    let value = YamlValue {
+                    let value = Rc::new(YamlValue {
                         kind: YamlKind::Mapping(entries),
                         pos,
-                    };
+                    });
                     push_value(
                         value,
                         anchor,
@@ -115,10 +116,10 @@ pub(crate) fn parse(text: &str, line_offset: usize) -> ParsedYaml {
             }
             Event::SequenceEnd => {
                 if let Some(Frame::Seq { pos, anchor, items }) = stack.pop() {
-                    let value = YamlValue {
+                    let value = Rc::new(YamlValue {
                         kind: YamlKind::Sequence(items),
                         pos,
-                    };
+                    });
                     push_value(
                         value,
                         anchor,
@@ -130,10 +131,10 @@ pub(crate) fn parse(text: &str, line_offset: usize) -> ParsedYaml {
                 }
             }
             Event::Scalar(content, _, anchor, _) => {
-                let value = YamlValue {
+                let value = Rc::new(YamlValue {
                     kind: YamlKind::Scalar(content.into_owned()),
                     pos,
-                };
+                });
                 push_value(
                     value,
                     anchor,
@@ -151,23 +152,21 @@ pub(crate) fn parse(text: &str, line_offset: usize) -> ParsedYaml {
                         if count > alias_budget {
                             findings
                                 .push(Finding::at(pos, "YAML alias expansion exceeds size limit"));
-                            YamlValue {
+                            Rc::new(YamlValue {
                                 kind: YamlKind::Null,
                                 pos,
-                            }
+                            })
                         } else {
                             alias_budget -= count;
-                            let mut value = anchor_value;
-                            value.pos = pos;
-                            value
+                            anchor_value
                         }
                     }
                     None => {
                         findings.push(Finding::at(pos, "unknown YAML alias"));
-                        YamlValue {
+                        Rc::new(YamlValue {
                             kind: YamlKind::Null,
                             pos,
-                        }
+                        })
                     }
                 };
                 attach(value, &mut stack, &mut roots, &mut findings);
@@ -187,7 +186,7 @@ enum Frame {
     Seq {
         pos: Pos,
         anchor: usize,
-        items: Vec<YamlValue>,
+        items: Vec<Rc<YamlValue>>,
     },
     Map {
         pos: Pos,
@@ -203,23 +202,23 @@ fn span_pos(span: Span, line_offset: usize) -> Pos {
 }
 
 fn push_value(
-    value: YamlValue,
+    value: Rc<YamlValue>,
     anchor: usize,
     stack: &mut [Frame],
-    roots: &mut Vec<YamlValue>,
-    anchors: &mut HashMap<usize, YamlValue>,
+    roots: &mut Vec<Rc<YamlValue>>,
+    anchors: &mut HashMap<usize, Rc<YamlValue>>,
     findings: &mut Vec<Finding>,
 ) {
     if anchor > 0 {
-        anchors.insert(anchor, value.clone());
+        anchors.insert(anchor, Rc::clone(&value));
     }
     attach(value, stack, roots, findings);
 }
 
 fn attach(
-    value: YamlValue,
+    value: Rc<YamlValue>,
     stack: &mut [Frame],
-    roots: &mut Vec<YamlValue>,
+    roots: &mut Vec<Rc<YamlValue>>,
     findings: &mut Vec<Finding>,
 ) {
     if let Some(frame) = stack.last_mut() {
@@ -277,7 +276,7 @@ pub(crate) fn mapping_get<'a>(entries: &'a [YamlEntry], key: &str) -> Option<&'a
     entries
         .iter()
         .find(|entry| entry.key == key)
-        .map(|entry| &entry.value)
+        .map(|entry| entry.value.as_ref())
 }
 
 fn node_count(root: &YamlValue) -> usize {
@@ -289,8 +288,10 @@ fn node_count(root: &YamlValue) -> usize {
             return count;
         }
         match &node.kind {
-            YamlKind::Sequence(items) => stack.extend(items.iter()),
-            YamlKind::Mapping(entries) => stack.extend(entries.iter().map(|entry| &entry.value)),
+            YamlKind::Sequence(items) => stack.extend(items.iter().map(Rc::as_ref)),
+            YamlKind::Mapping(entries) => {
+                stack.extend(entries.iter().map(|entry| entry.value.as_ref()));
+            }
             YamlKind::Null | YamlKind::Scalar(_) => {}
         }
     }

@@ -64,7 +64,21 @@ pub(crate) fn check(
     kind: ShellKind,
     abs_path: &Path,
     display: &str,
+    call_deadline: Option<Instant>,
 ) -> Result<Vec<Finding>, ToolsError> {
+    let now = Instant::now();
+    let own_deadline = now + SHELL_TIMEOUT;
+    let (deadline, bounded_by_call) = match call_deadline {
+        Some(call) if call <= own_deadline => (call, true),
+        _ => (own_deadline, false),
+    };
+    if now >= deadline {
+        return Err(if bounded_by_call {
+            ToolsError::TimedOut
+        } else {
+            ToolsError::ShellTimeout(display.to_string())
+        });
+    }
     let program = program_for(kind)?;
     let mut command = Command::new(&program);
     command.arg("-n");
@@ -98,7 +112,6 @@ pub(crate) fn check(
     };
     let out_thread = child.stdout.take().map(drain);
     let err_thread = child.stderr.take().map(drain);
-    let deadline = Instant::now() + SHELL_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -120,7 +133,11 @@ pub(crate) fn check(
         .and_then(|thread| thread.join().ok())
         .unwrap_or_default();
     let Some(status) = status else {
-        return Err(ToolsError::ShellTimeout(display.to_string()));
+        return Err(if bounded_by_call {
+            ToolsError::TimedOut
+        } else {
+            ToolsError::ShellTimeout(display.to_string())
+        });
     };
     if status.success() {
         return Ok(Vec::new());

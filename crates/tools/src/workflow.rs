@@ -1,6 +1,7 @@
 //! Handwritten GitHub Actions workflow checks on top of the YAML checker.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::expr;
 use crate::yaml::{self, YamlKind, YamlValue};
@@ -15,7 +16,7 @@ pub(crate) fn check(text: &str) -> Vec<Finding> {
     yaml::dedupe(findings)
 }
 
-fn validate(roots: &[YamlValue], findings: &mut Vec<Finding>) {
+fn validate(roots: &[Rc<YamlValue>], findings: &mut Vec<Finding>) {
     scan_merge_keys(roots, findings);
     if roots.is_empty() {
         findings.push(Finding::new(1, 1, "missing top-level 'on'"));
@@ -28,7 +29,7 @@ fn validate(roots: &[YamlValue], findings: &mut Vec<Finding>) {
             "workflow must be a single document",
         ));
     }
-    let root = &roots[0];
+    let root = roots[0].as_ref();
     let YamlKind::Mapping(entries) = &root.kind else {
         findings.push(Finding::at(root.pos, "workflow must be a mapping"));
         return;
@@ -44,8 +45,8 @@ fn validate(roots: &[YamlValue], findings: &mut Vec<Finding>) {
     scan_expressions(roots, findings);
 }
 
-fn scan_merge_keys(roots: &[YamlValue], findings: &mut Vec<Finding>) {
-    let mut stack: Vec<&YamlValue> = roots.iter().collect();
+fn scan_merge_keys(roots: &[Rc<YamlValue>], findings: &mut Vec<Finding>) {
+    let mut stack: Vec<&YamlValue> = roots.iter().map(Rc::as_ref).collect();
     while let Some(node) = stack.pop() {
         match &node.kind {
             YamlKind::Mapping(entries) => {
@@ -56,10 +57,10 @@ fn scan_merge_keys(roots: &[YamlValue], findings: &mut Vec<Finding>) {
                             "merge keys are not supported by GitHub Actions",
                         ));
                     }
-                    stack.push(&entry.value);
+                    stack.push(entry.value.as_ref());
                 }
             }
-            YamlKind::Sequence(items) => stack.extend(items.iter()),
+            YamlKind::Sequence(items) => stack.extend(items.iter().map(Rc::as_ref)),
             YamlKind::Null | YamlKind::Scalar(_) => {}
         }
     }
@@ -77,7 +78,7 @@ fn validate_jobs(jobs_node: &YamlValue, findings: &mut Vec<Finding>) {
         let name = entry.key.as_str();
         job_names.insert(name);
         job_positions.entry(name).or_insert(entry.value.pos);
-        jobs.push((name, &entry.value));
+        jobs.push((name, entry.value.as_ref()));
     }
     let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
     for &(name, job) in &jobs {
@@ -229,8 +230,12 @@ fn detect_cycles(
     }
 }
 
-fn scan_expressions(roots: &[YamlValue], findings: &mut Vec<Finding>) {
-    let mut stack: Vec<(&YamlValue, bool)> = roots.iter().rev().map(|root| (root, false)).collect();
+fn scan_expressions(roots: &[Rc<YamlValue>], findings: &mut Vec<Finding>) {
+    let mut stack: Vec<(&YamlValue, bool)> = roots
+        .iter()
+        .rev()
+        .map(|root| (root.as_ref(), false))
+        .collect();
     while let Some((node, is_if)) = stack.pop() {
         match &node.kind {
             YamlKind::Scalar(text) => {
@@ -250,12 +255,12 @@ fn scan_expressions(roots: &[YamlValue], findings: &mut Vec<Finding>) {
             YamlKind::Null => {}
             YamlKind::Sequence(items) => {
                 for item in items.iter().rev() {
-                    stack.push((item, false));
+                    stack.push((item.as_ref(), false));
                 }
             }
             YamlKind::Mapping(entries) => {
                 for entry in entries.iter().rev() {
-                    stack.push((&entry.value, entry.key == "if"));
+                    stack.push((entry.value.as_ref(), entry.key == "if"));
                 }
             }
         }
