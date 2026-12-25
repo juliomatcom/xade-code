@@ -71,6 +71,29 @@ fn shell_turn(calls: &[(&str, &str, bool)], report: Option<&str>) -> Vec<Message
     turn
 }
 
+/// A turn with one `xade_check` MCP tool call and an optional checks report.
+fn mcp_check_turn(
+    tool: &str,
+    payload: &str,
+    output: &str,
+    is_error: bool,
+    report: Option<&str>,
+) -> Vec<Message> {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(2_000);
+    let mut call = msg(Role::ToolCall, "", Some((tool, "c1")), Some(payload));
+    call.created_at = base;
+    let mut res = msg(Role::ToolResult, output, Some((tool, "c1")), None);
+    res.created_at = base + Duration::seconds(1);
+    res.is_error = is_error;
+    let reply = match report {
+        Some(report) => format!("done\n\n```checks\n{report}\n```"),
+        None => "done".into(),
+    };
+    let mut assistant = msg(Role::Assistant, &reply, None, None);
+    assistant.created_at = base + Duration::seconds(2);
+    vec![msg(Role::User, "go", None, None), call, res, assistant]
+}
+
 fn row_named<'a>(data: &'a ChecksSummary, name: &str) -> &'a CheckRow {
     data.checks
         .iter()
@@ -3251,4 +3274,350 @@ fn last_edit_merge_keeps_the_later_tree_and_newest_ignores_it() {
     assert_eq!(a.merge(b).tree, b.tree);
     assert_eq!(b.merge(a).tree, b.tree);
     assert_eq!(a.newest(), None);
+}
+
+#[test]
+fn xade_cli_and_installed_validators_are_recognized_with_negative_cases() {
+    let kind = |command: &str| detect_command(command).map(|(kind, _)| kind);
+    let xade_cases = [
+        "xade check README.md",
+        "xade check clean.md docs/other.md",
+        "xade check -- --weird.md",
+        "CI=1 xade check README.md",
+        "timeout 60 xade check README.md",
+        "/opt/xade/bin/xade check README.md",
+        "xade fmt --check README.md",
+        "xade fmt --check -- 'my file.md'",
+    ];
+    #[cfg(not(windows))]
+    for command in xade_cases {
+        assert_eq!(kind(command), Some(CheckKind::Build), "{command}");
+    }
+    #[cfg(windows)]
+    for command in xade_cases {
+        assert_eq!(
+            kind(command),
+            None,
+            "real xade CLI shell calls are excluded on Windows: {command}"
+        );
+    }
+    for command in [
+        "actionlint",
+        "actionlint .github/workflows/ci.yml",
+        "shellcheck build.sh",
+        "shellcheck -x build.sh",
+        "rumdl check README.md",
+        "rumdl check --fail-on warning README.md",
+        "bash -n build.sh",
+        "sh -n build.sh",
+    ] {
+        assert_eq!(kind(command), Some(CheckKind::Build), "{command}");
+    }
+    for command in [
+        "xade",
+        "xade check",
+        "xade check --",
+        "xade check --help",
+        "xade check --unknown README.md",
+        "xade check README.md --help",
+        "xade fmt",
+        "xade fmt README.md",
+        "xade fmt -- README.md",
+        "xade fmt --check",
+        "xade fmt --check --",
+        "xade fmt --check --help",
+        "xade fmt --check --unknown README.md",
+        "rumdl fmt README.md",
+        "rumdl fmt --check README.md",
+        "rumdl check --fix README.md",
+        "rumdl check -h README.md",
+        "rumdl check --fail-on never README.md",
+        "rumdl check --fail-on=never README.md",
+        "rumdl check README.md --fail-on never",
+        "rumdl check --help",
+        "actionlint --version",
+        "actionlint --help",
+        "actionlint -version",
+        "actionlint -h",
+        "actionlint -help",
+        "actionlint -init-config",
+        "shellcheck --version",
+        "shellcheck --help",
+        "shellcheck -V",
+        "shellcheck --list-optional",
+        "bash build.sh",
+        "bash -c 'echo hi'",
+        "bash -n",
+        "bash -n -c 'echo hi'",
+        "bash -nc 'echo hi'",
+        "bash --version",
+        "sh -n",
+    ] {
+        assert_eq!(kind(command), None, "{command}");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(checks::short_command("xade check README.md"), "xade check");
+        assert_eq!(
+            checks::short_command("xade fmt --check README.md"),
+            "xade fmt"
+        );
+    }
+}
+
+#[test]
+fn xade_check_mcp_calls_pass_without_an_exit_code() {
+    let output = "Report as: xade check clean.md\nxade-check: ok files=1\n";
+    let report = "pass | markdown | Docs check | xade check clean.md";
+    for (provider, tool) in [
+        (ProviderId::Claude, "mcp__xade_tools__xade_check"),
+        (ProviderId::Codex, "mcp__xade_tools__xade_check"),
+        (ProviderId::OpenCode, "xade_tools_xade_check"),
+        (ProviderId::Local, "xade_tools_xade_check"),
+        (ProviderId::Copilot, "xade_tools-xade_check"),
+    ] {
+        let turn = mcp_check_turn(
+            tool,
+            r#"{"paths":["clean.md"]}"#,
+            output,
+            false,
+            Some(report),
+        );
+        let data = extract(&turn, Path::new("/w"), provider, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{provider:?}: {:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed, "{provider:?}");
+        assert_eq!(data.checks[0].name, "markdown");
+        assert_eq!(data.checks[0].detail, "xade check clean.md");
+        assert!(data.checks[0].started_at.is_some());
+        assert!(data.checks[0].ended_at.is_some());
+        assert_eq!(data.checks[0].output_call.as_deref(), Some("c1"));
+        assert!(!data.saw_failure);
+
+        let turn = mcp_check_turn(tool, r#"{"paths":["clean.md"]}"#, output, false, None);
+        let data = extract(&turn, Path::new("/w"), provider, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{provider:?}: {:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed, "{provider:?}");
+        assert_eq!(data.checks[0].name, "xade check");
+        assert_eq!(data.checks[0].detail, "xade check clean.md");
+    }
+}
+
+#[test]
+fn xade_check_mcp_paths_are_quoted_like_the_tools_report_line() {
+    let tool = "mcp__xade_tools__xade_check";
+    let input = r#"{"paths":["clean file.md","it's.md"]}"#;
+    let command = "xade check 'clean file.md' 'it'\\''s.md'";
+    let report = format!("pass | markdown | Docs | {command}");
+    let output = "Report as: xade check 'clean file.md' 'it'\\''s.md'\nxade-check: ok files=2\n";
+    let turn = mcp_check_turn(tool, input, output, false, Some(&report));
+    let data = extract(
+        &turn,
+        Path::new("/w"),
+        ProviderId::OpenCode,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert_eq!(data.checks[0].detail, command);
+
+    let output = "clean file.md:1:1: broken local link: missing.md\n\
+        Report as: xade check 'clean file.md' 'it'\\''s.md'\n\
+        xade-check: failed files=2 issues=1\n";
+    let turn = mcp_check_turn(tool, input, output, false, Some(&report));
+    let data = extract(&turn, Path::new("/w"), ProviderId::Local, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    assert_eq!(data.checks[0].detail, command);
+}
+
+#[test]
+fn only_the_last_nonempty_line_of_an_xade_check_result_decides() {
+    let tool = "mcp__xade_tools__xade_check";
+    let input = r#"{"paths":["clean.md"]}"#;
+    let report = "pass | markdown | Docs | xade check clean.md";
+    let status = |output: &str, is_error: bool, provider: ProviderId| {
+        let turn = mcp_check_turn(tool, input, output, is_error, Some(report));
+        extract(&turn, Path::new("/w"), provider, &HashSet::new()).checks[0].status
+    };
+    assert_eq!(
+        status(
+            "Report as: xade check clean.md\nxade-check: ok files=1\n\n",
+            false,
+            ProviderId::Claude
+        ),
+        CheckStatus::Passed
+    );
+    assert_eq!(
+        status(
+            "Report as: xade check clean.md\nxade-check: failed files=2 issues=1\n",
+            false,
+            ProviderId::Claude
+        ),
+        CheckStatus::Failed
+    );
+    assert_eq!(
+        status(
+            "Report as: xade check clean.md\n",
+            false,
+            ProviderId::Claude
+        ),
+        CheckStatus::NotConfirmed,
+        "a missing final line is not confirmed even on Claude"
+    );
+    assert_eq!(
+        status(
+            "Report as: xade check clean.md\nxade-check: ok files=1\nlater output\n",
+            false,
+            ProviderId::Claude
+        ),
+        CheckStatus::NotConfirmed,
+        "a sentinel that is not the last non-empty line does not decide"
+    );
+    for output in [
+        "xade-check: error timed out\n",
+        "xade-check: ok files=0\n",
+        "xade-check: ok files=\n",
+        "xade-check: ok files=x\n",
+        "",
+    ] {
+        assert_eq!(
+            status(output, false, ProviderId::Claude),
+            CheckStatus::NotConfirmed,
+            "{output:?}"
+        );
+    }
+    assert_eq!(
+        status("xade-check: ok files=1\n", true, ProviderId::OpenCode),
+        CheckStatus::NotConfirmed,
+        "a declined or error result never confirms"
+    );
+    assert_eq!(
+        status("Permission denied\n", true, ProviderId::Copilot),
+        CheckStatus::NotConfirmed,
+        "a declined call records no observation"
+    );
+    assert_eq!(
+        status(
+            "xade-check: failed files=1 issues=4\n",
+            false,
+            ProviderId::OpenCode
+        ),
+        CheckStatus::Failed,
+        "failures are confirmed directly, never Ran"
+    );
+    let turn = mcp_check_turn(tool, input, "Report as: xade check clean.md\n", false, None);
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.checks.is_empty(), "{:?}", data.checks);
+    assert!(!data.saw_failure);
+}
+
+#[test]
+fn xade_check_wrong_server_names_are_not_observed() {
+    let report = "pass | markdown | Docs | xade check clean.md";
+    let output = "Report as: xade check clean.md\nxade-check: ok files=1\n";
+    for tool in [
+        "mcp__other__xade_check",
+        "mcp__xade_tools__xade_check_extra",
+        "mcp__xade_tools_xade_check",
+        "xade_other_xade_check",
+        "xade_tools_xade_check_extra",
+        "xade_tools-xade_check_extra",
+        "xade_check",
+    ] {
+        let turn = mcp_check_turn(
+            tool,
+            r#"{"paths":["clean.md"]}"#,
+            output,
+            false,
+            Some(report),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{tool}: {:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::NotConfirmed, "{tool}");
+        assert_eq!(data.checks[0].name, "markdown");
+        let turn = mcp_check_turn(tool, r#"{"paths":["clean.md"]}"#, output, false, None);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert!(data.checks.is_empty(), "{tool}: {:?}", data.checks);
+    }
+}
+
+#[test]
+fn an_edit_after_an_xade_check_makes_it_out_of_date() {
+    let tool = "mcp__xade_tools__xade_check";
+    let report = "pass | markdown | Docs | xade check clean.md";
+    let turn = mcp_check_turn(
+        tool,
+        r#"{"paths":["clean.md"]}"#,
+        "Report as: xade check clean.md\nxade-check: ok files=1\n",
+        false,
+        Some(report),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    let row = &data.checks[0];
+    assert_eq!(row.status, CheckStatus::Passed);
+    let started = row.started_at.unwrap();
+    let ended = row.ended_at.unwrap();
+    let app_started = OffsetDateTime::UNIX_EPOCH;
+    assert_eq!(
+        row.shown_status(
+            Some(LastEdit {
+                files: Some(started),
+                locks: None,
+                tree: None,
+            }),
+            app_started
+        ),
+        CheckStatus::Passed,
+        "an edit before the check stays fresh"
+    );
+    assert_eq!(
+        row.shown_status(
+            Some(LastEdit {
+                files: Some(ended + Duration::seconds(1)),
+                locks: None,
+                tree: None,
+            }),
+            app_started
+        ),
+        CheckStatus::OutOfDate,
+        "an edit after the check is out of date"
+    );
+}
+
+#[test]
+fn an_xade_check_result_keeps_its_stored_tree_print() {
+    let tool = "mcp__xade_tools__xade_check";
+    let report = "pass | markdown | Docs | xade check clean.md";
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let mut turn = mcp_check_turn(
+        tool,
+        r#"{"paths":["clean.md"]}"#,
+        "Report as: xade check clean.md\nxade-check: ok files=1\n",
+        false,
+        Some(report),
+    );
+    let payload = serde_json::json!({"xadeTreePrint": print.to_text()}).to_string();
+    for m in &mut turn {
+        if m.role == Role::ToolResult {
+            m.tool_payload_json = Some(payload.clone());
+        }
+    }
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    let row = &data.checks[0];
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.tree, Some(print));
+    let reloaded = row.started_at.unwrap() + Duration::seconds(100);
+    let workspace = Some(LastEdit {
+        files: None,
+        locks: None,
+        tree: Some((print, reloaded)),
+    });
+    assert_eq!(
+        row.shown_status(workspace, reloaded),
+        CheckStatus::Passed,
+        "an equal stored print cancels the restart rule"
+    );
 }

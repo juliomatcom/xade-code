@@ -150,7 +150,98 @@ pub(crate) fn segment_detect(segment: &str) -> Option<(CheckKind, Runner)> {
     {
         return None;
     }
-    segment_check(&words[start..])
+    let segment_words = &words[start..];
+    // Real shell calls to the app's own CLI are not checks on Windows; MCP-synthesized
+    // `xade check` observations are marked by the observer directly.
+    if cfg!(windows) && xade_cli_check(segment_words).is_some() {
+        return None;
+    }
+    segment_check(segment_words)
+}
+
+/// The check kind of an `xade check` or `xade fmt --check` CLI call.
+fn xade_cli_check(words: &[String]) -> Option<CheckKind> {
+    let at = |i: usize| words.get(i).map(String::as_str);
+    if !at(0).is_some_and(|word| program_name(word).eq_ignore_ascii_case("xade")) {
+        return None;
+    }
+    let subcommand = at(1)?;
+    if subcommand == "check" {
+        let mut options_done = false;
+        let mut paths = 0usize;
+        for word in words.iter().skip(2) {
+            if !options_done {
+                if word == "--" {
+                    options_done = true;
+                    continue;
+                }
+                if word == "-h" || word == "--help" {
+                    return None;
+                }
+                if word.starts_with('-') && word != "-" {
+                    return None;
+                }
+            }
+            paths += 1;
+        }
+        return (paths > 0).then_some(CheckKind::Build);
+    }
+    if subcommand == "fmt" {
+        let mut check_only = false;
+        let mut options_done = false;
+        let mut paths = 0usize;
+        for word in words.iter().skip(2) {
+            if !options_done {
+                if word == "--" {
+                    options_done = true;
+                    continue;
+                }
+                if word == "-h" || word == "--help" {
+                    return None;
+                }
+                if word == "--check" {
+                    check_only = true;
+                    continue;
+                }
+                if word.starts_with('-') && word != "-" {
+                    return None;
+                }
+            }
+            paths += 1;
+        }
+        return (check_only && paths > 0).then_some(CheckKind::Build);
+    }
+    None
+}
+
+/// Whether `bash`/`sh` with `-n` syntax-checks a script path (never `-c` or bare `-n`).
+fn shell_syntax_check(words: &[String]) -> bool {
+    let mut i = 1;
+    let mut noexec = false;
+    while let Some(word) = words.get(i) {
+        if word == "--" {
+            i += 1;
+            break;
+        }
+        let Some(flags) = word.strip_prefix('-') else {
+            break;
+        };
+        if flags.is_empty() {
+            break;
+        }
+        if flags.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if flags.contains('c') {
+            return false;
+        }
+        if flags.contains('n') {
+            noexec = true;
+        }
+        i += 1;
+    }
+    noexec && words.len() > i
 }
 
 pub(crate) fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
@@ -353,6 +444,36 @@ pub(crate) fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
             ) {
                 return Some((CheckKind::Build, Runner::Unknown));
             }
+        }
+    } else if program.eq_ignore_ascii_case("xade") {
+        if let Some(kind) = xade_cli_check(words) {
+            return Some((kind, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("actionlint") {
+        if !has_any(&["-version", "-h", "-help", "-init-config"]) {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("shellcheck") {
+        if !has_any(&["-V", "--list-optional"]) {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("rumdl") {
+        let fail_on_never = words
+            .windows(2)
+            .any(|pair| pair[0] == "--fail-on" && pair[1].eq_ignore_ascii_case("never"))
+            || words.iter().skip(1).any(|word| {
+                word.strip_prefix("--fail-on=")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("never"))
+            });
+        if is(1, "check") && !has_any(&["--fix", "-h"]) && !fail_on_never {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if ["bash", "sh"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        if shell_syntax_check(words) {
+            return Some((CheckKind::Build, Runner::Unknown));
         }
     } else if ["tsc", "make", "rustc", "xcodebuild"]
         .into_iter()

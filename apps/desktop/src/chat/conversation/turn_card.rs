@@ -6,7 +6,7 @@ use std::path::Path;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xade_core::{Message, ProviderId, Role};
-use xade_proof::{call_command, LastEdit};
+use xade_proof::{call_command, check_command, LastEdit};
 
 use super::{is_diff_review, row};
 use crate::app::SessionVm;
@@ -285,7 +285,8 @@ impl CardClick {
                     .and_then(|call| {
                         let tool = call.tool_name.as_deref()?;
                         let payload = call.tool_payload_json.as_deref().unwrap_or_default();
-                        call_command(tool, payload).map(|(command, _)| command)
+                        check_command(tool, payload)
+                            .or_else(|| call_command(tool, payload).map(|(command, _)| command))
                     })
                 else {
                     return;

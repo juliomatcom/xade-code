@@ -48,6 +48,36 @@ pub fn call_command(_tool: &str, payload_json: &str) -> Option<(String, bool)> {
     Some((command, background))
 }
 
+/// The check command a foreground tool call runs or reports: a shell tool's check command,
+/// or the `xade check <paths>` command of a `xade_check` MCP call, quoted like the tool's
+/// `Report as:` line. `None` for other tools and commands, background shell calls, malformed
+/// `paths`, and real `xade check` shell calls on Windows.
+pub fn check_command(tool: &str, payload_json: &str) -> Option<String> {
+    if xade_core::is_check_tool(tool) {
+        return xade_check_command(payload_json);
+    }
+    if !is_shell_tool(tool) {
+        return None;
+    }
+    let (command, background) = call_command(tool, payload_json)?;
+    (!background && crate::detect::is_check(&command)).then_some(command)
+}
+
+/// The `xade check <paths>` command for a `xade_check` call, with the same quoting and text
+/// sanitizing as `xade-tools`' `Report as:` line.
+fn xade_check_command(payload_json: &str) -> Option<String> {
+    let payload: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    let paths = payload.get("paths")?.as_array()?;
+    if paths.is_empty() {
+        return None;
+    }
+    let mut quoted = Vec::with_capacity(paths.len());
+    for path in paths {
+        quoted.push(path.as_str()?.to_string());
+    }
+    Some(xade_core::check_command(&quoted))
+}
+
 pub(crate) fn starts_comment(bytes: &[u8], i: usize) -> bool {
     bytes.get(i) == Some(&b'#')
         && (i == 0

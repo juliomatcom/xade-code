@@ -2876,6 +2876,61 @@ fn a_check_that_only_changed_its_lockfile_stores_the_print() {
 }
 
 #[test]
+fn an_xade_check_mcp_call_stores_its_working_tree_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "clean.md", "# Clean\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    // Only the exact provider tool name starts a print for an MCP check call.
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "wrong-server".into(),
+            name: "mcp__other__xade_check".into(),
+            input_json: r#"{"paths":["clean.md"]}"#.into(),
+        },
+        OffsetDateTime::now_utc(),
+    );
+    assert!(app.sessions[&sid].prints.is_empty());
+
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "mcp-check".into(),
+            name: "mcp__xade_tools__xade_check".into(),
+            input_json: r#"{"paths":["clean.md"]}"#.into(),
+        },
+        OffsetDateTime::now_utc(),
+    );
+    wait_print_finished(&app, sid, "mcp-check");
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "mcp-check".into(),
+            output: "Report as: xade check clean.md\nxade-check: ok files=1\n".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        OffsetDateTime::now_utc(),
+    );
+    pump_until_tree(&mut app, ws, &repo);
+
+    let stored = stored_check_print(&app, sid, "mcp-check").expect("print is stored");
+    let parsed = xade_proof::TreePrint::parse(&stored).unwrap();
+    let now = rt.block_on(xade_proof::tree_print(&repo)).unwrap();
+    assert_eq!(parsed, now);
+    assert!(app.sessions[&sid].has_tree_print);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_background_check_or_background_result_stores_no_print() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);

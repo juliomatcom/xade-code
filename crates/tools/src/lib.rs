@@ -13,6 +13,8 @@ mod yaml;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use xade_core::tools::sanitize_text;
+
 use std::fmt;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -161,12 +163,7 @@ impl CheckRun {
     }
 
     pub fn report_command(&self) -> String {
-        let quoted: Vec<String> = self
-            .paths
-            .iter()
-            .map(|path| shell_quote(&sanitize_text(path)))
-            .collect();
-        format!("Report as: xade check {}", quoted.join(" "))
+        format!("Report as: {}", xade_core::check_command(&self.paths))
     }
 
     /// The exact text `xade check` prints for this run.
@@ -549,21 +546,6 @@ fn canonical_parent_file(path: &Path) -> PathBuf {
     }
 }
 
-/// Escapes control characters so a path or message cannot forge another output line.
-pub(crate) fn sanitize_text(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        if ch.is_control() {
-            for escaped in ch.escape_default() {
-                out.push(escaped);
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 /// Line-start index and incremental column counting for diagnostics.
 pub(crate) struct LineIndex<'a> {
     text: &'a str,
@@ -630,17 +612,4 @@ pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
         out.push(".");
     }
     out
-}
-
-fn shell_quote(value: &str) -> String {
-    let safe = !value.is_empty()
-        && value.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ',')
-        });
-    if safe {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
 }

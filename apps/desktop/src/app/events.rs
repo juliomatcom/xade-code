@@ -1049,27 +1049,24 @@ impl App {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(&root);
-                if dir == root && !timed_out && xade_proof::is_shell_tool(&name) {
-                    if let Some((command, background)) =
-                        xade_proof::call_command(&name, &input_json)
-                    {
-                        if !background && xade_proof::is_check(&command) {
-                            let cwd = dir.clone();
-                            let print_root = root.clone();
-                            let timeouts = Arc::clone(&self.tree_print_timeouts);
-                            let handle = self.rt.spawn(async move {
-                                let result = xade_proof::tree_print(&cwd).await;
-                                if matches!(result, Err(xade_proof::PrintError::TimedOut)) {
-                                    timeouts
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .insert(print_root);
-                                }
-                                result
-                            });
-                            vm.prints.insert(tool_use_id.clone(), handle);
+                if dir == root
+                    && !timed_out
+                    && xade_proof::check_command(&name, &input_json).is_some()
+                {
+                    let cwd = dir.clone();
+                    let print_root = root.clone();
+                    let timeouts = Arc::clone(&self.tree_print_timeouts);
+                    let handle = self.rt.spawn(async move {
+                        let result = xade_proof::tree_print(&cwd).await;
+                        if matches!(result, Err(xade_proof::PrintError::TimedOut)) {
+                            timeouts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(print_root);
                         }
-                    }
+                        result
+                    });
+                    vm.prints.insert(tool_use_id.clone(), handle);
                 }
                 let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let mut m = super::session_vm::new_message_at(

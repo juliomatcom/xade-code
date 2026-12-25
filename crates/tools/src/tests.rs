@@ -130,6 +130,23 @@ fn shared_constants_are_stable() {
         xade_core::tools::TOOLS_MCP_SERVER_NAME,
         xade_core::TOOLS_MCP_SERVER_NAME
     );
+    assert_eq!(
+        xade_core::check_tool_names(),
+        [
+            "mcp__xade_tools__xade_check".to_string(),
+            "xade_tools_xade_check".to_string(),
+            "xade_tools-xade_check".to_string(),
+        ]
+    );
+    for name in xade_core::check_tool_names() {
+        assert!(xade_core::is_check_tool(&name), "{name}");
+    }
+    assert!(!xade_core::is_check_tool("mcp__other__xade_check"));
+    assert!(!xade_core::is_check_tool("xade_tools_xade_check_extra"));
+    assert_eq!(
+        xade_core::check_command(&["my file.md".into(), "it's.md".into()]),
+        "xade check 'my file.md' 'it'\\''s.md'"
+    );
 }
 
 #[test]

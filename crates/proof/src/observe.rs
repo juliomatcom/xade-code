@@ -12,8 +12,8 @@ use crate::detect::{
 };
 use crate::resolve::is_neutral_step;
 use crate::shell::{
-    call_command, command_tokens, is_command_segment, is_shell_tool, matching_tokens,
-    normalize_command, shell_words, split_segments, unwrap_shell,
+    call_command, check_command, command_tokens, is_command_segment, is_shell_tool,
+    matching_tokens, normalize_command, shell_words, split_segments, unwrap_shell,
 };
 use crate::tree_print::TreePrint;
 
@@ -87,6 +87,19 @@ pub(crate) fn observed_shell_checks(
         };
         let payload = call.tool_payload_json.as_deref().unwrap_or_default();
         if !is_shell_tool(tool) {
+            if let Some(command) = check_command(tool, payload) {
+                if let Some(outcome) = xade_check_outcome(&result.content_text, result.is_error) {
+                    observed.push(observe_xade_check(
+                        command,
+                        outcome,
+                        started_at,
+                        result.created_at,
+                        id,
+                        result.tool_payload_json.as_deref(),
+                    ));
+                }
+                continue;
+            }
             for run in xade_core::subagent_shell(result.tool_payload_json.as_deref()) {
                 let started_at = OffsetDateTime::from_unix_timestamp_nanos(
                     i128::from(run.started_at) * 1_000_000,
@@ -141,6 +154,73 @@ pub(crate) fn observed_shell_checks(
         ));
     }
     observed
+}
+
+/// The checked result of a `xade_check` MCP call, decided by its last non-empty sentinel line.
+/// Anything else (operational errors, declined calls, a missing sentinel) records no observation.
+fn xade_check_outcome(result_text: &str, is_error: bool) -> Option<CheckOutcome> {
+    if is_error {
+        return None;
+    }
+    let last = result_text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let rest = last.strip_prefix("xade-check: ")?;
+    if let Some(files) = rest.strip_prefix("ok files=") {
+        if !files.is_empty()
+            && files.bytes().all(|b| b.is_ascii_digit())
+            && files.parse::<usize>().ok().is_some_and(|files| files >= 1)
+        {
+            return Some(CheckOutcome::Passed);
+        }
+        return None;
+    }
+    if let Some(after) = rest.strip_prefix("failed") {
+        if after.is_empty() || after.starts_with(char::is_whitespace) {
+            return Some(CheckOutcome::Failed);
+        }
+    }
+    None
+}
+
+fn observe_xade_check(
+    command: String,
+    outcome: CheckOutcome,
+    started_at: OffsetDateTime,
+    ended_at: OffsetDateTime,
+    call_id: &str,
+    structured_json: Option<&str>,
+) -> ObservedCheck {
+    let tokens = command_tokens(&command);
+    let segment = matching_tokens(&command);
+    let mut segments = Vec::new();
+    let mut segment_outcomes = Vec::new();
+    let mut segment_exact = Vec::new();
+    if !segment.is_empty() {
+        segments.push(segment);
+        segment_outcomes.push(outcome);
+        segment_exact.push(true);
+    }
+    let tree = xade_core::tree_print(structured_json).and_then(|text| TreePrint::parse(&text));
+    ObservedCheck {
+        normalized_cmd: normalize_command(&command),
+        tokens,
+        segments,
+        segment_outcomes,
+        segment_exact,
+        kind: Some(CheckKind::Build),
+        compound: false,
+        command,
+        outcome,
+        zero_tests: false,
+        started_at,
+        ended_at: Some(ended_at),
+        background_call: None,
+        call_id: Some(call_id.to_string()),
+        tree,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
