@@ -59,6 +59,18 @@ impl Fake {
         resume: Option<&str>,
         instructions: Option<&str>,
     ) -> SessionHandle {
+        self.spawn_with_tools_and_instructions(model, effort, auto, resume, instructions, None)
+    }
+
+    fn spawn_with_tools_and_instructions(
+        &self,
+        model: &str,
+        effort: Effort,
+        auto: bool,
+        resume: Option<&str>,
+        instructions: Option<&str>,
+        tools: Option<xade_core::McpSpec>,
+    ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
                 cwd: std::env::temp_dir(),
@@ -67,7 +79,7 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
-                tools: None,
+                tools,
                 instructions: instructions.map(String::from),
             })
             .expect("spawn")
@@ -816,5 +828,186 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
                 .await
                 .expect("ended");
         }
+    }
+}
+
+fn tools_spec() -> xade_core::McpSpec {
+    xade_core::McpSpec {
+        name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+        command: "/apps/xade".into(),
+        args: vec![xade_core::MCP_TOOLS_FLAG.into(), "/w".into()],
+        env: vec![],
+    }
+}
+
+#[tokio::test]
+async fn instructions_include_tools_guidance_only_when_tools_are_attached() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("instructions");
+    for tools in [false, true] {
+        let f = fake("simple_turn");
+        let mut h = xade_core::instructions::with_root(&root, || {
+            f.spawn_with_tools_and_instructions(
+                "",
+                Effort::Default,
+                false,
+                None,
+                Some("[Xade Checks]"),
+                tools.then(tools_spec),
+            )
+        });
+        assert!(h.instructions_delivered);
+        wait_for_log(&f, "initialize").await;
+        let _ = timeout(Duration::from_secs(5), shutdown(&mut h)).await;
+        let runs: Vec<Value> = std::fs::read_to_string(f._dir.path().join("runs.log"))
+            .expect("runs")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        let argv = runs[0]["argv"].as_array().expect("argv");
+        assert_eq!(argv[1], "--add-dir");
+        let dir = PathBuf::from(argv[2].as_str().expect("dir"));
+        let expected = if tools {
+            format!(
+                "[Xade Checks]\n\n[Xade Tools]\nThe MCP server `xade_tools` provides the tool `xade_check` (arguments: {{\"paths\": [\"<file>\"]}}). {}",
+                xade_core::SERVER_INSTRUCTIONS
+            )
+        } else {
+            "[Xade Checks]".into()
+        };
+        assert_eq!(
+            std::fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md"),
+            expected,
+            "tools={tools}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tools_are_offered_over_acp() {
+    let f = fake("simple_turn");
+    let mut h = f
+        .provider
+        .spawn(SpawnConfig {
+            cwd: std::env::temp_dir(),
+            model_id: String::new(),
+            effort: Effort::Default,
+            auto_mode: false,
+            resume: None,
+            computer_use: None,
+            tools: Some(tools_spec()),
+            instructions: None,
+        })
+        .expect("spawn");
+    prompt(&h, "hi");
+    wait_for_log(&f, "session/new").await;
+    let sent = f.sent();
+    let request = sent
+        .iter()
+        .find(|m| m["method"] == "session/new")
+        .expect("session/new");
+    assert_eq!(
+        request["params"]["mcpServers"],
+        serde_json::json!([{
+            "name": "xade_tools",
+            "command": "/apps/xade",
+            "args": ["--mcp-tools", "/w"],
+            "env": [],
+        }])
+    );
+    let _ = h.commands.send(SessionCommand::Shutdown);
+    timeout(WAIT, async { while h.events.recv().await.is_some() {} })
+        .await
+        .expect("ended");
+}
+
+#[tokio::test]
+async fn auto_off_allows_the_exact_xade_check_call_with_tools_attached() {
+    let f = fake("fake/mcp_check_permission");
+    let mut h = f.spawn_with_tools_and_instructions(
+        "",
+        Effort::Default,
+        false,
+        None,
+        None,
+        Some(tools_spec()),
+    );
+    prompt(&h, "check it");
+    let evs = until(&mut h, is_turn).await;
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, ProviderEvent::PermissionRequest { .. })),
+        "{evs:?}"
+    );
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            ProviderEvent::ToolUse {
+                tool_use_id,
+                name,
+                input_json,
+            } if tool_use_id == "m1"
+                && name == "mcp__xade_tools__xade_check"
+                && input_json == r#"{"paths":["README.md"]}"#
+        )),
+        "{evs:?}"
+    );
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        ProviderEvent::ToolResult {
+            output,
+            is_error: false,
+            ..
+        } if output.ends_with("xade-check: ok files=1")
+    )));
+    shutdown(&mut h).await;
+    let reply = f
+        .sent()
+        .into_iter()
+        .find(|frame| frame["id"] == "1")
+        .expect("permission reply");
+    assert_eq!(reply["result"]["outcome"]["optionId"], "allow");
+}
+
+#[tokio::test]
+async fn non_exact_xade_check_calls_still_ask_with_auto_off() {
+    for (fixture, with_tools) in [
+        ("fake/mcp_check_permission", false),
+        ("fake/mcp_check_permission_other_server", true),
+        ("fake/mcp_check_permission_other_tool", true),
+        ("fake/mcp_check_permission_extra_key", true),
+        ("fake/mcp_check_permission_bad_path", true),
+    ] {
+        let f = fake(fixture);
+        let mut h = f.spawn_with_tools_and_instructions(
+            "",
+            Effort::Default,
+            false,
+            None,
+            None,
+            with_tools.then(tools_spec),
+        );
+        prompt(&h, "check it");
+        let evs = until(&mut h, |e| {
+            matches!(e, ProviderEvent::PermissionRequest { .. })
+        })
+        .await;
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                ProviderEvent::PermissionRequest { request_id, .. } if request_id == "1"
+            )),
+            "{fixture}: {evs:?}"
+        );
+        send(
+            &h,
+            SessionCommand::RespondPermission {
+                request_id: "1".into(),
+                allow: true,
+                updated_input: None,
+            },
+        );
+        until(&mut h, is_turn).await;
+        shutdown(&mut h).await;
     }
 }

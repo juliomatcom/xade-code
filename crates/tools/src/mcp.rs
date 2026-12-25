@@ -14,8 +14,6 @@ pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(60);
 
 const TOOL_DESCRIPTION: &str = "Check Markdown (frontmatter, local links), YAML, GitHub Actions workflows, JSON, TOML and shell files for errors. Use it after editing such files instead of a one-off script. Paths are relative to the session folder. Report the check with the command the result prints. To format Markdown, run \"{exe}\" fmt <file>.";
 
-const SERVER_INSTRUCTIONS: &str = "After editing Markdown, YAML, GitHub Actions workflow, JSON, TOML or shell files, run xade_check on them: for those files it is the smallest relevant check, so do not run test suites or one-off scripts for them. If code changed too, also run the tests that cover it. Skip xade_check while Xade checks are off.";
-
 struct Server {
     root: PathBuf,
     description: String,
@@ -130,7 +128,7 @@ impl Server {
                         "name": xade_core::TOOLS_MCP_SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": SERVER_INSTRUCTIONS,
+                    "instructions": xade_core::SERVER_INSTRUCTIONS,
                 })),
                 "ping" => Ok(json!({})),
                 "tools/list" => Ok(json!({"tools": [self.tool_definition()]})),

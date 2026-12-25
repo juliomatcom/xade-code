@@ -78,11 +78,12 @@ impl Translator {
         self.flush(&mut out);
         let call = params.get("toolCall").unwrap_or(&Value::Null);
         self.ensure_tool_use(call, &mut out);
+        let (tool_name, input_json) = tool_name_and_input(call);
         out.push(ProviderEvent::PermissionRequest {
             request_id: key,
             tool_use_id: str_field(call, "toolCallId"),
-            tool_name: str_field(call, "name"),
-            input_json: tool_input(call),
+            tool_name,
+            input_json,
         });
         out
     }
@@ -198,10 +199,11 @@ impl Translator {
             return;
         }
         self.flush(out);
+        let (name, input_json) = tool_name_and_input(call);
         out.push(ProviderEvent::ToolUse {
             tool_use_id: id,
-            name: str_field(call, "name"),
-            input_json: tool_input(call),
+            name,
+            input_json,
         });
     }
 }
@@ -453,6 +455,37 @@ fn u64_field(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// The displayed tool name and input. Antigravity's generic MCP bridge call is mapped to its
+/// canonical check tool name and its `Arguments` object; everything else passes through.
+fn tool_name_and_input(call: &Value) -> (String, String) {
+    let name = str_field(call, "name");
+    if name == "call_mcp_tool" {
+        if let Some(raw) = call
+            .get("rawInput")
+            .or_else(|| call.get("args"))
+            .filter(|value| value.is_object())
+        {
+            if raw.get("ServerName").and_then(Value::as_str)
+                == Some(xade_core::TOOLS_MCP_SERVER_NAME)
+                && raw.get("ToolName").and_then(Value::as_str) == Some(xade_core::CHECK_TOOL_NAME)
+            {
+                let input = raw
+                    .get("Arguments")
+                    .map_or_else(|| "{}".to_string(), Value::to_string);
+                return (
+                    format!(
+                        "mcp__{}__{}",
+                        xade_core::TOOLS_MCP_SERVER_NAME,
+                        xade_core::CHECK_TOOL_NAME
+                    ),
+                    input,
+                );
+            }
+        }
+    }
+    (name, tool_input(call))
+}
+
 /// `rawInput`, else `args`, else `{}`.
 fn tool_input(call: &Value) -> String {
     call.get("rawInput")
@@ -672,6 +705,78 @@ mod tests {
             ""
         );
         assert_eq!(out(&mut t, "5", json!({"weird": 1}), None).0, "");
+    }
+
+    #[test]
+    fn antigravity_mcp_check_call_is_mapped_for_use_and_permission() {
+        let raw = json!({
+            "Arguments": {"paths": ["/tmp/README.md"]},
+            "ServerName": "xade_tools",
+            "ToolName": "xade_check",
+        });
+        let check = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "m1",
+            "name": "call_mcp_tool",
+            "rawInput": raw.clone(),
+            "status": "in_progress",
+        });
+        let mut t = Translator::new();
+        assert_eq!(
+            t.on_update(&check),
+            vec![ProviderEvent::ToolUse {
+                tool_use_id: "m1".into(),
+                name: "mcp__xade_tools__xade_check".into(),
+                input_json: r#"{"paths":["/tmp/README.md"]}"#.into(),
+            }]
+        );
+        let params = json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "m2",
+                "name": "call_mcp_tool",
+                "rawInput": raw,
+            },
+            "options": [],
+        });
+        let evs = t.on_permission_request("1".into(), &params);
+        assert_eq!(
+            evs,
+            vec![
+                ProviderEvent::ToolUse {
+                    tool_use_id: "m2".into(),
+                    name: "mcp__xade_tools__xade_check".into(),
+                    input_json: r#"{"paths":["/tmp/README.md"]}"#.into(),
+                },
+                ProviderEvent::PermissionRequest {
+                    request_id: "1".into(),
+                    tool_use_id: "m2".into(),
+                    tool_name: "mcp__xade_tools__xade_check".into(),
+                    input_json: r#"{"paths":["/tmp/README.md"]}"#.into(),
+                },
+            ]
+        );
+
+        // Other `call_mcp_tool` calls pass through untouched.
+        let other = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "m3",
+            "name": "call_mcp_tool",
+            "rawInput": {
+                "Arguments": {"paths": ["README.md"]},
+                "ServerName": "other_tools",
+                "ToolName": "xade_check",
+            },
+            "status": "in_progress",
+        });
+        assert_eq!(
+            t.on_update(&other),
+            vec![ProviderEvent::ToolUse {
+                tool_use_id: "m3".into(),
+                name: "call_mcp_tool".into(),
+                input_json: r#"{"Arguments":{"paths":["README.md"]},"ServerName":"other_tools","ToolName":"xade_check"}"#.into(),
+            }]
+        );
     }
 
     #[test]

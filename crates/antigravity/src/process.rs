@@ -36,7 +36,15 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     command.arg("acp");
     let mut instructions_delivered = false;
     if let Some(text) = &cfg.instructions {
-        match xade_acp::instructions::write_agents_dir(text) {
+        let text = if cfg.tools.is_some() {
+            format!(
+                "{text}\n\n[Xade Tools]\nThe MCP server `xade_tools` provides the tool `xade_check` (arguments: {{\"paths\": [\"<file>\"]}}). {}",
+                xade_core::SERVER_INSTRUCTIONS
+            )
+        } else {
+            text.clone()
+        };
+        match xade_acp::instructions::write_agents_dir(&text) {
             Ok(dir) => {
                 command.arg("--add-dir").arg(dir);
                 instructions_delivered = true;
@@ -99,6 +107,39 @@ fn thought_level(effort: Effort) -> Option<&'static str> {
         Effort::XHigh => Some("xhigh"),
         Effort::Default | Effort::Max => None,
     }
+}
+
+/// Whether a permission request is for the read-only `xade_check` MCP call and can be answered
+/// automatically with Auto off while tools are attached.
+fn auto_allows_tool(cfg: &SpawnConfig, params: &Value) -> bool {
+    if cfg.tools.is_none() {
+        return false;
+    }
+    let Some(call) = params.get("toolCall") else {
+        return false;
+    };
+    if call.get("name").and_then(Value::as_str) != Some("call_mcp_tool") {
+        return false;
+    }
+    let Some(raw) = call.get("rawInput").and_then(Value::as_object) else {
+        return false;
+    };
+    if raw.len() != 3
+        || raw.get("ServerName").and_then(Value::as_str) != Some(xade_core::TOOLS_MCP_SERVER_NAME)
+        || raw.get("ToolName").and_then(Value::as_str) != Some(xade_core::CHECK_TOOL_NAME)
+    {
+        return false;
+    }
+    let Some(arguments) = raw.get("Arguments").and_then(Value::as_object) else {
+        return false;
+    };
+    if arguments.len() != 1 {
+        return false;
+    }
+    let Some(paths) = arguments.get("paths").and_then(Value::as_array) else {
+        return false;
+    };
+    !paths.is_empty() && paths.iter().all(Value::is_string)
 }
 
 /// User-facing text for a failed `session/new` or `session/resume`.
@@ -308,7 +349,7 @@ impl Agent {
         self.phase = Phase::CreatingSession;
         let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
         let cwd = cwd.to_string_lossy().into_owned();
-        let mcp = mcp_servers(self.cfg.computer_use.as_ref(), None);
+        let mcp = mcp_servers(self.cfg.computer_use.as_ref(), self.cfg.tools.as_ref());
         match self.cfg.resume.clone() {
             Some(sid) => {
                 let params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
@@ -382,7 +423,7 @@ impl Agent {
             // Not ours, or raised after Stop (the cancel is already on its way): never shown, and
             // never auto-allowed.
             self.write(rpc::response_ok(&id, cancelled())).await;
-        } else if self.auto {
+        } else if self.auto || auto_allows_tool(&self.cfg, params) {
             self.write(permission_reply(&id, &options, true, true))
                 .await;
         } else {

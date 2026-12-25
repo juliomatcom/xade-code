@@ -487,6 +487,7 @@ async fn antigravity_fixes_the_readme_typo_with_xade_check() {
     provider
         .preflight()
         .expect("antigravity is installed and signed in");
+    assert!(provider.models().iter().any(|m| m.id == ANTIGRAVITY_MODEL));
     run_tools_e2e(
         provider,
         ProviderId::Antigravity,
@@ -504,5 +505,10 @@ async fn grok_fixes_the_readme_typo_with_xade_check() {
     provider
         .preflight()
         .expect("grok is installed and signed in");
+    assert!(provider.models().iter().any(|m| m.id == GROK_MODEL));
+    if !provider.supports_tools() {
+        eprintln!("skipped: Grok supports_tools() is false (rate-limited; tools off)");
+        return;
+    }
     run_tools_e2e(provider, ProviderId::Grok, GROK_MODEL, Effort::Default).await;
 }

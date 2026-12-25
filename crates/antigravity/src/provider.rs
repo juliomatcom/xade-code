@@ -224,6 +224,10 @@ impl AgentProvider for AntigravityProvider {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         // The server is wired into the handshake; turn this on by default once a real `agy` turn
         // shows that the tool appears and that Auto off asks before it runs.

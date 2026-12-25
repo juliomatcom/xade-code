@@ -55,5 +55,5 @@ pub use team::{
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
 pub use tools::{
     check_command, check_tool_names, is_check_tool, sanitize_text, CHECK_TOOL_NAME, MCP_TOOLS_FLAG,
-    TOOLS_MCP_SERVER_NAME,
+    SERVER_INSTRUCTIONS, TOOLS_MCP_SERVER_NAME,
 };

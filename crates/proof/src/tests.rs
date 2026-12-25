@@ -3512,6 +3512,29 @@ fn only_the_last_nonempty_line_of_an_xade_check_result_decides() {
 }
 
 #[test]
+fn a_reported_pass_naming_xade_check_without_a_matching_call_is_not_confirmed() {
+    for command in ["xade_check README.md", "xade check README.md"] {
+        let report = format!("pass | markdown | Docs | {command}");
+        let turn = vec![
+            msg(Role::User, "go", None, None),
+            msg(
+                Role::Assistant,
+                &format!("done\n\n```checks\n{report}\n```"),
+                None,
+                None,
+            ),
+        ];
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+        assert_eq!(
+            data.checks[0].status,
+            CheckStatus::NotConfirmed,
+            "a reported `{command}` with no observed call must stay Not confirmed"
+        );
+    }
+}
+
+#[test]
 fn xade_check_wrong_server_names_are_not_observed() {
     let report = "pass | markdown | Docs | xade check clean.md";
     let output = "Report as: xade check clean.md\nxade-check: ok files=1\n";
