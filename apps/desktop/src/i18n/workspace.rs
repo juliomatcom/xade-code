@@ -22,6 +22,12 @@ pub struct Strings {
     pub diff_too_large: &'static str,
     /// Separator replacing unchanged lines (count).
     pub diff_unchanged: fn(usize) -> String,
+    /// Replaces a git conflict block with both sides, current first.
+    pub editor_accept_both: &'static str,
+    /// Replaces a git conflict block with its current (HEAD) side.
+    pub editor_accept_current: &'static str,
+    /// Replaces a git conflict block with its incoming side.
+    pub editor_accept_incoming: &'static str,
     /// Keeps an editor open when asked to save.
     pub editor_cancel: &'static str,
     /// A file could not be opened (name, error).
@@ -30,6 +36,8 @@ pub struct Strings {
     pub editor_changed_on_disk: &'static str,
     /// Hover text of the close button of an editor.
     pub editor_close_file: &'static str,
+    /// Header count of git conflict blocks in the file (count).
+    pub editor_conflicts: fn(usize) -> String,
     /// Closes an editor discarding its changes.
     pub editor_dont_save: &'static str,
     /// Keeps the editor's text over the file changed on disk.
@@ -181,10 +189,14 @@ pub const EN: Strings = Strings {
     diff_review_title: |path| format!("Review File Changes: {path}"),
     diff_too_large: "File too large to diff",
     diff_unchanged: |n| format!("{n} unchanged lines"),
+    editor_accept_both: "Accept both",
+    editor_accept_current: "Accept current",
+    editor_accept_incoming: "Accept incoming",
     editor_cancel: "Cancel",
     editor_cannot_open: |name, e| format!("Cannot open {name}: {e}"),
     editor_changed_on_disk: "Changed on disk",
     editor_close_file: "Close file",
+    editor_conflicts: |n| format!("{n} {}", if n == 1 { "conflict" } else { "conflicts" }),
     editor_dont_save: "Don't Save",
     editor_keep_mine: "Keep mine",
     editor_loading_file: "Loading file\u{2026}",

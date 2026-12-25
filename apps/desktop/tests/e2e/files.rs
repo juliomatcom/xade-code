@@ -359,3 +359,44 @@ fn a_file_link_with_a_line_opens_the_file_at_that_line() {
         "the text was not scrolled to line 250: its top is at {top}"
     );
 }
+
+/// A file with a git conflict block shows Accept buttons on it: Accept incoming keeps that side in
+/// the buffer (unsaved, the file on disk untouched), and Cmd+Z brings the block back.
+#[test]
+fn a_conflict_block_resolves_with_one_click_and_undoes() {
+    let conflict = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
+    let mut x = Xade::start(&[("merge.txt", conflict)], [1280.0, 800.0]);
+    let t = &xade::i18n::EN.workspace;
+
+    x.open_files();
+    x.wait_for("the file's row", |ui| {
+        ui.query_by_role_and_label(egui::accesskit::Role::TreeItem, "merge.txt")
+            .is_some()
+    });
+    x.ui.get_by_role_and_label(egui::accesskit::Role::TreeItem, "merge.txt")
+        .click();
+    x.wait_for("the conflict buttons", |ui| {
+        ui.query_by_label(t.editor_accept_incoming).is_some()
+    });
+    assert!(x.ui.query_by_label(&(t.editor_conflicts)(1)).is_some());
+    let file_text = |x: &Xade| {
+        x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .filter_map(|n| n.accesskit_node().value())
+            .find(|v| v.starts_with("a\n"))
+            .expect("the file's text")
+    };
+
+    x.ui.get_by_label(t.editor_accept_incoming).click();
+    x.settle();
+    assert_eq!(file_text(&x), "a\ntheirs\nb\n");
+    assert!(
+        x.ui.query_by_label("merge.txt \u{25CF}").is_some(),
+        "the file is not marked unsaved"
+    );
+    assert!(x.ui.query_by_label(t.editor_accept_incoming).is_none());
+    assert_eq!(x.read_file("merge.txt").as_deref(), Some(conflict));
+
+    x.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file_text(&x), conflict);
+    assert!(x.ui.query_by_label(t.editor_accept_incoming).is_some());
+}

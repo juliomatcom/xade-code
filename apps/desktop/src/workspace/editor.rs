@@ -23,12 +23,14 @@ use crate::ui::scroll_list::VirtualHeights;
 use crate::windows::header;
 use crate::windows::session::ViewOut;
 
+mod conflict;
 mod disk;
 pub mod marks;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub use conflict::Choice as ConflictChoice;
 pub use disk::*;
 pub use view::*;
 
@@ -163,6 +165,8 @@ pub struct EditorVm {
     preview_heights: VirtualHeights,
     /// Lines changed since the last commit, for the gutter.
     pub marks: marks::ChangeMarks,
+    /// Git conflict blocks in the text, parsed again only after an edit.
+    conflicts: conflict::Conflicts,
 }
 
 /// Line numbers of a text, and their laid-out galley.
@@ -361,22 +365,7 @@ impl EditorVm {
             return None;
         }
         let removed = self.text[lo..hi].to_string();
-        let edit_id = editor_text_id(self.id);
-        let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
-        // The text box only records edits it makes itself: this one is saved for Ctrl+Z.
-        let mut undoer = state.undoer();
-        undoer.add_undo(&(range_of(start, end), self.text.clone()));
-        state.set_undoer(undoer);
-        self.text.replace_range(lo..hi, "");
-        self.dirty = true;
-        self.revision += 1;
-        self.text_galley.set_revision(self.revision);
-        self.selection = None;
-        let caret = egui::text::CCursorRange::one(egui::text::CCursor::new(start));
-        self.last_cursor = Some(caret);
-        state.cursor.set_char_range(Some(caret));
-        state.store(ctx, edit_id);
-        ctx.memory_mut(|m| m.request_focus(edit_id));
+        self.splice(ctx, range_of(start, end), lo..hi, "", start);
         Some(removed)
     }
 
@@ -399,23 +388,70 @@ impl EditorVm {
                 .map_or(self.text.len(), |(b, _)| b)
         };
         let (lo, hi) = (byte_at(start), byte_at(end));
+        let caret = start + clean.chars().count();
+        self.splice(ctx, range_of(start, end), lo..hi, &clean, caret);
+        true
+    }
+
+    /// Replaces the conflict block that starts at char `start` with the side `choice` keeps, as
+    /// one undo step, and puts the caret where the block was. Never saves or stages anything.
+    pub fn resolve_conflict(
+        &mut self,
+        ctx: &egui::Context,
+        start: usize,
+        choice: ConflictChoice,
+    ) -> bool {
+        if !self.is_editable() {
+            return false;
+        }
+        let Some(found) = self
+            .conflicts
+            .of(&self.text, self.revision)
+            .iter()
+            .find(|c| c.start == start)
+        else {
+            return false;
+        };
+        let bytes = found.block.range.clone();
+        let with = conflict::replacement(&self.text, &found.block, choice);
+        self.splice(ctx, range_of(start, start), bytes, &with, start);
+        true
+    }
+
+    /// The conflict blocks of the text as it is now, when it is shown as editable text.
+    fn conflict_count(&mut self) -> usize {
+        if !self.is_editable() {
+            return 0;
+        }
+        self.conflicts.of(&self.text, self.revision).len()
+    }
+
+    /// Replaces the `bytes` of the text with `with` as an edit of the text box: the text as it
+    /// was, with the `before` cursor, is saved for Ctrl+Z (the text box only records edits it
+    /// makes itself); then the file is dirty and the caret sits at char `caret`.
+    fn splice(
+        &mut self,
+        ctx: &egui::Context,
+        before: egui::text::CCursorRange,
+        bytes: std::ops::Range<usize>,
+        with: &str,
+        caret: usize,
+    ) {
         let edit_id = editor_text_id(self.id);
         let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
         let mut undoer = state.undoer();
-        undoer.add_undo(&(range_of(start, end), self.text.clone()));
+        undoer.add_undo(&(before, self.text.clone()));
         state.set_undoer(undoer);
-        self.text.replace_range(lo..hi, &clean);
+        self.text.replace_range(bytes, with);
         self.dirty = true;
         self.revision += 1;
         self.text_galley.set_revision(self.revision);
         self.selection = None;
-        let caret =
-            egui::text::CCursorRange::one(egui::text::CCursor::new(start + clean.chars().count()));
+        let caret = egui::text::CCursorRange::one(egui::text::CCursor::new(caret));
         self.last_cursor = Some(caret);
         state.cursor.set_char_range(Some(caret));
         state.store(ctx, edit_id);
         ctx.memory_mut(|m| m.request_focus(edit_id));
-        true
     }
 
     /// Fills a loading editor with what was read.
@@ -572,6 +608,7 @@ impl Editors {
                 last_cursor: None,
                 preview_heights: VirtualHeights::default(),
                 marks: marks::ChangeMarks::default(),
+                conflicts: conflict::Conflicts::default(),
             },
         );
         id
@@ -606,6 +643,7 @@ impl Editors {
                 last_cursor: None,
                 preview_heights: VirtualHeights::default(),
                 marks: marks::ChangeMarks::default(),
+                conflicts: conflict::Conflicts::default(),
             },
         );
         id
