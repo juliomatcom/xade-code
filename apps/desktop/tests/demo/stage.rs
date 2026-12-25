@@ -252,7 +252,7 @@ impl Camera {
         let start = Instant::now();
         while !done(self) {
             assert!(
-                start.elapsed() < Duration::from_secs(60),
+                start.elapsed() < Duration::from_secs(300),
                 "timed out waiting for {what}"
             );
             self.run(1);
@@ -332,6 +332,35 @@ impl Camera {
         output: &str,
         frames: u32,
     ) -> u32 {
+        let id = self.tool_start(at, model, name, input_json);
+        self.tool_end(at + frames, model, id, output, None);
+        at + frames + 2
+    }
+
+    /// A shell command that exits with 0, which is what turns a reported check green.
+    pub fn shell(
+        &mut self,
+        at: u32,
+        model: &'static str,
+        command: &str,
+        output: &str,
+        frames: u32,
+    ) -> u32 {
+        let input = serde_json::json!({ "command": command }).to_string();
+        let id = self.tool_start(at, model, "Bash", input);
+        let exit = serde_json::json!({ xade_core::SHELL_EXIT_CODE_KEY: 0 }).to_string();
+        self.tool_end(at + frames, model, id, output, Some(exit));
+        at + frames + 2
+    }
+
+    /// A tool call with no result yet; returns its id.
+    pub fn tool_start(
+        &mut self,
+        at: u32,
+        model: &'static str,
+        name: &str,
+        input_json: String,
+    ) -> String {
         self.tools += 1;
         let id = format!("tool-{}", self.tools);
         self.cue(
@@ -345,19 +374,29 @@ impl Camera {
                 },
             ),
         );
+        id
+    }
+
+    fn tool_end(
+        &mut self,
+        at: u32,
+        model: &'static str,
+        tool_use_id: String,
+        output: &str,
+        structured_json: Option<String>,
+    ) {
         self.cue(
-            at + frames,
+            at,
             Cue::Model(
                 model,
                 ProviderEvent::ToolResult {
-                    tool_use_id: id,
+                    tool_use_id,
                     output: output.into(),
                     is_error: false,
-                    structured_json: None,
+                    structured_json,
                 },
             ),
         );
-        at + frames + 2
     }
 
     /// An `Edit` or `Write` call that really changes the file.
@@ -470,6 +509,27 @@ impl Camera {
         }
     }
 
+    /// Holds the button down along `path`.
+    pub fn drag(&mut self, path: &[Pos2]) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let Some((first, rest)) = path.split_first() else {
+            return;
+        };
+        self.point_at(*first);
+        self.ui.event(button(*first, true));
+        self.run(2);
+        for to in rest {
+            self.point_at(*to);
+        }
+        self.ui.event(button(self.pointer, false));
+        self.run(3);
+    }
+
     /// Right-clicks at `at`, as `click_at` clicks.
     pub fn right_click_at(&mut self, at: Pos2) {
         self.point_at(at);
@@ -550,6 +610,15 @@ impl Camera {
             .rect()
             .center();
         self.click_at(at);
+    }
+
+    /// The rightmost widget labelled `label`: the one in the team's pane.
+    pub fn rightmost(&self, label: &str) -> Option<Pos2> {
+        self.ui
+            .query_all_by_label(label)
+            .map(|n| n.rect().center())
+            .filter(|at| at.x > SIZE[0] / 2.0)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
     }
 
     /// Clicks the multi-session tab `label`, found on the same row as the "Team" tab.

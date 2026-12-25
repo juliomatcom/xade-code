@@ -1,16 +1,17 @@
 //! What happens on screen. A team of three CLIs adds rate limiting to a shop, on the left: the
 //! lead plans and hands off, all three work at once, and a broadcast brings the work back
-//! together. Beside it a solo session fixes a slow search and charts the result, and the file tree
-//! marks what both change. All names and code are made up.
+//! together. Before that a solo session answers with a water engine running in the chat, which
+//! stays beside the team. All names and code are made up.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use egui::{Key, Modifiers, Pos2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use time::OffsetDateTime;
+use xade::i18n::EN;
 use xade::icons;
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ProviderId, Role, SavedTeam,
@@ -51,9 +52,55 @@ fn saved_team(data: &Path) -> SavedTeam {
         .expect("save the demo team")
 }
 
-const SOLO_PROMPT: &str = "Product search takes 2s on big catalogs. Find out why and fix it.";
+const SOLO_PROMPT: &str =
+    "Build a water engine for the summer sale banner: ripples that spread and follow the mouse.";
 const TEAM_TARGET: &str = "@neon-1: ";
+const FOLLOW_UP: &str = "Send Retry-After from the API too, then run the tests and commit.";
 const TEAM_PROMPT: &str = "Add rate limiting to checkout. Plan it, then hand the rest to the team.";
+
+/// Sessions already busy when the video starts, so the sidebar shows several at work: each
+/// CLI's name in the top bar, its model, the prompt, what it says and the command it runs.
+const BACKGROUND: [(&str, &str, &str, &str, &str); 3] = [
+    (
+        "Codex",
+        "gpt-5.5-codex",
+        "Upgrade the storefront to React 19",
+        "Updating the packages first, then I'll fix what the type check finds.",
+        "npm install react@19 react-dom@19",
+    ),
+    (
+        "Grok",
+        "grok-4.7",
+        "Load test the orders API",
+        "I'll ramp up to 500 requests a second and watch p99.",
+        "k6 run load/orders.js",
+    ),
+    (
+        "Copilot",
+        "gpt-5.5",
+        "Add dark mode to the settings page",
+        "Moving the hard-coded colors into CSS variables first.",
+        "npm run dev",
+    ),
+];
+
+const ERROR_RS: &str = r#"impl IntoResponse for CheckoutError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::RateLimited { retry_after } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(RETRY_AFTER, retry_after.as_secs().to_string())],
+            )
+                .into_response(),
+            other => (StatusCode::BAD_REQUEST, other.to_string()).into_response(),
+        }
+    }
+}
+"#;
+
+/// The closing reply's live preview, laid out for the canvas's 800x500 page: the first payment
+/// goes through, the second is rate limited.
+const CHECKOUT_CANVAS: &str = include_str!("checkout.html");
 
 const CHECKOUT_RS: &str = r#"pub async fn checkout(cart: Cart) -> Result<Order, CheckoutError> {
     let order = Order::from(cart);
@@ -157,19 +204,37 @@ const SEARCH_RS: &str = r#"pub async fn search(db: &Db, term: &str) -> Result<Ve
 }
 "#;
 
-/// The solo session's closing picture: one measure, so the old value is gray and the new one jade.
-const LATENCY_CHART: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="520" height="168" viewBox="0 0 520 168" font-family="sans-serif">
-  <text x="16" y="30" font-size="17" font-weight="bold" fill="#0f172a">Product search, p95 latency</text>
-  <text x="16" y="51" font-size="13" fill="#64748b">1.2M rows, before and after the trigram index</text>
-  <text x="16" y="91" font-size="14" fill="#475569">Before</text>
-  <path d="M80 74H416a4 4 0 0 1 4 4V94a4 4 0 0 1-4 4H80Z" fill="#94a3b8"/>
-  <text x="430" y="91" font-size="14" font-weight="bold" fill="#0f172a">1,874 ms</text>
-  <text x="16" y="133" font-size="14" fill="#475569">After</text>
-  <rect x="80" y="116" width="3" height="24" fill="#059669"/>
-  <text x="93" y="133" font-size="14" font-weight="bold" fill="#0f172a">11 ms</text>
-  <text x="146" y="133" font-size="13" fill="#64748b">170× faster</text>
-  <path d="M80 66V148" stroke="#cbd5e1" stroke-width="1"/>
-</svg>"##;
+/// The solo session's live preview: a wave equation on a grid, lit from its slopes. It drops
+/// rain by frame count, so it moves at the video's pace however long a frame takes to render.
+const WATER: &str = r#"// @state 400 225
+// @slider damping 0.95 0.999 0.992
+fn splash(cell: vec2i, at: vec2f, radius: f32) -> f32 {
+  return 1.0 - smoothstep(0.0, radius, distance(vec2f(cell), at));
+}
+fn simulate(cell: vec2i) -> vec4f {
+  let old = prev(cell);
+  let near = prev(cell + vec2i(1, 0)).x + prev(cell - vec2i(1, 0)).x
+    + prev(cell + vec2i(0, 1)).x + prev(cell - vec2i(0, 1)).x;
+  var height = (near * 0.5 - old.y) * params.damping;
+  if (u.frame % 24u == 1u) {
+    let n = f32(u.frame / 24u) + 1.0;
+    height += splash(cell, fract(n * vec2f(0.618, 0.414)) * u.state_size, 6.0) * 0.8;
+  }
+  if (u.mouse_down == 1u) { height += splash(cell, u.mouse_cell, 8.0) * 0.3; }
+  return vec4f(height, old.x, 0.0, 0.0);
+}
+fn image(pixel: vec2f) -> vec4f {
+  let uv = pixel / u.size;
+  let e = 1.0 / u.state_size;
+  let dx = sample_state(uv + vec2f(e.x, 0.0)).x - sample_state(uv - vec2f(e.x, 0.0)).x;
+  let dy = sample_state(uv + vec2f(0.0, e.y)).x - sample_state(uv - vec2f(0.0, e.y)).x;
+  let normal = normalize(vec3f(-dx * 5.0, -dy * 5.0, 1.0));
+  let light = normalize(vec3f(-0.4, -0.6, 0.7));
+  let water = mix(vec3f(0.01, 0.16, 0.24), vec3f(0.03, 0.46, 0.52), uv.y);
+  let shade = (dot(normal, light) - light.z) * vec3f(0.35, 0.75, 0.8);
+  let glint = pow(max(dot(reflect(-light, normal), vec3f(0.0, 0.0, 1.0)), 0.0), 30.0);
+  return vec4f(water + shade + glint * 0.7, 1.0);
+}"#;
 
 const OLD_SEARCH_RS: &str = r#"pub async fn search(db: &Db, term: &str) -> Result<Vec<Product>> {
     db.query(
@@ -189,10 +254,11 @@ pub fn record(out: &Path) {
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     let shop = shop(&root);
+    let shop_dir = shop.clone();
 
     let stage = Arc::new(Stage::default());
     let claude = history(&root, &shop);
-    let providers: Vec<Arc<dyn AgentProvider>> = vec![
+    let mut providers: Vec<Arc<dyn AgentProvider>> = vec![
         Arc::new(DemoProvider {
             id: ProviderId::Claude,
             stage: stage.clone(),
@@ -212,6 +278,14 @@ pub fn record(out: &Path) {
             computer: true,
         }),
     ];
+    for id in [ProviderId::Codex, ProviderId::Grok, ProviderId::Copilot] {
+        providers.push(Arc::new(DemoProvider {
+            id,
+            stage: stage.clone(),
+            history: Vec::new(),
+            computer: false,
+        }));
+    }
     saved_team(&root.join("data"));
     // `XADE_DEMO_THEME=light` records the light preset, to review it beside the dark one.
     let light = std::env::var("XADE_DEMO_THEME").as_deref() == Ok("light");
@@ -245,14 +319,19 @@ pub fn record(out: &Path) {
         })
         .wgpu()
         .build_eframe(|cc| launch.into_app(cc, Some(workspace)));
+    ui.state()
+        .set_sandbox_exe(env!("CARGO_BIN_EXE_xade").into());
+    // The water needs compute shaders, which a VM's GPU may lack. Set after the app has its
+    // GPU, so only the shader's own process renders in software.
+    std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
     let mut cam = Camera::new(ui, stage, shop, mic);
 
-    team_and_solo(&mut cam, out);
+    team_and_solo(&mut cam, &shop_dir, out);
     home(&mut cam, out);
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn team_and_solo(cam: &mut Camera, out: &Path) {
+fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     cam.run_until_ui("the workspace's session window", |c| {
         c.ui.query_by_label(&icons::with(icons::AUTO, "Auto: OFF"))
             .is_some()
@@ -261,6 +340,7 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
 
     // Before the camera rolls: the sidebar is open on Sessions and the solo session is already at work.
     open_tree(cam);
+    background_sessions(cam);
     cam.click(&icons::with(icons::AUTO, "Auto: OFF"));
     cam.ui
         .get_by_role(egui::accesskit::Role::MultilineTextInput)
@@ -272,22 +352,14 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     cam.ui.remove_cursor();
     let t = cam.now();
     let t = cam.think(t, FABLE, 15, 90);
-    let t = cam.stream(
-        t,
-        FABLE,
-        "I'll look at the query before touching anything.",
-        3,
-    );
-    let solo = cam.say(
-        t,
-        FABLE,
-        "I'll look at the query before touching anything.",
-        None,
-    );
-    cam.run_until(solo + 4);
+    cam.run_until(t);
 
     cam.roll(&out.join("master.mp4"));
-    solo_turn(cam, cam.now());
+    cam.beat("Ask for a water engine");
+    let end = solo_turn(cam, cam.now());
+    cam.run_until(end);
+    cam.beat("Play with it in the chat");
+    play_water(cam);
 
     // Pick the team.
     cam.beat("Start a saved team");
@@ -329,25 +401,24 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     cam.await_prompt(NEON, 1);
     lead_plans(cam);
 
-    // The hand-off reaches both teammates at once, while the lead keeps going.
+    // The hand-off reaches both teammates at once, when the lead's turn ends.
     cam.beat("The lead plans and hands off");
     cam.await_prompt(OPUS, 1);
     cam.await_prompt(FLASH, 1);
     let start = cam.now();
     let button_end = button(cam, start);
-    let lead_end = runbook(cam, start);
     let tests_end = wiring(cam, start);
 
-    // All three at work, on the whole window.
+    // Both at work, on the whole window.
     cam.run_until(start + 10);
-    cam.beat("All three work at once");
+    cam.beat("Teammates work in parallel");
     cam.run_until(start + 105);
     cam.still(&out.join("team.png"));
 
     // Then look over OpenCode's shoulder while its tests run.
     cam.run_until(tests_end - TESTS - 5);
     cam.beat("One teammate's tests run");
-    cam.tab("@v4-flash-1");
+    cam.tab("v4-flash-1");
     cam.run_until(tests_end - 45);
     cam.still(&out.join("member.png"));
     cam.run_until(tests_end - 20);
@@ -369,10 +440,139 @@ fn team_and_solo(cam: &mut Camera, out: &Path) {
     let t = cam.stream(t, NEON, summary, 4);
     let t = cam.say(t, NEON, summary, None);
     let end = cam.done(t + 2, NEON, 44_000);
-    cam.run_until(end.max(button_end).max(lead_end) + 15);
+    cam.run_until(end.max(button_end) + 20);
+
+    // A follow-up, as on any working day; its turn ends with the checks card.
+    cam.beat("Ask for one more change, tested and committed");
+    cam.focus_chat("Team");
+    cam.type_text(TEAM_TARGET, 1);
+    cam.type_text(FOLLOW_UP, 2);
+    cam.run(10);
+    let asked = cam.stage.prompts(NEON);
+    cam.press(Modifiers::COMMAND, Key::Enter);
+    cam.await_prompt(NEON, asked + 1);
+    let end = verify(cam);
+    cam.run_until(end);
+    let show = EN.chat.result_show_checks_files;
+    cam.run_until_ui("the checks card", |c| c.rightmost(show).is_some());
+    cam.run(FPS);
+    // Committed for real once the card has its files, so the status bar agrees.
+    git(shop, &["add", "."]);
+    git(shop, &["commit", "-qm", "Rate limit checkout"]);
+
+    cam.beat("Try the change in a live preview");
+    try_checkout(cam);
+
+    // Open the card and let it be read.
+    cam.beat("Every check passed");
+    let arrow = cam.rightmost(show).expect("the card's arrow");
+    cam.click_at(arrow);
+    cam.point_at(arrow + egui::vec2(60.0, 40.0));
+    cam.run(10);
     cam.still(&out.join("team-done.png"));
-    cam.run(2 * FPS);
+    cam.run(3 * FPS);
     cam.cut();
+}
+
+/// @neon-1 makes the follow-up change, runs every check, commits and closes with the report.
+fn verify(cam: &mut Camera) -> u32 {
+    let intro = "I'll map the limit to a `429` with the header, then check everything.";
+    let t = cam.think(cam.now(), NEON, 14, 420);
+    let t = cam.stream(t, NEON, intro, 3);
+    let t = cam.say(t, NEON, intro, None);
+    let mut t = cam.edit(t + 2, NEON, "src/error.rs", ERROR_RS, 14);
+    for (command, output) in [
+        ("cargo test", "test result: ok. 6 passed; 0 failed"),
+        (
+            "cargo clippy -- -D warnings",
+            "Finished `dev` profile in 2.10s",
+        ),
+        ("cargo fmt --check", ""),
+        ("npm test --prefix web", "Test Files  3 passed (3)"),
+        (
+            "git add -A && git commit -m \"Rate limit checkout\"",
+            "[main 4f2a91c] Rate limit checkout",
+        ),
+    ] {
+        t = cam.shell(t + 2, NEON, command, output, 16);
+    }
+    let done = "Committed. Try it: the sixth checkout in a minute has to wait.";
+    let report = format!(
+        "{done}\n\n```canvas Checkout\n{CHECKOUT_CANVAS}\n```\n\n```checks\n\
+         pass | Tests | 6 passing, limiter and checkout | cargo test\n\
+         pass | Clippy | No warnings | cargo clippy -- -D warnings\n\
+         pass | Format | Style clean | cargo fmt --check\n\
+         pass | Web tests | Countdown button | npm test --prefix web\n```"
+    );
+    let t = cam.think(t, NEON, 18, 640);
+    let t = cam.stream(t, NEON, done, 3);
+    let t = cam.say(t, NEON, &report, None);
+    cam.done(t + 2, NEON, 46_000)
+}
+
+/// Wakes the reply's canvas and pays twice.
+fn try_checkout(cam: &mut Camera) {
+    let w = &EN.chat;
+    cam.run_until_ui("the canvas preview", |c| {
+        c.ui.query_by_label(w.rich_canvas_interact).is_some()
+    });
+    cam.run(20);
+    cam.click(w.rich_canvas_interact);
+    cam.run_until_ui("the live canvas", |c| {
+        c.ui.query_by_label(w.rich_canvas_freeze).is_some()
+    });
+    cam.run(20);
+    let view = cam
+        .ui
+        .get_by_role_and_label(egui::accesskit::Role::Image, "Checkout")
+        .rect();
+    // The page's Pay button, at its place in the 800x500 layout.
+    let pay = view.min + view.size() * egui::vec2(616.0 / 800.0, 411.0 / 500.0);
+    cam.click_at(pay);
+    cam.run(60);
+    cam.click_at(pay);
+    cam.run(90);
+}
+
+/// Starts the `BACKGROUND` sessions, each left in the middle of a command.
+fn background_sessions(cam: &mut Camera) {
+    let mut picked = "Claude";
+    for (cli, model, prompt, says, command) in BACKGROUND {
+        cam.open_dropdown(picked);
+        cam.click(cli);
+        picked = cli;
+        let tabs = |c: &Camera| c.ui.get_all_by_role(egui::accesskit::Role::Tab).count();
+        let before = tabs(cam);
+        cam.ui.state_mut().new_session();
+        cam.run_until_ui("the new session's tab", |c| tabs(c) > before);
+        cam.run(10);
+        cam.ui
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        cam.run(3);
+        cam.type_text(prompt, 200);
+        cam.press(Modifiers::COMMAND, Key::Enter);
+        cam.await_prompt(model, 1);
+        let t = cam.say(cam.now() + 2, model, says, None);
+        let input = serde_json::json!({ "command": command }).to_string();
+        cam.tool_start(t, model, "Bash", input);
+        cam.run(10);
+    }
+    cam.open_dropdown(picked);
+    cam.click("Claude");
+    let first = cam
+        .ui
+        .get_all_by_role(egui::accesskit::Role::Tab)
+        .find(|n| NodeT::accesskit_node(n).label().as_deref() == Some("New session"))
+        .expect("the launch's session tab")
+        .rect()
+        .center();
+    // A fresh chat at the end of the row, so the split leaves it in front.
+    cam.click_at(first);
+    cam.press(Modifiers::COMMAND, Key::W);
+    cam.run(10);
+    cam.ui.state_mut().new_session();
+    cam.run(30);
 }
 
 /// @opus-1 puts the countdown on the pay button.
@@ -388,20 +588,6 @@ fn button(cam: &mut Camera, start: u32) -> u32 {
     let t = cam.stream(t, OPUS, done, 2);
     let t = cam.say(t, OPUS, done, None);
     cam.done(t + 2, OPUS, 31_000)
-}
-
-/// @neon-1 documents the limit while the others build.
-fn runbook(cam: &mut Camera, start: u32) -> u32 {
-    let intro = "While they build, I'll write a runbook note so on-call knows what a `429` means.";
-    let t = cam.think(start + 2, NEON, 44, 420);
-    let t = cam.stream(t, NEON, intro, 1);
-    let t = cam.say(t, NEON, intro, None);
-    let t = cam.edit(t + 2, NEON, "docs/rate-limit.md", RUNBOOK_MD, 30);
-    let added = "Runbook added. I'll wait for their results.";
-    let t = cam.think(t, NEON, 22, 560);
-    let t = cam.stream(t, NEON, added, 1);
-    let t = cam.say(t, NEON, added, None);
-    cam.done(t + 2, NEON, 41_000)
 }
 
 /// @v4-flash-1 wires the limiter into checkout, tests it and tells the team. Returns the frame the
@@ -457,6 +643,10 @@ fn lead_plans(cam: &mut Camera) {
         RATE_LIMIT_RS,
         16,
     );
+    let note = "A runbook note too, so on-call knows what a `429` means.";
+    let t = cam.stream(t + 2, NEON, note, 2);
+    let t = cam.say(t, NEON, note, None);
+    let t = cam.edit(t + 2, NEON, "docs/rate-limit.md", RUNBOOK_MD, 20);
     let plan =
         "The limiter is in: **5 requests a minute** per customer. Handing off the UI and the wiring.";
     let t = cam.think(t, NEON, 8, 910);
@@ -466,61 +656,68 @@ fn lead_plans(cam: &mut Camera) {
         ```rust\nErr(CheckoutError::RateLimited { retry_after })\n```\n\
         - @opus-1: show a countdown on the pay button\n\
         - @v4-flash-1: wire it into checkout and test it";
-    cam.say(t, NEON, plan, Some(contract));
+    let t = cam.say(t, NEON, plan, Some(contract));
+    cam.done(t + 2, NEON, 41_000);
 }
 
-/// The solo session's work, paced to finish soon after the camera pulls back out.
-fn solo_turn(cam: &mut Camera, start: u32) {
-    let read = serde_json::json!({ "file_path": "src/search.rs" }).to_string();
-    let t = cam.tool(start + 10, FABLE, "Read", read, OLD_SEARCH_RS, 30);
-    let explain = serde_json::json!({
-        "command": "psql -c \"EXPLAIN ANALYZE SELECT * FROM products WHERE lower(name) LIKE '%lamp%'\""
-    })
-    .to_string();
+/// The solo session builds the water engine and answers with it, running in the chat.
+fn solo_turn(cam: &mut Camera, start: u32) -> u32 {
+    let read = serde_json::json!({ "file_path": "web/SaleBanner.tsx" }).to_string();
     let t = cam.tool(
-        t + 10,
+        start + 6,
         FABLE,
-        "Bash",
-        explain,
-        "Seq Scan on products  (actual time=0.031..1874.220 rows=312)",
-        60,
+        "Read",
+        read,
+        "export function SaleBanner() {}",
+        14,
     );
-    let found = "Found it. `lower(name) LIKE '%…%'` can't use any index, so every search is a \
-        **sequential scan** of 1.2M rows (1.9s). A trigram index fixes that, and `SELECT *` can go too.";
-    let t = cam.think(t + 5, FABLE, 40, 450);
-    let t = cam.stream(t, FABLE, found, 3);
-    let t = cam.say(t, FABLE, found, None);
-    let t = cam.edit(
-        t + 15,
+    let intro = "A wave equation on a small grid does it, and you can try it right here:";
+    let t = cam.think(t + 2, FABLE, 24, 640);
+    let t = cam.stream(t, FABLE, intro, 3);
+    let t = cam.say(
+        t,
         FABLE,
-        "migrations/0042_search_index.sql",
-        MIGRATION_SQL,
-        40,
+        &format!("{intro}\n\n```shader Water\n{WATER}\n```"),
+        None,
     );
-    let t = cam.edit(t + 20, FABLE, "src/search.rs", SEARCH_RS, 40);
-    let again = serde_json::json!({ "command": "./scripts/bench-search.sh" }).to_string();
-    let t = cam.tool(
-        t + 20,
-        FABLE,
-        "Bash",
-        again,
-        "p95 before: 1874 ms\np95 after:    11 ms",
-        55,
+    // A block of its own, so the Home card previews words and not shader source.
+    let hint = "Drag across the water to push it. `damping` sets how long ripples last.";
+    let t = cam.stream(t + 6, FABLE, hint, 3);
+    let t = cam.say(t, FABLE, hint, None);
+    cam.done(t + 3, FABLE, 52_000)
+}
+
+/// Runs the water and drags across it.
+fn play_water(cam: &mut Camera) {
+    let w = &EN.chat;
+    cam.run_until_ui("the water's Run button", |c| {
+        c.ui.query_by_label(w.rich_shader_run).is_some()
+    });
+    cam.run(20);
+    cam.click(w.rich_shader_run);
+    cam.run_until_ui("the first frame of water", |c| {
+        c.ui.query_by_label(w.rich_shader_capture).is_some()
+            || c.ui.query_by_label(w.rich_shader_error_no_gpu).is_some()
+    });
+    assert!(
+        cam.ui.query_by_label(w.rich_shader_error_no_gpu).is_none(),
+        "no GPU or software renderer for the water"
     );
-    // The chart arrives whole with its finished block. The list is a block of its own, so the
-    // Home card, which shows the end of the last one, previews words and not SVG source.
-    let fixed = "Search is down from **1.9s to 11ms** at p95:";
-    let charted = format!("{fixed}\n\n```svg\n{LATENCY_CHART}\n```");
-    let changes = "What changed:\n\n\
-        - A GIN trigram index on `products.name`, built `CONCURRENTLY` so writes keep flowing.\n\
-        - `ILIKE` replaces `lower(name) LIKE`, and results are ranked by similarity.\n\
-        - Only the three columns the page shows are selected.";
-    let t = cam.think(t + 5, FABLE, 20, 820);
-    let t = cam.stream(t, FABLE, fixed, 5);
-    let t = cam.say(t, FABLE, &charted, None);
-    let t = cam.stream(t + 8, FABLE, changes, 5);
-    let t = cam.say(t, FABLE, changes, None);
-    cam.done(t + 3, FABLE, 52_000);
+    cam.run(30);
+    // The view sits under the header's buttons, as wide as they are spread.
+    let stop = cam.ui.get_by_label(w.rich_shader_stop).rect();
+    let badge = cam.ui.get_by_label(w.rich_shader_badge).rect();
+    let width = (cam.ui.get_by_label(w.rich_show_source).rect().right() - badge.left()).min(640.0);
+    let height = width * 9.0 / 16.0;
+    let at =
+        |x: f32, y: f32| egui::pos2(badge.left() + width * x, stop.bottom() + 8.0 + height * y);
+    cam.drag(&[
+        at(0.14, 0.70),
+        at(0.38, 0.28),
+        at(0.60, 0.66),
+        at(0.86, 0.34),
+    ]);
+    cam.run(45);
 }
 
 /// Lets the sidebar settle on its Sessions tab, where the launched workspace opens by itself and

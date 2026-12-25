@@ -10,7 +10,7 @@ Bring your own subscription and run a **team of coding agents across providers**
 
 Works with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot, and with [Local AI](docs/local.md) for open models on your own computer.
 
-<p align="center"><a href="https://xadecode.com/"><img src="docs/images/multi-session.webp" alt="Xade Code demo: Antigravity, Claude Code and OpenCode on one Multi-Session team plan, code and test a feature while a solo session runs beside them" width="100%"></a></p>
+<p align="center"><a href="https://xadecode.com/"><img src="docs/images/multi-session.webp" alt="Xade Code demo: Antigravity, Claude Code and OpenCode on one Multi-Session team plan, code and test a feature beside a solo session running a live water shader, ending on a live checkout preview and a card with four passed checks" width="100%"></a></p>
 
 ## Why Xade Code
 

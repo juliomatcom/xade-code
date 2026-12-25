@@ -158,7 +158,7 @@
       "pause": "Pausar",
       "multi": {
         "label": "Multisesión",
-        "alt": "Demo de Xade Code: una Multisesión de @neon-1 en Antigravity, @opus-1 en Claude Code y @v4-flash-1 en OpenCode planifica, programa y prueba una función en una sola ventana, mientras una sesión individual corrige una consulta lenta junto a ella"
+        "alt": "Demo de Xade Code: una Multisesión de @neon-1 en Antigravity, @opus-1 en Claude Code y @v4-flash-1 en OpenCode planifica, programa y prueba una función en una sola ventana, junto a una sesión individual con un shader de agua en vivo. Termina con una vista previa interactiva del pago y una tarjeta con cuatro comprobaciones superadas"
       },
       "terminals": {
         "label": "Terminales",

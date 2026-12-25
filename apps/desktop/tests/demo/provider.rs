@@ -92,11 +92,11 @@ impl AgentProvider for DemoProvider {
             ],
             ProviderId::Antigravity => vec![model(NEON, "Gemini 4 Neon")],
             ProviderId::OpenCode => vec![model(FLASH, FLASH)],
-            // Only in the Usage picture.
             ProviderId::Codex => vec![model("gpt-5.5-codex", "GPT-5.5 Codex")],
             ProviderId::Grok => vec![model("grok-4.7", "Grok 4.7")],
+            ProviderId::Copilot => vec![model("gpt-5.5", "GPT-5.5")],
             // Not part of the demo story.
-            ProviderId::Copilot | ProviderId::Local => Vec::new(),
+            ProviderId::Local => Vec::new(),
         }
     }
     fn default_model(&self) -> String {

@@ -12,18 +12,19 @@ XADE_DEMO_OUT="$out" XADE_DEMO_FFMPEG="$(command -v ffmpeg)" cargo test -p xade 
 web=site/public
 docs=docs/images
 mkdir -p "$docs"
-# The master is already the video's size.
 video() { ffmpeg -y -loglevel error -i "$out/master.mp4" -an "$@"; }
 still() { magick "$out/$1.png" -resize "$3" -quality 86 "$2"; }
 
-# Hero video, in two codecs.
-video -c:v libx264 -preset veryslow -crf 26 \
+# Hero video, in two codecs. The live water moves in every frame, so it is kept smaller than the
+# master to load with the page.
+hero="fps=24,scale=1920:-2:flags=lanczos"
+video -vf "$hero" -c:v libx264 -preset veryslow -crf 34 \
   -pix_fmt yuv420p -movflags +faststart "$web/multi-session.mp4"
-video -c:v libvpx-vp9 -crf 38 -b:v 0 -row-mt 1 \
+video -vf "$hero" -c:v libvpx-vp9 -crf 50 -b:v 0 -row-mt 1 \
   -pix_fmt yuv420p "$web/multi-session.webm"
 
 # GitHub plays no repository video inline, so the README gets an animated WebP.
-video -vf "fps=12,scale=1280:-2:flags=lanczos" -c:v libwebp_anim -quality 72 \
+video -vf "fps=8,scale=960:-2:flags=lanczos" -c:v libwebp_anim -quality 50 \
   -compression_level 6 -loop 0 "$docs/multi-session.webp"
 
 still team "$web/app.webp" 2960x

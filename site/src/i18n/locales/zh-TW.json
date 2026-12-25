@@ -158,7 +158,7 @@
       "pause": "暫停",
       "multi": {
         "label": "Multi-Session",
-        "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段同時修正一則緩慢的查詢"
+        "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段執行即時水波著色器。最後呈現即時結帳預覽，以及四項檢查全部通過的卡片"
       },
       "terminals": {
         "label": "終端機",
