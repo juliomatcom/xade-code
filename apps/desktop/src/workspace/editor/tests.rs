@@ -32,6 +32,26 @@ fn ide_context_names_the_file_and_the_selection() {
 }
 
 #[test]
+fn scratch_editors_are_named_language_typed_and_deduplicated_by_find() {
+    let mut ed = Editors::default();
+    let text = "echo one\necho two";
+    let id = ed.create_scratch("script.sh".into(), text.into());
+    let vm = ed.map.get(&id).unwrap();
+    assert_eq!(vm.title(), "script.sh");
+    assert!(vm.path.is_none());
+    assert!(!vm.dirty);
+    assert_eq!(vm.language(), "sh");
+    assert!(!vm.is_markdown());
+    assert_eq!(super::highlight::syntax_token(vm.syntax_path()), "sh");
+    assert_eq!(ed.find_scratch("script.sh", text), Some(id));
+    assert_eq!(ed.find_scratch("script.sh", "echo changed"), None);
+    assert_eq!(ed.find_scratch("other.sh", text), None);
+    // Once edited, the open scratch no longer holds that script.
+    ed.map.get_mut(&id).unwrap().text.push('\n');
+    assert_eq!(ed.find_scratch("script.sh", text), None);
+}
+
+#[test]
 fn the_last_focused_editor_with_a_file_supplies_the_context() {
     let mut eds = Editors::default();
     assert_eq!(eds.ide_context(), None);

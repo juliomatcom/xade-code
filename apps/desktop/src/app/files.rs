@@ -201,6 +201,19 @@ impl App {
         self.pending_new_window = None;
     }
 
+    /// Opens a check's multi-line script in an in-memory `.sh` window, focusing it when the same
+    /// script is already open and untouched.
+    pub fn open_script_in_new_window(&mut self, name: String, script: String) {
+        if let Some(id) = self.editors.find_scratch(&name, &script) {
+            self.focus(WindowKind::Editor(id));
+            return;
+        }
+        self.request_new_window(None);
+        let id = self.editors.create_scratch(name, script);
+        self.focus(WindowKind::Editor(id));
+        self.pending_new_window = None;
+    }
+
     /// Like `open_path`, then scrolls the text to the 1-based `line` once it is on screen: now
     /// for a window already open, after the read for one still loading.
     pub fn open_path_at(&mut self, path: PathBuf, line: Option<usize>) {

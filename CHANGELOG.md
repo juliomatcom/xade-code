@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.58.4 - 2026-12-25
+
+### Improvements 🙌
+- **Cleaner multi-line check scripts**: multi-line shell commands on the result card now show as a compact `script (N lines)` label instead of a clipped first line or long hover tooltip. Click it to read the full script in a syntax-highlighted editor window.
+
 ## 0.58.3 - 2026-12-24
 
 ### Improvements 🙌

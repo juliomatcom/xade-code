@@ -125,6 +125,9 @@ fn range_of(start: usize, end: usize) -> egui::text::CCursorRange {
 pub struct EditorVm {
     pub id: EditorId,
     pub path: Option<PathBuf>,
+    /// A name for an in-memory scratch window (such as a check's `script.sh`) while `path` is
+    /// `None`.
+    pub scratch_name: Option<String>,
     /// The N of "Untitled-N.md" while there is no path.
     pub untitled: u32,
     pub text: String,
@@ -296,14 +299,27 @@ impl EditorVm {
             Some(p) => p
                 .file_name()
                 .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into()),
-            None => format!("Untitled-{}.md", self.untitled),
+            None => self
+                .scratch_name
+                .clone()
+                .unwrap_or_else(|| format!("Untitled-{}.md", self.untitled)),
         }
     }
 
     fn language(&self) -> &'static str {
+        if let Some(path) = self.path.as_deref() {
+            language_from_path(&path.to_string_lossy())
+        } else if let Some(name) = self.scratch_name.as_deref() {
+            language_from_path(name)
+        } else {
+            "md"
+        }
+    }
+
+    fn syntax_path(&self) -> Option<&Path> {
         self.path
             .as_deref()
-            .map_or("md", |p| language_from_path(&p.to_string_lossy()))
+            .or_else(|| self.scratch_name.as_deref().map(Path::new))
     }
 
     fn is_markdown(&self) -> bool {
@@ -422,7 +438,7 @@ impl EditorVm {
     /// scratch (first draw without `Loaded`, another theme or font size, another language) first
     /// waits for `job`, set here once.
     fn highlight_ready(&mut self, style: &egui::Style, job: &mut Option<HighlightJob>) -> bool {
-        let language = syntax_token(self.path.as_deref());
+        let language = syntax_token(self.syntax_path());
         self.text_galley
             .ensure_ready(self.id, &self.text, self.revision, language, style, job)
     }
@@ -528,6 +544,7 @@ impl Editors {
             EditorVm {
                 id,
                 path,
+                scratch_name: None,
                 untitled,
                 text,
                 dirty: false,
@@ -560,6 +577,7 @@ impl Editors {
             EditorVm {
                 id,
                 path: Some(path),
+                scratch_name: None,
                 untitled: 0,
                 text: String::new(),
                 dirty: false,
@@ -581,6 +599,47 @@ impl Editors {
             },
         );
         id
+    }
+
+    /// An in-memory editor window named `name`, with no file on disk.
+    pub fn create_scratch(&mut self, name: String, text: String) -> EditorId {
+        self.next_id += 1;
+        let id = EditorId(self.next_id);
+        self.map.insert(
+            id,
+            EditorVm {
+                id,
+                path: None,
+                scratch_name: Some(name),
+                untitled: 0,
+                text,
+                dirty: false,
+                revision: 0,
+                busy: false,
+                close_after_save: false,
+                preview: false,
+                loading: false,
+                switching: None,
+                pending_line: None,
+                disk_mtime: None,
+                disk_changed: false,
+                selection: None,
+                image: None,
+                gutter: Gutter::default(),
+                text_galley: TextGalley::default(),
+                last_cursor: None,
+                preview_heights: VirtualHeights::default(),
+            },
+        );
+        id
+    }
+
+    /// The open in-memory window named `name` holding exactly `text`.
+    pub fn find_scratch(&self, name: &str, text: &str) -> Option<EditorId> {
+        self.map
+            .values()
+            .find(|e| e.path.is_none() && e.scratch_name.as_deref() == Some(name) && e.text == text)
+            .map(|e| e.id)
     }
 
     /// The context tag for the most recently focused editor that has a file; `None` when that

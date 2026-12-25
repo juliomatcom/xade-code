@@ -353,6 +353,10 @@ pub struct Strings {
     pub checks_run_once_tip: &'static str,
     /// Checks report: how many reported rows were cut over the cap.
     pub checks_cut: fn(usize) -> String,
+    /// Checks report: chip label for a multi-line shell script (line count).
+    pub checks_script_lines: fn(usize) -> String,
+    /// Checks report: hover text of a multi-line script chip that opens the script.
+    pub checks_open_script: &'static str,
     /// Result card tooltip for a passed check (time, command).
     pub result_passed_at: fn(&str, &str) -> String,
     /// Result card tooltip for a stale check (time, command).
@@ -606,6 +610,8 @@ pub const EN: Strings = Strings {
             format!("{n} more checks not shown")
         }
     },
+    checks_script_lines: |n| format!("script ({n} lines)"),
+    checks_open_script: "Open script",
     result_passed_at: |at, cmd| format!("Passed at {at} \u{2014} {cmd}"),
     result_stale: |at, cmd| format!("Passed at {at}, may be out of date \u{2014} {cmd}"),
     result_failed_at: |at, cmd| format!("Failed at {at} \u{2014} {cmd}"),

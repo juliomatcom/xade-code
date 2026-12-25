@@ -323,6 +323,9 @@ impl App {
             });
         self.drain_preview_requests();
         let ctx = ui.ctx().clone();
+        for (name, script) in crate::chat::checks::take_open_scripts(&ctx) {
+            self.open_script_in_new_window(name, script);
+        }
         // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
         // Settings panel's Esc handler close it too.
         let modal_open = ctx.memory(|m| m.top_modal_layer().is_some());

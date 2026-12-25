@@ -224,7 +224,11 @@ pub(crate) fn row_tooltip(row: &CheckRow, status: CheckStatus) -> String {
         lines.push(row.description.clone());
     }
     if !row.detail.is_empty() {
-        lines.push(row.detail.clone());
+        lines.push(
+            detail_chip_text(&row.detail, row.detail_is_command)
+                .0
+                .into_owned(),
+        );
     }
     lines.join("\n")
 }
@@ -658,6 +662,41 @@ fn badge_row(
     activated
 }
 
+/// The chip label for a check's detail: multi-line commands summarize as `script (N lines)`
+/// instead of clipping an unrelated first line (the chip opens the full script in a new window).
+fn detail_chip_text(detail: &str, detail_is_command: bool) -> (std::borrow::Cow<'_, str>, bool) {
+    if detail_is_command {
+        let lines = detail.trim().lines().count();
+        if lines > 1 {
+            return (
+                std::borrow::Cow::Owned((crate::i18n::t().chat.checks_script_lines)(lines)),
+                true,
+            );
+        }
+    }
+    (std::borrow::Cow::Borrowed(detail), false)
+}
+
+fn open_script_id() -> egui::Id {
+    egui::Id::unique(("xade_checks", "open_script"))
+}
+
+fn request_open_script(ctx: &egui::Context, name: String, script: String) {
+    let id = open_script_id();
+    ctx.data_mut(|d| {
+        let mut queue = d.get_temp::<Vec<(String, String)>>(id).unwrap_or_default();
+        queue.push((name, script));
+        d.insert_temp(id, queue);
+    });
+    ctx.request_repaint();
+}
+
+/// Takes the script-opening requests queued this frame.
+pub(crate) fn take_open_scripts(ctx: &egui::Context) -> Vec<(String, String)> {
+    ctx.data_mut(|d| d.remove_temp::<Vec<(String, String)>>(open_script_id()))
+        .unwrap_or_default()
+}
+
 fn expanded_row(
     ui: &mut egui::Ui,
     row: &CheckRow,
@@ -671,6 +710,8 @@ fn expanded_row(
     let mono = TextStyle::Monospace.resolve(ui.style());
     let body = TextStyle::Body.resolve(ui.style());
     let detail = row.detail.as_str();
+    let (chip_text, is_script) = detail_chip_text(detail, row.detail_is_command);
+    let script_chip = is_script && row.detail_is_command;
     let detail_font = if row.detail_is_command {
         mono.clone()
     } else {
@@ -680,20 +721,33 @@ fn expanded_row(
     // Every detail keeps the chip's inset, so commands and reasons end on one edge.
     let cmd_pad_x = 6.0;
     let cmd_pad_y = 2.0;
+    let script_suffix = format!(" {}", icons::EXTERNAL_LINK);
+    let script_suffix_width = if script_chip {
+        text_width(ui, &script_suffix, &detail_font)
+    } else {
+        0.0
+    };
     let command_max = if show_command {
-        let natural = text_width(ui, detail, &detail_font);
-        // The chip's padding comes out of the room, not out of a command that fits it.
-        natural.min((width * 0.35).max(100.0) - 2.0 * cmd_pad_x)
+        let natural = text_width(ui, &chip_text, &detail_font);
+        // The chip's padding and trailing icon come out of the room, not out of a command
+        // that fits it.
+        let room = ((width * 0.35).max(100.0) - 2.0 * cmd_pad_x - script_suffix_width).max(0.0);
+        natural.min(room)
     } else {
         0.0
     };
     let clipped_command = if show_command {
-        clip_text(detail, command_max, |s| text_width(ui, s, &detail_font))
+        clip_text(&chip_text, command_max, |s| text_width(ui, s, &detail_font))
     } else {
         String::new()
     };
+    let chip_display = if script_chip {
+        format!("{clipped_command}{script_suffix}")
+    } else {
+        clipped_command.clone()
+    };
     let command_width = if show_command {
-        text_width(ui, &clipped_command, &detail_font)
+        text_width(ui, &chip_display, &detail_font)
     } else {
         0.0
     };
@@ -763,8 +817,20 @@ fn expanded_row(
         crate::ui::spinner(&mut child, ROW_SPINNER);
         child.add_space(ROW_SPINNER_GAP);
     }
-    let left = child.add(egui::Label::new(job).sense(Sense::hover()));
-    let left = if detail.is_empty() {
+    let clickable_script = is_script && !show_command;
+    let sense = if clickable_script {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let left = child.add(egui::Label::new(job).sense(sense));
+    let left = if clickable_script {
+        if left.clicked() {
+            request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
+        }
+        left.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::i18n::t().chat.checks_open_script)
+    } else if detail.is_empty() || is_script {
         left
     } else {
         left.on_hover_text(detail)
@@ -774,22 +840,39 @@ fn expanded_row(
     if show_command {
         child.add_space(gap);
         if row.detail_is_command {
-            let mut job = (*crate::chat::rich::markdown::highlight_code(
-                ui,
-                &detail_font,
-                theme::text_muted(),
-                "sh",
-                &clipped_command,
-            ))
-            .clone();
-            job.wrap.max_rows = 1;
-            job.wrap.max_width = command_width;
-            job.wrap.overflow_character = Some('\u{2026}');
             let bg_slot = child.painter().add(egui::Shape::Noop);
             child.add_space(cmd_pad_x);
-            let resp = child
-                .add(egui::Label::new(job).sense(Sense::hover()).truncate())
-                .on_hover_text(detail);
+            let resp = if script_chip {
+                let resp = child.add(
+                    egui::Label::new(
+                        RichText::new(&chip_display)
+                            .font(detail_font)
+                            .color(theme::text_muted()),
+                    )
+                    .sense(Sense::click())
+                    .truncate(),
+                );
+                if resp.clicked() {
+                    request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(crate::i18n::t().chat.checks_open_script)
+            } else {
+                let mut job = (*crate::chat::rich::markdown::highlight_code(
+                    ui,
+                    &detail_font,
+                    theme::text_muted(),
+                    "sh",
+                    &clipped_command,
+                ))
+                .clone();
+                job.wrap.max_rows = 1;
+                job.wrap.max_width = command_width;
+                job.wrap.overflow_character = Some('\u{2026}');
+                child
+                    .add(egui::Label::new(job).sense(Sense::hover()).truncate())
+                    .on_hover_text(detail)
+            };
             child.add_space(cmd_pad_x);
             let pill = egui::Rect::from_min_max(
                 egui::pos2(resp.rect.left() - cmd_pad_x, resp.rect.top() - cmd_pad_y),
@@ -1102,6 +1185,57 @@ mod tests {
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
         let with_failure = row_tooltip(&row, CheckStatus::Failed);
         assert!(with_failure.starts_with("Failed\n"));
+    }
+
+    #[test]
+    fn row_tooltip_summarizes_multiline_commands_without_the_script_body() {
+        let row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: "All tests".into(),
+            detail: "cat > /tmp/a <<'EOF'\nhi\nEOF\ncargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+        };
+        let tip = row_tooltip(&row, CheckStatus::Passed);
+        assert_eq!(tip, "Passed\nAll tests\nscript (4 lines)");
+        assert!(!tip.contains("cargo test") && !tip.contains("EOF"));
+    }
+
+    #[test]
+    fn open_script_requests_queue_and_drain_cleanly() {
+        let ctx = egui::Context::default();
+        assert!(take_open_scripts(&ctx).is_empty());
+        request_open_script(&ctx, "script.sh".into(), "echo one\necho two".into());
+        request_open_script(&ctx, "other.sh".into(), "true".into());
+        assert_eq!(
+            take_open_scripts(&ctx),
+            vec![
+                ("script.sh".to_string(), "echo one\necho two".to_string()),
+                ("other.sh".to_string(), "true".to_string()),
+            ]
+        );
+        assert!(take_open_scripts(&ctx).is_empty(), "drained");
+    }
+
+    #[test]
+    fn multiline_commands_summarize_as_script_line_count() {
+        assert_eq!(
+            detail_chip_text("cargo test", true),
+            (std::borrow::Cow::Borrowed("cargo test"), false)
+        );
+        assert_eq!(
+            detail_chip_text("cargo test\n", true),
+            (std::borrow::Cow::Borrowed("cargo test\n"), false)
+        );
+        assert_eq!(
+            detail_chip_text("cat > /tmp/a <<'EOF'\nhi\nEOF\ncargo test", true),
+            (std::borrow::Cow::Owned("script (4 lines)".into()), true)
+        );
+        assert_eq!(
+            detail_chip_text("line 1\nline 2", false),
+            (std::borrow::Cow::Borrowed("line 1\nline 2"), false)
+        );
     }
 
     #[test]

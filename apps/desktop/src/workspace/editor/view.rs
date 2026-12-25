@@ -309,7 +309,7 @@ pub(super) fn edit(ui: &mut egui::Ui, vm: &mut EditorVm, options: TextOptions) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let row_h = ui.fonts_mut(|f| f.row_height(&font));
     let avail = ui.available_size();
-    let language = syntax_token(vm.path.as_deref());
+    let language = syntax_token(vm.syntax_path());
     let EditorVm {
         id,
         text,
