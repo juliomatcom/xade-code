@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compile Xade for Windows x86_64 on Linux (the GNU target with mingw-w64) and pack
-# Xade-windows-x86_64.zip into $1 (default: ./dist). CI builds the release with this on the
-# self-hosted Linux runner; scripts/bundle-windows.ps1 is the native build on a Windows machine.
+# Xade-windows-x86_64.zip into $1 (default: ./dist). CI builds the release with this on a
+# Linux runner; scripts/bundle-windows.ps1 is the native build on a Windows machine.
 # Needs: rustup target x86_64-pc-windows-gnu, mingw-w64 (gcc-mingw-w64-x86-64-posix and
 # binutils-mingw-w64-x86-64 on Debian/Ubuntu) and zip.
 set -euo pipefail

@@ -41,12 +41,10 @@ env:
 jobs:
   build-and-test:
     # The only job a pull request runs: format, clippy and every test, the Linux e2e flows
-    # included, on the self-hosted runner. The jobs below use GitHub's runners and wait for the
-    # push to main; a skipped job counts as passed for a required check.
-    runs-on: [self-hosted, linux, x64]
+    # included. The jobs below wait for the push to main; a skipped job counts as passed for a
+    # required check.
+    runs-on: ubuntu-latest
     env:
-      # Cap build and test parallelism to keep peak RAM low on the 1 vCPU / 1 GB RAM runner.
-      CARGO_BUILD_JOBS: "1"
       RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
@@ -110,7 +108,7 @@ jobs:
   build-windows:
     if: github.event_name == 'push'
     # Main only, so a Windows build break shows before a release. The same cross build
-    # runs in release.yml on the self-hosted runner.
+    # runs in release.yml.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

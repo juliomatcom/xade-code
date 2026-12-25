@@ -178,16 +178,10 @@ jobs:
   build-linux-x86_64:
     needs: plan
     if: ${{ inputs.linux_x86_64 }}
-    # x86_64 builds on the self-hosted runner. eframe and rfd load wayland/xkbcommon/X11/GL
-    # libraries at runtime; the -dev packages are a safety net for the build, installed only
-    # where apt and passwordless sudo exist.
-    runs-on: [self-hosted, linux, x64]
+    # The oldest runner image, so the binary keeps needing only glibc 2.35. eframe and rfd load
+    # wayland/xkbcommon/X11/GL libraries at runtime; the -dev packages are a safety net.
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
-    env:
-      # Keep peak RAM low on the 1 vCPU / 1 GB RAM runner (overrides Cargo.toml's thin LTO + 1 CGU).
-      CARGO_BUILD_JOBS: "1"
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing
@@ -197,6 +191,9 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Keeps out build scripts cached from a newer glibc, which do not run here.
+          key: ubuntu-22.04
       - name: Install build dependencies
         run: |
           if command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
@@ -229,18 +226,11 @@ jobs:
         run: ./scripts/publish-release-asset.sh release-assets/Xade-linux-x86_64.tar.gz "${{ github.sha }}"
 
   build-windows:
-    # Waits for the Linux x86_64 build so the two heavy Rust builds never share the small
-    # self-hosted runner VM, but still runs if Linux x86_64 fails or times out.
-    needs: [plan, build-linux-x86_64]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.windows }}
-    # Cross-compiled on Linux (mingw-w64), so it runs on the self-hosted runner too.
-    runs-on: [self-hosted, linux, x64]
+    needs: plan
+    if: ${{ inputs.windows }}
+    # Cross-compiled on Linux (mingw-w64), the same build as in ci.yml.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Keep peak RAM low on the 1 vCPU / 1 GB RAM runner (overrides Cargo.toml's thin LTO + 1 CGU).
-      CARGO_BUILD_JOBS: "1"
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
       - name: Install rustup if missing
@@ -268,8 +258,6 @@ jobs:
 
   publish-windows:
     needs: build-windows
-    # A skipped or failed Linux build further up must not skip the Windows upload.
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
