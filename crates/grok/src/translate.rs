@@ -177,13 +177,21 @@ impl Translator {
         }
         self.finished_tools.insert(id.clone());
         // Text buffered here was written while the tool ran and may stop mid-word: it stays open.
+        let exit_code = shell_exit(update);
+        let mut structured = update.get("content").map(|c| json!({ "content": c }));
+        if let Some(code) = exit_code {
+            match &mut structured {
+                Some(Value::Object(obj)) => {
+                    obj.insert(xade_core::SHELL_EXIT_CODE_KEY.to_string(), json!(code));
+                }
+                _ => structured = Some(json!({ xade_core::SHELL_EXIT_CODE_KEY: code })),
+            }
+        }
         out.push(ProviderEvent::ToolResult {
             tool_use_id: id,
             output: tool_output(update),
             is_error: status != "completed",
-            structured_json: update
-                .get("content")
-                .map(|c| json!({ "content": c }).to_string()),
+            structured_json: structured.map(|v| v.to_string()),
         });
     }
 
@@ -204,6 +212,18 @@ impl Translator {
 
 fn chunk_text(update: &Value) -> Option<&str> {
     update.get("content")?.get("text")?.as_str()
+}
+
+/// The shell exit code of a completed command, ignoring timeouts and signals.
+fn shell_exit(update: &Value) -> Option<i64> {
+    let raw = update.get("rawOutput")?;
+    if raw.get("timed_out").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    if raw.get("signal").is_some_and(|signal| !signal.is_null()) {
+        return None;
+    }
+    raw.get("exit_code").and_then(Value::as_i64)
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -507,6 +527,36 @@ mod tests {
             ""
         );
         assert_eq!(out(&mut t, "5", json!({"weird": 1}), None).0, "");
+        let (_, ok) = out(
+            &mut t,
+            "6",
+            json!({"output": "", "exit_code": 0, "timed_out": false, "signal": null}),
+            None,
+        );
+        let ok: Value = serde_json::from_str(ok.as_deref().unwrap()).unwrap();
+        assert_eq!(ok[xade_core::SHELL_EXIT_CODE_KEY], 0);
+        let (_, timed_out) = out(
+            &mut t,
+            "7",
+            json!({"output": "", "exit_code": -1, "timed_out": true, "signal": null}),
+            None,
+        );
+        assert_eq!(timed_out, None);
+        let (_, signalled) = out(
+            &mut t,
+            "8",
+            json!({"output": "", "exit_code": -1, "timed_out": false, "signal": "SIGTERM"}),
+            None,
+        );
+        assert_eq!(signalled, None);
+        let (_, edit) = out(
+            &mut t,
+            "9",
+            json!({"detailedContent": "diff"}),
+            Some(json!([{"type": "diff", "path": "/x/a.txt", "oldText": "o", "newText": "n"}])),
+        );
+        let edit: Value = serde_json::from_str(edit.as_deref().unwrap()).unwrap();
+        assert!(edit.get(xade_core::SHELL_EXIT_CODE_KEY).is_none());
     }
 
     #[test]

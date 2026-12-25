@@ -2279,7 +2279,7 @@ fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
         edit_at,
     );
     let last_edit = app.workspace_last_edit_for(ws, &dir);
-    assert_eq!(last_edit, Some(edit_at));
+    assert_eq!(last_edit.and_then(|edit| edit.newest()), Some(edit_at));
     assert_eq!(
         checks[0].shown_status(last_edit, app.app_started_at),
         CheckStatus::OutOfDate,
@@ -2327,10 +2327,17 @@ fn turn_files_events_update_workspace_last_edit() {
         }
         pump(&mut app);
     }
-    assert_eq!(app.workspace_last_edit_for(ws, &dir), Some(mtime));
+    assert_eq!(
+        app.workspace_last_edit_for(ws, &dir)
+            .and_then(|edit| edit.files),
+        Some(mtime)
+    );
 
     // An untracked turn has unknown changes; its arrival notes an edit even with no files.
-    let earlier = app.workspace_last_edit_for(ws, &dir).unwrap();
+    let earlier = app
+        .workspace_last_edit_for(ws, &dir)
+        .and_then(|edit| edit.files)
+        .unwrap();
     app.on_msg(crate::app::msg::UiMsg::TurnFiles {
         session: sid,
         anchor: uuid::Uuid::new_v4(),
@@ -2344,6 +2351,7 @@ fn turn_files_events_update_workspace_last_edit() {
     for _ in 0..100 {
         if app
             .workspace_last_edit_for(ws, &dir)
+            .and_then(|edit| edit.files)
             .is_some_and(|at| at > earlier)
         {
             break;
@@ -2352,8 +2360,147 @@ fn turn_files_events_update_workspace_last_edit() {
     }
     assert!(
         app.workspace_last_edit_for(ws, &dir)
+            .and_then(|edit| edit.files)
             .is_some_and(|at| at > earlier),
         "an untracked TurnFiles event must not leave the workspace unedited"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_lockfile_rewritten_during_a_check_does_not_stale_its_passes() {
+    use crate::chat::checks::CheckStatus;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    app.app_started_at = OffsetDateTime::UNIX_EPOCH;
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.workspace_id = ws;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    app.sessions.insert(sid, vm);
+
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(100);
+    let manifest = dir.join("Cargo.toml");
+    let lock = dir.join("Cargo.lock");
+    std::fs::write(&manifest, "[package]\nname = \"x\"\n").unwrap();
+    std::fs::write(&lock, "lock\n").unwrap();
+    let set_mtime = |path: &std::path::Path, at: OffsetDateTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::from(at))
+            .unwrap();
+    };
+    let edit_at = base - time::Duration::seconds(2);
+    set_mtime(&manifest, edit_at);
+    set_mtime(&lock, base + time::Duration::seconds(1));
+
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "edit-1".into(),
+            name: "Edit".into(),
+            input_json: r#"{"file_path":"Cargo.toml","old_string":"a","new_string":"b"}"#.into(),
+        },
+        edit_at - time::Duration::seconds(1),
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "edit-1".into(),
+            output: "ok".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        edit_at,
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "check-1".into(),
+            name: "Bash".into(),
+            input_json: r#"{"command":"cargo metadata && cargo fmt --check && cargo test"}"#.into(),
+        },
+        base,
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "check-1".into(),
+            output: "test result: ok. 5 passed; 0 failed".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        base + time::Duration::seconds(2),
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::AssistantText {
+            text: "done\n\n```checks\npass | format | Checked | cargo fmt --check\npass | tests | Tested | cargo test\n```".into(),
+        },
+        base + time::Duration::seconds(3),
+    );
+
+    let anchor = app.sessions[&sid].messages.last().unwrap().id;
+    let turn_file = |path: std::path::PathBuf, new: &str| crate::chat::turn_files::TurnFile {
+        path,
+        added: 1,
+        removed: 0,
+        old: String::new(),
+        new: new.into(),
+        old_state: crate::chat::turn_files::FileState::Missing,
+        new_state: crate::chat::turn_files::FileState::Text(new.into()),
+        committed: false,
+        owner: Default::default(),
+    };
+    app.on_msg(crate::app::msg::UiMsg::TurnFiles {
+        session: sid,
+        anchor,
+        changes: crate::chat::turn_files::TurnChanges {
+            files: vec![turn_file(manifest, "b"), turn_file(lock, "lock")],
+            ..Default::default()
+        },
+        stored: None,
+        next_base: None,
+    });
+    for _ in 0..100 {
+        if app
+            .workspace_last_edit_for(ws, &dir)
+            .is_some_and(|edit| edit.locks.is_some())
+        {
+            break;
+        }
+        pump(&mut app);
+    }
+    let read_check = |app: &mut App| {
+        let vm = app.sessions.get_mut(&sid).unwrap();
+        let messages = vm.messages.clone();
+        vm.result_cards
+            .get(&messages, &dir, ProviderId::Claude, &Default::default())
+            .checks
+            .clone()
+    };
+    let checks = read_check(&mut app);
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    for check in &checks {
+        assert_eq!(check.status, CheckStatus::Passed, "{check:?}");
+        assert_eq!(
+            check.shown_status(app.workspace_last_edit_for(ws, &dir), app.app_started_at),
+            CheckStatus::Passed,
+            "{check:?}"
+        );
+    }
+
+    // An editor save of the lockfile is a deliberate file edit and stales the passes.
+    app.note_workspace_edit(&dir, base + time::Duration::seconds(1));
+    assert_eq!(
+        checks[0].shown_status(app.workspace_last_edit_for(ws, &dir), app.app_started_at),
+        CheckStatus::OutOfDate,
+        "a lockfile saved in the editor during the run"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2498,6 +2645,7 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
     }
     let recorded = app
         .workspace_last_edit_for(ws, &dir)
+        .and_then(|edit| edit.files)
         .expect("the deleted file's scan landed");
 
     // Background check completes successfully; no edit happened after `check_at`.

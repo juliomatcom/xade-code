@@ -34,6 +34,7 @@ Verified against `copilot` 1.0.121 with fixtures in `crates/copilot/fixtures/` (
 - Event names (`translate.rs`): kind `edit` → Edit, `execute` → Bash, `rawInput` with `pattern` + `output_mode` → Grep, else `title` (glob is `kind:"read"`, named by title; empty falls back to "Tool").
 - An edit `tool_call` has a STRING `rawInput` (apply_patch text): wrapped as `{"patch", "file_path", "structuredPatch"}` (path from `fileName`, `locations` or the patch header; hunks from a lenient unified-diff / `*** Add File:` parser). A completed edit's `structuredPatch` comes from `rawOutput.detailedContent` when `content` holds a `diff` block. Tool output order: `rawOutput.content`, `rawOutput.message`, string `rawOutput`, text blocks, `"<path>: edited"`.
 - Steer: a second `session/prompt` mid-turn; after a cancel the steered prompt is answered `cancelled` BEFORE the first, neither with usage; one `TurnComplete(interrupted)` (steer_cancel).
+- A shell result's `rawOutput.contents` entry `{type:"shell_exit", exitCode}` becomes the structured `exit_code` for check trust; `structuredPatch` stays.
 
 ## Models and history
 - Catalog: `model` select in `configOptions` (id or category `model`, grouped options flattened); effort from the `thought_level` select (or id `thought_level`, `reasoning_effort`, `effortLevel`, `effort`), keeping low/medium/high/xhigh/max (none/minimal dropped).

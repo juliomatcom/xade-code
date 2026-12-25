@@ -12,6 +12,7 @@ use crate::agents::memory::card::{self, Chat};
 use crate::agents::memory::{Place, SharedMemory};
 use crate::app::SessionVm;
 use crate::chat::media::{MediaCache, MediaKey};
+use crate::chat::result_card::LastEdit;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::{ChatLink, PathLinks};
 use crate::chat::rich::tool_card::{self, CardStatus};
@@ -47,7 +48,7 @@ pub fn show(
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
     team_handles: &[String],
-    workspace_last_edit: Option<time::OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: time::OffsetDateTime,
 ) -> Option<ChatLink> {
     let t = &crate::i18n::t().chat;
@@ -347,6 +348,7 @@ pub fn show(
                             review_running: *review_running,
                             owner: shader_owner,
                             checks_enabled,
+                            busy,
                             workspace_last_edit,
                             app_started_at,
                         };
@@ -467,7 +469,7 @@ pub fn show(
     if let Some(id) = review {
         vm.open_diff(&id);
     }
-    card_click.apply(vm);
+    card_click.apply(vm, ui.ctx());
     if rewind_click.is_some() {
         vm.rewind.clicked = rewind_click;
     }

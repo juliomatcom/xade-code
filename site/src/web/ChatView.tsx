@@ -63,8 +63,16 @@ function ToolGroup({ calls, results }: { calls: RemoteMessage[]; results: Map<st
   );
 }
 
-function cardsAfter(list: RemoteCard[] | undefined, staleBefore: number | null | undefined) {
-  return list?.map((card) => <TurnCard key={card.prompt_id} card={card} staleBefore={staleBefore} />) ?? null;
+function cardsAfter(
+  list: RemoteCard[] | undefined,
+  staleBefore: number | null | undefined,
+  filesBefore: number | null | undefined,
+) {
+  return (
+    list?.map((card) => (
+      <TurnCard key={card.prompt_id} card={card} staleBefore={staleBefore} filesBefore={filesBefore} />
+    )) ?? null
+  );
 }
 
 function Transcript({
@@ -72,11 +80,13 @@ function Transcript({
   showSender,
   provider,
   staleBefore,
+  filesBefore,
 }: {
   thread: Thread;
   showSender: boolean;
   provider?: string | null;
   staleBefore?: number | null;
+  filesBefore?: number | null;
 }) {
   const t = useT();
   const placed = useMemo(() => placeCards(thread.messages, Object.values(thread.cards ?? {})), [thread.messages, thread.cards]);
@@ -98,9 +108,9 @@ function Transcript({
   let insideRun = -1;
   return (
     <>
-      {cardsAfter(placed.after.get(-1), staleBefore)}
+      {cardsAfter(placed.after.get(-1), staleBefore, filesBefore)}
       {thread.messages.map((m, i) => {
-        if (i <= insideRun) return <Fragment key={m.id}>{cardsAfter(placed.after.get(i), staleBefore)}</Fragment>;
+        if (i <= insideRun) return <Fragment key={m.id}>{cardsAfter(placed.after.get(i), staleBefore, filesBefore)}</Fragment>;
         const end = runEnd.get(i);
         if (end !== undefined) {
           insideRun = end;
@@ -108,7 +118,7 @@ function Transcript({
           return (
             <Fragment key={m.id}>
               <ToolGroup calls={calls} results={results} />
-              {cardsAfter(placed.after.get(i), staleBefore)}
+              {cardsAfter(placed.after.get(i), staleBefore, filesBefore)}
             </Fragment>
           );
         }
@@ -143,7 +153,7 @@ function Transcript({
         return (
           <Fragment key={m.id}>
             {node}
-            {cardsAfter(placed.after.get(i), staleBefore)}
+            {cardsAfter(placed.after.get(i), staleBefore, filesBefore)}
           </Fragment>
         );
       })}
@@ -419,7 +429,11 @@ export function ChatView(props: {
                         <CliIcon provider={providerOf(m.sessionId)} size={14} /> @{m.handle}
                       </div>
                     )}
-                    <TurnCard card={m.card} staleBefore={opened.staleBefore ?? null} />
+                    <TurnCard
+                      card={m.card}
+                      staleBefore={opened.staleBefore ?? null}
+                      filesBefore={opened.filesBefore ?? null}
+                    />
                   </div>
                 );
               }
@@ -448,6 +462,7 @@ export function ChatView(props: {
             showSender={false}
             provider={isMulti ? providerOf(activeTab) : summary?.provider}
             staleBefore={opened.staleBefore ?? null}
+            filesBefore={opened.filesBefore ?? null}
           />
         )}
       </div>

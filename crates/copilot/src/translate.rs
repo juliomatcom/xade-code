@@ -173,7 +173,7 @@ impl Translator {
             tool_use_id: id,
             output: tool_output(update),
             is_error: status != "completed",
-            structured_json: update.get("content").map(|c| structured(update, c)),
+            structured_json: structured(update),
         });
     }
 
@@ -270,23 +270,49 @@ fn tool_input(call: &Value) -> String {
     Value::Object(input).to_string()
 }
 
-/// `tool_result` JSON of a finished call: its `content`, and for an edit (a `diff` block) the
-/// `structuredPatch` parsed from `rawOutput.detailedContent`, the git diff the review modal reads.
-fn structured(update: &Value, content: &Value) -> String {
-    let has_diff = content.as_array().is_some_and(|b| {
-        b.iter()
-            .any(|b| b.get("type").and_then(Value::as_str) == Some("diff"))
-    });
-    let mut out = Map::from_iter([("content".to_string(), content.clone())]);
-    let hunks = update
-        .pointer("/rawOutput/detailedContent")
-        .and_then(Value::as_str)
-        .map(hunks)
-        .filter(|h| has_diff && !h.is_empty());
-    if let Some(h) = hunks {
-        out.insert("structuredPatch".into(), Value::Array(h));
+/// The shell exit code of a finished command, from its `rawOutput.contents` shell_exit entry.
+fn shell_exit(update: &Value) -> Option<i64> {
+    update
+        .pointer("/rawOutput/contents")
+        .and_then(Value::as_array)
+        .and_then(|contents| {
+            contents
+                .iter()
+                .find(|entry| entry.get("type").and_then(Value::as_str) == Some("shell_exit"))
+        })
+        .and_then(|entry| entry.get("exitCode"))
+        .and_then(Value::as_i64)
+}
+
+/// `tool_result` JSON of a finished call: its `content`, the shell `exit_code` when present, and
+/// for an edit (a `diff` block) the `structuredPatch` parsed from `rawOutput.detailedContent`,
+/// the git diff the review modal reads.
+fn structured(update: &Value) -> Option<String> {
+    let content = update.get("content");
+    let exit_code = shell_exit(update);
+    if content.is_none() && exit_code.is_none() {
+        return None;
     }
-    Value::Object(out).to_string()
+    let mut out = Map::new();
+    if let Some(content) = content {
+        out.insert("content".to_string(), content.clone());
+        let has_diff = content.as_array().is_some_and(|b| {
+            b.iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("diff"))
+        });
+        let hunks = update
+            .pointer("/rawOutput/detailedContent")
+            .and_then(Value::as_str)
+            .map(hunks)
+            .filter(|h| has_diff && !h.is_empty());
+        if let Some(h) = hunks {
+            out.insert("structuredPatch".into(), Value::Array(h));
+        }
+    }
+    if let Some(code) = exit_code {
+        out.insert(xade_core::SHELL_EXIT_CODE_KEY.to_string(), json!(code));
+    }
+    Some(Value::Object(out).to_string())
 }
 
 /// The file named by the first `*** Add|Update|Delete File: <path>` line of an `apply_patch` text.

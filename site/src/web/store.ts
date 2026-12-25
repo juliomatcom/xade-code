@@ -56,6 +56,8 @@ export interface Opened {
   error: string | null;
   /// Unix milliseconds before which passing checks are out of date.
   staleBefore?: number | null;
+  /// Unix milliseconds before which passing checks are out of date for non-lockfile edits.
+  filesBefore?: number | null;
 }
 
 export interface State {
@@ -127,7 +129,7 @@ export function applyEvent(o: Opened, e: RemoteDelta): Opened {
     case "broadcast_paused":
       return { ...o, paused: e.paused ? e.hops : null };
     case "stale_before":
-      return { ...o, staleBefore: e.at };
+      return { ...o, staleBefore: e.at, filesBefore: e.files_before ?? null };
     case "error":
       return e.member_id ? o : { ...o, error: e.message };
     default: {
@@ -206,6 +208,7 @@ export function reduce(state: State, msg: HostMsg): State {
           loadingOlder: false,
           error: null,
           staleBefore: msg.stale_before ?? null,
+          filesBefore: msg.files_before ?? null,
         },
       };
     }

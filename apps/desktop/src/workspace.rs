@@ -143,7 +143,7 @@ pub struct Env<'a> {
     /// The pictures chat shows.
     pub media: &'a MediaCache,
     /// The newest edit time seen in this window's workspace, when there has been one.
-    pub workspace_last_edit: Option<time::OffsetDateTime>,
+    pub workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
     /// When this app process started; older checks read as stale.
     pub app_started_at: time::OffsetDateTime,
     /// Takes the working tree's snapshot before a turn's prompt goes out; `None` sends at once.

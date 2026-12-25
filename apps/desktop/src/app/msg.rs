@@ -121,7 +121,7 @@ pub enum UiMsg {
     /// The newest edit time found in a workspace after a turn's file changes.
     WorkspaceEditTime {
         root: PathBuf,
-        at: time::OffsetDateTime,
+        at: crate::chat::result_card::LastEdit,
     },
     /// The repo around `dir`, if any, found off the UI thread. `workspace_id` is the workspace
     /// the folder is in; `session` follows the repo when an agent's edit started the lookup.

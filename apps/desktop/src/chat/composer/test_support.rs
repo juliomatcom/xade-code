@@ -60,6 +60,7 @@ pub(crate) fn vm(input: String) -> SessionVm {
         rewind: Default::default(),
         checks_changed: None,
         run_checks: false,
+        fix_failed: None,
         computer_on: false,
         computer_waits: false,
         running_checks: Default::default(),

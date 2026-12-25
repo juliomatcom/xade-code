@@ -20,7 +20,15 @@ function CheckMark({ status }: { status: ShownCheckStatus }) {
 
 /// One finished turn's result card in the transcript: picture on top, summary row below,
 /// checks and files on tap.
-export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?: number | null }) {
+export function TurnCard({
+  card,
+  staleBefore,
+  filesBefore,
+}: {
+  card: RemoteCard;
+  staleBefore?: number | null;
+  filesBefore?: number | null;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const hasChecks = card.checks.length > 0;
@@ -45,7 +53,7 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
           <span className="rchecks">
             {hasChecks ? (
               <>
-                {checkGroups(card.checks, staleBefore).map(({ state, names }) => (
+                {checkGroups(card.checks, staleBefore, filesBefore).map(({ state, names }) => (
                   <span className="ck ck-count" key={state} title={names.join("\n")}>
                     {state === "running" ? (
                       <span className="spinner small-spinner" role="status" aria-label={t("card_checks_running")} />
@@ -86,7 +94,7 @@ export function TurnCard({ card, staleBefore }: { card: RemoteCard; staleBefore?
               {hasChecks ? (
                 card.checks.map((c, i) => (
                   <div className="rcheck" key={i}>
-                    <CheckMark status={shownCheckStatus(c, staleBefore)} />
+                    <CheckMark status={shownCheckStatus(c, staleBefore, filesBefore)} />
                     <span className="rcheck-name">{c.name}</span>
                     {c.status === "stopped" && <span className="muted small">{t("card_check_stopped")}</span>}
                     {c.description && <span className="muted small">{c.description}</span>}

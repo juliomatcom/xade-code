@@ -9,6 +9,60 @@ pub const SHELL_EXIT_CODE_KEY: &str = "exit_code";
 /// Tool-result JSON key holding how a background call ended, added to the stored row once known.
 pub const BACKGROUND_END_KEY: &str = "xadeBackgroundEnd";
 
+/// Tool-result JSON key holding the shell commands a subagent ran under that call.
+pub const SUBAGENT_SHELL_KEY: &str = "xadeSubagentShell";
+
+/// One shell command a subagent ran under its parent tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentShell {
+    pub command: String,
+    /// Unix milliseconds.
+    pub started_at: i64,
+    pub is_error: bool,
+    /// The end of the output, at most `SUBAGENT_OUTPUT_MAX` bytes.
+    pub output: String,
+    /// Whether `output` lost its beginning.
+    pub cut: bool,
+}
+
+pub const SUBAGENT_OUTPUT_MAX: usize = 4096;
+pub const SUBAGENT_SHELL_MAX: usize = 10;
+
+/// Writes the subagent's shell runs into a tool result's payload JSON; a payload that is not an
+/// object is kept, and an empty run list changes nothing.
+pub fn set_subagent_shell(payload: &mut Option<String>, runs: &[SubagentShell]) {
+    if runs.is_empty() {
+        return;
+    }
+    let mut value = match payload.as_deref() {
+        None => serde_json::json!({}),
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) => value,
+            Err(_) => return,
+        },
+    };
+    if let Ok(runs) = serde_json::to_value(runs) {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(SUBAGENT_SHELL_KEY.to_string(), runs);
+            *payload = Some(value.to_string());
+        }
+    }
+}
+
+/// The shell commands a subagent ran under a parent tool result, empty when missing or malformed.
+pub fn subagent_shell(structured_json: Option<&str>) -> Vec<SubagentShell> {
+    let Some(json) = structured_json else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    value
+        .get(SUBAGENT_SHELL_KEY)
+        .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+        .unwrap_or_default()
+}
+
 /// How a background task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskEnd {
@@ -57,6 +111,64 @@ pub fn set_background_end(payload: &mut Option<String>, end: TaskEnd) {
     if let Some(object) = value.as_object_mut() {
         object.insert(BACKGROUND_END_KEY.to_string(), end.as_str().into());
         *payload = Some(value.to_string());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn run(command: &str, output: &str) -> SubagentShell {
+        SubagentShell {
+            command: command.into(),
+            started_at: 1_795_703_528_000,
+            is_error: false,
+            output: output.into(),
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn subagent_shell_round_trips() {
+        let runs = vec![run("cargo test", "ok\n"), run("cargo fmt --check", "")];
+        let mut payload = Some(r#"{"content":[]}"#.to_string());
+        set_subagent_shell(&mut payload, &runs);
+        assert_eq!(subagent_shell(payload.as_deref()), runs);
+        let value: serde_json::Value = serde_json::from_str(payload.as_deref().unwrap()).unwrap();
+        assert_eq!(value["content"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn set_subagent_shell_handles_missing_non_object_and_empty_payloads() {
+        let runs = vec![run("cargo test", "ok")];
+        let mut missing = None;
+        set_subagent_shell(&mut missing, &runs);
+        assert_eq!(subagent_shell(missing.as_deref()), runs);
+
+        let mut array = Some("[1,2]".to_string());
+        set_subagent_shell(&mut array, &runs);
+        assert_eq!(array.as_deref(), Some("[1,2]"));
+
+        let mut malformed = Some("not json".to_string());
+        set_subagent_shell(&mut malformed, &runs);
+        assert_eq!(malformed.as_deref(), Some("not json"));
+
+        let mut unchanged = Some(r#"{"a":1}"#.to_string());
+        set_subagent_shell(&mut unchanged, &[]);
+        assert_eq!(unchanged.as_deref(), Some(r#"{"a":1}"#));
+        let mut none = None;
+        set_subagent_shell(&mut none, &[]);
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn subagent_shell_ignores_missing_and_malformed_values() {
+        assert!(subagent_shell(None).is_empty());
+        assert!(subagent_shell(Some("not json")).is_empty());
+        assert!(subagent_shell(Some("{}")).is_empty());
+        assert!(subagent_shell(Some(r#"{"xadeSubagentShell":"bad"}"#)).is_empty());
+        assert!(subagent_shell(Some(r#"{"xadeSubagentShell":[{"command":1}]}"#)).is_empty());
     }
 }
 

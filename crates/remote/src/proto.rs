@@ -165,6 +165,9 @@ pub struct RemoteCardCheck {
     /// When Xade observed the check start, unix milliseconds; `None` when never observed.
     #[serde(default)]
     pub started_at: Option<i64>,
+    /// When Xade observed the check end, unix milliseconds; `None` when never observed.
+    #[serde(default)]
+    pub ended_at: Option<i64>,
 }
 
 /// Whose change a file on a phone card is.
@@ -316,6 +319,8 @@ pub enum RemoteDelta {
     /// the desktop start and the workspace's last edit. Since protocol 6.
     StaleBefore {
         at: i64,
+        #[serde(default)]
+        files_before: Option<i64>,
     },
     TeamMessageAdded {
         message: RemoteTeamMessage,
@@ -379,6 +384,9 @@ pub enum HostMsg {
         /// Unix milliseconds before which passing checks are out of date (since protocol 6).
         #[serde(default)]
         stale_before: Option<i64>,
+        /// Unix milliseconds before which passing checks are out of date for non-lockfile edits.
+        #[serde(default)]
+        files_before: Option<i64>,
         #[serde(default)]
         live_text: Option<String>,
         #[serde(default)]
@@ -644,6 +652,7 @@ mod tests {
                         name: "e2e".into(),
                         description: "Opens a session".into(),
                         started_at: Some(1_700_000_000_000),
+                        ended_at: Some(1_700_000_001_000),
                     }],
                     checks_off: false,
                     files: vec![RemoteCardFile {
@@ -659,6 +668,7 @@ mod tests {
                     picture_before: None,
                 }],
                 stale_before: Some(1_700_000_000_000),
+                files_before: Some(1_700_000_000_000),
                 live_text: Some("x".into()),
                 live_thinking: Some(4),
                 pending_permissions: vec![],
@@ -859,12 +869,13 @@ mod tests {
             kind: SessionKind::Multi,
             event: RemoteDelta::StaleBefore {
                 at: 1_700_000_000_000,
+                files_before: Some(1_700_000_000_000),
             },
         };
         let value = serde_json::to_value(&stale).unwrap();
         assert_eq!(
             value["event"],
-            json!({"type":"stale_before","at":1_700_000_000_000i64})
+            json!({"type":"stale_before","at":1_700_000_000_000i64,"files_before":1_700_000_000_000i64})
         );
         assert_eq!(serde_json::from_value::<HostMsg>(value).unwrap(), stale);
         let page = OlderPage {
@@ -926,6 +937,7 @@ mod tests {
             messages: vec![msg],
             cards: vec![],
             stale_before: None,
+            files_before: None,
             live_text: None,
             live_thinking: None,
             pending_permissions: vec![],
@@ -986,6 +998,86 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&RemoteStatus::NeedsApproval).unwrap(),
             "\"needs_approval\""
+        );
+    }
+
+    #[test]
+    fn old_json_without_files_before_and_ended_at_still_parses() {
+        let old_check: RemoteCardCheck = serde_json::from_value(json!({
+            "status": "passed",
+            "name": "tests",
+            "description": "",
+            "started_at": 1_000
+        }))
+        .unwrap();
+        assert_eq!(old_check.started_at, Some(1_000));
+        assert_eq!(old_check.ended_at, None);
+
+        let old_snapshot: HostMsg = serde_json::from_value(json!({
+            "type": "session_snapshot",
+            "id": "s",
+            "kind": "single",
+            "messages": [],
+            "stale_before": 1_000
+        }))
+        .unwrap();
+        match old_snapshot {
+            HostMsg::SessionSnapshot {
+                stale_before,
+                files_before,
+                ..
+            } => {
+                assert_eq!(stale_before, Some(1_000));
+                assert_eq!(files_before, None);
+            }
+            other => panic!("not a snapshot: {other:?}"),
+        }
+
+        let old_delta: HostMsg = serde_json::from_value(json!({
+            "type": "session_event",
+            "id": "s",
+            "kind": "single",
+            "event": {"type": "stale_before", "at": 1_000}
+        }))
+        .unwrap();
+        match old_delta {
+            HostMsg::SessionEvent {
+                event: RemoteDelta::StaleBefore { at, files_before },
+                ..
+            } => {
+                assert_eq!(at, 1_000);
+                assert_eq!(files_before, None);
+            }
+            other => panic!("not a stale delta: {other:?}"),
+        }
+
+        let new_delta = HostMsg::SessionEvent {
+            id: "s".into(),
+            kind: SessionKind::Single,
+            event: RemoteDelta::StaleBefore {
+                at: 2_000,
+                files_before: Some(1_000),
+            },
+        };
+        let value = serde_json::to_value(&new_delta).unwrap();
+        assert_eq!(
+            value["event"],
+            json!({"type":"stale_before","at":2_000,"files_before":1_000})
+        );
+        assert_eq!(serde_json::from_value::<HostMsg>(value).unwrap(), new_delta);
+
+        let new_check = RemoteCardCheck {
+            status: RemoteCheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            started_at: Some(1_000),
+            ended_at: Some(2_000),
+        };
+        let value = serde_json::to_value(&new_check).unwrap();
+        assert_eq!(value["ended_at"], 2_000);
+        assert_eq!(
+            serde_json::from_value::<RemoteCardCheck>(value).unwrap(),
+            new_check
         );
     }
 }

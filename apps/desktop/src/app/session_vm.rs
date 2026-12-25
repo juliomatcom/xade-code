@@ -55,6 +55,8 @@ pub struct SessionVm {
     pub checks_changed: Option<bool>,
     /// The card's off badge asked for one hidden check-only turn.
     pub run_checks: bool,
+    /// The card's "Fix failed" button asked for this visible message.
+    pub fix_failed: Option<String>,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.

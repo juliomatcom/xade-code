@@ -826,6 +826,7 @@ impl App {
             rewind: Default::default(),
             checks_changed: None,
             run_checks: false,
+            fix_failed: None,
             computer_on: false,
             computer_waits: false,
             running_checks: Default::default(),

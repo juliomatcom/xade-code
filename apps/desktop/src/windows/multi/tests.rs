@@ -963,14 +963,14 @@ struct TeamCaseState {
     members: HashMap<SessionId, SessionVm>,
     cache: CommonMarkCache,
     media: crate::chat::media::MediaCache,
-    workspace_last_edit: Option<time::OffsetDateTime>,
+    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
     tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
     _rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
 }
 
 fn team_case_harness(
     member: SessionVm,
-    workspace_last_edit: Option<time::OffsetDateTime>,
+    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
 ) -> egui_kittest::Harness<'static, TeamCaseState> {
     use xade_core::MultiSession;
     let sid = member.session.id;
@@ -1391,5 +1391,67 @@ fn the_team_feed_ends_a_members_turn_with_its_result_card() {
     assert!(
         !texts.iter().any(|(t, _)| t.contains("1 file")),
         "{texts:?}"
+    );
+}
+
+#[test]
+fn clicking_a_check_row_opens_its_output_in_the_team_feed() {
+    use egui_kittest::kittest::Queryable;
+    let output = "test result: ok. 3 passed; 0 failed";
+    let m =
+        |role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>| xade_core::Message {
+            id: uuid::Uuid::new_v4(),
+            session_id: SessionId::new(),
+            seq: 0,
+            role,
+            content_text: text.into(),
+            thinking_text: None,
+            tool_name: tool.map(|t| t.0.to_string()),
+            tool_use_id: tool.map(|t| t.1.to_string()),
+            tool_payload_json: payload.map(str::to_string),
+            is_error: false,
+            created_at: time::OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+            starts_turn: false,
+        };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    member.messages = vec![
+        m(Role::User, "go", None, None),
+        m(
+            Role::ToolCall,
+            "",
+            Some(("Edit", "e1")),
+            Some(r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#),
+        ),
+        m(Role::ToolResult, "ok", Some(("Edit", "e1")), Some("{}")),
+        m(
+            Role::ToolCall,
+            "",
+            Some(("Bash", "c0")),
+            Some(r#"{"command":"cargo test"}"#),
+        ),
+        m(Role::ToolResult, output, Some(("Bash", "c0")), None),
+        m(
+            Role::Assistant,
+            "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+            None,
+            None,
+        ),
+    ];
+    member.status = SessionStatus::Idle;
+    let mut h = team_case_harness(member, None);
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
+    h.get_by_label_contains("Passed  tests").click();
+    h.run_steps(2);
+    assert_eq!(
+        crate::chat::checks::take_open_scripts(&h.ctx),
+        vec![(
+            "output.txt".to_string(),
+            format!("$ cargo test\n\n{output}")
+        )]
     );
 }

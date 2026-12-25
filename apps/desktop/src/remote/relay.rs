@@ -160,7 +160,7 @@ pub struct Relay {
     multis: HashMap<MultiSessionId, MultiLive>,
     subscribed: Option<(Uuid, SessionKind)>,
     /// The subscribed session's card folder and last stale-before value sent, for change deltas.
-    subscribed_stale: Option<(PathBuf, i64)>,
+    subscribed_stale: Option<(PathBuf, i64, i64)>,
     /// Keys of messages the last snapshot already holds, by session, so their live echo is not
     /// sent twice. A session's keys go when its turn ends or a new prompt starts one.
     skip: HashSet<(Uuid, String)>,
@@ -344,6 +344,25 @@ fn assistant_text(text: &str, cwd: &Path, images: &mut ImageMap) -> (String, Opt
     (plain, differs.then_some(stripped))
 }
 
+/// Drops subagent shell records from a payload sent to the phone, leaving payloads without them
+/// unchanged.
+fn phone_payload(payload: Option<String>) -> Option<String> {
+    let payload = payload?;
+    if !payload.contains(xade_core::SUBAGENT_SHELL_KEY) {
+        return Some(payload);
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+        return Some(payload);
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Some(payload);
+    };
+    if object.remove(xade_core::SUBAGENT_SHELL_KEY).is_none() {
+        return Some(payload);
+    }
+    Some(value.to_string())
+}
+
 /// Wire form of a stored message, exactly as persisted, with pictures behind opaque ids.
 pub fn remote_message(m: &Message, cwd: &Path, images: &mut ImageMap) -> RemoteMessage {
     let (text, body) = if m.role == Role::Assistant {
@@ -372,7 +391,7 @@ pub fn remote_message(m: &Message, cwd: &Path, images: &mut ImageMap) -> RemoteM
         thinking: m.thinking_text.clone(),
         tool_name: m.tool_name.clone(),
         tool_use_id: m.tool_use_id.clone(),
-        tool_payload: m.tool_payload_json.clone(),
+        tool_payload: phone_payload(m.tool_payload_json.clone()),
         is_error: m.is_error,
         created_at: m.created_at.unix_timestamp(),
         sender_handle: m.sender_handle.clone(),
@@ -827,6 +846,7 @@ fn cards_for_thread(
                     name: row.name.clone(),
                     description: row.description.clone(),
                     started_at: row.started_at.map(millis),
+                    ended_at: row.ended_at.map(millis),
                 })
                 .collect()
         } else {
@@ -931,23 +951,31 @@ impl Relay {
         self.stale.borrow().before(cwd)
     }
 
-    /// The visited session's `stale_before` changed; send the delta only when its value changed.
+    fn files_before(&self, cwd: &Path) -> i64 {
+        self.stale.borrow().files_before(cwd)
+    }
+
+    /// The visited session's stale times changed; send the delta only when either value changed.
     pub fn on_stale_changed(&mut self) -> Vec<HostMsg> {
         let Some((sub, kind)) = self.subscribed else {
             return Vec::new();
         };
-        let Some((cwd, prev)) = self.subscribed_stale.clone() else {
+        let Some((cwd, prev, prev_files)) = self.subscribed_stale.clone() else {
             return Vec::new();
         };
         let at = self.stale_before(&cwd);
-        if at == prev {
+        let files = self.files_before(&cwd);
+        if at == prev && files == prev_files {
             return Vec::new();
         }
-        self.subscribed_stale = Some((cwd, at));
+        self.subscribed_stale = Some((cwd, at, files));
         vec![HostMsg::SessionEvent {
             id: sub.to_string(),
             kind,
-            event: RemoteDelta::StaleBefore { at },
+            event: RemoteDelta::StaleBefore {
+                at,
+                files_before: Some(files),
+            },
         }]
     }
 
@@ -1370,6 +1398,7 @@ impl Relay {
                     .and_then(|s| roots.get(&s.workspace_id).cloned())
                     .unwrap_or_default();
                 let stale_before = self.stale_before(&cwd);
+                let files_before = self.files_before(&cwd);
                 let (raw_page, older) = raw_message_page(&stored, None);
                 let page_seqs: HashSet<i64> = raw_page.iter().map(|m| m.seq).collect();
                 let (tail, page): (HashSet<String>, Vec<RemoteMessage>) = {
@@ -1407,6 +1436,7 @@ impl Relay {
                         messages,
                         cards,
                         stale_before: Some(stale_before),
+                        files_before: Some(files_before),
                         live_text: live_text.clone(),
                         live_thinking,
                         pending_permissions: pending.clone(),
@@ -1417,7 +1447,7 @@ impl Relay {
                         team_has_older: false,
                     }
                 });
-                subscribed_stale = Some((cwd, stale_before));
+                subscribed_stale = Some((cwd, stale_before, files_before));
                 snapshot
             }
             SessionKind::Multi => {
@@ -1433,6 +1463,7 @@ impl Relay {
                     .cloned()
                     .unwrap_or_default();
                 let stale_before = self.stale_before(&cwd);
+                let files_before = self.files_before(&cwd);
                 let (raw_team, team_older) = raw_team_page(&loaded.team_messages, None);
                 let team: Vec<RemoteTeamMessage> = {
                     self.image_service.clear();
@@ -1509,6 +1540,7 @@ impl Relay {
                         messages: Vec::new(),
                         cards: Vec::new(),
                         stale_before: Some(stale_before),
+                        files_before: Some(files_before),
                         live_text: None,
                         live_thinking: None,
                         pending_permissions: Vec::new(),
@@ -1519,7 +1551,7 @@ impl Relay {
                         team_has_older,
                     }
                 });
-                subscribed_stale = Some((cwd, stale_before));
+                subscribed_stale = Some((cwd, stale_before, files_before));
                 snapshot
             }
         };
@@ -2321,12 +2353,13 @@ impl Relay {
                 let mut m = live_message(RemoteRole::ToolCall, String::new(), at);
                 m.starts_turn = starts_turn;
                 // Typed text may be a password: the live frame carries what is stored.
-                m.tool_payload = Some(if is_computer_call(&name, &input_json, true) {
-                    l.computer_calls.insert(tool_use_id.clone());
-                    stored_input(&input_json)
-                } else {
-                    input_json
-                });
+                m.tool_payload =
+                    phone_payload(Some(if is_computer_call(&name, &input_json, true) {
+                        l.computer_calls.insert(tool_use_id.clone());
+                        stored_input(&input_json)
+                    } else {
+                        input_json
+                    }));
                 m.tool_name = Some(name);
                 m.tool_use_id = Some(tool_use_id);
                 self.message_event(sid, m)
@@ -2351,7 +2384,7 @@ impl Relay {
                 let mut m = live_message(RemoteRole::ToolResult, text, at);
                 m.tool_use_id = Some(tool_use_id);
                 m.is_error = is_error;
-                m.tool_payload = payload;
+                m.tool_payload = phone_payload(payload);
                 self.message_event(sid, m)
             }
             // A question is answered at the desktop: the phone has no options to pick from.
@@ -2504,6 +2537,7 @@ mod tests {
             messages: Vec::new(),
             cards: Vec::new(),
             stale_before: None,
+            files_before: None,
             live_text: None,
             live_thinking: None,
             pending_permissions: Vec::new(),
@@ -2550,6 +2584,7 @@ mod tests {
                 messages,
                 cards: Vec::new(),
                 stale_before: None,
+                files_before: None,
                 live_text: None,
                 live_thinking: None,
                 pending_permissions: Vec::new(),
@@ -2701,6 +2736,81 @@ mod tests {
             },
         );
         assert_eq!(sent[0].tool_payload.as_deref(), Some(r#"{"k":1}"#));
+    }
+
+    #[test]
+    fn subagent_shell_payloads_are_stripped_for_the_phone() {
+        use serde_json::Value;
+        let mut payload =
+            Some(r#"{"content":[{"type":"content"}],"xadeBackgroundEnd":"completed"}"#.into());
+        let runs = vec![xade_core::SubagentShell {
+            command: "cargo test".into(),
+            started_at: 1,
+            is_error: false,
+            output: "ok".into(),
+            cut: false,
+        }];
+        xade_core::set_subagent_shell(&mut payload, &runs);
+        let payload = payload.unwrap();
+        let (mut r, sid, _dir) = relay();
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::ToolResult {
+                tool_use_id: "t1".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: Some(payload.clone()),
+            },
+        );
+        let live = sent[0].tool_payload.clone().expect("live payload");
+        assert!(!live.contains(xade_core::SUBAGENT_SHELL_KEY));
+        let value: Value = serde_json::from_str(&live).unwrap();
+        assert_eq!(value["content"][0]["type"], "content");
+        assert_eq!(value[xade_core::BACKGROUND_END_KEY], "completed");
+
+        let m = Message {
+            id: Uuid::new_v4(),
+            session_id: SessionId::new(),
+            seq: 1,
+            role: Role::ToolResult,
+            content_text: "done".into(),
+            thinking_text: None,
+            tool_name: Some("Task".into()),
+            tool_use_id: Some("t1".into()),
+            tool_payload_json: Some(payload),
+            is_error: false,
+            created_at: time::OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+            starts_turn: false,
+        };
+        let wire = remote_message(&m, Path::new("/w"), &mut ImageMap::default());
+        let stored = wire.tool_payload.expect("stored payload");
+        assert!(!stored.contains(xade_core::SUBAGENT_SHELL_KEY));
+        let value: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(value["content"][0]["type"], "content");
+
+        let plain = r#"{ "k" : 1 }"#;
+        let mut plain_msg = m;
+        plain_msg.tool_payload_json = Some(plain.into());
+        assert_eq!(
+            remote_message(&plain_msg, Path::new("/w"), &mut ImageMap::default())
+                .tool_payload
+                .as_deref(),
+            Some(plain)
+        );
+        let sent = provider(
+            &mut r,
+            sid,
+            ProviderEvent::ToolResult {
+                tool_use_id: "t2".into(),
+                output: "fine".into(),
+                is_error: false,
+                structured_json: Some(plain.into()),
+            },
+        );
+        assert_eq!(sent[0].tool_payload.as_deref(), Some(plain));
     }
 
     #[test]
@@ -4037,6 +4147,7 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(StaleTimes {
             app_started_at: 1_000,
             edits: HashMap::new(),
+            files: HashMap::new(),
         });
         let mut relay = relay.with_stale(rx);
         let subscribe = || ClientMsg::Subscribe {
@@ -4055,6 +4166,7 @@ mod tests {
         tx.send(StaleTimes {
             app_started_at: 1_000,
             edits: edits.clone(),
+            files: HashMap::new(),
         })
         .unwrap();
         let out = relay.on_client(subscribe()).await;
@@ -4063,6 +4175,7 @@ mod tests {
         tx.send(StaleTimes {
             app_started_at: 3_000,
             edits,
+            files: HashMap::new(),
         })
         .unwrap();
         let out = relay.on_client(subscribe()).await;
@@ -4103,6 +4216,7 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(StaleTimes {
             app_started_at: 1_000,
             edits: HashMap::new(),
+            files: HashMap::new(),
         });
         let mut relay = relay.with_stale(rx);
         assert!(
@@ -4125,6 +4239,7 @@ mod tests {
         tx.send(StaleTimes {
             app_started_at: 1_000,
             edits: other,
+            files: HashMap::new(),
         })
         .unwrap();
         assert!(
@@ -4137,13 +4252,14 @@ mod tests {
         tx.send(StaleTimes {
             app_started_at: 1_000,
             edits: edits.clone(),
+            files: HashMap::new(),
         })
         .unwrap();
         let out = relay.on_stale_changed();
         let [HostMsg::SessionEvent {
             id,
             kind,
-            event: RemoteDelta::StaleBefore { at },
+            event: RemoteDelta::StaleBefore { at, .. },
         }] = out.as_slice()
         else {
             panic!("no stale delta: {out:?}");
@@ -4156,18 +4272,19 @@ mod tests {
         // A team shares its workspace time; the delta carries no member id.
         let mid = MultiSessionId::new();
         relay.subscribed = Some((mid.0, SessionKind::Multi));
-        relay.subscribed_stale = Some((root.clone(), 2_000));
+        relay.subscribed_stale = Some((root.clone(), 2_000, 1_000));
         edits.insert(root.clone(), 3_000);
         tx.send(StaleTimes {
             app_started_at: 1_000,
             edits: edits.clone(),
+            files: HashMap::new(),
         })
         .unwrap();
         let out = relay.on_stale_changed();
         let [HostMsg::SessionEvent {
             id,
             kind,
-            event: RemoteDelta::StaleBefore { at },
+            event: RemoteDelta::StaleBefore { at, .. },
         }] = out.as_slice()
         else {
             panic!("no team stale delta: {out:?}");
@@ -4180,6 +4297,7 @@ mod tests {
         tx.send(StaleTimes {
             app_started_at: 1_000,
             edits,
+            files: HashMap::new(),
         })
         .unwrap();
         assert!(relay.on_stale_changed().is_empty());
@@ -5017,5 +5135,99 @@ mod tests {
             "late result was dropped"
         );
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lockfile_only_edit_sends_the_delta_and_leaves_files_before_alone() {
+        let (relay, _sid, dir) = relay();
+        let ws = WorkspaceId::new();
+        let root = dir.path().join("repo");
+        let session = {
+            let mut s = created_session(ws, ProviderId::Claude);
+            s.workspace_id = ws;
+            s
+        };
+        let sid = session.id;
+        let messages = vec![
+            card_message(sid, 1, Role::User, "hi"),
+            card_message(sid, 2, Role::Assistant, "done"),
+        ];
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: ws,
+                root_path: root.clone(),
+                display_name: "repo".into(),
+                last_opened_at: time::OffsetDateTime::now_utc(),
+                is_open: true,
+            }))
+            .unwrap();
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::InsertSessionWithMessages { session, messages })
+            .unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(StaleTimes {
+            app_started_at: 1_000,
+            edits: HashMap::new(),
+            files: HashMap::new(),
+        });
+        let mut relay = relay.with_stale(rx);
+        let out = relay
+            .on_client(ClientMsg::Subscribe {
+                id: sid.0.to_string(),
+                kind: SessionKind::Single,
+            })
+            .await;
+        let [HostMsg::SessionSnapshot {
+            stale_before,
+            files_before,
+            ..
+        }] = out.as_slice()
+        else {
+            panic!("no snapshot: {out:?}");
+        };
+        assert_eq!(*stale_before, Some(1_000));
+        assert_eq!(*files_before, Some(1_000));
+
+        let mut edits = HashMap::new();
+        edits.insert(root.clone(), 2_000);
+        tx.send(StaleTimes {
+            app_started_at: 1_000,
+            edits: edits.clone(),
+            files: HashMap::new(),
+        })
+        .unwrap();
+        let out = relay.on_stale_changed();
+        let [HostMsg::SessionEvent {
+            event: RemoteDelta::StaleBefore { at, files_before },
+            ..
+        }] = out.as_slice()
+        else {
+            panic!("no stale delta: {out:?}");
+        };
+        assert_eq!(*at, 2_000);
+        assert_eq!(*files_before, Some(1_000), "a lockfile-only edit");
+
+        let mut files = HashMap::new();
+        files.insert(root.clone(), 3_000);
+        edits.insert(root, 3_000);
+        tx.send(StaleTimes {
+            app_started_at: 1_000,
+            edits,
+            files,
+        })
+        .unwrap();
+        let out = relay.on_stale_changed();
+        let [HostMsg::SessionEvent {
+            event: RemoteDelta::StaleBefore { at, files_before },
+            ..
+        }] = out.as_slice()
+        else {
+            panic!("no stale delta: {out:?}");
+        };
+        assert_eq!(*at, 3_000);
+        assert_eq!(*files_before, Some(3_000), "a source edit");
     }
 }

@@ -412,3 +412,74 @@ test("a running check is shown as running", () => {
   const check = (status) => ({ status, name: status, description: "" });
   assert.equal(shownCheckStatus(check("running"), 1000), "running");
 });
+
+test("files_before separates lockfile edits from source edits during a run", () => {
+  const check = (started_at, ended_at) => ({
+    status: "passed",
+    name: "tests",
+    description: "",
+    started_at,
+    ended_at,
+  });
+  const run = check(1000, 2000);
+  // A Cargo.lock rewritten during the run: stale_before moved, files_before stayed.
+  assert.equal(shownCheckStatus(run, 1500, 1000), "passed");
+  // A lockfile edit after the run ended.
+  assert.equal(shownCheckStatus(run, 2500, 1000), "out_of_date");
+  // A source edit during the run: files_before moved.
+  assert.equal(shownCheckStatus(run, 1500, 1500), "out_of_date");
+  // Ends exactly at stale_before is not before it.
+  assert.equal(shownCheckStatus(run, 2000, 1000), "passed");
+  // Without the new fields, the old rule still applies.
+  assert.equal(shownCheckStatus(check(900, 1000), 1000), "out_of_date");
+  assert.equal(shownCheckStatus(check(1000, 2000), 1000), "passed");
+  assert.equal(shownCheckStatus({ status: "passed", name: "tests", description: "", started_at: 900 }, 1000), "out_of_date");
+});
+
+test("snapshots and stale deltas carry files_before to the page", () => {
+  let state = reduce(initialState, {
+    type: "session_snapshot",
+    id: "s",
+    kind: "single",
+    messages: [msg("u1", "user", 1), msg("a1", "assistant", 2)],
+    cards: [
+      card("u1", 2, {
+        checks: [
+          { status: "passed", name: "tests", description: "", started_at: 1000, ended_at: 2000 },
+        ],
+      }),
+    ],
+    stale_before: 1500,
+    files_before: 1000,
+  });
+  assert.equal(state.opened.staleBefore, 1500);
+  assert.equal(state.opened.filesBefore, 1000);
+  const shown = () =>
+    state.opened.thread.cards.u1.checks.map((c) =>
+      shownCheckStatus(c, state.opened.staleBefore, state.opened.filesBefore),
+    );
+  assert.deepEqual(shown(), ["passed"]);
+
+  state = reduce(state, {
+    type: "session_event",
+    id: "s",
+    kind: "single",
+    event: { type: "stale_before", at: 2500, files_before: 1000 },
+  });
+  assert.equal(state.opened.staleBefore, 2500);
+  assert.equal(state.opened.filesBefore, 1000);
+  assert.deepEqual(shown(), ["out_of_date"]);
+
+  // An older desktop sends only stale_before; files_before falls back to it.
+  state = reduce(state, {
+    type: "session_event",
+    id: "s",
+    kind: "single",
+    event: { type: "stale_before", at: 1200 },
+  });
+  assert.equal(state.opened.filesBefore, null);
+  assert.equal(
+    shownCheckStatus(state.opened.thread.cards.u1.checks[0], state.opened.staleBefore, state.opened.filesBefore),
+    "out_of_date",
+  );
+});

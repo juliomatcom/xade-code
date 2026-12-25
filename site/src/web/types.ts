@@ -69,6 +69,8 @@ export interface RemoteCardCheck {
   description: string;
   /// When Xade observed the check start, unix milliseconds; absent when never observed.
   started_at?: number | null;
+  /// When Xade observed the check end, unix milliseconds; absent when never observed.
+  ended_at?: number | null;
 }
 
 export type RemoteOwner = "own" | "shared" | "unknown";
@@ -149,7 +151,7 @@ export type RemoteDelta =
   | { type: "thinking_delta"; member_id?: string; tokens: number }
   | { type: "message_added"; member_id?: string; message: RemoteMessage }
   | { type: "card"; member_id?: string; card: RemoteCard }
-  | { type: "stale_before"; at: number }
+  | { type: "stale_before"; at: number; files_before?: number | null }
   | { type: "team_message_added"; message: RemoteTeamMessage }
   | { type: "broadcast_paused"; paused: boolean; hops: number }
   | { type: "permission_requested"; member_id?: string; request: RemotePermission }
@@ -173,6 +175,7 @@ export type HostMsg =
       messages: RemoteMessage[];
       cards?: RemoteCard[];
       stale_before?: number | null;
+      files_before?: number | null;
       live_text?: string | null;
       live_thinking?: number | null;
       pending_permissions?: RemotePermission[];

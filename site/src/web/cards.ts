@@ -9,15 +9,18 @@ import type { RemoteCard, RemoteCardCheck, RemoteCheckStatus, RemoteMessage } fr
 export type ShownCheckStatus = RemoteCheckStatus | "out_of_date";
 
 /// The check status shown on the phone: mirrors `CheckRow::shown_status`. A pass observed at
-/// `started_at` goes out of date when it is strictly before `stale_before`; failed and not-run
-/// checks never do.
+/// `started_at` goes out of date when it is strictly before `files_before` or its end is before
+/// `stale_before`; failed and not-run checks never do.
 export function shownCheckStatus(
   check: RemoteCardCheck,
   staleBefore: number | null | undefined,
+  filesBefore?: number | null,
 ): ShownCheckStatus {
   if (staleBefore == null || check.started_at == null) return check.status;
   if (check.status !== "passed" && check.status !== "passed_reported") return check.status;
-  return check.started_at < staleBefore ? "out_of_date" : check.status;
+  const files = filesBefore ?? staleBefore;
+  const stale = check.started_at < files || (check.ended_at ?? check.started_at) < staleBefore;
+  return stale ? "out_of_date" : check.status;
 }
 
 /// Whether `m` starts a turn: a user prompt other than a steer that joined the running turn, or the
@@ -137,10 +140,11 @@ const CHECK_STATES: CheckState[] = ["failed", "running", "passed", "out_of_date"
 export function checkGroups(
   checks: RemoteCardCheck[],
   staleBefore: number | null | undefined,
+  filesBefore?: number | null,
 ): { state: CheckState; names: string[] }[] {
   const names = new Map<CheckState, string[]>();
   for (const check of checks) {
-    const shown = shownCheckStatus(check, staleBefore);
+    const shown = shownCheckStatus(check, staleBefore, filesBefore);
     const state = shown === "passed_reported" || shown === "ran" ? "not_confirmed" : shown;
     names.set(state, [...(names.get(state) ?? []), check.name]);
   }

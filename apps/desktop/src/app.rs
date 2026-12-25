@@ -61,6 +61,7 @@ use crate::app::errors::{ErrorQueue, ErrorReport, ModalAction};
 use crate::chat::canvas;
 use crate::chat::composer;
 use crate::chat::media::{self, MediaCache};
+use crate::chat::result_card::LastEdit;
 use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message;
 use crate::chat::rich::path_links::PathLinks;
@@ -211,7 +212,7 @@ pub struct App {
     /// When this process started; checks from earlier runs read as stale.
     pub(crate) app_started_at: OffsetDateTime,
     /// Newest edit seen in each workspace root, by root path.
-    pub(crate) workspace_last_edit: HashMap<PathBuf, OffsetDateTime>,
+    pub(crate) workspace_last_edit: HashMap<PathBuf, LastEdit>,
     /// An initial `xade <path>` session waiting for providers still running their preflight,
     /// recording the target workspace in case `home.scope` changes while waiting.
     deferred_new_session: Option<WorkspaceId>,
@@ -472,7 +473,13 @@ pub(crate) fn spawn_turn_edit_scan(
     let untracked = changes.untracked;
     if changes.files.is_empty() {
         if untracked {
-            bridge.send(UiMsg::WorkspaceEditTime { root, at: arrival });
+            bridge.send(UiMsg::WorkspaceEditTime {
+                root,
+                at: LastEdit {
+                    files: Some(arrival),
+                    locks: None,
+                },
+            });
         }
         return;
     }
@@ -492,8 +499,18 @@ pub(crate) fn spawn_turn_edit_scan(
             crate::chat::result_card::newest_edit_time(&files, arrival)
         })
         .await
-        .unwrap_or(arrival);
-        let at = if untracked { at.max(arrival) } else { at };
+        .unwrap_or(LastEdit {
+            files: Some(arrival),
+            locks: None,
+        });
+        let at = if untracked {
+            LastEdit {
+                files: Some(at.files.map_or(arrival, |files| files.max(arrival))),
+                locks: at.locks,
+            }
+        } else {
+            at
+        };
         bridge.send(UiMsg::WorkspaceEditTime { root, at });
     });
 }
@@ -501,9 +518,19 @@ pub(crate) fn spawn_turn_edit_scan(
 impl App {
     /// Raises `root`'s last edit time, never moving it backwards.
     pub(crate) fn note_workspace_edit(&mut self, root: impl Into<PathBuf>, at: OffsetDateTime) {
+        self.merge_workspace_edit(
+            root.into(),
+            LastEdit {
+                files: Some(at),
+                locks: None,
+            },
+        );
+    }
+
+    fn merge_workspace_edit(&mut self, root: PathBuf, at: LastEdit) {
         self.workspace_last_edit
-            .entry(root.into())
-            .and_modify(|t| *t = (*t).max(at))
+            .entry(root)
+            .and_modify(|old| *old = old.merge(at))
             .or_insert(at);
     }
 
@@ -512,7 +539,7 @@ impl App {
         &self,
         workspace_id: WorkspaceId,
         fallback: &Path,
-    ) -> Option<OffsetDateTime> {
+    ) -> Option<LastEdit> {
         let root = workspace_root_for(&self.home.workspaces, workspace_id, fallback);
         self.workspace_last_edit.get(&root).copied()
     }
@@ -1257,7 +1284,7 @@ impl App {
                     }
                 }
             }
-            UiMsg::WorkspaceEditTime { root, at } => self.note_workspace_edit(root, at),
+            UiMsg::WorkspaceEditTime { root, at } => self.merge_workspace_edit(root, at),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {

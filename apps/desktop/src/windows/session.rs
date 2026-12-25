@@ -140,6 +140,28 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             session_id: vm.session.id,
         });
     }
+    if let Some(text) = vm.fix_failed.take() {
+        if vm.status != SessionStatus::Idle {
+            return;
+        }
+        if let Some(multi_id) = vm.session.multi_session_id {
+            let Some(handle) = vm.session.agent_handle.clone() else {
+                return;
+            };
+            let _ = env.cmd_tx.send(ManagerCmd::SendMulti {
+                multi_id,
+                text: format!("@{handle}: {text}"),
+                steer: false,
+                context: env.ide_context.map(str::to_string),
+            });
+        } else {
+            if vm.rewind.sending || vm.rewind.busy {
+                return;
+            }
+            composer::send_now(vm, env, text, None);
+            vm.scroll_to_end = true;
+        }
+    }
 }
 
 /// Width kept free after the model name for the multi button and its gap.
@@ -782,7 +804,7 @@ fn subagent_window(
     vm: &mut SessionVm,
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
-    workspace_last_edit: Option<time::OffsetDateTime>,
+    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
     app_started_at: time::OffsetDateTime,
 ) {
     if !vm.view_subagents {
@@ -815,4 +837,161 @@ fn subagent_window(
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
         });
     vm.view_subagents = open && vm.view_subagents;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::chat::composer::test_support;
+    use crate::chat::media::MediaCache;
+    use crate::settings::config::SendMode;
+    use crate::workspace::Env;
+    use time::OffsetDateTime;
+    use xade_core::{MultiSessionId, Role, SessionStatus};
+    use xade_runtime::ManagerCmd;
+
+    fn env<'a>(
+        tx: &'a tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+        media: &'a MediaCache,
+    ) -> Env<'a> {
+        Env {
+            presnap: None,
+            workspace_last_edit: None,
+            app_started_at: OffsetDateTime::UNIX_EPOCH,
+            cmd_tx: tx,
+            providers: &[],
+            fork_targets: &[],
+            send_mode: SendMode::Queue,
+            send_on_enter: false,
+            break_all: true,
+            ide_context: Some("ctx"),
+            focused: false,
+            media,
+        }
+    }
+
+    #[test]
+    fn fix_failed_sends_one_visible_message_and_keeps_the_draft() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("my draft".into());
+        let text = "Fix these failed checks:\n- tests: `cargo test`";
+        vm.fix_failed = Some(text.into());
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.input, "my draft");
+        assert!(vm.scroll_to_end);
+        let user: Vec<_> = vm
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .collect();
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].content_text, text);
+        let sent = rx.try_recv().expect("one Send");
+        match sent {
+            ManagerCmd::Send {
+                message_id,
+                session_id,
+                text: sent_text,
+                delivery,
+                context,
+            } => {
+                assert_eq!(message_id, Some(user[0].id));
+                assert_eq!(session_id, vm.session.id);
+                assert_eq!(sent_text, text);
+                assert_eq!(delivery, None);
+                assert_eq!(context.as_deref(), Some("ctx"));
+            }
+            _ => panic!("not Send"),
+        }
+        assert!(rx.try_recv().is_err(), "only one command");
+    }
+
+    #[test]
+    fn fix_failed_targets_one_member_with_send_multi_and_keeps_at_names_in_the_body() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        let multi_id = MultiSessionId::new();
+        vm.session.multi_session_id = Some(multi_id);
+        vm.session.agent_handle = Some("opus-1".into());
+        let text = "Fix these failed checks:\n- tests: `cargo test @name`";
+        vm.fix_failed = Some(text.into());
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.input, "draft");
+        let sent = rx.try_recv().expect("one SendMulti");
+        match sent {
+            ManagerCmd::SendMulti {
+                multi_id: sent_id,
+                text: sent_text,
+                steer,
+                context,
+            } => {
+                assert_eq!(sent_id, multi_id);
+                assert_eq!(sent_text, format!("@opus-1: {text}"));
+                assert!(!steer);
+                assert_eq!(context.as_deref(), Some("ctx"));
+            }
+            _ => panic!("not SendMulti"),
+        }
+        assert!(rx.try_recv().is_err(), "no separate Send");
+        assert!(
+            vm.messages.is_empty(),
+            "the manager owns the visible message"
+        );
+    }
+
+    #[test]
+    fn fix_failed_sends_nothing_while_busy_or_without_a_member_handle() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.status = SessionStatus::Streaming;
+        vm.fix_failed = Some("fix".into());
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.input, "draft");
+        assert!(vm.fix_failed.is_none(), "the request is dropped");
+        assert!(rx.try_recv().is_err(), "busy sends nothing");
+
+        vm.status = SessionStatus::Idle;
+        vm.session.multi_session_id = Some(MultiSessionId::new());
+        vm.fix_failed = Some("fix".into());
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "no handle sends nothing");
+        assert!(vm.input.is_empty() || vm.input == "draft");
+    }
+
+    #[test]
+    fn fix_failed_sends_nothing_while_rewind_is_sending() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.rewind.sending = true;
+        vm.fix_failed = Some("fix".into());
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "rewind sending sends nothing");
+        assert_eq!(vm.input, "draft");
+        assert!(vm.messages.is_empty());
+        assert!(vm.fix_failed.is_none());
+    }
+
+    #[test]
+    fn fix_failed_sends_nothing_while_rewind_is_busy() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.rewind.busy = true;
+        vm.fix_failed = Some("fix".into());
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "rewind busy sends nothing");
+        assert_eq!(vm.input, "draft");
+        assert!(vm.messages.is_empty());
+        assert!(vm.fix_failed.is_none());
+    }
 }

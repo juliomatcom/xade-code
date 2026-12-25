@@ -197,24 +197,29 @@ pub(crate) const CARD_EXPANDED_TOP: f32 = 2.0;
 /// Side of a compact row icon button.
 pub(crate) const CARD_ICON: f32 = controls::COMPACT_ICON;
 
-/// Height of expanded file rows (five then Show more), matching `file_rows`.
-pub(crate) fn files_expanded_height(files: usize) -> f32 {
+/// Height of expanded file rows (five then Show more, or every row when Show more is on),
+/// matching `file_rows`.
+pub(crate) fn files_expanded_height(files: usize, show_all: bool) -> f32 {
     if files == 0 {
         return 0.0;
     }
-    let rows = files.min(VISIBLE_ROWS) as f32;
-    let mut height = rows * 20.0 + (rows - 1.0).max(0.0) * 4.0;
-    if files > VISIBLE_ROWS {
+    let rows = if show_all {
+        files
+    } else {
+        files.min(VISIBLE_ROWS)
+    } as f32;
+    let mut height = rows * 20.0 + (rows - 1.0) * 4.0;
+    if !show_all && files > VISIBLE_ROWS {
         height += 4.0 + 20.0;
     }
     height
 }
 
 /// Row estimate for a files-only summary card: the 42 px row, plus expanded files.
-pub fn row_estimate(files: usize, open: bool) -> f32 {
+pub fn row_estimate(files: usize, open: bool, show_all: bool) -> f32 {
     let mut height = CARD_ROW_HEIGHT;
     if open && files > 0 {
-        height += CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(files);
+        height += CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(files, show_all);
     }
     height
 }
@@ -230,6 +235,15 @@ pub fn is_expanded(ctx: &egui::Context, id: Uuid) -> bool {
 
 pub(crate) fn set_expanded(ctx: &egui::Context, id: Uuid, open: bool) {
     ctx.data_mut(|d| d.insert_temp(open_id(id), open));
+}
+
+fn show_all_id(id: Uuid) -> egui::Id {
+    egui::Id::unique(("changes_rows_all", id))
+}
+
+/// Whether the card with message id `id` is showing every file row.
+pub(crate) fn shows_all(ctx: &egui::Context, id: Uuid) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(show_all_id(id)).unwrap_or(false))
 }
 
 const REVIEW_ICON_GAP: f32 = 4.0;
@@ -527,13 +541,82 @@ fn middle_truncate(text: &str, max_width: f32, measure: &dyn Fn(&str) -> f32) ->
     candidate(fits)
 }
 
+/// Cached path `LayoutJob`s for the last drawn frame, like `egui::cache::FrameCache`: lookup and
+/// insert are separate so measuring text stays outside the memory lock.
+#[derive(Default)]
+struct PathJobCache {
+    generation: u32,
+    jobs: HashMap<u64, (u32, egui::text::LayoutJob)>,
+}
+
+impl PathJobCache {
+    fn get(&mut self, key: u64) -> Option<egui::text::LayoutJob> {
+        let (generation, job) = self.jobs.get_mut(&key)?;
+        *generation = self.generation;
+        Some(job.clone())
+    }
+
+    fn insert(&mut self, key: u64, job: egui::text::LayoutJob) {
+        self.jobs.insert(key, (self.generation, job));
+    }
+}
+
+impl egui::cache::CacheTrait for PathJobCache {
+    fn update(&mut self) {
+        let current = self.generation;
+        self.jobs
+            .retain(|_, (generation, _)| *generation == current);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn len(&self) -> usize {
+        self.jobs.len()
+    }
+}
+
 fn path_job(ui: &egui::Ui, rel: &Path, max_width: f32) -> egui::text::LayoutJob {
+    path_job_with_colors(ui, rel, max_width, theme::text(), theme::text_muted())
+}
+
+fn path_job_with_colors(
+    ui: &egui::Ui,
+    rel: &Path,
+    max_width: f32,
+    text_color: egui::Color32,
+    muted_color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let max_width = max_width.floor();
     let text = rel.to_string_lossy();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width_key = max_width.round() as i32;
+    let key = egui::util::hash((
+        text.as_ref(),
+        width_key,
+        &font,
+        ui.ctx().pixels_per_point().to_bits(),
+        text_color,
+        muted_color,
+    ));
+    if let Some(job) = ui.memory_mut(|m| m.caches.cache::<PathJobCache>().get(key)) {
+        return job;
+    }
+    let job = layout_path_job(ui, &text, max_width, &font, text_color, muted_color);
+    ui.memory_mut(|m| m.caches.cache::<PathJobCache>().insert(key, job.clone()));
+    job
+}
+
+fn layout_path_job(
+    ui: &egui::Ui,
+    text: &str,
+    max_width: f32,
+    font: &egui::FontId,
+    text_color: egui::Color32,
+    muted_color: egui::Color32,
+) -> egui::text::LayoutJob {
     let (folder, name) = match text.rsplit_once('/') {
         Some((folder, name)) => (folder, name),
-        None => ("", text.as_ref()),
+        None => ("", text),
     };
-    let font = egui::TextStyle::Button.resolve(ui.style());
     let measure = |part: &str| text_width(ui, part);
     let mut job = egui::text::LayoutJob::default();
     let format = |color: egui::Color32| egui::TextFormat {
@@ -547,7 +630,7 @@ fn path_job(ui: &egui::Ui, rel: &Path, max_width: f32) -> egui::text::LayoutJob 
         job.append(
             &middle_truncate(name, max_width, &measure),
             0.0,
-            format(theme::text()),
+            format(text_color),
         );
         added_name = true;
     } else if !folder.is_empty() {
@@ -564,11 +647,11 @@ fn path_job(ui: &egui::Ui, rel: &Path, max_width: f32) -> egui::text::LayoutJob 
             None
         };
         if let Some(folder_text) = folder_text {
-            job.append(&folder_text, 0.0, format(theme::text_muted()));
+            job.append(&folder_text, 0.0, format(muted_color));
         }
     }
     if !added_name {
-        job.append(name, 0.0, format(theme::text()));
+        job.append(name, 0.0, format(text_color));
     }
     job.wrap.max_width = f32::INFINITY;
     job
@@ -612,10 +695,8 @@ pub(crate) fn file_rows(
     files: &[FileChange],
 ) -> Option<usize> {
     let t = &crate::i18n::t().chat;
-    let show_all_id = egui::Id::unique(("changes_rows_all", id));
-    let mut show_all = ui
-        .data(|d| d.get_temp::<bool>(show_all_id))
-        .unwrap_or(false);
+    let show_all_id = show_all_id(id);
+    let mut show_all = shows_all(ui.ctx(), id);
     let shown = if show_all {
         files.len()
     } else {
@@ -783,13 +864,22 @@ mod tests {
 
     #[test]
     fn row_estimate_matches_the_new_row_and_files_drawer() {
-        assert_eq!(row_estimate(0, false), CARD_ROW_HEIGHT);
-        assert_eq!(row_estimate(6, false), CARD_ROW_HEIGHT);
+        assert_eq!(row_estimate(0, false, false), CARD_ROW_HEIGHT);
+        assert_eq!(row_estimate(6, false, false), CARD_ROW_HEIGHT);
         assert_eq!(
-            row_estimate(6, true),
-            CARD_ROW_HEIGHT + CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(6)
+            row_estimate(6, true, false),
+            CARD_ROW_HEIGHT
+                + CARD_EXPANDED_TOP
+                + CARD_EXPANDED_BOTTOM
+                + files_expanded_height(6, false)
         );
-        assert!(row_estimate(6, true) > row_estimate(1, true));
+        assert!(row_estimate(6, true, false) > row_estimate(1, true, false));
+        assert_eq!(files_expanded_height(12, true), 12.0 * 20.0 + 11.0 * 4.0);
+        assert_eq!(
+            row_estimate(12, true, true),
+            CARD_ROW_HEIGHT + CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + 12.0 * 20.0 + 11.0 * 4.0
+        );
+        assert!(row_estimate(12, true, true) > row_estimate(12, true, false));
     }
 
     #[test]
@@ -1215,6 +1305,46 @@ mod tests {
         assert!(job.sections.len() >= 2, "{:?}", job.sections);
         assert_eq!(job.sections[0].format.color, theme::text_muted());
         assert_eq!(job.sections.last().unwrap().format.color, theme::text());
+    }
+
+    #[test]
+    fn path_job_cache_reuses_only_the_same_path_width_and_colors() {
+        use egui::cache::CacheTrait as _;
+
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let rel = Path::new("very/deeply/nested/folder/ExampleFile.rs");
+        let text_color = theme::text();
+        let muted_color = theme::text_muted();
+        let other_text = egui::Color32::from_rgb(0x11, 0x22, 0x33);
+        let other_muted = egui::Color32::from_rgb(0x44, 0x55, 0x66);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let first = path_job_with_colors(ui, rel, 120.4, text_color, muted_color);
+            let same = path_job_with_colors(ui, rel, 120.0, text_color, muted_color);
+            assert_eq!(first, same, "same path and rounded-down width reuse it");
+            let len = ui
+                .ctx()
+                .memory_mut(|m| m.caches.cache::<PathJobCache>().len());
+            assert_eq!(len, 1, "same key reuses one cache entry");
+            let wider = path_job_with_colors(ui, rel, 140.0, text_color, muted_color);
+            let len = ui
+                .ctx()
+                .memory_mut(|m| m.caches.cache::<PathJobCache>().len());
+            assert_eq!(len, 2, "a different width is a separate entry");
+            assert_ne!(first, wider);
+            let recolored = path_job_with_colors(ui, rel, 120.0, other_text, other_muted);
+            let len = ui
+                .ctx()
+                .memory_mut(|m| m.caches.cache::<PathJobCache>().len());
+            assert_eq!(len, 3, "a different theme color is a separate entry");
+            assert_ne!(first, recolored);
+            assert_eq!(
+                recolored.sections[0].format.color, other_muted,
+                "folder keeps the muted color passed in"
+            );
+            assert_eq!(recolored.sections.last().unwrap().format.color, other_text);
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

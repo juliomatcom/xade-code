@@ -1,6 +1,7 @@
 //! The live result card after a finished turn: what its checks did, an optional
 //! before/after preview, the files it changed and the next-step buttons.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -61,10 +62,16 @@ pub struct ObservedCheck {
     /// Whether the command combines more than one shell segment.
     pub compound: bool,
     pub outcome: CheckOutcome,
+    /// Whether a test segment ran zero tests.
+    pub zero_tests: bool,
     /// When the tool call started.
     pub started_at: OffsetDateTime,
+    /// When the tool result arrived; `None` for a background command.
+    pub ended_at: Option<OffsetDateTime>,
     /// The tool call's id, when the command went on in the background.
     pub background_call: Option<String>,
+    /// The tool call's id, when its output can be opened; `None` for background and subagent runs.
+    pub call_id: Option<String>,
 }
 
 /// A pair of screenshots the assistant labelled before and after its change.
@@ -90,6 +97,8 @@ pub struct TurnResultData {
     pub checks_off: bool,
     /// The turn's reply has a checks report.
     pub reported: bool,
+    /// The turn's final assistant reply holds nothing but its checks block.
+    pub only_checks: bool,
     /// Xade observed a shell check fail in the turn.
     pub saw_failure: bool,
     pub before_after: Option<BeforeAfter>,
@@ -232,7 +241,7 @@ fn single_picture(
 }
 
 /// Whether the turn's final assistant reply holds nothing but its checks block.
-pub fn reply_is_only_checks(turn: &[Message]) -> bool {
+fn reply_is_only_checks(turn: &[Message]) -> bool {
     let Some(reply) = turn.iter().rev().find(|m| m.role == Role::Assistant) else {
         return false;
     };
@@ -256,6 +265,10 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
+    /// Send a visible message asking the model to fix the failed checks.
+    FixFailed(String),
+    /// Open the output of a check's tool call.
+    OpenOutput(String),
 }
 
 /// Per-turn result data, keyed by `(last message id, turn len)`.
@@ -269,6 +282,7 @@ static EMPTY: TurnResultData = TurnResultData {
     view: false,
     checks_off: false,
     reported: false,
+    only_checks: false,
     saw_failure: false,
     before_after: None,
     last_visual: None,
@@ -317,6 +331,7 @@ pub fn row_estimate(
     data: &TurnResultData,
     files: usize,
     open: bool,
+    show_all: bool,
     mode: CardMode,
     media: &MediaCache,
 ) -> f32 {
@@ -341,12 +356,20 @@ pub fn row_estimate(
             height += changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
             if has_checks {
                 height += checks_expanded_height(checks_rows, checks_cut);
+                if mode == CardMode::Full
+                    && data
+                        .checks
+                        .iter()
+                        .any(|row| row.status == CheckStatus::Failed)
+                {
+                    height += FIX_BUTTON_HEIGHT;
+                }
             }
             if has_checks && has_files {
                 height += CHECKS_FILES_DIVIDER;
             }
             if has_files {
-                height += changes_summary::files_expanded_height(files);
+                height += changes_summary::files_expanded_height(files, show_all);
             }
         }
     }
@@ -355,6 +378,8 @@ pub fn row_estimate(
 
 /// The room between the expanded checks and files, with the line in its middle.
 const CHECKS_FILES_DIVIDER: f32 = 13.0;
+/// The space and "Fix failed" button under the expanded checks of a current card.
+const FIX_BUTTON_HEIGHT: f32 = 24.0;
 
 /// The hairline under the open card's closed row and between its checks and files.
 fn divider_color() -> egui::Color32 {
@@ -383,6 +408,7 @@ fn extract(
     let report = report.map(|report| report.checks);
     let background = has_background_row(report.as_deref(), &observed);
     let checks = resolve_checks(report, &observed);
+    let only_checks = reply_is_only_checks(turn);
     let saw_failure = checks.iter().any(|row| row.status == CheckStatus::Failed);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
     TurnResultData {
@@ -392,6 +418,7 @@ fn extract(
         view,
         checks_off,
         reported,
+        only_checks,
         saw_failure,
         before_after,
         last_visual,
@@ -419,8 +446,9 @@ fn extract_checks_report(turn: &[Message]) -> (bool, bool, Option<checks::Checks
     (false, false, None)
 }
 
-/// Every shell tool call in the turn. Ordinary commands stay for matching reported checks;
-/// recognition (`kind`) marks the commands that can stand in for checks on their own.
+/// Every shell tool call in the turn, including shell runs saved from subagent calls.
+/// Ordinary commands stay for matching reported checks; recognition (`kind`) marks the commands
+/// that can stand in for checks on their own.
 fn observed_shell_checks(
     turn: &[Message],
     provider: ProviderId,
@@ -446,9 +474,6 @@ fn observed_shell_checks(
         let Some(tool) = call.tool_name.as_deref() else {
             continue;
         };
-        if !xade_runtime::is_shell_tool(tool) {
-            continue;
-        }
         let Some(id) = call.tool_use_id.as_deref() else {
             continue;
         };
@@ -456,92 +481,174 @@ fn observed_shell_checks(
             continue;
         };
         let payload = call.tool_payload_json.as_deref().unwrap_or_default();
+        if !xade_runtime::is_shell_tool(tool) {
+            for run in xade_core::subagent_shell(result.tool_payload_json.as_deref()) {
+                let started_at = OffsetDateTime::from_unix_timestamp_nanos(
+                    i128::from(run.started_at) * 1_000_000,
+                )
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+                let subagent_payload = serde_json::json!({"command": run.command}).to_string();
+                let command = unwrap_shell(&run.command).into_owned();
+                observed.push(observe_command(
+                    provider,
+                    "Bash",
+                    &subagent_payload,
+                    command,
+                    false,
+                    &run.output,
+                    run.is_error,
+                    None,
+                    started_at,
+                    None,
+                    id,
+                    false,
+                    run.cut,
+                    None,
+                ));
+            }
+            continue;
+        }
         let Some((command, background)) = shell_command(tool, payload) else {
             continue;
         };
-        let outcome = observe_outcome(
+        let background_result =
+            xade_core::is_background_result(result.tool_payload_json.as_deref());
+        let ended_at = if background || background_result {
+            None
+        } else {
+            Some(result.created_at)
+        };
+        observed.push(observe_command(
             provider,
             tool,
             payload,
-            &command,
+            command,
             background,
             &result.content_text,
             result.is_error,
             result.tool_payload_json.as_deref(),
-            running.contains(id),
-        );
-        let tokens = command_tokens(&command);
-        let kind = detect_command(&command).map(|(kind, _)| kind);
-        let raw_segments = split_segments(&command);
-        let compound = raw_segments.len() > 1;
-        let background_result =
-            xade_core::is_background_result(result.tool_payload_json.as_deref());
-        // A background run prints nothing here, so only its exit code speaks for its steps.
-        let last_check = background_result && ends_in_its_only_check(&command);
-        let joined = if background_result {
-            unmasked(&without_redirect_ampersands(&command))
-        } else {
-            all_and_joined(&command)
-        };
-        let trusted = outcome == CheckOutcome::Passed
-            && joined
-            && trusted_exit(provider, result.tool_payload_json.as_deref());
-        let mut segments = Vec::new();
-        let mut segment_outcomes = Vec::new();
-        let mut segment_exact = Vec::new();
-        let mut outcome = outcome;
-        let whole = outcome;
-        for (i, &raw) in raw_segments.iter().enumerate() {
-            let segment = matching_tokens(raw);
-            if segment.is_empty() || !is_command_segment(raw) {
-                continue;
-            }
-            let printed = (!background)
-                .then(|| printed_exit(&command, &raw_segments, i, &result.content_text))
-                .flatten()
-                // A zero next to failure text proves nothing.
-                .filter(|code| *code != 0 || !shows_failure(&result.content_text));
-            let own_exit = last_check && i + 1 == raw_segments.len();
-            segment_exact.push(printed.is_some() || own_exit);
-            if printed.is_some_and(|code| code != 0) && segment_detect(raw).is_some() {
-                outcome = CheckOutcome::Failed;
-            }
-            let segment_outcome = if let Some(code) = printed {
-                if code == 0 {
-                    CheckOutcome::Passed
-                } else {
-                    CheckOutcome::Failed
-                }
-            } else if whole != CheckOutcome::Passed || trusted || own_exit {
-                whole
-            } else if let Some((kind, runner)) = segment_detect(raw) {
-                if has_success_marker(kind, runner, &result.content_text) {
-                    CheckOutcome::Passed
-                } else {
-                    CheckOutcome::Ran
-                }
-            } else {
-                CheckOutcome::Ran
-            };
-            segments.push(segment);
-            segment_outcomes.push(segment_outcome);
-        }
-        let check = ObservedCheck {
-            normalized_cmd: normalize_command(&command),
-            tokens,
-            segments,
-            segment_outcomes,
-            segment_exact,
-            kind,
-            compound,
-            command,
-            outcome,
             started_at,
-            background_call: background_result.then(|| id.to_string()),
-        };
-        observed.push(check);
+            ended_at,
+            id,
+            running.contains(id),
+            false,
+            (!background && !background_result).then(|| id.to_string()),
+        ));
     }
     observed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_command(
+    provider: ProviderId,
+    tool: &str,
+    payload: &str,
+    command: String,
+    background: bool,
+    output: &str,
+    is_error: bool,
+    structured_json: Option<&str>,
+    started_at: OffsetDateTime,
+    ended_at: Option<OffsetDateTime>,
+    call_id: &str,
+    running: bool,
+    cut: bool,
+    output_call: Option<String>,
+) -> ObservedCheck {
+    let outcome = observe_outcome(
+        provider,
+        tool,
+        payload,
+        &command,
+        background,
+        output,
+        is_error,
+        structured_json,
+        running,
+    );
+    let tokens = command_tokens(&command);
+    let kind = detect_command(&command).map(|(kind, _)| kind);
+    let raw_segments = split_segments(&command);
+    let compound = raw_segments.len() > 1;
+    let background_result = xade_core::is_background_result(structured_json);
+    // A background run prints nothing here, so only its exit code speaks for its steps.
+    let last_check = background_result && ends_in_its_only_check(&command);
+    let command_unmasked = unmasked(&command);
+    let trusted = outcome == CheckOutcome::Passed
+        && command_unmasked
+        && trusted_exit(provider, structured_json);
+    let mut segments = Vec::new();
+    let mut segment_outcomes = Vec::new();
+    let mut segment_exact = Vec::new();
+    let mut outcome = outcome;
+    if cut && !trusted && outcome == CheckOutcome::Passed {
+        outcome = CheckOutcome::Ran;
+    }
+    let whole = outcome;
+    let mut zero_tests = false;
+    for (i, &raw) in raw_segments.iter().enumerate() {
+        let segment = matching_tokens(raw);
+        if segment.is_empty() || !is_command_segment(raw) {
+            continue;
+        }
+        let detected = segment_detect(raw);
+        let printed = (!background)
+            .then(|| printed_exit(&command, &raw_segments, i, output))
+            .flatten()
+            // A zero next to failure text proves nothing.
+            .filter(|code| *code != 0 || !shows_failure(output));
+        let own_exit = last_check && i + 1 == raw_segments.len();
+        segment_exact.push(printed.is_some() || own_exit);
+        if printed.is_some_and(|code| code != 0) && detected.is_some() {
+            outcome = CheckOutcome::Failed;
+        }
+        let mut segment_outcome = if let Some(code) = printed {
+            if code == 0 {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            }
+        } else if whole != CheckOutcome::Passed || trusted || own_exit {
+            whole
+        } else if let Some((kind, runner)) = detected {
+            if has_success_marker(kind, runner, output) {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Ran
+            }
+        } else {
+            CheckOutcome::Ran
+        };
+        if !cut && segment_outcome == CheckOutcome::Passed {
+            if let Some((kind, runner)) = detected {
+                if kind == CheckKind::Tests && ran_zero_tests(runner, output) {
+                    segment_outcome = CheckOutcome::Ran;
+                    zero_tests = true;
+                }
+            }
+        }
+        segments.push(segment);
+        segment_outcomes.push(segment_outcome);
+    }
+    if zero_tests && outcome == CheckOutcome::Passed {
+        outcome = CheckOutcome::Ran;
+    }
+    ObservedCheck {
+        normalized_cmd: normalize_command(&command),
+        tokens,
+        segments,
+        segment_outcomes,
+        segment_exact,
+        kind,
+        compound,
+        command,
+        outcome,
+        zero_tests: zero_tests && command_unmasked,
+        started_at,
+        ended_at,
+        background_call: background_result.then(|| call_id.to_string()),
+        call_id: output_call,
+    }
 }
 
 fn shows_failure(output: &str) -> bool {
@@ -581,9 +688,10 @@ fn printed_exit(command: &str, segments: &[&str], i: usize, output: &str) -> Opt
 }
 
 /// The shell command and background flag of a tool call payload.
-fn shell_command(_tool: &str, payload_json: &str) -> Option<(String, bool)> {
+pub(crate) fn shell_command(_tool: &str, payload_json: &str) -> Option<(String, bool)> {
     let payload: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    let command = xade_runtime::shell_command(&payload)?.to_string();
+    let raw = xade_runtime::shell_command(&payload)?;
+    let command = unwrap_shell(raw).into_owned();
     let background = payload
         .get("run_in_background")
         .and_then(serde_json::Value::as_bool)
@@ -609,11 +717,7 @@ fn observe_outcome(
     // Its result only says it started: the saved end wins, then whether it still runs.
     if xade_core::is_background_result(structured_json) {
         return match xade_core::background_end(structured_json) {
-            // A masked command's exit code is not the check's.
-            Some(TaskEnd::Completed)
-                if unmasked(&without_redirect_ampersands(command))
-                    || ends_in_its_only_check(command) =>
-            {
+            Some(TaskEnd::Completed) if unmasked(command) || ends_in_its_only_check(command) => {
                 CheckOutcome::Passed
             }
             Some(TaskEnd::Completed) => CheckOutcome::Ran,
@@ -624,6 +728,9 @@ fn observe_outcome(
     }
     if background {
         return CheckOutcome::Ran;
+    }
+    if let Some(outcome) = exit_verdict(provider, command, result_text, structured_json) {
+        return outcome;
     }
     let classified = match structured_json {
         Some(structured) => classify_check_structured(
@@ -642,22 +749,45 @@ fn observe_outcome(
     if shows_failure(result_text) {
         return CheckOutcome::Failed;
     }
-    if unmasked(command) && trusted_exit(provider, structured_json) {
-        return CheckOutcome::Passed;
-    }
     CheckOutcome::Ran
 }
 
+/// The outcome a trusted exit 0 proves, `None` when the exit code is not the command's own or
+/// not known.
+fn exit_verdict(
+    provider: ProviderId,
+    command: &str,
+    output: &str,
+    structured_json: Option<&str>,
+) -> Option<CheckOutcome> {
+    if !(unmasked(command) && trusted_exit(provider, structured_json)) {
+        return None;
+    }
+    let all_recognized = split_segments(command).into_iter().all(|step| {
+        let tokens = matching_tokens(step);
+        if tokens.is_empty() || !is_command_segment(step) {
+            return true;
+        }
+        is_neutral_step(&tokens) || segment_detect(step).is_some()
+    });
+    if all_recognized || !shows_failure(output) {
+        Some(CheckOutcome::Passed)
+    } else {
+        Some(CheckOutcome::Ran)
+    }
+}
+
 /// Whether an exit-free result proves the command succeeded. Claude and Codex report a real
-/// error state; Antigravity and OpenCode/Local are trusted only with a structured `exit_code` of
-/// 0, because a timeout moves the command to the background with no exit code.
+/// error state; Antigravity, OpenCode/Local, Grok and Copilot are trusted only with a structured
+/// `exit_code` of 0, because a timeout moves the command to the background with no exit code.
 fn trusted_exit(provider: ProviderId, structured_json: Option<&str>) -> bool {
     match provider {
         ProviderId::Claude | ProviderId::Codex => true,
-        ProviderId::Antigravity | ProviderId::OpenCode | ProviderId::Local => {
-            structured_exit_code(structured_json) == Some(0)
-        }
-        ProviderId::Grok | ProviderId::Copilot => false,
+        ProviderId::Antigravity
+        | ProviderId::OpenCode
+        | ProviderId::Local
+        | ProviderId::Grok
+        | ProviderId::Copilot => structured_exit_code(structured_json) == Some(0),
     }
 }
 
@@ -699,6 +829,12 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                     CheckOutcome::Running => (CheckStatus::Running, None),
                     CheckOutcome::Stopped => (CheckStatus::Stopped, None),
                 };
+                let no_tests = obs_no_tests(obs, status);
+                let ended_at = started_at.and(obs.ended_at);
+                let was_failing = status == CheckStatus::Passed
+                    && observed.iter().any(|failed| {
+                        failed.outcome == CheckOutcome::Failed && fixes(obs, failed, observed, None)
+                    });
                 rows.push(CheckRow {
                     status,
                     name: checks::short_command(&obs.command),
@@ -706,6 +842,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                     detail: obs.command.clone(),
                     detail_is_command: true,
                     started_at,
+                    ended_at,
+                    no_tests,
+                    was_failing,
+                    output_call: obs.call_id.clone(),
                 });
             }
         }
@@ -714,7 +854,7 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 .iter()
                 .filter(|check| matches!(check.status, ReportedStatus::Pass | ReportedStatus::Fail))
                 .map(|check| {
-                    let tokens = matching_tokens(&check.detail);
+                    let tokens = matching_tokens(&unwrap_shell(&check.detail));
                     (check.status, tokens, check.detail.clone())
                 })
                 .filter(|(_, tokens, _)| !tokens.is_empty())
@@ -726,25 +866,48 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 let detail = check.detail.clone();
                 match check.status {
                     ReportedStatus::Pass => {
-                        let (status, started_at) = match latest {
-                            None => (CheckStatus::NotConfirmed, None),
-                            Some(matched) => match matched.outcome {
-                                CheckOutcome::Passed => {
-                                    (CheckStatus::Passed, Some(matched.obs.started_at))
-                                }
-                                CheckOutcome::Ran => {
-                                    (CheckStatus::PassedReported, Some(matched.obs.started_at))
-                                }
-                                CheckOutcome::Failed => {
-                                    if matched.exact {
-                                        (CheckStatus::Failed, Some(matched.obs.started_at))
-                                    } else {
-                                        (CheckStatus::NotConfirmed, None)
+                        let output_call = latest
+                            .as_ref()
+                            .and_then(|matched| matched.obs.call_id.clone());
+                        let (status, started_at, ended_at, no_tests, was_failing) = match latest {
+                            None => (CheckStatus::NotConfirmed, None, None, false, false),
+                            Some(matched) => {
+                                let (status, started_at) = match matched.outcome {
+                                    CheckOutcome::Passed => {
+                                        (CheckStatus::Passed, Some(matched.obs.started_at))
                                     }
-                                }
-                                CheckOutcome::Running => (CheckStatus::Running, None),
-                                CheckOutcome::Stopped => (CheckStatus::Stopped, None),
-                            },
+                                    CheckOutcome::Ran => {
+                                        (CheckStatus::PassedReported, Some(matched.obs.started_at))
+                                    }
+                                    CheckOutcome::Failed => {
+                                        if matched.exact {
+                                            (CheckStatus::Failed, Some(matched.obs.started_at))
+                                        } else {
+                                            (CheckStatus::NotConfirmed, None)
+                                        }
+                                    }
+                                    CheckOutcome::Running => (CheckStatus::Running, None),
+                                    CheckOutcome::Stopped => (CheckStatus::Stopped, None),
+                                };
+                                let ended_at = started_at.and(matched.obs.ended_at);
+                                let was_failing = status == CheckStatus::Passed
+                                    && observed.iter().any(|failed| {
+                                        failed.outcome == CheckOutcome::Failed
+                                            && fixes(
+                                                matched.obs,
+                                                failed,
+                                                observed,
+                                                Some(report.as_slice()),
+                                            )
+                                    });
+                                (
+                                    status,
+                                    started_at,
+                                    ended_at,
+                                    obs_no_tests(matched.obs, status),
+                                    was_failing,
+                                )
+                            }
                         };
                         rows.push(CheckRow {
                             status,
@@ -753,6 +916,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                             detail,
                             detail_is_command: true,
                             started_at,
+                            ended_at,
+                            no_tests,
+                            was_failing,
+                            output_call,
                         });
                     }
                     ReportedStatus::Fail => {
@@ -762,13 +929,24 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                             Some(CheckOutcome::Stopped) => CheckStatus::Stopped,
                             _ => CheckStatus::Failed,
                         };
+                        let (started_at, ended_at) =
+                            latest.as_ref().map_or((None, None), |matched| {
+                                (Some(matched.obs.started_at), matched.obs.ended_at)
+                            });
+                        let output_call = latest
+                            .as_ref()
+                            .and_then(|matched| matched.obs.call_id.clone());
                         rows.push(CheckRow {
                             status,
                             name,
                             description,
                             detail,
                             detail_is_command: true,
-                            started_at: latest.map(|matched| matched.obs.started_at),
+                            started_at,
+                            ended_at,
+                            no_tests: false,
+                            was_failing: false,
+                            output_call,
                         });
                     }
                     ReportedStatus::Skip => rows.push(CheckRow {
@@ -778,6 +956,10 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                         detail,
                         detail_is_command: false,
                         started_at: None,
+                        ended_at: None,
+                        no_tests: false,
+                        was_failing: false,
+                        output_call: None,
                     }),
                 }
             }
@@ -831,6 +1013,12 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                 {
                     continue;
                 }
+                let no_tests = obs_no_tests(obs, status);
+                let was_failing = status == CheckStatus::Passed
+                    && observed.iter().any(|failed| {
+                        failed.outcome == CheckOutcome::Failed
+                            && fixes(obs, failed, observed, Some(report.as_slice()))
+                    });
                 rows.push(CheckRow {
                     status,
                     name: checks::short_command(&obs.command),
@@ -838,12 +1026,21 @@ fn resolve_checks(report: Option<Vec<ReportedCheck>>, observed: &[ObservedCheck]
                     detail: obs.command.clone(),
                     detail_is_command: true,
                     started_at: Some(obs.started_at),
+                    ended_at: obs.ended_at,
+                    no_tests,
+                    was_failing,
+                    output_call: obs.call_id.clone(),
                 });
             }
         }
     }
     checks::order_rows(&mut rows);
     rows
+}
+
+/// Whether a row should say "0 tests ran" for its matched observation.
+fn obs_no_tests(obs: &ObservedCheck, status: CheckStatus) -> bool {
+    obs.zero_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported)
 }
 
 /// Whether the report entry is about this observed command.
@@ -940,6 +1137,9 @@ fn later_passes(
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
 ) -> bool {
+    if later.zero_tests {
+        return false;
+    }
     match later.outcome {
         CheckOutcome::Passed => true,
         CheckOutcome::Failed | CheckOutcome::Running | CheckOutcome::Stopped => false,
@@ -954,32 +1154,80 @@ fn later_passes(
     }
 }
 
+/// Whether `later` is a passing run that fixes the failed run `failed`.
+fn fixes(
+    later: &ObservedCheck,
+    failed: &ObservedCheck,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) -> bool {
+    let failed_segments = check_segments(failed);
+    if failed_segments.is_empty() {
+        return false;
+    }
+    later.started_at > failed.started_at
+        && later.kind == failed.kind
+        && later_passes(later, observed, report)
+        && {
+            let passed = check_segments(later);
+            failed_segments
+                .iter()
+                .all(|fail| passed.iter().any(|pass| same_check(fail, pass)))
+        }
+}
+
 /// Whether a failed observed check was fixed by a later passing run of the same check.
 fn observed_fixed(
     obs: &ObservedCheck,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
 ) -> bool {
-    let failed = check_segments(obs);
-    if failed.is_empty() {
-        return false;
-    }
-    observed.iter().any(|later| {
-        later.started_at > obs.started_at
-            && later.kind == obs.kind
-            && later_passes(later, observed, report)
-            && {
-                let passed = check_segments(later);
-                failed
-                    .iter()
-                    .all(|fail| passed.iter().any(|pass| same_check(fail, pass)))
+    observed
+        .iter()
+        .any(|later| fixes(later, obs, observed, report))
+}
+
+fn starts_comment(bytes: &[u8], i: usize) -> bool {
+    bytes.get(i) == Some(&b'#')
+        && (i == 0
+            || bytes[i - 1].is_ascii_whitespace()
+            || matches!(bytes[i - 1], b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>'))
+}
+
+/// Everything before an unquoted `#` that starts a word.
+fn strip_comment(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"' && b == b'\\' {
+                i += 2;
+                continue;
             }
-    })
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => i += 2,
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'#' if starts_comment(bytes, i) => return &text[..i],
+            _ => i += 1,
+        }
+    }
+    text
 }
 
 /// Normalized tokens of one shell segment: no redirections, env assignments or launcher prefix.
 fn matching_tokens(command: &str) -> Vec<String> {
-    let tokens = command_tokens(command);
+    let tokens = command_tokens(strip_comment(command));
     if tokens.is_empty() {
         return tokens;
     }
@@ -1010,7 +1258,8 @@ fn is_neutral_step(segment: &[String]) -> bool {
 /// The latest command holding every step of `reported`, in order and next to each other, neutral
 /// steps aside. Green needs each of those steps proven.
 fn latest_matching<'a>(observed: &'a [ObservedCheck], reported: &str) -> Option<ObservedMatch<'a>> {
-    let mut steps: Vec<Vec<String>> = split_segments(reported)
+    let reported = unwrap_shell(reported);
+    let mut steps: Vec<Vec<String>> = split_segments(reported.as_ref())
         .into_iter()
         .map(matching_tokens)
         .filter(|segment| !segment.is_empty())
@@ -1194,22 +1443,25 @@ fn classify_check_structured(
         return None;
     }
     let payload: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    let command = xade_runtime::shell_command(&payload)?.to_string();
+    let raw = xade_runtime::shell_command(&payload)?;
+    let command = unwrap_shell(raw).into_owned();
     let background = payload
         .get("run_in_background")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let (kind, runner) = detect_command(&command)?;
-    let outcome = if is_error
-        || structured_exit_code(structured_json).is_some_and(|code| code != 0)
-        || has_failure_marker(runner, result_text)
-    {
+    if is_error || structured_exit_code(structured_json).is_some_and(|code| code != 0) {
+        return Some((kind, CheckOutcome::Failed, command));
+    }
+    if background || xade_core::is_background_result(structured_json) {
+        return Some((kind, CheckOutcome::Ran, command));
+    }
+    if let Some(outcome) = exit_verdict(provider, &command, result_text, structured_json) {
+        return Some((kind, outcome, command));
+    }
+    let outcome = if has_failure_marker(runner, result_text) {
         CheckOutcome::Failed
-    } else if background || xade_core::is_background_result(structured_json) {
-        CheckOutcome::Ran
-    } else if has_success_marker(kind, runner, result_text)
-        || (unmasked(&command) && trusted_exit(provider, structured_json))
-    {
+    } else if has_success_marker(kind, runner, result_text) {
         CheckOutcome::Passed
     } else {
         CheckOutcome::Ran
@@ -1222,6 +1474,7 @@ enum Runner {
     Cargo,
     Pytest,
     JsTest,
+    Go,
     Unknown,
 }
 
@@ -1230,8 +1483,8 @@ const DENIED_PROGRAMS: &[&str] = &[
     "tail", "tee", "cut", "sort", "tr", "xargs",
 ];
 
-/// Whether a shell segment is a real command, not text in arguments of grep, sed, git or a
-/// python `-c` script.
+/// Whether a shell segment is a real command, not text in arguments of grep, sed or git
+/// (except an explicit `git diff --check`).
 fn is_command_segment(raw: &str) -> bool {
     let trimmed = raw.trim_start();
     if trimmed.starts_with('\'')
@@ -1253,20 +1506,9 @@ fn is_command_segment(raw: &str) -> bool {
         .iter()
         .any(|denied| program.eq_ignore_ascii_case(denied))
     {
-        return false;
-    }
-    if program.to_ascii_lowercase().starts_with("python") {
-        for word in &words[start + 1..] {
-            if !word.starts_with('-') || word == "-" {
-                break;
-            }
-            if !word.starts_with("--") && word.chars().skip(1).any(|c| c == 'c') {
-                return false;
-            }
-            if word == "-m" || word.chars().skip(1).any(|c| c == 'm') {
-                break;
-            }
-        }
+        return program.eq_ignore_ascii_case("git")
+            && words.get(start + 1).is_some_and(|word| word == "diff")
+            && words.iter().skip(start + 2).any(|word| word == "--check");
     }
     true
 }
@@ -1294,6 +1536,11 @@ fn split_segments(command: &str) -> Vec<&str> {
             continue;
         }
         match b {
+            b'#' if starts_comment(bytes, i) => {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
             b'\\' => i = (i + 2).min(bytes.len()),
             b'\'' | b'"' => {
                 quote = Some(b);
@@ -1530,9 +1777,64 @@ pub(crate) fn command_start(words: &[String]) -> Option<usize> {
             i += 1;
             continue;
         }
-        if program.eq_ignore_ascii_case("npx") {
+        if ["npx", "bunx", "pnpx"]
+            .iter()
+            .any(|name| program.eq_ignore_ascii_case(name))
+        {
             i += 1;
             while i < words.len() && words[i].starts_with('-') {
+                i += 1;
+            }
+            continue;
+        }
+        if (program.eq_ignore_ascii_case("pnpm")
+            && words
+                .get(i + 1)
+                .is_some_and(|word| matches!(word.as_str(), "exec" | "dlx")))
+            || (program.eq_ignore_ascii_case("yarn")
+                && words.get(i + 1).is_some_and(|word| word == "dlx"))
+        {
+            i += 2;
+            while i < words.len() && words[i].starts_with('-') {
+                i += 1;
+            }
+            continue;
+        }
+        if program.eq_ignore_ascii_case("uv") && words.get(i + 1).is_some_and(|word| word == "run")
+        {
+            i += 2;
+            while i < words.len() && words[i].starts_with('-') {
+                let flag = words[i].as_str();
+                i += 1;
+                if matches!(
+                    flag,
+                    "--with" | "--python" | "-p" | "--extra" | "--group" | "--package"
+                ) && i < words.len()
+                {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if (program.eq_ignore_ascii_case("poetry")
+            && words.get(i + 1).is_some_and(|word| word == "run"))
+            || (program.eq_ignore_ascii_case("bundle")
+                && words.get(i + 1).is_some_and(|word| word == "exec"))
+        {
+            i += 2;
+            while i < words.len() && words[i].starts_with('-') {
+                i += 1;
+            }
+            continue;
+        }
+        if program.eq_ignore_ascii_case("nix")
+            && words.get(i + 1).is_some_and(|word| word == "develop")
+        {
+            i += 2;
+            while i < words.len() && !matches!(words[i].as_str(), "-c" | "--command") {
+                i += 1;
+            }
+            if i < words.len() {
                 i += 1;
             }
             continue;
@@ -1587,6 +1889,7 @@ pub(crate) fn detected_check_segment(command: &str) -> Option<&str> {
 
 /// The check kind and runner of one shell segment, if it is a build/test command.
 fn segment_detect(segment: &str) -> Option<(CheckKind, Runner)> {
+    let segment = strip_comment(segment);
     let trimmed = segment.trim_start();
     if trimmed.starts_with('\'')
         || trimmed.starts_with('"')
@@ -1609,8 +1912,21 @@ fn segment_detect(segment: &str) -> Option<(CheckKind, Runner)> {
 }
 
 fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
+    if words
+        .iter()
+        .any(|word| matches!(word.as_str(), "--version" | "--help"))
+    {
+        return None;
+    }
     let at = |i: usize| words.get(i).map(String::as_str);
     let is = |i: usize, word: &str| at(i).is_some_and(|t| t.eq_ignore_ascii_case(word));
+    let has = |name: &str| words.iter().skip(1).any(|word| word == name);
+    let has_any = |names: &[&str]| names.iter().any(|name| has(name));
+    let script_kind = |index: usize| match at(index)?.to_ascii_lowercase().as_str() {
+        "test" | "e2e" => Some(CheckKind::Tests),
+        "build" | "lint" | "typecheck" | "check" | "format:check" => Some(CheckKind::Build),
+        _ => None,
+    };
     let program = program_name(at(0)?);
     if program.eq_ignore_ascii_case("cargo") {
         let mut j = 1;
@@ -1629,6 +1945,9 @@ fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
         {
             return Some((CheckKind::Build, Runner::Cargo));
         }
+        if is(j, "fmt") && has("--check") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
     } else if program.eq_ignore_ascii_case("pytest") {
         return Some((CheckKind::Tests, Runner::Pytest));
     } else if program.eq_ignore_ascii_case("jest") || program.eq_ignore_ascii_case("vitest") {
@@ -1643,24 +1962,26 @@ fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
         if is(2, "unittest") {
             return Some((CheckKind::Tests, Runner::Unknown));
         }
+        if words.len() > 2 {
+            return segment_check(&words[2..]);
+        }
     } else if program.eq_ignore_ascii_case("unittest") {
         return Some((CheckKind::Tests, Runner::Unknown));
-    } else if program.eq_ignore_ascii_case("npm") {
-        if is(1, "test") || (is(1, "run") && is(2, "test")) {
-            return Some((CheckKind::Tests, Runner::Unknown));
-        }
-        if is(1, "run") && is(2, "build") {
-            return Some((CheckKind::Build, Runner::Unknown));
-        }
-    } else if ["pnpm", "yarn"]
-        .into_iter()
-        .any(|word| program.eq_ignore_ascii_case(word))
+    } else if ["npm", "pnpm", "yarn", "bun"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
     {
-        if is(1, "test") || (is(1, "run") && is(2, "test")) {
+        let lower = program.to_ascii_lowercase();
+        if is(1, "run") {
+            if let Some(kind) = script_kind(2) {
+                return Some((kind, Runner::Unknown));
+            }
+        } else if (lower == "bun" || lower == "npm") && is(1, "test") {
             return Some((CheckKind::Tests, Runner::Unknown));
-        }
-        if is(1, "build") || (is(1, "run") && is(2, "build")) {
-            return Some((CheckKind::Build, Runner::Unknown));
+        } else if lower == "pnpm" || lower == "yarn" {
+            if let Some(kind) = script_kind(1) {
+                return Some((kind, Runner::Unknown));
+            }
         }
     } else if ["rspec", "phpunit", "playwright", "cypress"]
         .into_iter()
@@ -1673,19 +1994,128 @@ fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
         return Some((CheckKind::Tests, Runner::Unknown));
     } else if program.eq_ignore_ascii_case("go") {
         if is(1, "test") {
+            return Some((CheckKind::Tests, Runner::Go));
+        }
+        if is(1, "build") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("deno") {
+        if is(1, "test") {
+            return Some((CheckKind::Tests, Runner::Unknown));
+        }
+        if ["check", "lint"].into_iter().any(|word| is(1, word)) || (is(1, "fmt") && has("--check"))
+        {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("eslint") {
+        if !has("--fix") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("biome") {
+        if ["check", "lint", "ci"].into_iter().any(|word| is(1, word))
+            && !has_any(&["--write", "--fix", "--apply", "--apply-unsafe"])
+        {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("prettier") {
+        if (has("--check") || has("-c")) && !has_any(&["--write", "-w"]) {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("ruff") {
+        if is(1, "check") && !has("--fix") && !has("--exit-zero") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+        if is(1, "format") && (has("--check") || has("--diff")) {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if ["mypy", "pyright"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        return Some((CheckKind::Build, Runner::Unknown));
+    } else if program.eq_ignore_ascii_case("golangci-lint") {
+        if is(1, "run") && !has("--fix") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("rubocop") {
+        if !has_any(&["-a", "-A", "--autocorrect", "--autocorrect-all"]) {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if ["dotnet", "bazel", "swift"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        if is(1, "test") {
             return Some((CheckKind::Tests, Runner::Unknown));
         }
         if is(1, "build") {
             return Some((CheckKind::Build, Runner::Unknown));
         }
+    } else if program.eq_ignore_ascii_case("mix") {
+        if is(1, "test") {
+            return Some((CheckKind::Tests, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("zig") {
+        if is(1, "test") {
+            return Some((CheckKind::Tests, Runner::Unknown));
+        }
+        if is(1, "build") {
+            let kind = if words.iter().skip(2).any(|word| word == "test") {
+                CheckKind::Tests
+            } else {
+                CheckKind::Build
+            };
+            return Some((kind, Runner::Unknown));
+        }
+    } else if ["mvn", "mvnw"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        if words
+            .iter()
+            .skip(1)
+            .any(|word| matches!(word.as_str(), "test" | "verify"))
+        {
+            return Some((CheckKind::Tests, Runner::Unknown));
+        }
+        if words
+            .iter()
+            .skip(1)
+            .any(|word| matches!(word.as_str(), "package" | "compile"))
+        {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if ["gradle", "gradlew"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        if words
+            .iter()
+            .skip(1)
+            .any(|word| matches!(word.as_str(), "test" | "check"))
+        {
+            return Some((CheckKind::Tests, Runner::Unknown));
+        }
+        if words.iter().skip(1).any(|word| word == "build") {
+            return Some((CheckKind::Build, Runner::Unknown));
+        }
+    } else if program.eq_ignore_ascii_case("just") {
+        if let Some(recipe) = words.iter().skip(1).find(|word| !word.starts_with('-')) {
+            let recipe = recipe.to_ascii_lowercase();
+            if matches!(recipe.as_str(), "test" | "e2e") {
+                return Some((CheckKind::Tests, Runner::Unknown));
+            }
+            if matches!(
+                recipe.as_str(),
+                "lint" | "check" | "build" | "typecheck" | "fmt-check"
+            ) {
+                return Some((CheckKind::Build, Runner::Unknown));
+            }
+        }
     } else if ["tsc", "make", "rustc", "xcodebuild"]
         .into_iter()
         .any(|word| program.eq_ignore_ascii_case(word))
         || (program.eq_ignore_ascii_case("cmake") && is(1, "--build"))
-        || (["swift", "gradle"]
-            .into_iter()
-            .any(|word| program.eq_ignore_ascii_case(word))
-            && is(1, "build"))
     {
         return Some((CheckKind::Build, Runner::Unknown));
     }
@@ -1799,7 +2229,7 @@ fn has_failure_marker(runner: Runner, text: &str) -> bool {
                 || line_has_nonzero_failed(text, "Test Files")
                 || line_has_nonzero_failed(text, "Tests:")
         }
-        Runner::Unknown => false,
+        Runner::Go | Runner::Unknown => false,
     }
 }
 
@@ -1818,7 +2248,53 @@ fn has_success_marker(kind: CheckKind, runner: Runner, text: &str) -> bool {
             !nonzero_failed(text)
                 && (line_has(text, "Test Files", " passed") || line_has(text, "Tests:", " passed"))
         }
-        Runner::Unknown => false,
+        Runner::Go | Runner::Unknown => false,
+    }
+}
+
+fn ran_zero_tests(runner: Runner, output: &str) -> bool {
+    match runner {
+        Runner::Cargo => {
+            let mut lines = 0usize;
+            let mut passed = 0u64;
+            for line in output.lines().filter(|line| line.contains("test result:")) {
+                lines += 1;
+                let tail = line
+                    .split_once("test result:")
+                    .map_or(line, |(_, tail)| tail);
+                let Some(count) = tail.split_once(" passed").and_then(|(before, _)| {
+                    let digits: String = before
+                        .trim_end()
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    (!digits.is_empty())
+                        .then(|| digits.parse::<u64>().ok())
+                        .flatten()
+                }) else {
+                    return false;
+                };
+                passed += count;
+            }
+            lines > 0 && passed == 0
+        }
+        Runner::Go => {
+            let mut zero = false;
+            for line in output.lines() {
+                if line.contains("[no tests to run]") || line.contains("[no test files]") {
+                    zero = true;
+                }
+                if line.starts_with("ok") && !line.contains("[no tests to run]") {
+                    return false;
+                }
+            }
+            zero
+        }
+        Runner::Pytest | Runner::JsTest | Runner::Unknown => false,
     }
 }
 
@@ -1827,25 +2303,160 @@ fn line_has(text: &str, prefix: &str, needle: &str) -> bool {
         .any(|line| line.contains(prefix) && line.contains(needle))
 }
 
-/// Every command separator is `&&` (no pipe, `;`, lone `&` or newline).
-fn all_and_joined(command: &str) -> bool {
-    unmasked(command)
+/// The unquoted operators joining a command's steps. Redirections (`2>&1`, `&>`, `&>>`, `<&`)
+/// join nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Joins {
+    pipe: bool,
+    or: bool,
+    sequence: bool,
+    background: bool,
 }
 
-/// `command` without the `&` of a redirection such as `2>&1`, which joins nothing.
-fn without_redirect_ampersands(command: &str) -> String {
-    command.replace(">&", ">").replace("&>", ">")
+fn joins(command: &str) -> Joins {
+    let bytes = command.trim().as_bytes();
+    let mut out = Joins::default();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"' && b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'#' if starts_comment(bytes, i) => {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'\\' => i += 2,
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'|' => {
+                if bytes.get(i + 1) == Some(&b'|') {
+                    out.or = true;
+                    i += 2;
+                } else {
+                    out.pipe = true;
+                    i += if bytes.get(i + 1) == Some(&b'&') {
+                        2
+                    } else {
+                        1
+                    };
+                }
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'|') => {
+                out.pipe = true;
+                i += 2;
+            }
+            b';' | b'\n' | b'\r' => {
+                out.sequence = true;
+                i += 1;
+            }
+            b'&' => {
+                if bytes.get(i + 1) == Some(&b'&') {
+                    i += 2;
+                } else if bytes.get(i + 1) == Some(&b'>') {
+                    i += if bytes.get(i + 2) == Some(&b'>') {
+                        3
+                    } else {
+                        2
+                    };
+                } else if i > 0 && matches!(bytes[i - 1], b'>' | b'<') {
+                    i += 1;
+                } else {
+                    out.background = true;
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    if quote.is_some() {
+        out.sequence = true;
+    }
+    out
+}
+
+/// The script of a command that is only `bash -c '<script>'`; any other command unchanged.
+fn unwrap_shell(command: &str) -> Cow<'_, str> {
+    let j = joins(command);
+    if j.pipe || j.or || j.sequence || j.background {
+        return Cow::Borrowed(command);
+    }
+    let tokens = command_tokens(command);
+    if tokens.len() != 3 {
+        return Cow::Borrowed(command);
+    }
+    if !["bash", "sh", "zsh"]
+        .iter()
+        .any(|shell| program_name(&tokens[0]).eq_ignore_ascii_case(shell))
+    {
+        return Cow::Borrowed(command);
+    }
+    if !matches!(tokens[1].as_str(), "-c" | "-lc") {
+        return Cow::Borrowed(command);
+    }
+    if tokens[2].contains('$') || tokens[2].contains('`') {
+        return Cow::Borrowed(command);
+    }
+    Cow::Owned(tokens[2].clone())
+}
+
+fn step_hides_exit(step: &str) -> bool {
+    let words = shell_words(step);
+    let Some(start) = command_start(&words) else {
+        return false;
+    };
+    let Some(program_word) = words.get(start) else {
+        return false;
+    };
+    if program_word == "!" {
+        return true;
+    }
+    let program = program_name(program_word);
+    if ["eval", "ssh", "cmd", "powershell", "pwsh"]
+        .iter()
+        .any(|name| program.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    for (i, word) in words.iter().enumerate() {
+        let name = program_name(word);
+        if ["bash", "sh", "zsh", "dash", "fish"]
+            .iter()
+            .any(|shell| name.eq_ignore_ascii_case(shell))
+            && words[i + 1..].iter().any(|later| {
+                later.starts_with('-')
+                    && !later.starts_with("--")
+                    && later.len() > 1
+                    && later[1..].chars().any(|c| c == 'c')
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the command's one recognized check is its last step, reached by `;`, `&&` or newlines,
 /// so the command's exit code is that check's.
 fn ends_in_its_only_check(command: &str) -> bool {
-    let command = without_redirect_ampersands(command);
-    // No pipe or `||`, and no lone `&`.
-    if command.contains('|') || command.replace("&&", "").contains('&') {
+    let j = joins(command);
+    if j.pipe || j.or || j.background {
         return false;
     }
-    match split_segments(&command).split_last() {
+    match split_segments(command).split_last() {
         Some((last, earlier)) => {
             segment_detect(last).is_some()
                 && earlier.iter().all(|step| segment_detect(step).is_none())
@@ -1854,27 +2465,15 @@ fn ends_in_its_only_check(command: &str) -> bool {
     }
 }
 
-/// No pipe, semicolon, lone ampersand or newline; `&&` is allowed.
+/// No pipe, `||`, semicolon, lone ampersand, newline or exit-hiding step; `&&` is allowed.
 fn unmasked(command: &str) -> bool {
-    if command
-        .chars()
-        .any(|c| matches!(c, '|' | ';' | '\n' | '\r'))
-    {
+    let j = joins(command);
+    if j.pipe || j.or || j.sequence || j.background {
         return false;
     }
-    let bytes = command.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            if bytes.get(i + 1) != Some(&b'&') {
-                return false;
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    true
+    split_segments(command)
+        .into_iter()
+        .all(|step| !step_hides_exit(step))
 }
 
 /// The nearest existing ancestor directory's mtime, clamped to `arrival`; `arrival` when no
@@ -1892,25 +2491,82 @@ fn ancestor_edit_time(path: &Path, arrival: OffsetDateTime) -> OffsetDateTime {
     arrival
 }
 
+/// A workspace's newest edits; lockfiles apart, because running a check may rewrite them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LastEdit {
+    pub files: Option<OffsetDateTime>,
+    pub locks: Option<OffsetDateTime>,
+}
+
+impl LastEdit {
+    pub fn newest(&self) -> Option<OffsetDateTime> {
+        later(self.files, self.locks)
+    }
+
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            files: later(self.files, other.files),
+            locks: later(self.locks, other.locks),
+        }
+    }
+}
+
+fn later(a: Option<OffsetDateTime>, b: Option<OffsetDateTime>) -> Option<OffsetDateTime> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+fn is_lockfile(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            "Cargo.lock"
+                | "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "pnpm-lock.yaml"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | "deno.lock"
+                | "uv.lock"
+                | "poetry.lock"
+                | "Gemfile.lock"
+                | "composer.lock"
+                | "mix.lock"
+                | "go.sum"
+        )
+    )
+}
+
 /// `(path, deleted)` pairs of a finished turn's files. Non-deleted files use their newest mtime;
 /// a deleted file or one removed since uses its nearest existing ancestor's mtime, clamped to
-/// `arrival` (falling back to `arrival` when no ancestor can be stat'd).
-pub fn newest_edit_time(files: &[(PathBuf, bool)], arrival: OffsetDateTime) -> OffsetDateTime {
-    files
-        .iter()
-        .filter_map(|(path, deleted)| {
-            if *deleted {
-                Some(ancestor_edit_time(path, arrival))
-            } else {
-                std::fs::metadata(path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .map(OffsetDateTime::from)
-                    .or_else(|| Some(ancestor_edit_time(path, arrival)))
+/// `arrival` (falling back to `arrival` when no ancestor can be stat'd). Existing lockfiles go
+/// to `locks`; everything else goes to `files`.
+pub fn newest_edit_time(files: &[(PathBuf, bool)], arrival: OffsetDateTime) -> LastEdit {
+    if files.is_empty() {
+        return LastEdit {
+            files: Some(arrival),
+            locks: None,
+        };
+    }
+    let mut out = LastEdit::default();
+    for (path, deleted) in files {
+        if !*deleted {
+            if let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) {
+                let at = OffsetDateTime::from(modified);
+                if is_lockfile(path) {
+                    out.locks = later(out.locks, Some(at));
+                } else {
+                    out.files = later(out.files, Some(at));
+                }
+                continue;
             }
-        })
-        .max()
-        .unwrap_or(arrival)
+        }
+        out.files = later(out.files, Some(ancestor_edit_time(path, arrival)));
+    }
+    out
 }
 
 /// Everything one card draw takes from the conversation.
@@ -1919,7 +2575,7 @@ pub struct CardView<'a> {
     pub id: Uuid,
     pub data: &'a TurnResultData,
     pub cwd: &'a Path,
-    pub workspace_last_edit: Option<OffsetDateTime>,
+    pub workspace_last_edit: Option<LastEdit>,
     pub app_started_at: OffsetDateTime,
     pub files: &'a [FileChange],
     pub source: Source,
@@ -1931,6 +2587,8 @@ pub struct CardView<'a> {
     pub checks_enabled: bool,
     /// Whether this is the current card, whose checker avatar shows the session's checks as off.
     pub current: bool,
+    /// Whether the session is busy; a busy current card cannot start a check run.
+    pub busy: bool,
 }
 
 /// What the card asked for.
@@ -2089,16 +2747,13 @@ struct ClosedItem {
 
 fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> {
     let t = &crate::i18n::t().chat;
-    let mut groups = std::collections::BTreeMap::<ClosedState, Vec<&str>>::new();
+    let mut groups = std::collections::BTreeMap::<ClosedState, Vec<&CheckRow>>::new();
     for (row, status) in rows.iter().zip(statuses) {
-        groups
-            .entry(closed_state(*status))
-            .or_default()
-            .push(&row.name);
+        groups.entry(closed_state(*status)).or_default().push(row);
     }
     groups
         .into_iter()
-        .map(|(state, names)| {
+        .map(|(state, group)| {
             let word = match state {
                 ClosedState::Failed => t.checks_count_failed,
                 ClosedState::Running => t.checks_count_running,
@@ -2108,10 +2763,18 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
                 ClosedState::Stopped => t.checks_count_stopped,
                 ClosedState::NotRun => t.checks_count_not_run,
             };
+            let tooltip = group
+                .iter()
+                .map(|row| match checks::duration_tooltip(row) {
+                    Some(duration) => format!("{}\n{duration}", row.name),
+                    None => row.name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             ClosedItem {
                 status: closed_state_status(state),
-                label: word(names.len()),
-                tooltip: names.join("\n"),
+                label: word(group.len()),
+                tooltip,
             }
         })
         .collect()
@@ -2277,9 +2940,22 @@ fn checks_off_item(
     id: egui::Id,
     off_text: &str,
     tip: &str,
+    enabled: bool,
 ) -> bool {
-    let response = ui.interact(rect, id, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, off_text));
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, off_text));
+    } else {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, off_text));
+    }
     paint_check_mark(ui, rect, theme::text_muted(), true);
     let painter = ui.painter().with_clip_rect(rect);
     let galley = painter.layout_no_wrap(off_text.to_owned(), body_font(ui), theme::text_muted());
@@ -2291,19 +2967,22 @@ fn checks_off_item(
         galley,
         theme::text_muted(),
     );
-    let keyboard = response.has_focus()
+    let keyboard = enabled
+        && response.has_focus()
         && ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
         });
-    let clicked = response.clicked() || keyboard;
+    let clicked = enabled && (response.clicked() || keyboard);
     if clicked {
         response.request_focus();
     }
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip);
-    let _ = response;
+    if enabled {
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        let _ = response;
+    }
     clicked
 }
 
@@ -2692,6 +3371,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let mut out = ContentOut::default();
     let statuses = shown_statuses(view);
     let off = view.data.checks_off || !view.checks_enabled;
+    let checks_off_enabled = view.current && !view.busy;
     let review_width = changes_summary::review_icon_width(ui, view.review, view.reviewers);
     let (added, removed) = line_totals(view.files);
     let files_count = view.files.len();
@@ -2741,13 +3421,16 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 egui::pos2(left_rect.left(), row_rect.center().y - 12.0),
                 egui::vec2(width.min(left_rect.width()), 24.0),
             );
-            checks_off_rect = Some(rect);
+            if checks_off_enabled {
+                checks_off_rect = Some(rect);
+            }
             if checks_off_item(
                 ui,
                 rect,
                 egui::Id::unique(("result_checks_off", view.id)),
                 t.checks_off,
                 t.checks_run_once_tip,
+                checks_off_enabled,
             ) {
                 out.action = Some(ResultCardAction::RunChecks);
             }
@@ -2869,13 +3552,34 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if has_checks {
-                        checks::show_expanded_rows(
+                        match checks::show_expanded_rows(
                             ui,
                             rows,
                             view.data.checks_cut,
                             view.workspace_last_edit,
                             view.app_started_at,
-                        );
+                            view.current,
+                            view.busy,
+                        ) {
+                            Some(checks::ExpandedClick::FixFailed) => {
+                                let failed: Vec<&CheckRow> = rows
+                                    .iter()
+                                    .filter(|row| {
+                                        row.shown_status(
+                                            view.workspace_last_edit,
+                                            view.app_started_at,
+                                        ) == CheckStatus::Failed
+                                    })
+                                    .collect();
+                                out.action = Some(ResultCardAction::FixFailed(
+                                    checks::fix_failed_prompt(&failed),
+                                ));
+                            }
+                            Some(checks::ExpandedClick::OpenOutput(call_id)) => {
+                                out.action = Some(ResultCardAction::OpenOutput(call_id));
+                            }
+                            None => {}
+                        }
                     }
                     if has_checks && has_files {
                         let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
@@ -3159,6 +3863,10 @@ mod tests {
             detail: "cargo test".into(),
             detail_is_command: true,
             started_at: at,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         }
     }
 
@@ -3247,7 +3955,10 @@ mod tests {
 
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
         // `cargo fmt --all` rewrote the file while the batch ran.
-        let edited = Some(base + Duration::seconds(102));
+        let edited = Some(LastEdit {
+            files: Some(base + Duration::seconds(102)),
+            locks: None,
+        });
         let shown =
             |name: &str| row_named(&data, name).shown_status(edited, OffsetDateTime::UNIX_EPOCH);
         let failed: Vec<_> = data
@@ -3303,7 +4014,7 @@ mod tests {
                 "Bash",
                 r#"{"command":"cargo check"}"#,
                 "error[E0308]: mismatched types",
-                false,
+                true,
                 CheckKind::Build,
                 CheckOutcome::Failed,
             ),
@@ -3359,7 +4070,7 @@ mod tests {
                 "Bash",
                 r#"{"command":"vitest"}"#,
                 "Test Files 1 failed",
-                false,
+                true,
                 CheckKind::Tests,
                 CheckOutcome::Failed,
             ),
@@ -3375,7 +4086,7 @@ mod tests {
                 "Bash",
                 r#"{"command":"pytest"}"#,
                 "=== FAILURES ===\nFAILED t.py::x",
-                false,
+                true,
                 CheckKind::Tests,
                 CheckOutcome::Failed,
             ),
@@ -3838,7 +4549,7 @@ mod tests {
         );
         assert_eq!(
             classify_check(
-                ProviderId::Claude,
+                ProviderId::Antigravity,
                 "Bash",
                 r#"{"command":"jest"}"#,
                 "FAIL src/a.test.ts\nTests: 1 failed, 2 total",
@@ -3846,7 +4557,8 @@ mod tests {
             )
             .unwrap()
             .1,
-            CheckOutcome::Failed
+            CheckOutcome::Failed,
+            "heuristics stay for providers without a trusted exit"
         );
         assert_eq!(
             classify_check(
@@ -3926,7 +4638,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_exit_code_is_required_for_antigravity_opencode_and_local_trust() {
+    fn structured_exit_code_is_required_for_untrusted_provider_trust() {
         let status =
             |provider: ProviderId, command: &str, output: &str, structured: Option<&str>| {
                 let mut turn = shell_turn(&[(command, output, false)], None);
@@ -3941,6 +4653,8 @@ mod tests {
             ProviderId::Antigravity,
             ProviderId::OpenCode,
             ProviderId::Local,
+            ProviderId::Grok,
+            ProviderId::Copilot,
         ] {
             assert_eq!(
                 status(
@@ -3988,15 +4702,6 @@ mod tests {
                 "{provider:?}: success marker still counts without exit code"
             );
         }
-        assert_eq!(
-            status(
-                ProviderId::Grok,
-                "cargo build",
-                "some output",
-                Some(r#"{"exit_code":0}"#)
-            ),
-            CheckStatus::Ran
-        );
     }
 
     #[test]
@@ -4111,9 +4816,9 @@ mod tests {
             let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
             assert_eq!(data.checks[0].status, expected, "{command}");
         }
-        // In the foreground a redirected command still only ran.
+        // In the foreground a redirected recognized command is trusted on exit 0.
         let foreground = r#"{"stdout":"","stderr":""}"#;
-        assert_eq!(status("cargo build 2>&1", foreground), CheckStatus::Ran);
+        assert_eq!(status("cargo build 2>&1", foreground), CheckStatus::Passed);
         assert_eq!(
             status("sleep 10; cargo build", foreground),
             CheckStatus::Ran
@@ -4370,14 +5075,20 @@ mod tests {
     fn checks_report_is_out_of_date_after_an_edit_or_restore() {
         let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
         let app_started = at;
+        let edit = |t: OffsetDateTime| {
+            Some(LastEdit {
+                files: Some(t),
+                locks: None,
+            })
+        };
         let c = checks_row(CheckStatus::Passed, Some(at + Duration::seconds(10)));
         assert_eq!(c.shown_status(None, app_started), CheckStatus::Passed);
         assert_eq!(
-            c.shown_status(Some(at + Duration::seconds(11)), app_started),
+            c.shown_status(edit(at + Duration::seconds(11)), app_started),
             CheckStatus::OutOfDate
         );
         assert_eq!(
-            c.shown_status(Some(at + Duration::seconds(9)), app_started),
+            c.shown_status(edit(at + Duration::seconds(9)), app_started),
             CheckStatus::Passed,
             "an edit before the check does not"
         );
@@ -4388,14 +5099,81 @@ mod tests {
         );
         assert_eq!(
             checks_row(CheckStatus::Failed, Some(at))
-                .shown_status(Some(at + Duration::seconds(1)), app_started),
+                .shown_status(edit(at + Duration::seconds(1)), app_started),
             CheckStatus::Failed
         );
         assert_eq!(
             checks_row(CheckStatus::NotRun, Some(at))
-                .shown_status(Some(at + Duration::seconds(1)), app_started),
+                .shown_status(edit(at + Duration::seconds(1)), app_started),
             CheckStatus::NotRun
         );
+    }
+
+    #[test]
+    fn lockfiles_only_stale_a_pass_if_changed_after_it_ended() {
+        let start = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let end = start + Duration::seconds(10);
+        let app_started = OffsetDateTime::UNIX_EPOCH;
+        let row = |ended_at| CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: Some(start),
+            ended_at,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+        };
+        let edit = |files: Option<OffsetDateTime>, locks: Option<OffsetDateTime>| {
+            Some(LastEdit { files, locks })
+        };
+        let mid = || Some(start + Duration::seconds(5));
+        assert_eq!(
+            row(Some(end)).shown_status(edit(None, mid()), app_started),
+            CheckStatus::Passed,
+            "a lockfile changed between start and end"
+        );
+        assert_eq!(
+            row(Some(end)).shown_status(edit(None, Some(end + Duration::seconds(1))), app_started),
+            CheckStatus::OutOfDate,
+            "a lockfile changed after the end"
+        );
+        assert_eq!(
+            row(Some(end)).shown_status(edit(mid(), None), app_started),
+            CheckStatus::OutOfDate,
+            "a source file changed between start and end"
+        );
+        assert_eq!(
+            row(Some(end)).shown_status(edit(mid(), mid()), app_started),
+            CheckStatus::OutOfDate,
+            "a source file and a lockfile changed between start and end"
+        );
+        assert_eq!(
+            row(None).shown_status(edit(None, Some(start + Duration::seconds(1))), app_started),
+            CheckStatus::OutOfDate,
+            "a background check's lockfile changed after start"
+        );
+        assert_eq!(
+            row(Some(end)).shown_status(edit(mid(), None), app_started),
+            CheckStatus::OutOfDate,
+            "a lockfile saved in the editor during the run is a file edit"
+        );
+
+        let dir = std::env::temp_dir().join(format!("xade-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("Cargo.lock");
+        std::fs::write(&lock, "lock\n").unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        let deleted = newest_edit_time(&[(lock, true)], start + Duration::seconds(5));
+        assert_eq!(deleted.locks, None, "a deleted lockfile is a file edit");
+        assert_eq!(
+            row(Some(end)).shown_status(Some(deleted), app_started),
+            CheckStatus::OutOfDate,
+            "a lockfile deleted during the run"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4579,6 +5357,713 @@ mod tests {
     }
 
     #[test]
+    fn one_scanner_handles_quotes_redirections_and_shell_wrappers() {
+        let status = |command: &str, output: &str, reported: &str| {
+            let report = format!("pass | check | Check | {reported}");
+            let turn = shell_turn(&[(command, output, false)], Some(&report));
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+            assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+            data.checks[0].status
+        };
+        for (command, output, reported, expected) in [
+            (
+                "./check.sh 2>&1",
+                "",
+                "./check.sh 2>&1",
+                CheckStatus::Passed,
+            ),
+            (
+                "./check.sh &> log",
+                "",
+                "./check.sh &> log",
+                CheckStatus::Passed,
+            ),
+            (
+                r#"./check.sh --skip "a\|b;c""#,
+                "",
+                r#"./check.sh --skip "a\|b;c""#,
+                CheckStatus::Passed,
+            ),
+            (
+                "./check.sh | tail -3",
+                "",
+                "./check.sh | tail -3",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "./check.sh &",
+                "",
+                "./check.sh &",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "! ./check.sh",
+                "",
+                "! ./check.sh",
+                CheckStatus::PassedReported,
+            ),
+            (
+                r#"eval "./check.sh; true""#,
+                "",
+                r#"eval "./check.sh; true""#,
+                CheckStatus::PassedReported,
+            ),
+            (
+                "bash -lc './check.sh'",
+                "",
+                "bash -lc './check.sh'",
+                CheckStatus::Passed,
+            ),
+            (
+                "bash -lc './check.sh'",
+                "",
+                "./check.sh",
+                CheckStatus::Passed,
+            ),
+            (
+                r#"bash -c "cargo test | tail -3""#,
+                "",
+                r#"bash -c "cargo test | tail -3""#,
+                CheckStatus::PassedReported,
+            ),
+            (
+                r#"bash -c "./check.sh; echo $?""#,
+                "0",
+                r#"bash -c "./check.sh; echo $?""#,
+                CheckStatus::PassedReported,
+            ),
+            (
+                "./check.sh # it's fine\ntrue",
+                "",
+                "./check.sh # it's fine",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "./check.sh # all good",
+                "",
+                "./check.sh",
+                CheckStatus::Passed,
+            ),
+            (
+                "bash -o pipefail -c './check.sh; true'",
+                "",
+                "bash -o pipefail -c './check.sh; true'",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "bash -euo pipefail -c './check.sh | tee log; echo done'",
+                "",
+                "bash -euo pipefail -c './check.sh | tee log; echo done'",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "sudo bash -c './check.sh; true'",
+                "",
+                "sudo bash -c './check.sh; true'",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "docker run img sh -c './check.sh; true'",
+                "",
+                "docker run img sh -c './check.sh; true'",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "ssh host './check.sh; true'",
+                "",
+                "ssh host './check.sh; true'",
+                CheckStatus::PassedReported,
+            ),
+            (
+                "time ! ./check.sh",
+                "",
+                "time ! ./check.sh",
+                CheckStatus::PassedReported,
+            ),
+        ] {
+            assert_eq!(
+                status(command, output, reported),
+                expected,
+                "{command} / {reported}"
+            );
+        }
+    }
+
+    #[test]
+    fn exit_zero_beats_output_text_for_unmasked_recognized_checks() {
+        let data = extract(
+            &shell_turn(&[("cargo test", "error: expected", false)], None),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+        let data = extract(
+            &shell_turn(
+                &[("cargo test | tail", "test result: FAILED. 1 failed", false)],
+                None,
+            ),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+
+        let report = "pass | check | Check | ./check.sh";
+        let data = extract(
+            &shell_turn(&[("./check.sh", "1 test FAILED", false)], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+
+        let data = extract(
+            &shell_turn(&[("./check.sh", "1 test FAILED", false)], None),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert!(data.checks.is_empty(), "no report shows no red row");
+
+        let data = extract(
+            &shell_turn(&[("cargo test", "error: boom", false)], None),
+            Path::new("/w"),
+            ProviderId::Antigravity,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn a_zero_test_run_is_grey_and_never_claims_a_pass() {
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let report = "pass | tests | Tests | cargo test";
+        let data = extract(
+            &shell_turn(&[("cargo test", zero, false)], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+        assert!(data.checks[0].no_tests);
+        assert_eq!(
+            checks::row_tooltip(&data.checks[0], data.checks[0].status),
+            "Reported by the model, not confirmed\n0 tests ran\nTests\ncargo test"
+        );
+
+        let passed = format!(
+            "{zero}\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+        );
+        let data = extract(
+            &shell_turn(&[("cargo test", &passed, false)], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+        assert!(!data.checks[0].no_tests);
+
+        let data = extract(
+            &shell_turn(
+                &[("cargo test nope | tail -3", zero, false)],
+                Some("pass | tests | Tests | cargo test nope"),
+            ),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+        assert!(!data.checks[0].no_tests);
+        assert!(
+            !checks::row_tooltip(&data.checks[0], data.checks[0].status).contains("0 tests ran")
+        );
+
+        let data = extract(
+            &shell_turn(
+                &[("cargo clippy && cargo test nope", zero, false)],
+                Some("pass | lint | Lint | cargo clippy\npass | tests | Tests | cargo test nope"),
+            ),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(row_named(&data, "lint").status, CheckStatus::Passed);
+        assert_eq!(
+            row_named(&data, "tests").status,
+            CheckStatus::PassedReported
+        );
+        assert!(!row_named(&data, "lint").no_tests);
+        assert!(row_named(&data, "tests").no_tests);
+
+        let data = extract(
+            &shell_turn(
+                &[
+                    (
+                        "cargo test",
+                        "test result: FAILED. 1 passed; 1 failed; finished",
+                        true,
+                    ),
+                    ("cargo test nope", zero, false),
+                ],
+                Some("pass | tests | Tests | cargo test nope"),
+            ),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert!(
+            data.checks
+                .iter()
+                .any(|row| row.status == CheckStatus::Failed && row.detail == "cargo test"),
+            "{:?}",
+            data.checks
+        );
+    }
+
+    #[test]
+    fn go_test_with_no_tests_is_grey_but_a_real_ok_line_is_not() {
+        let report = "pass | tests | Tests | go test ./...";
+        for output in [
+            "ok  \texample.com/pkg\t0.001s [no tests to run]\n",
+            "?   \texample.com/pkg\t[no test files]\n",
+        ] {
+            let data = extract(
+                &shell_turn(&[("go test ./...", output, false)], Some(report)),
+                Path::new("/w"),
+                ProviderId::Claude,
+                &HashSet::new(),
+            );
+            assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+            assert!(data.checks[0].no_tests, "{output}");
+        }
+
+        let output = "?   \texample.com/empty\t[no test files]\nok  \texample.com/pkg\t0.1s\n";
+        let data = extract(
+            &shell_turn(&[("go test ./...", output, false)], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+        assert!(!data.checks[0].no_tests);
+    }
+
+    #[test]
+    fn a_leading_comment_does_not_hide_a_failing_check() {
+        let turn = shell_turn(
+            &[(
+                "# run the tests\ncargo test",
+                "test result: FAILED. 1 failed",
+                true,
+            )],
+            Some("pass | tests | Tests | cargo test"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn recognizes_more_check_forms_and_keeps_mutating_forms_unrecognized() {
+        let kind = |command: &str| {
+            let payload = serde_json::json!({"command": command}).to_string();
+            classify_check(ProviderId::Claude, "Bash", &payload, "", false).map(|(kind, ..)| kind)
+        };
+        for (command, expected) in [
+            ("cargo fmt --check", CheckKind::Build),
+            ("npm run test", CheckKind::Tests),
+            ("npm run e2e", CheckKind::Tests),
+            ("npm run build", CheckKind::Build),
+            ("npm run lint", CheckKind::Build),
+            ("npm run typecheck", CheckKind::Build),
+            ("npm run check", CheckKind::Build),
+            ("npm run format:check", CheckKind::Build),
+            ("pnpm test", CheckKind::Tests),
+            ("pnpm e2e", CheckKind::Tests),
+            ("pnpm lint", CheckKind::Build),
+            ("yarn test", CheckKind::Tests),
+            ("yarn format:check", CheckKind::Build),
+            ("bun test", CheckKind::Tests),
+            ("bun run build", CheckKind::Build),
+            ("deno test", CheckKind::Tests),
+            ("deno check", CheckKind::Build),
+            ("deno lint", CheckKind::Build),
+            ("deno fmt --check", CheckKind::Build),
+            ("eslint .", CheckKind::Build),
+            ("biome check .", CheckKind::Build),
+            ("biome lint .", CheckKind::Build),
+            ("biome ci .", CheckKind::Build),
+            ("prettier --check .", CheckKind::Build),
+            ("prettier -c .", CheckKind::Build),
+            ("ruff check .", CheckKind::Build),
+            ("ruff format --check .", CheckKind::Build),
+            ("ruff format --diff .", CheckKind::Build),
+            ("mypy .", CheckKind::Build),
+            ("pyright .", CheckKind::Build),
+            ("golangci-lint run", CheckKind::Build),
+            ("rubocop", CheckKind::Build),
+            ("dotnet test", CheckKind::Tests),
+            ("dotnet build", CheckKind::Build),
+            ("bazel test //...", CheckKind::Tests),
+            ("bazel build //...", CheckKind::Build),
+            ("swift test", CheckKind::Tests),
+            ("swift build", CheckKind::Build),
+            ("mix test", CheckKind::Tests),
+            ("zig test src/main.zig", CheckKind::Tests),
+            ("zig build", CheckKind::Build),
+            ("zig build test", CheckKind::Tests),
+            ("mvn test", CheckKind::Tests),
+            ("mvn verify", CheckKind::Tests),
+            ("mvn package", CheckKind::Build),
+            ("mvnw compile", CheckKind::Build),
+            ("gradle test", CheckKind::Tests),
+            ("gradle check", CheckKind::Tests),
+            ("gradle build", CheckKind::Build),
+            ("gradlew build", CheckKind::Build),
+            ("just test", CheckKind::Tests),
+            ("just e2e", CheckKind::Tests),
+            ("just lint", CheckKind::Build),
+            ("just check", CheckKind::Build),
+            ("just build", CheckKind::Build),
+            ("just typecheck", CheckKind::Build),
+            ("just fmt-check", CheckKind::Build),
+            ("python -m mypy .", CheckKind::Build),
+            ("python3 -m ruff check .", CheckKind::Build),
+        ] {
+            assert_eq!(kind(command), Some(expected), "{command}");
+        }
+        for command in [
+            "cargo fmt",
+            "cargo fmt # --check",
+            "cargo test --version",
+            "mypy --version",
+            "eslint --help",
+            "pytest --version",
+            "ruff check --exit-zero .",
+            "prettier --check --write .",
+            "prettier -c -w .",
+            "eslint --fix .",
+            "biome check --write .",
+            "biome check --fix .",
+            "biome lint --apply .",
+            "biome ci --apply-unsafe .",
+            "prettier --write .",
+            "prettier .",
+            "ruff check --fix .",
+            "ruff format .",
+            "golangci-lint run --fix .",
+            "rubocop -a .",
+            "rubocop -A .",
+            "rubocop --autocorrect .",
+            "rubocop --autocorrect-all .",
+            "bun build",
+            "just deploy",
+            "git diff",
+            "git status",
+        ] {
+            assert_eq!(kind(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn launchers_reach_the_real_command_and_short_names_stay_sensible() {
+        let kind = |command: &str| {
+            let payload = serde_json::json!({"command": command}).to_string();
+            classify_check(ProviderId::Claude, "Bash", &payload, "some output", false)
+                .map(|(kind, ..)| kind)
+        };
+        for (command, expected) in [
+            ("bunx eslint .", CheckKind::Build),
+            ("pnpx vitest run", CheckKind::Tests),
+            ("pnpm exec eslint .", CheckKind::Build),
+            ("pnpm dlx playwright test", CheckKind::Tests),
+            ("yarn dlx eslint .", CheckKind::Build),
+            ("uv run pytest", CheckKind::Tests),
+            ("uv run --with pytest mypy .", CheckKind::Build),
+            ("uv run --python 3.12 -p . mypy .", CheckKind::Build),
+            ("poetry run pytest", CheckKind::Tests),
+            ("bundle exec rubocop", CheckKind::Build),
+            ("nix develop -c cargo test", CheckKind::Tests),
+            (
+                "nix develop .#shell --command cargo build",
+                CheckKind::Build,
+            ),
+        ] {
+            assert_eq!(kind(command), Some(expected), "{command}");
+        }
+        assert_eq!(checks::short_command("pnpm exec eslint --fix ."), "eslint");
+        assert_eq!(
+            checks::short_command("nix develop -c cargo test"),
+            "cargo test"
+        );
+        assert_eq!(checks::short_command("uv run pytest"), "pytest");
+    }
+
+    #[test]
+    fn git_diff_check_and_python_scripts_match_reported_checks() {
+        for command in [r#"git diff --check"#, r#"python3 -c "assert 1""#] {
+            let report = format!("pass | check | Check | {command}");
+            let turn = shell_turn(&[(command, "", false)], Some(&report));
+            let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+            assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+            assert_eq!(data.checks[0].status, CheckStatus::Passed, "{command}");
+        }
+        let turn = shell_turn(
+            &[(
+                "git add . && cargo test",
+                "test result: FAILED. 1 failed",
+                true,
+            )],
+            Some("pass | tests | Tests | cargo test"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+        let turn = shell_turn(&[("python3 -c \"print('cargo test')\"", "", false)], None);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert!(data.checks.is_empty());
+    }
+
+    fn subagent_run(
+        command: &str,
+        at: OffsetDateTime,
+        ok: bool,
+        output: &str,
+    ) -> xade_core::SubagentShell {
+        xade_core::SubagentShell {
+            command: command.into(),
+            started_at: (at.unix_timestamp_nanos() / 1_000_000) as i64,
+            is_error: !ok,
+            output: output.into(),
+            cut: false,
+        }
+    }
+
+    fn delegated_turn(runs: &[xade_core::SubagentShell], report: &str) -> Vec<Message> {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let mut payload = None;
+        xade_core::set_subagent_shell(&mut payload, runs);
+        let mut call = msg(Role::ToolCall, "", Some(("Task", "task-1")), Some("{}"));
+        call.created_at = base + Duration::seconds(5);
+        let mut result = msg(
+            Role::ToolResult,
+            "done",
+            Some(("Task", "task-1")),
+            payload.as_deref(),
+        );
+        result.created_at = base + Duration::seconds(6);
+        let mut reply = msg(
+            Role::Assistant,
+            &format!("done\n\n```checks\n{report}\n```"),
+            None,
+            None,
+        );
+        reply.created_at = base + Duration::seconds(7);
+        vec![msg(Role::User, "go", None, None), call, result, reply]
+    }
+
+    #[test]
+    fn subagent_shell_runs_count_as_observed_checks() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let report = "pass | tests | Tests | cargo test";
+        let ok = subagent_run(
+            "cargo test",
+            base,
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        let data = extract(
+            &delegated_turn(std::slice::from_ref(&ok), report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+        assert_eq!(data.checks[0].started_at, Some(base));
+        assert_eq!(data.checks[0].ended_at, None);
+
+        let failed = subagent_run("cargo test", base, false, "test result: FAILED");
+        let data = extract(
+            &delegated_turn(&[failed], report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn cut_subagent_output_cannot_confirm_a_masked_pass() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let report = "pass | tests | Tests | cargo test";
+        let mut masked = subagent_run(
+            "cargo test 2>&1 | tail -20",
+            base,
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        let data = extract(
+            &delegated_turn(std::slice::from_ref(&masked), report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+        masked.cut = true;
+        let data = extract(
+            &delegated_turn(&[masked], report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+
+        let mut unmasked = subagent_run(
+            "cargo test",
+            base,
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        unmasked.cut = true;
+        let data = extract(
+            &delegated_turn(&[unmasked], report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+        let mut failed = subagent_run(
+            "cargo test 2>&1 | tail -20",
+            base,
+            true,
+            "test result: FAILED. 1 failed",
+        );
+        failed.cut = true;
+        let data = extract(
+            &delegated_turn(&[failed], report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn a_later_subagent_pass_hides_the_leads_fixed_failure() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let mut turn = vec![msg(Role::User, "go", None, None)];
+        let mut lead_call = msg(
+            Role::ToolCall,
+            "",
+            Some(("Bash", "lead-1")),
+            Some(r#"{"command":"cargo test"}"#),
+        );
+        lead_call.created_at = base;
+        let mut lead_result = msg(
+            Role::ToolResult,
+            "test result: FAILED. 1 failed",
+            Some(("Bash", "lead-1")),
+            None,
+        );
+        lead_result.is_error = true;
+        lead_result.created_at = base + Duration::seconds(1);
+        turn.extend([lead_call, lead_result]);
+        let late = subagent_run(
+            "cargo test",
+            base + Duration::seconds(10),
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        let mut payload = None;
+        xade_core::set_subagent_shell(&mut payload, &[late]);
+        let mut task_call = msg(Role::ToolCall, "", Some(("Task", "task-1")), Some("{}"));
+        task_call.created_at = base + Duration::seconds(20);
+        let mut task_result = msg(
+            Role::ToolResult,
+            "done",
+            Some(("Task", "task-1")),
+            payload.as_deref(),
+        );
+        task_result.created_at = base + Duration::seconds(21);
+        let mut reply = msg(
+            Role::Assistant,
+            "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+            None,
+            None,
+        );
+        reply.created_at = base + Duration::seconds(22);
+        turn.extend([task_call, task_result, reply]);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+        assert!(!data.saw_failure);
+    }
+
+    #[test]
+    fn subagent_shell_data_survives_a_store_reload() {
+        use xade_store::{StoreReader, StoreWriter, WriteOp};
+
+        let dir = std::env::temp_dir().join(format!("xade-subagent-store-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("xade.db");
+        let writer = StoreWriter::spawn(&db).unwrap();
+        let reader = StoreReader::open(&db).unwrap();
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+        session.id = xade_core::SessionId::new();
+        let ok = subagent_run(
+            "cargo test",
+            base,
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        let mut messages = delegated_turn(&[ok], "pass | tests | Tests | cargo test");
+        for (i, message) in messages.iter_mut().enumerate() {
+            message.session_id = session.id;
+            message.seq = i as i64 + 1;
+        }
+        writer
+            .send(WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: session.workspace_id,
+                root_path: dir.clone(),
+                display_name: "w".into(),
+                last_opened_at: OffsetDateTime::now_utc(),
+                is_open: true,
+            }))
+            .unwrap();
+        writer
+            .send(WriteOp::InsertSessionWithMessages {
+                session: session.clone(),
+                messages,
+            })
+            .unwrap();
+        writer.flush().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_, loaded) = rt.block_on(reader.load_session(session.id)).unwrap();
+        let data = extract(
+            &loaded,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_report_naming_a_whole_command_is_matched_step_by_step() {
         use CheckStatus::{Failed, NotConfirmed, Passed, PassedReported};
         let ok = "test result: ok. 3 passed; 0 failed";
@@ -4647,7 +6132,7 @@ mod tests {
     fn a_fixed_failure_gets_no_row_but_an_unfixed_one_stays_red() {
         let turn = shell_turn(
             &[
-                ("cargo test -p a", "test result: FAILED. 1 failed", false),
+                ("cargo test -p a", "test result: FAILED. 1 failed", true),
                 ("cargo test", "test result: ok. 10 passed; 0 failed", false),
             ],
             Some("pass | tests | All tests pass | cargo test"),
@@ -4663,7 +6148,7 @@ mod tests {
         assert!(!data.saw_failure, "a fixed failure is not still failed");
 
         let turn = shell_turn(
-            &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
+            &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
             Some("pass | linter | Style clean | cargo fmt --check"),
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
@@ -4714,7 +6199,7 @@ mod tests {
     fn no_report_skips_a_fixed_failure_and_clears_saw_failure() {
         let turn = shell_turn(
             &[
-                ("cargo test -p a", "test result: FAILED. 1 failed", false),
+                ("cargo test -p a", "test result: FAILED. 1 failed", true),
                 ("cargo test", "test result: ok. 10 passed; 0 failed", false),
             ],
             Some("view"),
@@ -4727,7 +6212,7 @@ mod tests {
         assert!(!data.saw_failure);
 
         let turn = shell_turn(
-            &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
+            &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
             Some("view"),
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
@@ -4739,7 +6224,7 @@ mod tests {
     fn a_later_ran_run_with_a_reported_pass_fixes_a_failure() {
         let turn = shell_turn(
             &[
-                ("cargo test -p a", "test result: FAILED. 1 failed", false),
+                ("cargo test -p a", "test result: FAILED. 1 failed", true),
                 ("cargo test -p a 2>&1 | tail -3", "", false),
             ],
             Some("pass | tests | Tests pass | cargo test -p a"),
@@ -4751,9 +6236,30 @@ mod tests {
     }
 
     #[test]
+    fn a_masked_zero_test_run_does_not_leave_a_fixed_failure_red() {
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let turn = shell_turn(
+            &[
+                ("cargo test -p a", "test result: FAILED. 1 failed", true),
+                ("cargo test -p a 2>&1 | tail -3", zero, false),
+            ],
+            Some("pass | tests | Tests pass | cargo test -p a"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+        assert!(!data.checks[0].no_tests);
+        assert!(!data.saw_failure);
+        assert!(data
+            .checks
+            .iter()
+            .all(|row| row.status != CheckStatus::Failed));
+    }
+
+    #[test]
     fn a_reported_pass_that_xade_saw_fail_stays_red() {
         let turn = shell_turn(
-            &[("cargo test -p a", "test result: FAILED. 1 failed", false)],
+            &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
             Some("pass | tests | Tests pass | cargo test -p a"),
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
@@ -4828,7 +6334,7 @@ mod tests {
         assert!(!data.view);
         // Observed failures still come through red even with checks off.
         let turn = shell_turn(
-            &[("cargo test", "test result: FAILED. 1 failed", false)],
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
             Some("off"),
         );
         let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
@@ -4858,8 +6364,8 @@ mod tests {
         let mtime = OffsetDateTime::from(std::fs::metadata(&path).unwrap().modified().unwrap());
         let arrival = mtime + Duration::seconds(30);
         assert_eq!(
-            newest_edit_time(&[(path.clone(), false)], arrival),
-            mtime,
+            newest_edit_time(&[(path.clone(), false)], arrival).files,
+            Some(mtime),
             "a surviving file's edit time is its mtime, not the comparison arrival"
         );
         // With another session having edited after a passing check, the check is stale.
@@ -4887,13 +6393,13 @@ mod tests {
             OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
         let deleted_arrival = parent_mtime + Duration::seconds(30);
         assert_eq!(
-            newest_edit_time(&[(path.clone(), true)], deleted_arrival),
-            parent_mtime,
+            newest_edit_time(&[(path.clone(), true)], deleted_arrival).files,
+            Some(parent_mtime),
             "a deleted file uses its parent directory's mtime, not the comparison arrival"
         );
         assert_eq!(
-            newest_edit_time(&[(path, false)], deleted_arrival),
-            parent_mtime,
+            newest_edit_time(&[(path, false)], deleted_arrival).files,
+            Some(parent_mtime),
             "a file removed before it could be stat'd falls back to its parent's mtime"
         );
 
@@ -4906,10 +6412,43 @@ mod tests {
         let dir_mtime = OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
         let gone_arrival = dir_mtime + Duration::seconds(30);
         assert_eq!(
-            newest_edit_time(&[(nested, true)], gone_arrival),
-            dir_mtime,
+            newest_edit_time(&[(nested, true)], gone_arrival).files,
+            Some(dir_mtime),
             "a removed directory's file walks up to the nearest existing ancestor"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newest_edit_time_keeps_existing_lockfiles_apart() {
+        let dir = std::env::temp_dir().join(format!("xade-locks-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("Cargo.lock");
+        let source = dir.join("src").join("a.rs");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&lock, "lock\n").unwrap();
+        std::fs::write(&source, "fn a() {}\n").unwrap();
+        let lock_mtime =
+            OffsetDateTime::from(std::fs::metadata(&lock).unwrap().modified().unwrap());
+        let source_mtime =
+            OffsetDateTime::from(std::fs::metadata(&source).unwrap().modified().unwrap());
+        let arrival = lock_mtime + Duration::seconds(30);
+        let times = newest_edit_time(&[(lock.clone(), false), (source.clone(), false)], arrival);
+        assert_eq!(times.locks, Some(lock_mtime));
+        assert_eq!(times.files, Some(source_mtime));
+
+        let empty_arrival = OffsetDateTime::UNIX_EPOCH + Duration::seconds(50);
+        assert_eq!(
+            newest_edit_time(&[], empty_arrival),
+            LastEdit {
+                files: Some(empty_arrival),
+                locks: None,
+            }
+        );
+        assert!(is_lockfile(&dir.join("package-lock.json")));
+        assert!(is_lockfile(&dir.join("go.sum")));
+        assert!(!is_lockfile(&dir.join("Cargo.lock.bak")));
+        assert!(!is_lockfile(&source));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4925,7 +6464,7 @@ mod tests {
         assert!(!data.saw_failure);
 
         let failed = shell_turn(
-            &[("cargo test", "test result: FAILED. 1 failed", false)],
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
             Some("view"),
         );
         let data = extract(
@@ -5045,6 +6584,10 @@ mod tests {
                     detail: "cargo clippy".into(),
                     detail_is_command: true,
                     started_at: None,
+                    ended_at: None,
+                    no_tests: false,
+                    was_failing: false,
+                    output_call: None,
                 },
                 CheckRow {
                     status: CheckStatus::Failed,
@@ -5053,6 +6596,10 @@ mod tests {
                     detail: "cargo test".into(),
                     detail_is_command: true,
                     started_at: None,
+                    ended_at: None,
+                    no_tests: false,
+                    was_failing: false,
+                    output_call: None,
                 },
             ],
             ..TurnResultData::default()
@@ -5093,6 +6640,7 @@ mod tests {
                             mode: CardMode::Full,
                             checks_enabled: true,
                             current: true,
+                            busy: false,
                         },
                     );
                 },
@@ -5115,6 +6663,7 @@ mod tests {
             &h.state().data,
             h.state().files.len(),
             false,
+            false,
             CardMode::Full,
             &h.state().media,
         );
@@ -5130,6 +6679,7 @@ mod tests {
             &h.state().data,
             h.state().files.len(),
             true,
+            false,
             CardMode::Full,
             &h.state().media,
         );
@@ -5137,6 +6687,82 @@ mod tests {
         assert!(
             (open_drawn - open_est).abs() < 0.5,
             "open drawn {open_drawn} vs estimate {open_est}"
+        );
+    }
+
+    #[test]
+    fn row_estimate_matches_drawn_height_with_show_more_on() {
+        use egui_kittest::kittest::Queryable;
+        let files: Vec<FileChange> = (0..12)
+            .map(|i| FileChange {
+                path: PathBuf::from(format!("/tmp/f{i}.rs")),
+                added: 2,
+                removed: 1,
+                calls: Vec::new(),
+                owner: Owner::Own,
+            })
+            .collect();
+        let state = FitState {
+            data: TurnResultData::default(),
+            files,
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut FitState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(2);
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        h.get_by_label_contains("Show 7 more").click();
+        h.run_steps(2);
+        let drawn = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                    Some(rect.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        let estimate = row_estimate(
+            &h.state().data,
+            h.state().files.len(),
+            true,
+            true,
+            CardMode::Full,
+            &h.state().media,
+        );
+        assert!(
+            (drawn - estimate).abs() < 0.5,
+            "show all drawn {drawn} vs estimate {estimate}"
         );
     }
 
@@ -5153,6 +6779,10 @@ mod tests {
                         detail: "cargo clippy".into(),
                         detail_is_command: true,
                         started_at: None,
+                        ended_at: None,
+                        no_tests: false,
+                        was_failing: false,
+                        output_call: None,
                     }],
                     ..TurnResultData::default()
                 },
@@ -5187,6 +6817,7 @@ mod tests {
                                 mode: CardMode::Full,
                                 checks_enabled: true,
                                 current: true,
+                                busy: false,
                             },
                         );
                     },
@@ -5265,6 +6896,10 @@ mod tests {
             detail: "cargo clippy".into(),
             detail_is_command: true,
             started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         };
         let file = FileChange {
             path: PathBuf::from("/tmp/a.rs"),
@@ -5304,6 +6939,7 @@ mod tests {
                                 mode: CardMode::Full,
                                 checks_enabled: true,
                                 current: true,
+                                busy: false,
                             },
                         );
                     },
@@ -5349,6 +6985,7 @@ mod tests {
                 &h.state().data,
                 h.state().files.len(),
                 true,
+                false,
                 CardMode::Full,
                 &h.state().media,
             );
@@ -5381,6 +7018,10 @@ mod tests {
                 detail: String::new(),
                 detail_is_command: false,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             })
             .collect();
         for (pane, fits) in [(1600.0, true), (500.0, false)] {
@@ -5422,6 +7063,7 @@ mod tests {
                                 mode: CardMode::Full,
                                 checks_enabled: true,
                                 current: true,
+                                busy: false,
                             },
                         );
                     },
@@ -5457,15 +7099,15 @@ mod tests {
     fn row_estimate_uses_the_collapsed_height_and_expands_with_the_file_rows() {
         let base = TurnResultData::default();
         let no_media = MediaCache::default();
-        let collapsed_one = row_estimate(&base, 1, false, CardMode::Full, &no_media);
-        let collapsed_six = row_estimate(&base, 6, false, CardMode::Full, &no_media);
+        let collapsed_one = row_estimate(&base, 1, false, false, CardMode::Full, &no_media);
+        let collapsed_six = row_estimate(&base, 6, false, false, CardMode::Full, &no_media);
         assert_eq!(collapsed_one, 42.0);
         assert_eq!(
             collapsed_one, collapsed_six,
             "the list is collapsed by default"
         );
-        let open_one = row_estimate(&base, 1, true, CardMode::Full, &no_media);
-        let open_six = row_estimate(&base, 6, true, CardMode::Full, &no_media);
+        let open_one = row_estimate(&base, 1, true, false, CardMode::Full, &no_media);
+        let open_six = row_estimate(&base, 6, true, false, CardMode::Full, &no_media);
         assert!(open_one > collapsed_one, "{open_one} vs {collapsed_one}");
         assert!(open_six > open_one, "{open_six} vs {open_one}");
         assert!(
@@ -5488,13 +7130,13 @@ mod tests {
             after_title: "After".into(),
         });
         assert_eq!(
-            row_estimate(&with_picture, 1, false, CardMode::Full, &no_media),
+            row_estimate(&with_picture, 1, false, false, CardMode::Full, &no_media),
             collapsed_one,
             "a loading picture has no height yet"
         );
         let ready = ready_media(&[(before_key, None), (after_key, None)]);
         assert!(
-            row_estimate(&with_picture, 1, false, CardMode::Full, &ready)
+            row_estimate(&with_picture, 1, false, false, CardMode::Full, &ready)
                 >= collapsed_one + PICTURE_MAX_HEIGHT
         );
 
@@ -5503,14 +7145,14 @@ mod tests {
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, false, CardMode::Full, &no_media)
+            row_estimate(&data, 1, false, false, CardMode::Full, &no_media)
         };
         let with_rows_open = |n: usize| {
             let mut data = base.clone();
             data.checks = (0..n)
                 .map(|_| checks_row(CheckStatus::Passed, None))
                 .collect();
-            row_estimate(&data, 1, true, CardMode::Full, &no_media)
+            row_estimate(&data, 1, true, false, CardMode::Full, &no_media)
         };
         assert!(
             with_rows_open(1) > with_rows(1),
@@ -5520,11 +7162,25 @@ mod tests {
             with_rows_open(5) > with_rows_open(2),
             "each expanded check row adds height"
         );
-        let picture_only = row_estimate(&with_picture, 1, false, CardMode::PictureOnly, &ready);
+        let picture_only = row_estimate(
+            &with_picture,
+            1,
+            false,
+            false,
+            CardMode::PictureOnly,
+            &ready,
+        );
         assert!(picture_only > PICTURE_MAX_HEIGHT);
-        assert!(picture_only < row_estimate(&with_picture, 2, true, CardMode::Full, &ready));
+        assert!(picture_only < row_estimate(&with_picture, 2, true, false, CardMode::Full, &ready));
         assert_eq!(
-            row_estimate(&with_picture, 0, false, CardMode::PictureOnly, &no_media),
+            row_estimate(
+                &with_picture,
+                0,
+                false,
+                false,
+                CardMode::PictureOnly,
+                &no_media
+            ),
             0.0,
             "a picture-only card with nothing ready draws nothing"
         );
@@ -5593,6 +7249,7 @@ mod tests {
                                 mode: CardMode::PictureOnly,
                                 checks_enabled: true,
                                 current: false,
+                                busy: false,
                             },
                         );
                     },
@@ -5772,6 +7429,10 @@ mod tests {
                 detail: String::new(),
                 detail_is_command: false,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             })
             .collect();
         let items = closed_items(&rows, &statuses);
@@ -5809,6 +7470,10 @@ mod tests {
                 detail: String::new(),
                 detail_is_command: false,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             };
             let one = closed_items(&[row(0)], &[status]);
             assert!(one[0].label.starts_with("1 "), "{}", one[0].label);
@@ -5847,7 +7512,7 @@ mod tests {
                     };
                     paint_closed_item(ui, rect, egui::Id::unique(("mark", i)), &item);
                     let rect = rect.translate(egui::vec2(0.0, 300.0));
-                    checks_off_item(ui, rect, egui::Id::unique(("off", i)), "off", "tip");
+                    checks_off_item(ui, rect, egui::Id::unique(("off", i)), "off", "tip", true);
                 }
             });
             out.textures_delta.clear();
@@ -5999,6 +7664,10 @@ mod tests {
             detail: detail.into(),
             detail_is_command: true,
             started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         };
         if review == ShotReview::Stale {
             vec![
@@ -6221,6 +7890,7 @@ mod tests {
                                 mode: CardMode::Full,
                                 checks_enabled: true,
                                 current: true,
+                                busy: false,
                             },
                         );
                     },
@@ -6626,6 +8296,7 @@ mod tests {
                                         mode: CardMode::Full,
                                         checks_enabled: state.checks_enabled,
                                         current: state.current,
+                                        busy: false,
                                     },
                                 );
                             }
@@ -6647,6 +8318,7 @@ mod tests {
                                         mode: CardMode::PictureOnly,
                                         checks_enabled: true,
                                         current: false,
+                                        busy: false,
                                     },
                                 );
                             }
@@ -6726,6 +8398,10 @@ mod tests {
                 detail: "cargo clippy".into(),
                 detail_is_command: true,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             }],
             ..TurnResultData::default()
         };
@@ -6765,6 +8441,7 @@ mod tests {
                             owner: ShaderOwner::None,
                             checks_enabled: state.checks_enabled,
                             current: true,
+                            busy: false,
                         },
                     );
                     if let Some(action) = out.action {
@@ -6842,5 +8519,740 @@ mod tests {
             data.last_visual,
             Some((MediaKey::Svg(_), _, Some(_)))
         ));
+    }
+
+    #[test]
+    fn checks_off_only_runs_checks_on_an_idle_current_card() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        struct OffState {
+            data: TurnResultData,
+            files: Vec<FileChange>,
+            media: MediaCache,
+            current: bool,
+            busy: bool,
+            action: Option<ResultCardAction>,
+            card_open: bool,
+        }
+        let harness = |current: bool, busy: bool| {
+            let state = OffState {
+                data: TurnResultData {
+                    checks_off: true,
+                    ..TurnResultData::default()
+                },
+                files: Vec::new(),
+                media: MediaCache::default(),
+                current,
+                busy,
+                action: None,
+                card_open: false,
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([700.0, 500.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut OffState| {
+                        let out = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.files,
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::Full,
+                                checks_enabled: false,
+                                current: state.current,
+                                busy: state.busy,
+                            },
+                        );
+                        state.card_open = changes_summary::is_expanded(ui.ctx(), Uuid::nil());
+                        if let Some(action) = out.action {
+                            state.action = Some(action);
+                        }
+                    },
+                    state,
+                );
+            h.run_steps(2);
+            h
+        };
+
+        let mut h = harness(true, true);
+        assert_eq!(
+            h.query_all_by_label("Checks off")
+                .next()
+                .unwrap()
+                .accesskit_node()
+                .role(),
+            egui::accesskit::Role::Label
+        );
+        h.get_by_label("Checks off").click();
+        h.run_steps(2);
+        assert_eq!(h.state().action, None);
+        assert!(h.state().card_open, "disabled click toggles the card");
+
+        let mut h = harness(true, false);
+        assert_eq!(
+            h.query_all_by_label("Checks off")
+                .next()
+                .unwrap()
+                .accesskit_node()
+                .role(),
+            egui::accesskit::Role::Button
+        );
+        h.get_by_label("Checks off").click();
+        h.run_steps(2);
+        assert_eq!(h.state().action, Some(ResultCardAction::RunChecks));
+        assert!(!h.state().card_open);
+
+        let mut h = harness(false, false);
+        h.get_by_label("Checks off").click();
+        h.run_steps(2);
+        assert_eq!(h.state().action, None);
+    }
+
+    #[test]
+    #[ignore = "prints card frame timings; run with --ignored --nocapture"]
+    fn card_frame_timing() {
+        let data = TurnResultData {
+            checks: (0..20)
+                .map(|i| CheckRow {
+                    status: CheckStatus::Passed,
+                    name: format!("check {i}"),
+                    description: "A description of what the check verifies".into(),
+                    detail: format!(
+                        "cargo test -p xade --lib chat::result_card::some_long_test_name_{i} -- --exact --nocapture --quiet --test-threads=1"
+                    ),
+                    detail_is_command: true,
+                    started_at: None,
+                    ended_at: None,
+                    no_tests: false,
+                    was_failing: false,
+                    output_call: None,
+                })
+                .collect(),
+            ..TurnResultData::default()
+        };
+        let files: Vec<FileChange> = (0..40)
+            .map(|i| FileChange {
+                path: PathBuf::from(format!(
+                    "/tmp/workspace/a/very/deeply/nested/directory/for/testing/measurement/file_number_{i:02}_with_a_long_name.rs"
+                )),
+                added: 2,
+                removed: 1,
+                calls: Vec::new(),
+                owner: Owner::Own,
+            })
+            .collect();
+        let state = FitState {
+            data,
+            files,
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([760.0, 1200.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut FitState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                        },
+                    );
+                },
+                state,
+            );
+        let median = |mut samples: Vec<std::time::Duration>| {
+            samples.sort();
+            samples[samples.len() / 2]
+        };
+        // 3 closed warm-up frames.
+        h.run_steps(3);
+        // (a) first frame after expanding.
+        changes_summary::set_expanded(&h.ctx, Uuid::nil(), true);
+        let start = std::time::Instant::now();
+        h.step();
+        let expand_first = start.elapsed();
+        // (b) median of 30 steady expanded frames with "Show more" on.
+        h.ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique(("changes_rows_all", Uuid::nil())), true);
+        });
+        h.run_steps(2);
+        let mut steady = Vec::with_capacity(30);
+        for _ in 0..30 {
+            let start = std::time::Instant::now();
+            h.step();
+            steady.push(start.elapsed());
+        }
+        // (c) median of 30 frames whose width changes by 1 px each.
+        let mut resized = Vec::with_capacity(30);
+        for i in 0..30 {
+            h.set_size(egui::vec2(760.0 + i as f32, 1200.0));
+            let start = std::time::Instant::now();
+            h.step();
+            resized.push(start.elapsed());
+        }
+        let width_slowest = resized.iter().copied().max().unwrap_or_default();
+        let width_median = median(resized);
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        println!(
+            "card_frame_timing expand_first={:.3}ms steady_median={:.3}ms width_median={:.3}ms width_slowest={:.3}ms",
+            ms(expand_first),
+            ms(median(steady)),
+            ms(width_median),
+            ms(width_slowest),
+        );
+    }
+
+    #[test]
+    fn a_pass_after_a_failure_says_it_was_failing() {
+        let fail = ("cargo test", "test result: FAILED. 1 failed", true);
+        let pass = ("cargo test", "test result: ok. 3 passed; 0 failed", false);
+        let report = "pass | tests | Tests | cargo test";
+        let checks = |turn: Vec<Message>| {
+            extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks
+        };
+        let rows = checks(shell_turn(&[fail, pass], None));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, CheckStatus::Passed);
+        assert!(rows[0].was_failing, "without a report");
+        let rows = checks(shell_turn(&[fail, pass], Some(report)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, CheckStatus::Passed);
+        assert!(rows[0].was_failing, "with a report");
+
+        let rows = checks(shell_turn(&[pass], None));
+        assert!(!rows[0].was_failing, "pass only");
+        let rows = checks(shell_turn(&[pass], Some(report)));
+        assert!(!rows[0].was_failing, "pass only with report");
+
+        let rows = checks(shell_turn(
+            &[
+                ("cargo test -p one", "test result: FAILED. 1 failed", true),
+                (
+                    "cargo test -p two",
+                    "test result: ok. 2 passed; 0 failed",
+                    false,
+                ),
+            ],
+            None,
+        ));
+        assert!(rows.iter().all(|row| !row.was_failing), "another check");
+
+        let rows = checks(shell_turn(&[pass, fail], None));
+        assert_eq!(rows[0].status, CheckStatus::Failed);
+        assert!(!rows[0].was_failing, "pass then fail");
+
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+        let rows = checks(shell_turn(&[fail, ("cargo test", zero, false)], None));
+        assert_eq!(rows[0].status, CheckStatus::Ran);
+        assert!(!rows[0].was_failing, "zero tests without report");
+        let rows = checks(shell_turn(
+            &[fail, ("cargo test", zero, false)],
+            Some(report),
+        ));
+        assert_eq!(rows[0].status, CheckStatus::PassedReported);
+        assert!(!rows[0].was_failing, "zero tests with report");
+
+        let rows = extract(
+            &shell_turn(&[fail, ("cargo test", "no summary here", false)], None),
+            Path::new("/w"),
+            ProviderId::Grok,
+            &HashSet::new(),
+        )
+        .checks;
+        assert_eq!(rows[0].status, CheckStatus::Ran);
+        assert!(!rows[0].was_failing, "ran");
+        let rows = checks(shell_turn(
+            &[fail, ("./check.sh", "1 test FAILED", false)],
+            Some("pass | tests | Tests | ./check.sh"),
+        ));
+        let reported = rows.iter().find(|row| row.name == "tests").unwrap();
+        assert_eq!(reported.status, CheckStatus::PassedReported);
+        assert!(!reported.was_failing, "passed reported");
+
+        let build = ("cargo build", "Finished dev", false);
+        let rows = checks(shell_turn(&[fail, build], None));
+        assert!(rows.iter().all(|row| !row.was_failing), "another kind");
+    }
+
+    #[test]
+    fn output_call_is_the_latest_matched_run_and_none_when_not_foreground() {
+        let pass = ("cargo test", "test result: ok. 3 passed; 0 failed", false);
+        let data = extract(
+            &shell_turn(&[pass, pass], None),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].output_call.as_deref(), Some("c1"));
+        let report = "pass | tests | Tests | cargo test";
+        let data = extract(
+            &shell_turn(&[pass, pass], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].output_call.as_deref(), Some("c1"));
+
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+        let mut turn = vec![msg(Role::User, "go", None, None)];
+        let payload =
+            serde_json::json!({"command": "cargo test", "run_in_background": true}).to_string();
+        let mut call = msg(Role::ToolCall, "", Some(("Bash", "bg1")), Some(&payload));
+        call.created_at = base;
+        let mut result = msg(
+            Role::ToolResult,
+            "started",
+            Some(("Bash", "bg1")),
+            Some(r#"{"backgroundTaskId":"task-1"}"#),
+        );
+        result.created_at = base + Duration::seconds(1);
+        turn.push(call);
+        turn.push(result);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+        assert_eq!(data.checks[0].output_call, None, "background");
+
+        let ok = subagent_run(
+            "cargo test",
+            base,
+            true,
+            "test result: ok. 5 passed; 0 failed",
+        );
+        let data = extract(
+            &delegated_turn(std::slice::from_ref(&ok), report),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].output_call, None, "subagent");
+
+        let data = extract(
+            &shell_turn(&[], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks.len(), 1);
+        assert_eq!(data.checks[0].status, CheckStatus::NotConfirmed);
+        assert_eq!(data.checks[0].output_call, None, "unobserved");
+    }
+
+    #[test]
+    fn fix_failed_button_shows_only_on_an_idle_current_card_with_a_failed_check() {
+        use egui_kittest::kittest::Queryable;
+        struct ButtonState {
+            data: TurnResultData,
+            media: MediaCache,
+            current: bool,
+            busy: bool,
+            action: Option<ResultCardAction>,
+        }
+        let harness = |status: Option<CheckStatus>, current: bool, busy: bool| {
+            let checks = status
+                .map(|status| {
+                    vec![CheckRow {
+                        status,
+                        name: "tests".into(),
+                        description: "Runs tests".into(),
+                        detail: "cargo test".into(),
+                        detail_is_command: true,
+                        started_at: None,
+                        ended_at: None,
+                        no_tests: false,
+                        was_failing: false,
+                        output_call: None,
+                    }]
+                })
+                .unwrap_or_default();
+            let state = ButtonState {
+                data: TurnResultData {
+                    checks,
+                    ..Default::default()
+                },
+                media: MediaCache::default(),
+                current,
+                busy,
+                action: None,
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([700.0, 500.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut ButtonState| {
+                        let out = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &[],
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode: CardMode::Full,
+                                checks_enabled: true,
+                                current: state.current,
+                                busy: state.busy,
+                            },
+                        );
+                        if let Some(action) = out.action {
+                            state.action = Some(action);
+                        }
+                    },
+                    state,
+                );
+            h.run_steps(2);
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(2);
+            h
+        };
+
+        let mut h = harness(Some(CheckStatus::Failed), true, false);
+        assert!(h.query_by_label("Fix failed").is_some());
+        h.get_by_label("Fix failed").click();
+        h.run_steps(2);
+        let Some(ResultCardAction::FixFailed(prompt)) = &h.state().action else {
+            panic!("no fix action: {:?}", h.state().action);
+        };
+        assert!(prompt.starts_with("Fix these failed checks:\n- tests: `cargo test`\n\n"));
+
+        for (status, current, busy) in [
+            (Some(CheckStatus::Failed), false, false),
+            (Some(CheckStatus::Failed), true, true),
+            (Some(CheckStatus::Passed), true, false),
+            (None, true, false),
+        ] {
+            let h = harness(status, current, busy);
+            assert!(
+                h.query_by_label("Fix failed").is_none(),
+                "{status:?} current={current} busy={busy}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_chip_still_opens_the_script_when_output_is_clickable() {
+        use egui_kittest::kittest::Queryable;
+        struct ScriptState {
+            data: TurnResultData,
+            media: MediaCache,
+        }
+        let detail = "cat > /tmp/a <<'EOF'\nhi\nEOF\ncargo test";
+        let state = ScriptState {
+            data: TurnResultData {
+                checks: vec![CheckRow {
+                    status: CheckStatus::Passed,
+                    name: "tests".into(),
+                    description: String::new(),
+                    detail: detail.into(),
+                    detail_is_command: true,
+                    started_at: None,
+                    ended_at: None,
+                    no_tests: false,
+                    was_failing: false,
+                    output_call: Some("c0".into()),
+                }],
+                ..Default::default()
+            },
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 500.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut ScriptState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(2);
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        h.get_by_label_contains("script (4 lines)").click();
+        h.run_steps(2);
+        assert_eq!(
+            crate::chat::checks::take_open_scripts(&h.ctx),
+            vec![("script.sh".to_string(), detail.to_string())]
+        );
+    }
+
+    #[test]
+    fn closed_check_items_include_the_command_duration() {
+        let start = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: Some(start),
+            ended_at: Some(start + Duration::seconds(125)),
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+        };
+        let items = closed_items(&[row], &[CheckStatus::Passed]);
+        assert_eq!(
+            items[0].tooltip,
+            "tests\nCommand took 2m 05s, including any approval wait"
+        );
+    }
+
+    #[test]
+    #[ignore = "writes Phase 3a proof screenshots when XADE_SHOT_DIR is set"]
+    fn phase_3a_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let failed = TurnResultData {
+            checks: shot_checks(ShotReview::Idle),
+            ..TurnResultData::default()
+        };
+        let was_failing = TurnResultData {
+            checks: vec![CheckRow {
+                status: CheckStatus::Passed,
+                name: "unit tests".into(),
+                description: "Library tests".into(),
+                detail: "cargo test -p xade --lib".into(),
+                detail_is_command: true,
+                started_at: Some(start),
+                ended_at: Some(start + Duration::seconds(42)),
+                no_tests: false,
+                was_failing: true,
+                output_call: Some("c0".into()),
+            }],
+            ..TurnResultData::default()
+        };
+        let variants = [("failed-button", failed), ("was-failing", was_failing)];
+        for (variant, data) in variants {
+            for (suffix, mode) in [("dark", theme::Mode::Dark), ("light", theme::Mode::Light)] {
+                let width = 760.0;
+                let state = ShotState {
+                    data: data.clone(),
+                    files: shot_files(),
+                    reviewers: Vec::new(),
+                    review: ReviewState::Idle,
+                    owner: ShaderOwner::None,
+                    media: MediaCache::default(),
+                    card: ShotCard::Result,
+                    over_bg: false,
+                    margin: 24.0,
+                    checks_enabled: true,
+                    current: true,
+                };
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size([width, 1200.0])
+                    .with_context_setup(move |ctx| {
+                        theme::set_palette(mode, theme::Palette::preset(mode));
+                        theme::apply(ctx);
+                    })
+                    .build_ui_state(
+                        |ui, state: &mut ShotState| {
+                            ui.painter()
+                                .rect_filled(ui.max_rect(), 0.0, theme::bg_window());
+                            let rect = ui
+                                .max_rect()
+                                .shrink2(egui::vec2(state.margin, state.margin));
+                            let mut child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(rect)
+                                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            );
+                            child.set_width(rect.width());
+                            let _ = show(
+                                &mut child,
+                                &state.media,
+                                CardView {
+                                    id: Uuid::nil(),
+                                    data: &state.data,
+                                    cwd: Path::new("/tmp"),
+                                    workspace_last_edit: None,
+                                    app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                    files: &state.files,
+                                    source: Source::Edits,
+                                    reviewers: &state.reviewers,
+                                    review: state.review,
+                                    owner: state.owner,
+                                    mode: CardMode::Full,
+                                    checks_enabled: state.checks_enabled,
+                                    current: state.current,
+                                    busy: false,
+                                },
+                            );
+                        },
+                        state,
+                    );
+                crate::settings::background::set(&h.ctx, None);
+                h.run_steps(2);
+                h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                    .click();
+                h.run_steps(2);
+                let image = h.render().expect("render card");
+                let scale = image.width() as f32 / width;
+                let outline = theme::border_card();
+                let card_bottom = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| shot_outline_bottom(&clipped.shape, outline))
+                    .reduce(f32::max)
+                    .unwrap_or(width);
+                let crop_h = ((card_bottom + 24.0) * scale)
+                    .ceil()
+                    .clamp(1.0, image.height() as f32) as u32;
+                let cropped =
+                    image::imageops::crop_imm(&image, 0, 0, image.width(), crop_h).to_image();
+                cropped
+                    .save(dir.join(format!("phase3a-{variant}-{suffix}.png")))
+                    .unwrap();
+            }
+        }
+        theme::set_palette(theme::Mode::Dark, theme::Palette::preset(theme::Mode::Dark));
+        crate::settings::background::set(&egui::Context::default(), None);
+    }
+
+    #[test]
+    fn narrow_check_row_tooltip_shows_command_duration_and_open_output() {
+        use egui_kittest::kittest::Queryable;
+        struct TipState {
+            data: TurnResultData,
+            media: MediaCache,
+        }
+        let start = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let state = TipState {
+            data: TurnResultData {
+                checks: vec![CheckRow {
+                    status: CheckStatus::Passed,
+                    name: "tests".into(),
+                    description: "Runs tests".into(),
+                    detail: "cargo test -p xade --lib".into(),
+                    detail_is_command: true,
+                    started_at: Some(start),
+                    ended_at: Some(start + Duration::seconds(42)),
+                    no_tests: false,
+                    was_failing: false,
+                    output_call: Some("c0".into()),
+                }],
+                ..Default::default()
+            },
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([380.0, 500.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut TipState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(2);
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label_contains("cargo test -p xade --lib")
+                .is_none(),
+            "the command chip is hidden at narrow widths"
+        );
+        let left = h.get_by_label_contains("Passed  tests").rect();
+        h.hover_at(left.center());
+        h.run_steps(45);
+        fn text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &h.output().shapes {
+            text(&clipped.shape, &mut texts);
+        }
+        let painted = texts.join("\n");
+        let command = "cargo test -p xade --lib";
+        let duration = "Command took 42s, including any approval wait";
+        let action = "Open output";
+        let c = painted.find(command).unwrap_or_else(|| panic!("{painted}"));
+        let d = painted
+            .find(duration)
+            .unwrap_or_else(|| panic!("{painted}"));
+        let a = painted.find(action).unwrap_or_else(|| panic!("{painted}"));
+        assert!(c < d && d < a, "{painted}");
     }
 }

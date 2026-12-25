@@ -263,6 +263,10 @@ impl FeedCards {
         env: &Env,
     ) -> Option<(SessionId, conversation::CardClick)> {
         let m = members.get_mut(&id)?;
+        let busy = matches!(
+            m.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        );
         let turn = conversation::TurnView {
             messages: &m.messages,
             plan: self.plans.get(&id)?.ending_at(end)?,
@@ -273,6 +277,7 @@ impl FeedCards {
             review_running: m.review_running,
             owner,
             checks_enabled: m.session.checks_enabled,
+            busy,
             workspace_last_edit: env.workspace_last_edit,
             app_started_at: env.app_started_at,
         };
@@ -523,7 +528,7 @@ pub(super) fn team_feed(
             if click.shows_review() {
                 vm.active_tab = MultiTab::Member(id);
             }
-            click.apply(m);
+            click.apply(m, ui.ctx());
             session::flush_checks_actions(m, env);
         }
     }

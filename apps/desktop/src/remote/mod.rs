@@ -120,6 +120,7 @@ pub(crate) fn millis(t: time::OffsetDateTime) -> i64 {
 pub(crate) struct StaleTimes {
     pub app_started_at: i64,
     pub edits: HashMap<PathBuf, i64>,
+    pub files: HashMap<PathBuf, i64>,
 }
 
 impl StaleTimes {
@@ -129,7 +130,12 @@ impl StaleTimes {
             edits: app
                 .workspace_last_edit
                 .iter()
-                .map(|(root, at)| (root.clone(), millis(*at)))
+                .filter_map(|(root, at)| at.newest().map(|at| (root.clone(), millis(at))))
+                .collect(),
+            files: app
+                .workspace_last_edit
+                .iter()
+                .filter_map(|(root, at)| at.files.map(|at| (root.clone(), millis(at))))
                 .collect(),
         }
     }
@@ -138,6 +144,12 @@ impl StaleTimes {
     pub(crate) fn before(&self, cwd: &Path) -> i64 {
         self.app_started_at
             .max(self.edits.get(cwd).copied().unwrap_or(i64::MIN))
+    }
+
+    /// The later of the desktop start and the workspace folder's last non-lockfile edit.
+    pub(crate) fn files_before(&self, cwd: &Path) -> i64 {
+        self.app_started_at
+            .max(self.files.get(cwd).copied().unwrap_or(i64::MIN))
     }
 }
 

@@ -126,6 +126,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         rewind: Default::default(),
         checks_changed: None,
         run_checks: false,
+        fix_failed: None,
         computer_on: false,
         computer_waits: false,
         running_checks: Default::default(),
@@ -1075,14 +1076,14 @@ fn card_harness(vm: SessionVm) -> egui_kittest::Harness<'static, CardChat> {
 
 fn card_harness_with(
     vm: SessionVm,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
 ) -> egui_kittest::Harness<'static, CardChat> {
     card_harness_at(vm, workspace_last_edit, OffsetDateTime::UNIX_EPOCH)
 }
 
 fn card_harness_at(
     vm: SessionVm,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
     app_started_at: OffsetDateTime,
 ) -> egui_kittest::Harness<'static, CardChat> {
     let state = CardChat {
@@ -2889,7 +2890,14 @@ fn the_result_card_review_icon_states_follow_the_review() {
         v.reviewers = reviewers;
         v.review_running = running;
         v.provider_names = vec![(ProviderId::Codex, "Codex")];
-        card_harness_at(v, edited, started)
+        card_harness_at(
+            v,
+            edited.map(|at| crate::chat::result_card::LastEdit {
+                files: Some(at),
+                locks: None,
+            }),
+            started,
+        )
     };
     let epoch = OffsetDateTime::UNIX_EPOCH;
 
@@ -4144,4 +4152,27 @@ fn an_older_background_check_keeps_its_row_without_a_report() {
     assert_eq!(plans.cards().count(), 2);
     // A files-only card (`Framed`) would leave the checks to the message.
     assert!(plans.of_message(0).unwrap().hide_checks);
+}
+
+#[test]
+fn clicking_a_check_row_opens_its_output_in_a_single_session() {
+    use egui_kittest::kittest::Queryable;
+    let output = "test result: ok. 3 passed; 0 failed";
+    let messages = checks_turn(
+        "pass | tests | Tests | cargo test",
+        &[("cargo test", output, false)],
+    );
+    let mut h = card_harness(vm(messages));
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
+    h.get_by_label_contains("Passed  tests").click();
+    h.run_steps(2);
+    assert_eq!(
+        crate::chat::checks::take_open_scripts(&h.ctx),
+        vec![(
+            "output.txt".to_string(),
+            format!("$ cargo test\n\n{output}")
+        )]
+    );
 }

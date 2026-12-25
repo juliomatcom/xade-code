@@ -11,7 +11,9 @@ use super::{is_diff_review, row};
 use crate::app::SessionVm;
 use crate::chat::changes_summary::{self, ChangesCache, FileChange, ReviewState, Source};
 use crate::chat::media::{MediaCache, MediaKey};
-use crate::chat::result_card::{self, CardMode, CardView, ResultCardAction, ResultCardCache};
+use crate::chat::result_card::{
+    self, CardMode, CardView, LastEdit, ResultCardAction, ResultCardCache,
+};
 use crate::chat::shader::ShaderOwner;
 use crate::chat::turn_files::TurnChanges;
 use crate::ui::scroll_list::{self, RowSpec, Rows};
@@ -102,15 +104,17 @@ pub(crate) fn tree_in_turn<'a>(
     turn: &[Message],
     turn_files: &'a HashMap<Uuid, TurnChanges>,
 ) -> Option<(Uuid, &'a TurnChanges)> {
-    turn_files
-        .iter()
-        .filter(|(_, changes)| !changes.files.is_empty())
-        .filter_map(|(anchor, changes)| {
-            let at = turn.iter().position(|m| m.id == *anchor)?;
-            Some((at, *anchor, changes))
-        })
-        .max_by_key(|(at, ..)| *at)
-        .map(|(_, anchor, changes)| (anchor, changes))
+    if turn_files.is_empty() {
+        return None;
+    }
+    for message in turn.iter().rev() {
+        if let Some(changes) = turn_files.get(&message.id) {
+            if !changes.files.is_empty() {
+                return Some((message.id, changes));
+            }
+        }
+    }
+    None
 }
 
 /// The card of one finished turn and what its messages leave to it.
@@ -194,10 +198,7 @@ impl TurnPlans {
                 }
                 Some(TurnCardKind::Row) => (Vec::new(), true),
                 Some(TurnCardKind::Framed) => (Vec::new(), false),
-                None => (
-                    Vec::new(),
-                    data.reported && !result_card::reply_is_only_checks(turn),
-                ),
+                None => (Vec::new(), data.reported && !data.only_checks),
             };
             turns.push(TurnPlan {
                 start,
@@ -239,7 +240,8 @@ pub(crate) struct TurnView<'a> {
     pub review_running: Option<ProviderId>,
     pub owner: ShaderOwner,
     pub checks_enabled: bool,
-    pub workspace_last_edit: Option<OffsetDateTime>,
+    pub busy: bool,
+    pub workspace_last_edit: Option<LastEdit>,
     pub app_started_at: OffsetDateTime,
 }
 
@@ -260,13 +262,38 @@ impl CardClick {
         matches!(self.action, Some(ResultCardAction::ScrollReview(_)))
     }
 
-    pub fn apply(self, vm: &mut SessionVm) {
+    pub fn apply(self, vm: &mut SessionVm, ctx: &egui::Context) {
         if self.review.is_some() {
             vm.review_pick = self.review;
         }
         match self.action {
             Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
             Some(ResultCardAction::RunChecks) => vm.run_checks = true,
+            Some(ResultCardAction::FixFailed(text)) => vm.fix_failed = Some(text),
+            Some(ResultCardAction::OpenOutput(call_id)) => {
+                let Some(result) = vm.messages.iter().find(|m| {
+                    m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(call_id.as_str())
+                }) else {
+                    return;
+                };
+                let Some(command) = vm
+                    .messages
+                    .iter()
+                    .find(|m| {
+                        m.role == Role::ToolCall
+                            && m.tool_use_id.as_deref() == Some(call_id.as_str())
+                    })
+                    .and_then(|call| {
+                        let tool = call.tool_name.as_deref()?;
+                        let payload = call.tool_payload_json.as_deref().unwrap_or_default();
+                        result_card::shell_command(tool, payload).map(|(command, _)| command)
+                    })
+                else {
+                    return;
+                };
+                let text = format!("$ {command}\n\n{}", result.content_text);
+                crate::chat::checks::request_open_script(ctx, "output.txt".to_string(), text);
+            }
             None => {}
         }
         if let Some((anchor, n)) = self.tree_file {
@@ -314,6 +341,7 @@ impl TurnView<'_> {
             stale: review.created_at < self.app_started_at
                 || self
                     .workspace_last_edit
+                    .and_then(|edited| edited.newest())
                     .is_some_and(|edited| review.created_at < edited),
         }
     }
@@ -329,14 +357,20 @@ impl TurnView<'_> {
         let kind = self.plan.kind?;
         let turn = &self.messages[self.plan.start..=self.plan.end];
         let id = turn.last()?.id;
-        let tree: Option<(Uuid, Vec<FileChange>)> = caches
-            .tree(turn)
-            .map(|(anchor, c)| (anchor, c.files.iter().map(FileChange::from).collect()));
-        let (files, source) = match &tree {
-            Some((_, list)) => (list.as_slice(), Source::Tree),
-            None => (caches.changes.get(turn, self.cwd), Source::Edits),
+        let TurnCaches {
+            changes,
+            result_cards,
+            turn_files,
+            running,
+        } = caches;
+        let tree =
+            tree_in_turn(turn, turn_files).map(|(anchor, changes)| (anchor, changes.files.len()));
+        let file_count = match tree {
+            Some((_, count)) => count,
+            None => changes.get(turn, self.cwd).len(),
         };
         let open = changes_summary::is_expanded(ui.ctx(), id);
+        let show_all = changes_summary::shows_all(ui.ctx(), id);
         let result = match kind {
             TurnCardKind::Full => Some(CardMode::Full),
             TurnCardKind::Row => Some(CardMode::Row),
@@ -346,23 +380,31 @@ impl TurnView<'_> {
         .map(|mode| {
             (
                 mode,
-                caches
-                    .result_cards
-                    .get(turn, self.cwd, self.provider, caches.running),
+                result_cards.get(turn, self.cwd, self.provider, running),
             )
         });
         let spec = RowSpec {
             key: scroll_list::key((id, "changes")),
             estimate: match result {
                 Some((mode, data)) => {
-                    result_card::row_estimate(data, files.len(), open, mode, media)
+                    result_card::row_estimate(data, file_count, open, show_all, mode, media)
                 }
-                None => changes_summary::row_estimate(files.len(), open),
+                None => changes_summary::row_estimate(file_count, open, show_all),
             },
             force: false,
         };
         let mut click = CardClick::default();
         rows.row(ui, spec, |ui| {
+            let tree_files: Option<Vec<FileChange>> = tree.map(|(anchor, _)| {
+                turn_files
+                    .get(&anchor)
+                    .map(|changes| changes.files.iter().map(FileChange::from).collect())
+                    .unwrap_or_default()
+            });
+            let (files, source) = match &tree_files {
+                Some(list) => (list.as_slice(), Source::Tree),
+                None => (changes.get(turn, self.cwd), Source::Edits),
+            };
             row(ui, |ui| {
                 let (file, review) = match result {
                     Some((mode, data)) => {
@@ -395,6 +437,7 @@ impl TurnView<'_> {
                                 mode,
                                 checks_enabled: self.checks_enabled,
                                 current: mode == CardMode::Full,
+                                busy: self.busy,
                             },
                         );
                         click.action = card.action;
@@ -415,8 +458,8 @@ impl TurnView<'_> {
                     }
                 };
                 click.review = review;
-                match (file, &tree) {
-                    (Some(n), Some((anchor, _))) => click.tree_file = Some((*anchor, n)),
+                match (file, tree) {
+                    (Some(n), Some((anchor, _))) => click.tree_file = Some((anchor, n)),
                     (Some(n), None) => click.edits = files.get(n).map(|f| f.calls.clone()),
                     (None, _) => {}
                 }
@@ -446,4 +489,71 @@ pub(crate) fn starts_turn(m: &Message) -> bool {
 /// Whether `m` begins a new card turn: a user prompt, or the first message of an autonomous turn.
 pub(crate) fn starts_card_turn(m: &Message) -> bool {
     starts_turn(m) || m.starts_turn
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::chat::turn_files::TurnFile;
+    use std::path::PathBuf;
+    use xade_core::SessionId;
+
+    fn msg() -> Message {
+        Message {
+            id: Uuid::new_v4(),
+            session_id: SessionId::new(),
+            seq: 0,
+            role: Role::Assistant,
+            content_text: String::new(),
+            thinking_text: None,
+            tool_name: None,
+            tool_use_id: None,
+            tool_payload_json: None,
+            is_error: false,
+            created_at: OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+            starts_turn: false,
+        }
+    }
+
+    fn changes(name: &str) -> TurnChanges {
+        TurnChanges {
+            files: vec![TurnFile {
+                path: PathBuf::from(format!("/tmp/{name}")),
+                added: 1,
+                removed: 0,
+                old: String::new(),
+                new: "x".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tree_in_turn_picks_the_latest_anchor_with_files() {
+        let first = msg();
+        let later = msg();
+        let mut files = HashMap::new();
+        files.insert(first.id, changes("first.rs"));
+        files.insert(later.id, changes("later.rs"));
+        let turn = [first.clone(), later.clone()];
+        let (anchor, found) = tree_in_turn(&turn, &files).unwrap();
+        assert_eq!(anchor, later.id, "later anchor wins");
+        assert_eq!(found.files[0].path, PathBuf::from("/tmp/later.rs"));
+
+        let mut empty_later = HashMap::new();
+        empty_later.insert(first.id, changes("first.rs"));
+        empty_later.insert(later.id, TurnChanges::default());
+        let (anchor, _) = tree_in_turn(&turn, &empty_later).unwrap();
+        assert_eq!(anchor, first.id, "an empty later anchor is skipped");
+
+        let other = msg();
+        let mut other_turn = HashMap::new();
+        other_turn.insert(other.id, changes("other.rs"));
+        assert!(tree_in_turn(&turn, &other_turn).is_none());
+        assert!(tree_in_turn(&turn, &HashMap::new()).is_none());
+    }
 }

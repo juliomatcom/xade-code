@@ -3,6 +3,7 @@
 use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
 
+use crate::chat::result_card::LastEdit;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
 
@@ -60,13 +61,21 @@ pub struct CheckRow {
     pub detail_is_command: bool,
     /// When the observed run started, for staleness; `None` when never observed.
     pub started_at: Option<OffsetDateTime>,
+    /// When the observed run ended; `None` for background commands or when not observed.
+    pub ended_at: Option<OffsetDateTime>,
+    /// A test run that ran zero tests.
+    pub no_tests: bool,
+    /// A pass that was failing earlier in the turn.
+    pub was_failing: bool,
+    /// The tool call id of the matched run, to open its output; `None` when not observed.
+    pub output_call: Option<String>,
 }
 
 impl CheckRow {
     /// Applies the freshness rule: an edit after the check, or a restored session, is out of date.
     pub fn shown_status(
         &self,
-        workspace_last_edit: Option<OffsetDateTime>,
+        workspace_last_edit: Option<LastEdit>,
         app_started_at: OffsetDateTime,
     ) -> CheckStatus {
         if matches!(
@@ -74,7 +83,13 @@ impl CheckRow {
             CheckStatus::Passed | CheckStatus::PassedReported
         ) {
             if let Some(at) = self.started_at {
-                if at < app_started_at || workspace_last_edit.is_some_and(|t| t > at) {
+                let files_changed = workspace_last_edit
+                    .and_then(|edit| edit.files)
+                    .is_some_and(|t| t > at);
+                let locks_changed = workspace_last_edit
+                    .and_then(|edit| edit.locks)
+                    .is_some_and(|t| t > self.ended_at.unwrap_or(at));
+                if at < app_started_at || files_changed || locks_changed {
                     return CheckStatus::OutOfDate;
                 }
             }
@@ -106,6 +121,10 @@ pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
                 detail: check.detail.clone(),
                 detail_is_command,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             }
         })
         .collect();
@@ -220,6 +239,12 @@ pub(crate) fn status_line(status: CheckStatus) -> String {
 /// Hover text and accessible explanation of one check row.
 pub(crate) fn row_tooltip(row: &CheckRow, status: CheckStatus) -> String {
     let mut lines = vec![status_line(status)];
+    if row.was_failing && status == CheckStatus::Passed {
+        lines.push(crate::i18n::t().chat.checks_was_failing.to_string());
+    }
+    if row.no_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported) {
+        lines.push(crate::i18n::t().chat.checks_no_tests.to_string());
+    }
     if !row.description.is_empty() {
         lines.push(row.description.clone());
     }
@@ -230,6 +255,44 @@ pub(crate) fn row_tooltip(row: &CheckRow, status: CheckStatus) -> String {
                 .into_owned(),
         );
     }
+    lines.join("\n")
+}
+
+/// The command's duration as a tooltip line, when both times exist and it took at least a second.
+pub(crate) fn duration_tooltip(row: &CheckRow) -> Option<String> {
+    let started = row.started_at?;
+    let ended = row.ended_at?;
+    let secs = (ended - started).whole_seconds();
+    if secs < 1 {
+        return None;
+    }
+    let duration = if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    };
+    Some((crate::i18n::t().chat.checks_command_took)(&duration))
+}
+
+fn with_duration(row: &CheckRow, text: String) -> String {
+    match duration_tooltip(row) {
+        Some(duration) => format!("{text}\n{duration}"),
+        None => text,
+    }
+}
+
+/// Tooltip of a row whose left label opens its observed output: detail, duration, then action.
+fn output_tooltip(row: &CheckRow, chip_text: &str) -> String {
+    let mut lines = Vec::new();
+    if !row.detail.is_empty() {
+        lines.push(chip_text.to_string());
+    }
+    if let Some(duration) = duration_tooltip(row) {
+        lines.push(duration);
+    }
+    lines.push(crate::i18n::t().chat.checks_open_output.to_string());
     lines.join("\n")
 }
 
@@ -267,6 +330,188 @@ fn clip_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> Strin
     let mut candidate: String = chars[..fits].iter().collect();
     candidate.push_str(ellipsis);
     candidate
+}
+
+/// At most `max_chars` chars of `text`, cut on a char boundary.
+fn prefix_chars(text: &str, max_chars: usize) -> &str {
+    match text.char_indices().nth(max_chars) {
+        Some((at, _)) => &text[..at],
+        None => text,
+    }
+}
+
+fn redirection_len(bytes: &[u8], i: usize) -> Option<usize> {
+    let b = *bytes.get(i)?;
+    if b == b'&' && bytes.get(i + 1) == Some(&b'>') {
+        return Some(if bytes.get(i + 2) == Some(&b'>') {
+            3
+        } else {
+            2
+        });
+    }
+    if b != b'<' && b != b'>' {
+        return None;
+    }
+    let mut len = 1;
+    let next = bytes.get(i + 1).copied();
+    if matches!(next, Some(b'<' | b'>' | b'&' | b'|')) {
+        len = 2;
+        if b == b'<' && next == Some(b'<') && bytes.get(i + 2) == Some(&b'<') {
+            len = 3;
+        }
+    }
+    if bytes.get(i + len - 1) == Some(&b'&') {
+        let mut end = i + len;
+        if bytes.get(end) == Some(&b'-') {
+            end += 1;
+        } else {
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+        }
+        len = end - i;
+    }
+    Some(len)
+}
+
+/// Byte length of an unquoted shell operator at `i`: `|`, `||`, `&&`, `;`, `&` or a
+/// redirection (`>`, `>>`, `<`, `2>&1`, ...).
+fn operator_len(text: &str, i: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let b = *bytes.get(i)?;
+    if b.is_ascii_digit() {
+        let mut end = i;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        let redir = redirection_len(bytes, end)?;
+        return Some(end - i + redir);
+    }
+    match b {
+        b'|' => Some(if bytes.get(i + 1) == Some(&b'|') {
+            2
+        } else {
+            1
+        }),
+        b'&' if bytes.get(i + 1) == Some(&b'&') => Some(2),
+        b'&' if bytes.get(i + 1) == Some(&b'>') => redirection_len(bytes, i),
+        b'&' | b';' => Some(1),
+        b'<' | b'>' => redirection_len(bytes, i),
+        _ => None,
+    }
+}
+
+/// A one-pass, quote-aware shell command job for a check chip.
+fn command_job(command: &str, font: &egui::FontId) -> egui::text::LayoutJob {
+    let text = prefix_chars(command, 300);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let mut append = |piece: &str, color: egui::Color32| {
+        if piece.is_empty() {
+            return;
+        }
+        job.append(
+            piece,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                ..Default::default()
+            },
+        );
+    };
+    let mut i = 0;
+    let mut command_start = true;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or_default();
+        if c.is_whitespace() {
+            let start = i;
+            while i < text.len() {
+                let next = text[i..].chars().next().unwrap_or_default();
+                if !next.is_whitespace() {
+                    break;
+                }
+                i += next.len_utf8();
+            }
+            append(&text[start..i], theme::text_muted());
+            continue;
+        }
+        if let Some(len) = operator_len(text, i) {
+            let operator = &text[i..i + len];
+            append(operator, theme::text_muted());
+            i += len;
+            if matches!(operator, "|" | "||" | "&&" | ";" | "&") {
+                command_start = true;
+            }
+            continue;
+        }
+        // One word, split into unquoted and quoted segments.
+        let start = i;
+        let mut segments: Vec<(usize, usize, bool)> = Vec::new();
+        let mut segment_start = i;
+        while i < text.len() {
+            let c = text[i..].chars().next().unwrap_or_default();
+            if c == '\'' || c == '"' {
+                if segment_start < i {
+                    segments.push((segment_start, i, false));
+                }
+                let quote = c;
+                let quote_start = i;
+                i += quote.len_utf8();
+                while i < text.len() {
+                    let qc = text[i..].chars().next().unwrap_or_default();
+                    if qc == '\\' && quote == '"' {
+                        i += 1;
+                        if i < text.len() {
+                            let escaped = text[i..].chars().next().unwrap_or_default();
+                            i += escaped.len_utf8();
+                        }
+                        continue;
+                    }
+                    i += qc.len_utf8();
+                    if qc == quote {
+                        break;
+                    }
+                }
+                segments.push((quote_start, i, true));
+                segment_start = i;
+                continue;
+            }
+            if c == '\\' {
+                i += c.len_utf8();
+                if i < text.len() {
+                    let escaped = text[i..].chars().next().unwrap_or_default();
+                    i += escaped.len_utf8();
+                }
+                continue;
+            }
+            if c.is_whitespace() || operator_len(text, i).is_some() {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        if segment_start < i {
+            segments.push((segment_start, i, false));
+        }
+        let word = &text[start..i];
+        let env = crate::chat::result_card::is_env_assignment(word);
+        let base = if command_start && env {
+            theme::text_muted()
+        } else if command_start {
+            command_start = false;
+            theme::text()
+        } else if word.starts_with('-') {
+            theme::accent()
+        } else {
+            theme::text_muted()
+        };
+        for (s, e, quoted) in segments {
+            append(&text[s..e], if quoted { theme::text() } else { base });
+        }
+    }
+    job
 }
 
 fn badge_width(ui: &egui::Ui, icon: &str, name: &str) -> f32 {
@@ -339,7 +584,7 @@ fn plus_badge(ui: &mut egui::Ui, hidden: usize, failed: bool) -> egui::Response 
 pub fn show_rows(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
     id: egui::Id,
 ) {
@@ -351,7 +596,7 @@ pub fn show_rows_with_cut(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
     cut: usize,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
     id: egui::Id,
 ) {
@@ -370,19 +615,84 @@ pub fn show_rows_with_cut(
         open = !open;
         set_expanded(ui.ctx(), id, open);
     }
-    show_cut_and_rows(ui, rows, cut, open, workspace_last_edit, app_started_at);
+    let _ = show_cut_and_rows(ui, rows, cut, open, workspace_last_edit, app_started_at);
+}
+
+/// What a click in the expanded checks asked for.
+pub(crate) enum ExpandedClick {
+    /// The "Fix failed" button.
+    FixFailed,
+    /// The left label of a row with observed output.
+    OpenOutput(String),
 }
 
 /// Expanded checks of a card: the cut count (when reported rows were cut) and one row per
 /// check. The collapsed row, arrow and combined files drawer are drawn by the caller.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_expanded_rows(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
     cut: usize,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
-) {
-    show_cut_and_rows(ui, rows, cut, true, workspace_last_edit, app_started_at);
+    current: bool,
+    busy: bool,
+) -> Option<ExpandedClick> {
+    let clicked = show_cut_and_rows(ui, rows, cut, true, workspace_last_edit, app_started_at);
+    if clicked.is_some() {
+        return clicked;
+    }
+    let has_failed = rows
+        .iter()
+        .any(|row| row.shown_status(workspace_last_edit, app_started_at) == CheckStatus::Failed);
+    if current && !busy && has_failed {
+        ui.add_space(4.0);
+        let button = egui::Button::new(
+            RichText::new(crate::i18n::t().chat.checks_fix_failed)
+                .small()
+                .color(theme::accent()),
+        )
+        .fill(theme::glass(theme::bg_terminal()))
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(theme::BUTTON_RADIUS))
+        .min_size(egui::Vec2::ZERO);
+        if ui
+            .add(button)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            return Some(ExpandedClick::FixFailed);
+        }
+    }
+    None
+}
+
+/// The visible message the "Fix failed" button sends.
+pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
+    let t = &crate::i18n::t().chat;
+    let mut out = String::from(t.checks_fix_failed_header);
+    for row in rows.iter().take(5) {
+        out.push_str("\n- ");
+        out.push_str(&row.name);
+        let detail = row.detail.trim();
+        if row.detail_is_command
+            && !detail.is_empty()
+            && !detail.contains('\n')
+            && detail.chars().count() <= 200
+            && !detail.contains('`')
+        {
+            out.push_str(": `");
+            out.push_str(detail);
+            out.push('`');
+        }
+    }
+    if rows.len() > 5 {
+        out.push('\n');
+        out.push_str(&(t.checks_fix_failed_more)(rows.len() - 5));
+    }
+    out.push_str("\n\n");
+    out.push_str(t.checks_fix_failed_tail);
+    out
 }
 
 fn show_cut_and_rows(
@@ -390,9 +700,9 @@ fn show_cut_and_rows(
     rows: &[CheckRow],
     cut: usize,
     open: bool,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
-) {
+) -> Option<ExpandedClick> {
     if cut > 0 {
         ui.add_space(2.0);
         ui.label(
@@ -404,9 +714,12 @@ fn show_cut_and_rows(
     if open {
         ui.add_space(4.0);
         for row in rows {
-            expanded_row(ui, row, workspace_last_edit, app_started_at);
+            if let Some(clicked) = expanded_row(ui, row, workspace_last_edit, app_started_at) {
+                return Some(clicked);
+            }
         }
     }
+    None
 }
 
 /// The checks shield, outlined in black like a CLI's mark; struck through while off.
@@ -552,7 +865,7 @@ pub(crate) fn shield_button(
 fn badge_row(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
     open: bool,
     id: egui::Id,
@@ -681,7 +994,7 @@ fn open_script_id() -> egui::Id {
     egui::Id::unique(("xade_checks", "open_script"))
 }
 
-fn request_open_script(ctx: &egui::Context, name: String, script: String) {
+pub(crate) fn request_open_script(ctx: &egui::Context, name: String, script: String) {
     let id = open_script_id();
     ctx.data_mut(|d| {
         let mut queue = d.get_temp::<Vec<(String, String)>>(id).unwrap_or_default();
@@ -700,9 +1013,9 @@ pub(crate) fn take_open_scripts(ctx: &egui::Context) -> Vec<(String, String)> {
 fn expanded_row(
     ui: &mut egui::Ui,
     row: &CheckRow,
-    workspace_last_edit: Option<OffsetDateTime>,
+    workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
-) {
+) -> Option<ExpandedClick> {
     let status = row.shown_status(workspace_last_edit, app_started_at);
     let (icon, color) = badge_visual(tone(status));
     let width = ui.available_width();
@@ -727,16 +1040,17 @@ fn expanded_row(
     } else {
         0.0
     };
-    let command_max = if show_command {
+    let command_chip = show_command && row.detail_is_command && !script_chip;
+    // The chip's padding and trailing icon come out of the room, not out of a command
+    // that fits it.
+    let room = ((width * 0.35).max(100.0) - 2.0 * cmd_pad_x - script_suffix_width).max(0.0);
+    let command_max = if show_command && !command_chip {
         let natural = text_width(ui, &chip_text, &detail_font);
-        // The chip's padding and trailing icon come out of the room, not out of a command
-        // that fits it.
-        let room = ((width * 0.35).max(100.0) - 2.0 * cmd_pad_x - script_suffix_width).max(0.0);
         natural.min(room)
     } else {
         0.0
     };
-    let clipped_command = if show_command {
+    let clipped_command = if show_command && !command_chip {
         clip_text(&chip_text, command_max, |s| text_width(ui, s, &detail_font))
     } else {
         String::new()
@@ -746,8 +1060,24 @@ fn expanded_row(
     } else {
         clipped_command.clone()
     };
+    let command_galley = if command_chip {
+        // The text can only be cut between characters, so a width in whole characters keeps the
+        // layout cached while the card resizes; text far past the room is never laid out.
+        let char_width = ui.fonts_mut(|f| f.glyph_width(&detail_font, '0')).max(1.0);
+        let columns = (room / char_width).floor();
+        let shown = prefix_chars(detail, (2.0 * columns + 1.0).max(0.0) as usize);
+        let mut job = command_job(shown, &detail_font);
+        job.wrap.max_width = columns * char_width + 0.5;
+        Some(ui.fonts_mut(|f| f.layout_job(job)))
+    } else {
+        None
+    };
     let command_width = if show_command {
-        text_width(ui, &chip_display, &detail_font)
+        if let Some(galley) = &command_galley {
+            galley.size().x
+        } else {
+            text_width(ui, &chip_display, &detail_font)
+        }
     } else {
         0.0
     };
@@ -787,6 +1117,14 @@ fn expanded_row(
         append(&mut job, " ", body.clone(), color);
     }
     append(&mut job, status_word(status), body.clone(), color);
+    if row.was_failing && status == CheckStatus::Passed {
+        append(
+            &mut job,
+            &format!("  {}", crate::i18n::t().chat.checks_was_failing),
+            body.clone(),
+            theme::text_muted(),
+        );
+    }
     if row.status == CheckStatus::PassedReported && status != CheckStatus::OutOfDate {
         append(
             &mut job,
@@ -818,22 +1156,34 @@ fn expanded_row(
         child.add_space(ROW_SPINNER_GAP);
     }
     let clickable_script = is_script && !show_command;
-    let sense = if clickable_script {
+    let clickable_output = !clickable_script && row.output_call.is_some();
+    let sense = if clickable_script || clickable_output {
         Sense::click()
     } else {
         Sense::hover()
     };
     let left = child.add(egui::Label::new(job).sense(sense));
+    let mut clicked_output = None;
     let left = if clickable_script {
         if left.clicked() {
             request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
         }
         left.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::t().chat.checks_open_script)
+            .on_hover_text(with_duration(
+                row,
+                crate::i18n::t().chat.checks_open_script.to_string(),
+            ))
+    } else if clickable_output {
+        if left.clicked() {
+            clicked_output = row.output_call.clone();
+        }
+        let tip = output_tooltip(row, chip_text.as_ref());
+        left.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip)
     } else if detail.is_empty() || is_script {
         left
     } else {
-        left.on_hover_text(detail)
+        left.on_hover_text(with_duration(row, detail.to_string()))
     };
     let remaining = (left_width - left.rect.width()).max(0.0);
     child.add_space(remaining);
@@ -842,7 +1192,11 @@ fn expanded_row(
         if row.detail_is_command {
             let bg_slot = child.painter().add(egui::Shape::Noop);
             child.add_space(cmd_pad_x);
-            let resp = if script_chip {
+            let resp = if let Some(galley) = command_galley {
+                child
+                    .add(egui::Label::new(galley).sense(Sense::hover()))
+                    .on_hover_text(with_duration(row, detail.to_string()))
+            } else if script_chip {
                 let resp = child.add(
                     egui::Label::new(
                         RichText::new(&chip_display)
@@ -856,22 +1210,12 @@ fn expanded_row(
                     request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(crate::i18n::t().chat.checks_open_script)
+                    .on_hover_text(with_duration(
+                        row,
+                        crate::i18n::t().chat.checks_open_script.to_string(),
+                    ))
             } else {
-                let mut job = (*crate::chat::rich::markdown::highlight_code(
-                    ui,
-                    &detail_font,
-                    theme::text_muted(),
-                    "sh",
-                    &clipped_command,
-                ))
-                .clone();
-                job.wrap.max_rows = 1;
-                job.wrap.max_width = command_width;
-                job.wrap.overflow_character = Some('\u{2026}');
-                child
-                    .add(egui::Label::new(job).sense(Sense::hover()).truncate())
-                    .on_hover_text(detail)
+                return clicked_output.map(ExpandedClick::OpenOutput);
             };
             child.add_space(cmd_pad_x);
             let pill = egui::Rect::from_min_max(
@@ -903,9 +1247,10 @@ fn expanded_row(
                     .sense(Sense::hover())
                     .truncate(),
                 )
-                .on_hover_text(detail);
+                .on_hover_text(with_duration(row, detail.to_string()));
         }
     }
+    clicked_output.map(ExpandedClick::OpenOutput)
 }
 
 #[cfg(test)]
@@ -1047,6 +1392,10 @@ mod tests {
                 detail: String::new(),
                 detail_is_command: false,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             },
             CheckRow {
                 status: CheckStatus::Failed,
@@ -1055,6 +1404,10 @@ mod tests {
                 detail: String::new(),
                 detail_is_command: false,
                 started_at: None,
+                ended_at: None,
+                no_tests: false,
+                was_failing: false,
+                output_call: None,
             },
         ];
         let mut ordered = rows;
@@ -1100,6 +1453,10 @@ mod tests {
             detail: "cargo test".into(),
             detail_is_command: true,
             started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         };
         assert_eq!(tone(row.status), CheckTone::Grey);
         assert_eq!(
@@ -1180,6 +1537,10 @@ mod tests {
             detail: "cargo fmt --check".into(),
             detail_is_command: true,
             started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed);
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
@@ -1196,6 +1557,10 @@ mod tests {
             detail: "cat > /tmp/a <<'EOF'\nhi\nEOF\ncargo test".into(),
             detail_is_command: true,
             started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed);
         assert_eq!(tip, "Passed\nAll tests\nscript (4 lines)");
@@ -1257,5 +1622,301 @@ mod tests {
         assert_eq!(out, expected);
         assert!(out.chars().count() <= 12);
         assert!(calls.get() <= 12, "{} measure calls", calls.get());
+    }
+
+    #[test]
+    fn command_chip_ellipsizes_long_commands_and_shows_short_ones_whole() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let long = "cargo test -p xade --lib chat::result_card::some_really_long_test_name -- --exact --nocapture";
+        let row = |name: &str, detail: &str| CheckRow {
+            status: CheckStatus::Passed,
+            name: name.into(),
+            description: String::new(),
+            detail: detail.into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+        };
+        let long_row = row("long", long);
+        let short_row = row("short", "cargo test");
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(760.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            expanded_row(ui, &long_row, None, OffsetDateTime::UNIX_EPOCH);
+            expanded_row(ui, &short_row, None, OffsetDateTime::UNIX_EPOCH);
+        });
+        out.textures_delta.clear();
+        fn collect(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut galleys = Vec::new();
+        for clipped in &out.shapes {
+            collect(&clipped.shape, &mut galleys);
+        }
+        let drawn = |galley: &egui::Galley| -> String {
+            galley
+                .rows
+                .iter()
+                .flat_map(|row| row.row.glyphs.iter().map(|glyph| glyph.chr))
+                .collect()
+        };
+        let chips: Vec<String> = galleys
+            .iter()
+            .filter(|galley| galley.text().starts_with("cargo test"))
+            .map(|galley| drawn(galley))
+            .collect();
+        assert_eq!(chips.len(), 2, "{chips:?}");
+        assert!(
+            chips.iter().any(|text| text == "cargo test"),
+            "short command shown whole: {chips:?}"
+        );
+        assert!(
+            chips
+                .iter()
+                .any(|text| text.starts_with("cargo test") && text.ends_with('…')),
+            "long command ends in an ellipsis: {chips:?}"
+        );
+    }
+
+    fn job_color_at(job: &egui::text::LayoutJob, byte: usize) -> egui::Color32 {
+        job.sections
+            .iter()
+            .find(|section| section.byte_range.start.0 <= byte && byte < section.byte_range.end.0)
+            .unwrap()
+            .format
+            .color
+    }
+
+    #[test]
+    fn command_job_round_trips_text_and_colors_tokens() {
+        let font = egui::FontId::monospace(12.0);
+        let command = r#"FOO=1 cargo test --lib "a|b" 2>&1 | tail -3"#;
+        let job = command_job(command, &font);
+        assert_eq!(job.text, command);
+        let quoted_pipe = job.text.find("\"a|b\"").unwrap() + 2;
+        assert_eq!(
+            job_color_at(&job, quoted_pipe),
+            theme::text(),
+            "the quoted pipe is a string"
+        );
+        let operator_pipe = job.text.rfind('|').unwrap();
+        assert_eq!(
+            job_color_at(&job, operator_pipe),
+            theme::text_muted(),
+            "the last pipe is an operator"
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("FOO=1").unwrap()),
+            theme::text_muted()
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("cargo").unwrap()),
+            theme::text()
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("--lib").unwrap()),
+            theme::accent()
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("2>&1").unwrap()),
+            theme::text_muted()
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("tail").unwrap()),
+            theme::text()
+        );
+        assert_eq!(
+            job_color_at(&job, job.text.find("-3").unwrap()),
+            theme::accent()
+        );
+        let background = command_job("sleep 1 & cargo test", &font);
+        assert_eq!(
+            job_color_at(&background, background.text.find("cargo").unwrap()),
+            theme::text(),
+            "a lone ampersand starts a new command"
+        );
+    }
+
+    #[test]
+    fn command_job_cuts_at_300_chars_and_handles_unclosed_quotes_and_multibyte() {
+        let font = egui::FontId::monospace(12.0);
+        let unclosed = "cargo test \"unterminated";
+        let job = command_job(unclosed, &font);
+        assert_eq!(job.text, unclosed);
+        let quote = unclosed.find('"').unwrap();
+        assert_eq!(job_color_at(&job, quote), theme::text());
+
+        let long = format!("echo {}", "é".repeat(400));
+        let job = command_job(&long, &font);
+        let expected: String = long.chars().take(300).collect();
+        assert_eq!(job.text, expected);
+        assert_eq!(job.text.chars().count(), 300);
+
+        let ascii_long = "a".repeat(400);
+        let job = command_job(&ascii_long, &font);
+        assert_eq!(job.text, "a".repeat(300));
+    }
+
+    fn failed_row(name: &str, detail: &str, detail_is_command: bool) -> CheckRow {
+        CheckRow {
+            status: CheckStatus::Failed,
+            name: name.into(),
+            description: String::new(),
+            detail: detail.into(),
+            detail_is_command,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+        }
+    }
+
+    #[test]
+    fn fix_failed_prompt_lists_five_checks_and_summarizes_the_rest() {
+        let one = failed_row("tests", "cargo test -p xade", true);
+        assert_eq!(
+            fix_failed_prompt(&[&one]),
+            "Fix these failed checks:\n\
+             - tests: `cargo test -p xade`\n\
+             \n\
+             Run each one again first. For each, say whether the failure comes from the current changes, was there before, or is uncertain, and why. Fix only the ones the current changes caused. Do not weaken, skip or delete a test to make it pass.\n\
+             Then run them again and report the result."
+        );
+        let rows: Vec<CheckRow> = (0..7)
+            .map(|i| failed_row(&format!("check {i}"), &format!("cargo test {i}"), true))
+            .collect();
+        let refs: Vec<&CheckRow> = rows.iter().collect();
+        let prompt = fix_failed_prompt(&refs);
+        for i in 0..5 {
+            assert!(prompt.contains(&format!("- check {i}: `cargo test {i}`")));
+        }
+        assert!(!prompt.contains("check 5") && !prompt.contains("check 6"));
+        assert!(prompt.contains("- and 2 more"));
+    }
+
+    #[test]
+    fn fix_failed_prompt_shows_only_one_short_backtick_free_command() {
+        let multiline = failed_row("script", "echo one\necho two", true);
+        let long = failed_row("long", &format!("cargo test {}", "x".repeat(190)), true);
+        let backtick = failed_row("ticks", "cargo test `x`", true);
+        let not_command = failed_row("skip", "not a command", false);
+        let exactly_200 = failed_row("fit", &format!("cargo test {}", "x".repeat(189)), true);
+        for row in [&multiline, &long, &backtick, &not_command] {
+            let prompt = fix_failed_prompt(&[row]);
+            assert!(prompt.contains(&format!("- {}\n", row.name)), "{prompt}");
+            assert!(!prompt.contains(&format!("- {}:", row.name)), "{prompt}");
+        }
+        let prompt = fix_failed_prompt(&[&exactly_200]);
+        assert!(prompt.contains(&format!("- fit: `{}`", exactly_200.detail)));
+        let empty = failed_row("empty", "", true);
+        let prompt = fix_failed_prompt(&[&empty]);
+        assert!(prompt.contains("- empty\n"), "{prompt}");
+    }
+
+    #[test]
+    fn duration_tooltip_requires_both_times_and_at_least_one_second() {
+        let start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let row = |ended_at| CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: Some(start),
+            ended_at,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+        };
+        assert_eq!(
+            duration_tooltip(&row(Some(start + time::Duration::milliseconds(999)))),
+            None
+        );
+        assert_eq!(duration_tooltip(&row(None)), None);
+        assert_eq!(
+            duration_tooltip(&row(Some(start + time::Duration::seconds(42)))),
+            Some("Command took 42s, including any approval wait".into())
+        );
+        assert_eq!(
+            duration_tooltip(&row(Some(start + time::Duration::seconds(125)))),
+            Some("Command took 2m 05s, including any approval wait".into())
+        );
+        assert_eq!(
+            duration_tooltip(&row(Some(start + time::Duration::seconds(3_725)))),
+            Some("Command took 1h 02m, including any approval wait".into())
+        );
+    }
+
+    #[test]
+    fn row_tooltip_says_was_failing_only_while_shown_passed() {
+        let row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: true,
+            output_call: None,
+        };
+        assert_eq!(
+            row_tooltip(&row, CheckStatus::Passed),
+            "Passed\nwas failing\ncargo test"
+        );
+        assert_eq!(
+            row_tooltip(&row, CheckStatus::OutOfDate),
+            "Out of date\ncargo test"
+        );
+    }
+
+    #[test]
+    fn output_tooltip_puts_detail_duration_and_action_on_separate_lines() {
+        let start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let mut row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test -p xade --lib".into(),
+            detail_is_command: true,
+            started_at: Some(start),
+            ended_at: Some(start + time::Duration::seconds(42)),
+            no_tests: false,
+            was_failing: false,
+            output_call: Some("c0".into()),
+        };
+        let (chip_text, _) = detail_chip_text(&row.detail, row.detail_is_command);
+        assert_eq!(
+            output_tooltip(&row, chip_text.as_ref()),
+            "cargo test -p xade --lib\nCommand took 42s, including any approval wait\nOpen output"
+        );
+
+        row.detail = "cat > /tmp/a <<'EOF'\nhi\nEOF\ncargo test".into();
+        let (chip_text, _) = detail_chip_text(&row.detail, row.detail_is_command);
+        let tip = output_tooltip(&row, chip_text.as_ref());
+        assert_eq!(
+            tip,
+            "script (4 lines)\nCommand took 42s, including any approval wait\nOpen output"
+        );
+        assert!(!tip.contains("EOF") && !tip.contains("hi"));
     }
 }

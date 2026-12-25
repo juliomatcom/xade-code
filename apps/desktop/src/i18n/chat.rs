@@ -341,6 +341,22 @@ pub struct Strings {
     pub checks_stopped: &'static str,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
+    /// Checks report: a test run that ran zero tests.
+    pub checks_no_tests: &'static str,
+    /// Checks report: a pass that was failing earlier in the turn.
+    pub checks_was_failing: &'static str,
+    /// Checks report: open the shell command's output.
+    pub checks_open_output: &'static str,
+    /// Checks report: how long a command took, including any approval wait.
+    pub checks_command_took: fn(&str) -> String,
+    /// Checks report: button to ask the model to fix failed checks.
+    pub checks_fix_failed: &'static str,
+    /// Fix-failed prompt: first line.
+    pub checks_fix_failed_header: &'static str,
+    /// Fix-failed prompt: overflow line (count).
+    pub checks_fix_failed_more: fn(usize) -> String,
+    /// Fix-failed prompt: instructions after the check list.
+    pub checks_fix_failed_tail: &'static str,
     /// Checks report: nothing reported or observed.
     pub checks_none: &'static str,
     /// Card row while checks are off.
@@ -597,6 +613,16 @@ pub const EN: Strings = Strings {
     checks_running: "Running",
     checks_stopped: "Stopped",
     checks_reported_by_model: "Reported by the model, not confirmed",
+    checks_no_tests: "0 tests ran",
+    checks_was_failing: "was failing",
+    checks_open_output: "Open output",
+    checks_command_took: |duration| {
+        format!("Command took {duration}, including any approval wait")
+    },
+    checks_fix_failed: "Fix failed",
+    checks_fix_failed_header: "Fix these failed checks:",
+    checks_fix_failed_more: |n| format!("- and {n} more"),
+    checks_fix_failed_tail: "Run each one again first. For each, say whether the failure comes from the current changes, was there before, or is uncertain, and why. Fix only the ones the current changes caused. Do not weaken, skip or delete a test to make it pass.\nThen run them again and report the result.",
     checks_none: "No checks reported",
     checks_off: "Checks off",
     checks_switch_on_tip: "Checks are on. Click to skip tests, builds and linters.",

@@ -203,7 +203,7 @@ impl egui::cache::ComputerMut<(&egui::FontId, Color32, Mode, &str, &str), Arc<La
 type HighlightCache = egui::cache::FrameCache<Arc<LayoutJob>, Highlighter>;
 
 /// Cached syntax-highlighted `LayoutJob` for `code` in `lang` (for example `"sh"`).
-pub(crate) fn highlight_code(
+fn highlight_code(
     ui: &egui::Ui,
     font: &egui::FontId,
     plain: Color32,

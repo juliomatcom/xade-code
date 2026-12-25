@@ -12,9 +12,10 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_broadcasts, extract_memory_tags, is_background_result, AgentProvider, ComputerMcpSpec,
-    Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand, SessionHandle,
-    SessionId, SessionStatus, SpawnConfig, TaskEnd, TokenMeter,
+    extract_broadcasts, extract_memory_tags, is_background_result, set_subagent_shell,
+    AgentProvider, ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session,
+    SessionCommand, SessionHandle, SessionId, SessionStatus, SpawnConfig, SubagentShell, TaskEnd,
+    TokenMeter, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_MAX,
 };
 use xade_store::{WriteOp, WriterHandle};
 
@@ -26,7 +27,8 @@ use crate::multi::{
     WaveSnapshot,
 };
 use crate::review::{
-    call_paths, edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
+    call_paths, edit_call_paths, guest_message, guest_review_context, is_edit_tool, is_shell_tool,
+    shell_command, GuestReview,
 };
 use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
@@ -128,6 +130,12 @@ pub(crate) struct Actor {
     computer_calls: HashSet<String>,
     /// Tool calls whose background command the running process has not reported the end of.
     background_tasks: HashSet<String>,
+    /// Open shell calls inside subagents, by child tool id: (parent id, command, unix millis).
+    subagent_shell_calls: HashMap<String, (String, String, i64)>,
+    /// Finished subagent shell runs, by parent tool id.
+    subagent_shell_runs: HashMap<String, Vec<SubagentShell>>,
+    /// Calls whose subagent runs cannot prove anything here (isolated or another folder).
+    isolated_calls: HashSet<String>,
     last_error: Option<String>,
     /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
     /// only.
@@ -261,6 +269,9 @@ impl Actor {
             computer_attached: None,
             computer_calls: HashSet::new(),
             background_tasks: HashSet::new(),
+            subagent_shell_calls: HashMap::new(),
+            subagent_shell_runs: HashMap::new(),
+            isolated_calls: HashSet::new(),
             last_error: None,
             handoff: None,
             checks_sent: None,
@@ -1308,7 +1319,7 @@ impl Actor {
         }
     }
 
-    async fn process_event(&mut self, ev: ProviderEvent) -> bool {
+    async fn process_event(&mut self, mut ev: ProviderEvent) -> bool {
         // A buffered error is real if the process keeps going after it.
         if !matches!(&ev, ProviderEvent::Error(_) | ProviderEvent::Exited { .. }) {
             if let Some((msg, at)) = self.pending_error_event.take() {
@@ -1375,6 +1386,19 @@ impl Actor {
                         .duration_since(start)
                         .as_secs_f32(),
                 )));
+            }
+        }
+        if let ProviderEvent::ToolResult {
+            tool_use_id,
+            structured_json,
+            ..
+        } = &mut ev
+        {
+            if result_has_worktree_path(structured_json.as_deref()) {
+                self.subagent_shell_runs.remove(tool_use_id);
+                self.isolated_calls.insert(tool_use_id.clone());
+            } else if let Some(runs) = self.subagent_shell_runs.remove(tool_use_id) {
+                set_subagent_shell(structured_json, &runs);
             }
         }
         let mut event_at = OffsetDateTime::now_utc();
@@ -1456,6 +1480,12 @@ impl Actor {
                 input_json,
             } => {
                 let now = SystemTime::now();
+                if !is_shell_tool(name)
+                    && (payload_has_non_null(input_json, "isolation")
+                        || payload_has_non_null(input_json, "cwd"))
+                {
+                    self.isolated_calls.insert(tool_use_id.clone());
+                }
                 if let Some(root) = self.repo.as_deref() {
                     ledger().begin_call(
                         self.session.id,
@@ -1539,6 +1569,9 @@ impl Actor {
             ProviderEvent::TurnComplete { usage, .. } => {
                 self.ttft_start = None;
                 self.pending_turn_start = false;
+                self.subagent_shell_calls.clear();
+                self.subagent_shell_runs.clear();
+                self.isolated_calls.clear();
                 self.reset_meter();
                 self.has_live_text = false;
                 self.pre_steer_slots.clear();
@@ -1654,8 +1687,8 @@ impl Actor {
                 match event.as_ref() {
                     ProviderEvent::ToolUse {
                         tool_use_id,
+                        name,
                         input_json,
-                        ..
                     } => {
                         if let Some(root) = self.repo.as_deref() {
                             ledger().begin_call(
@@ -1667,12 +1700,71 @@ impl Actor {
                                 now,
                             );
                         }
+                        if !is_shell_tool(name) {
+                            if payload_has_non_null(input_json, "isolation")
+                                || payload_has_non_null(input_json, "cwd")
+                                || self.isolated_calls.contains(parent_tool_use_id)
+                            {
+                                self.isolated_calls.insert(tool_use_id.clone());
+                            }
+                        } else if !self.isolated_calls.contains(parent_tool_use_id) {
+                            if let Ok(payload) =
+                                serde_json::from_str::<serde_json::Value>(input_json)
+                            {
+                                let background = payload
+                                    .get("run_in_background")
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(true);
+                                if !background {
+                                    if let Some(command) = shell_command(&payload) {
+                                        self.subagent_shell_calls.insert(
+                                            tool_use_id.clone(),
+                                            (
+                                                parent_tool_use_id.clone(),
+                                                command.to_string(),
+                                                now_millis(),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                     ProviderEvent::ToolResult {
                         tool_use_id,
+                        output,
                         is_error,
-                        ..
-                    } => ledger().end_call(self.session.id, tool_use_id, !is_error, now),
+                        structured_json,
+                    } => {
+                        ledger().end_call(self.session.id, tool_use_id, !is_error, now);
+                        if let Some((parent, command, started_at)) =
+                            self.subagent_shell_calls.remove(tool_use_id)
+                        {
+                            if !is_background_result(structured_json.as_deref()) {
+                                let (output, cut) = tail_output(output, SUBAGENT_OUTPUT_MAX);
+                                let runs = self.subagent_shell_runs.entry(parent).or_default();
+                                runs.push(SubagentShell {
+                                    command,
+                                    started_at,
+                                    is_error: *is_error,
+                                    output,
+                                    cut,
+                                });
+                                limit_subagent_runs(runs);
+                            }
+                        }
+                        if result_has_worktree_path(structured_json.as_deref()) {
+                            self.subagent_shell_runs.remove(tool_use_id);
+                            self.isolated_calls.insert(tool_use_id.clone());
+                        } else if let Some(nested) = self.subagent_shell_runs.remove(tool_use_id) {
+                            let runs = self
+                                .subagent_shell_runs
+                                .entry(parent_tool_use_id.clone())
+                                .or_default();
+                            runs.extend(nested);
+                            limit_subagent_runs(runs);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1770,6 +1862,9 @@ impl Actor {
     /// The replaced child took its background commands with it, and its own reports of that
     /// were dropped while it shut down.
     fn stop_background_tasks(&mut self) {
+        self.subagent_shell_calls.clear();
+        self.subagent_shell_runs.clear();
+        self.isolated_calls.clear();
         for tool_use_id in std::mem::take(&mut self.background_tasks) {
             let end = TaskEnd::Stopped;
             self.save_task_end(tool_use_id.clone(), end);
@@ -1847,6 +1942,42 @@ impl Actor {
             }
         })
         .await;
+    }
+}
+
+fn now_millis() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+fn payload_has_non_null(input_json: &str, key: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input_json)
+        .ok()
+        .and_then(|input| input.get(key).cloned())
+        .is_some_and(|value| !value.is_null())
+}
+
+fn result_has_worktree_path(structured_json: Option<&str>) -> bool {
+    structured_json
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|value| value.get("worktreePath").cloned())
+        .is_some_and(|path| !path.is_null())
+}
+
+fn tail_output(output: &str, max: usize) -> (String, bool) {
+    if output.len() <= max {
+        return (output.to_string(), false);
+    }
+    let mut at = output.len() - max;
+    while at < output.len() && !output.is_char_boundary(at) {
+        at += 1;
+    }
+    (output[at..].to_string(), true)
+}
+
+fn limit_subagent_runs(runs: &mut Vec<SubagentShell>) {
+    if runs.len() > SUBAGENT_SHELL_MAX {
+        let drop = runs.len() - SUBAGENT_SHELL_MAX;
+        runs.drain(..drop);
     }
 }
 
@@ -2187,6 +2318,547 @@ mod tests {
             is_error: false,
             interrupted: false,
         }
+    }
+
+    fn sub_tool(parent: &str, id: &str, name: &str, input: &str) -> ProviderEvent {
+        ProviderEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(ProviderEvent::ToolUse {
+                tool_use_id: id.into(),
+                name: name.into(),
+                input_json: input.into(),
+            }),
+        }
+    }
+
+    fn sub_result(
+        parent: &str,
+        id: &str,
+        output: &str,
+        is_error: bool,
+        structured: Option<&str>,
+    ) -> ProviderEvent {
+        ProviderEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(ProviderEvent::ToolResult {
+                tool_use_id: id.into(),
+                output: output.into(),
+                is_error,
+                structured_json: structured.map(str::to_string),
+            }),
+        }
+    }
+
+    async fn provider_results(
+        out_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) -> Vec<(String, Option<String>)> {
+        let mut results = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            if let AppEventKind::Provider(
+                ProviderEvent::ToolResult {
+                    tool_use_id,
+                    structured_json,
+                    ..
+                },
+                _,
+            ) = e.kind
+            {
+                results.push((tool_use_id, structured_json));
+            }
+        }
+        results
+    }
+
+    async fn stored_payload(
+        actor: &Actor,
+        reader: &StoreReader,
+        tool_use_id: &str,
+    ) -> Option<String> {
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(actor.session.id).await.unwrap();
+        messages
+            .iter()
+            .find(|m| m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id))
+            .and_then(|m| m.tool_payload_json.clone())
+    }
+
+    #[tokio::test]
+    async fn foreground_subagent_shell_runs_reach_the_stored_row_and_emitted_result() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "task-1".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "task-1",
+                "sh-1",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result(
+                "task-1",
+                "sh-1",
+                "test result: ok. 5 passed; 0 failed",
+                false,
+                None,
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "task-1".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, emitted_payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "task-1")
+            .expect("emitted result");
+        let runs = xade_core::subagent_shell(emitted_payload.as_deref());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].command, "cargo test");
+        assert_eq!(runs[0].output, "test result: ok. 5 passed; 0 failed");
+        assert!(!runs[0].is_error && !runs[0].cut && runs[0].started_at > 0);
+
+        let stored = stored_payload(&actor, &reader, "task-1")
+            .await
+            .expect("stored payload");
+        assert_eq!(xade_core::subagent_shell(Some(&stored)), runs);
+        actor.on_event(turn_complete()).await;
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn nested_subagent_shell_runs_reach_the_top_level_result() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool("outer", "inner-task", "Task", "{}"))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "inner-task",
+                "sh-nested",
+                "Bash",
+                r#"{"command":"cargo fmt --check"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner-task", "sh-nested", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result("outer", "inner-task", "done", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].command, "cargo fmt --check");
+        let stored = stored_payload(&actor, &reader, "outer")
+            .await
+            .expect("stored outer payload");
+        assert_eq!(xade_core::subagent_shell(Some(&stored)), runs);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn isolated_and_other_folder_subagent_runs_are_not_recorded() {
+        for (parent, input) in [
+            ("task-iso", r#"{"isolation":"worktree"}"#),
+            ("task-cwd", r#"{"cwd":"/tmp/other"}"#),
+        ] {
+            let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+            actor
+                .on_event(ProviderEvent::ToolUse {
+                    tool_use_id: parent.into(),
+                    name: "Task".into(),
+                    input_json: input.into(),
+                })
+                .await;
+            assert!(actor.isolated_calls.contains(parent));
+            actor
+                .on_event(sub_tool(
+                    parent,
+                    "sh-1",
+                    "Bash",
+                    r#"{"command":"cargo test"}"#,
+                ))
+                .await;
+            actor
+                .on_event(sub_result(parent, "sh-1", "ok", false, None))
+                .await;
+            actor
+                .on_event(ProviderEvent::ToolResult {
+                    tool_use_id: parent.into(),
+                    output: "done".into(),
+                    is_error: false,
+                    structured_json: None,
+                })
+                .await;
+            let emitted = provider_results(&mut out_rx).await;
+            let (_, payload) = emitted
+                .iter()
+                .find(|(id, _)| id == parent)
+                .expect("emitted result");
+            assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+            let stored = stored_payload(&actor, &reader, parent).await;
+            assert!(xade_core::subagent_shell(stored.as_deref()).is_empty());
+            drop(actor);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_nested_isolated_subagent_does_not_take_its_siblings_runs() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "outer".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "inner",
+                "Task",
+                r#"{"isolation":"worktree"}"#,
+            ))
+            .await;
+        assert!(actor.isolated_calls.contains("inner"));
+        actor
+            .on_event(sub_tool(
+                "inner",
+                "sh-inner",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner", "sh-inner", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result("outer", "inner", "done", false, None))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "sh-sibling",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("outer", "sh-sibling", "ok", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].command, "cargo build");
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worktree_path_results_drop_their_subagent_runs() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "outer".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "sh-1",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("outer", "sh-1", "ok", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: Some(r#"{"worktreePath":"/tmp/wt"}"#.into()),
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted result");
+        let value: serde_json::Value =
+            serde_json::from_str(payload.as_deref().expect("payload")).unwrap();
+        assert_eq!(value["worktreePath"], "/tmp/wt");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        let stored = stored_payload(&actor, &reader, "outer")
+            .await
+            .expect("stored payload");
+        assert!(xade_core::subagent_shell(Some(&stored)).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool("outer", "inner", "Task", "{}"))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "inner",
+                "sh-inner",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner", "sh-inner", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result(
+                "outer",
+                "inner",
+                "done",
+                false,
+                Some(r#"{"worktreePath":"/tmp/wt"}"#),
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn background_subagent_shell_runs_are_skipped() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "bg-call",
+                "Bash",
+                r#"{"command":"cargo test","run_in_background":true}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "bg-result",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result(
+                "parent",
+                "bg-result",
+                "launched",
+                false,
+                Some(r#"{"backgroundTaskId":"b1"}"#),
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "parent".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "parent")
+            .expect("emitted parent result");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        let stored = stored_payload(&actor, &reader, "parent").await;
+        assert!(xade_core::subagent_shell(stored.as_deref()).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn subagent_shell_runs_keep_the_newest_ten_and_cut_long_multibyte_output() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        for i in 0..12 {
+            let id = format!("sh-{i}");
+            actor
+                .on_event(sub_tool(
+                    "parent",
+                    &id,
+                    "Bash",
+                    &format!(r#"{{"command":"echo {i}"}}"#),
+                ))
+                .await;
+            actor
+                .on_event(sub_result("parent", &id, "ok", false, None))
+                .await;
+        }
+        let long = "€".repeat(2000);
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "sh-long",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "sh-long", &long, false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "parent".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "parent")
+            .expect("emitted parent result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 10);
+        assert_eq!(runs[0].command, "echo 3");
+        assert_eq!(runs.last().unwrap().command, "cargo test");
+        let cut = runs.last().unwrap();
+        assert!(cut.cut);
+        assert!(cut.output.len() <= xade_core::SUBAGENT_OUTPUT_MAX);
+        assert!(cut.output.starts_with('€'));
+        assert!(cut.output.chars().all(|c| c == '€'));
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn subagent_shell_maps_clear_on_turn_complete_and_child_replacement() {
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "open-sh",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "done-sh",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "done-sh", "ok", false, None))
+            .await;
+        assert!(!actor.subagent_shell_calls.is_empty());
+        assert!(!actor.subagent_shell_runs.is_empty());
+        actor.on_event(turn_complete()).await;
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "open-sh",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "done-sh",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "done-sh", "ok", false, None))
+            .await;
+        assert!(!actor.subagent_shell_calls.is_empty());
+        assert!(!actor.subagent_shell_runs.is_empty());
+        actor.stop_background_tasks();
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_result_without_subagent_runs_keeps_its_json_unchanged() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let original = r#"{"content":[1],"k":2}"#.to_string();
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "plain".into(),
+                output: "ok".into(),
+                is_error: false,
+                structured_json: Some(original.clone()),
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].1.as_deref(), Some(original.as_str()));
+        let stored = stored_payload(&actor, &reader, "plain").await;
+        assert_eq!(stored.as_deref(), Some(original.as_str()));
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
