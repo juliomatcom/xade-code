@@ -6,14 +6,13 @@ use std::path::Path;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xade_core::{Message, ProviderId, Role};
+use xade_proof::{call_command, LastEdit};
 
 use super::{is_diff_review, row};
 use crate::app::SessionVm;
 use crate::chat::changes_summary::{self, ChangesCache, FileChange, ReviewState, Source};
 use crate::chat::media::{MediaCache, MediaKey};
-use crate::chat::result_card::{
-    self, CardMode, CardView, LastEdit, ResultCardAction, ResultCardCache,
-};
+use crate::chat::result_card::{self, CardMode, CardView, ResultCardAction, ResultCardCache};
 use crate::chat::shader::ShaderOwner;
 use crate::chat::turn_files::TurnChanges;
 use crate::ui::scroll_list::{self, RowSpec, Rows};
@@ -286,7 +285,7 @@ impl CardClick {
                     .and_then(|call| {
                         let tool = call.tool_name.as_deref()?;
                         let payload = call.tool_payload_json.as_deref().unwrap_or_default();
-                        result_card::shell_command(tool, payload).map(|(command, _)| command)
+                        call_command(tool, payload).map(|(command, _)| command)
                     })
                 else {
                     return;

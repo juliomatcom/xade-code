@@ -1,0 +1,2798 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+use xade_core::{Message, ProviderId, Role};
+
+use crate as checks;
+use crate::detect::*;
+use crate::resolve::*;
+use crate::staleness::*;
+use crate::*;
+
+fn msg(role: Role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>) -> Message {
+    Message {
+        id: Uuid::new_v4(),
+        session_id: xade_core::SessionId::new(),
+        seq: 0,
+        role,
+        content_text: text.into(),
+        thinking_text: None,
+        tool_name: tool.map(|t| t.0.to_string()),
+        tool_use_id: tool.map(|t| t.1.to_string()),
+        tool_payload_json: payload.map(str::to_string),
+        is_error: false,
+        created_at: OffsetDateTime::now_utc(),
+        provider_id: None,
+        sender_handle: None,
+        starts_turn: false,
+    }
+}
+
+fn checks_row(status: CheckStatus, at: Option<OffsetDateTime>) -> CheckRow {
+    CheckRow {
+        status,
+        name: "tests".into(),
+        description: "cargo test".into(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: at,
+        ended_at: None,
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+    }
+}
+
+/// A finished turn with shell calls `(command, output, is_error)`, and an optional checks report.
+fn shell_turn(calls: &[(&str, &str, bool)], report: Option<&str>) -> Vec<Message> {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let mut turn = vec![msg(Role::User, "run", None, None)];
+    for (i, (command, output, err)) in calls.iter().enumerate() {
+        let id = format!("c{i}");
+        let payload = serde_json::json!({"command": command}).to_string();
+        let mut call = msg(Role::ToolCall, "", Some(("Bash", &id)), Some(&payload));
+        call.created_at = base + Duration::seconds(i as i64 * 2);
+        let mut res = msg(Role::ToolResult, output, Some(("Bash", &id)), None);
+        res.is_error = *err;
+        res.created_at = call.created_at + Duration::seconds(1);
+        turn.push(call);
+        turn.push(res);
+    }
+    let reply = match report {
+        Some(report) => format!("done\n\n```checks\n{report}\n```"),
+        None => "done".into(),
+    };
+    let mut assistant = msg(Role::Assistant, &reply, None, None);
+    assistant.created_at = base + Duration::seconds(50);
+    turn.push(assistant);
+    turn
+}
+
+fn row_named<'a>(data: &'a ChecksSummary, name: &str) -> &'a CheckRow {
+    data.checks
+        .iter()
+        .find(|row| row.name == name)
+        .unwrap_or_else(|| panic!("no row {name}: {:?}", data.checks))
+}
+
+fn subagent_run(
+    command: &str,
+    at: OffsetDateTime,
+    ok: bool,
+    output: &str,
+) -> xade_core::SubagentShell {
+    xade_core::SubagentShell {
+        command: command.into(),
+        started_at: (at.unix_timestamp_nanos() / 1_000_000) as i64,
+        is_error: !ok,
+        output: output.into(),
+        cut: false,
+    }
+}
+
+fn delegated_turn(runs: &[xade_core::SubagentShell], report: &str) -> Vec<Message> {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let mut payload = None;
+    xade_core::set_subagent_shell(&mut payload, runs);
+    let mut call = msg(Role::ToolCall, "", Some(("Task", "task-1")), Some("{}"));
+    call.created_at = base + Duration::seconds(5);
+    let mut result = msg(
+        Role::ToolResult,
+        "done",
+        Some(("Task", "task-1")),
+        payload.as_deref(),
+    );
+    result.created_at = base + Duration::seconds(6);
+    let mut reply = msg(
+        Role::Assistant,
+        &format!("done\n\n```checks\n{report}\n```"),
+        None,
+        None,
+    );
+    reply.created_at = base + Duration::seconds(7);
+    vec![msg(Role::User, "go", None, None), call, result, reply]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract(
+    turn: &[Message],
+    _cwd: &Path,
+    provider: ProviderId,
+    running: &HashSet<String>,
+) -> ChecksSummary {
+    evaluate(turn, provider, running)
+}
+
+#[test]
+fn reported_rows_order_failed_then_grey_then_passed() {
+    let Some(ChecksBlock::Report(report)) = parse_checks(
+        "pass | tests | Tests pass | cargo test\n\
+         skip | e2e | Not run yet | later\n\
+         fail | build | Build fails | cargo build\n\
+         pass | lint | Lint clean | cargo clippy",
+    ) else {
+        panic!("report");
+    };
+    let rows = reported_rows(&report);
+    let tones: Vec<_> = rows.iter().map(|row| tone(row.status)).collect();
+    assert_eq!(
+        tones,
+        [
+            CheckTone::Failed,
+            CheckTone::Grey,
+            CheckTone::Grey,
+            CheckTone::Grey
+        ]
+    );
+    assert_eq!(rows[0].name, "build");
+    assert_eq!(rows[1].status, CheckStatus::PassedReported);
+    assert_eq!(rows[2].status, CheckStatus::NotRun);
+    assert_eq!(rows[3].status, CheckStatus::PassedReported);
+}
+
+/// A real turn: a failing test reproduced, fixed in one compound command that prints its own
+/// summary, then a batch of three calls where the first one reformats the file.
+#[test]
+fn a_reproduced_failure_fixed_in_the_same_turn_ends_without_false_alarms() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let mut turn = vec![msg(Role::User, "reproduce and fix", None, None)];
+    let add = |id: &str, command: &str, output: &str, called: i64, done: i64| {
+        let payload = serde_json::json!({"command": command}).to_string();
+        let mut call = msg(Role::ToolCall, "", Some(("Bash", id)), Some(&payload));
+        call.created_at = base + Duration::seconds(called);
+        let mut res = msg(Role::ToolResult, output, Some(("Bash", id)), None);
+        res.created_at = base + Duration::seconds(done);
+        (call, res)
+    };
+    let (call, res) = add(
+        "c0",
+        "cargo test --locked -p xade-claude --test fake an_unwritable 2>&1 | grep -E \"^test |panicked\"; git grep -n '\"/bin/true\"'",
+        "test an_unwritable ... FAILED\nthread 'an_unwritable' panicked at crates/claude/tests/fake.rs:118:14:\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\ncrates/claude/tests/fake.rs:117: /bin/true",
+        0,
+        5,
+    );
+    turn.extend([call, res]);
+    let (call, res) = add(
+        "c1",
+        "cd /w && L=/tmp/s\nsed -i '' '117s|/bin/true|/usr/bin/true|' crates/claude/tests/fake.rs\ncargo fmt --all --check; echo \"fmt=$?\"\ncargo clippy --locked --workspace --all-targets -- -D warnings > $L/clippy.log 2>&1; echo \"clippy=$?\"\ncargo test --locked --workspace --no-fail-fast > $L/test.log 2>&1; echo \"test=$?\"\nawk '/^test result:/{p+=$4} END{print \"passed=\"p\" failed=\"f}' $L/test.log\ngit status --short",
+        "Diff in /w/crates/claude/tests/fake.rs:113:\n-    let handle =\n+    let handle = xade_core::instructions::with_root(&blocked, || {\nfmt=1\nclippy=0\ntest=0\npassed=2997 failed=0\n M crates/claude/tests/fake.rs",
+        10,
+        100,
+    );
+    turn.extend([call, res]);
+    // One batch: every call is written before the first one runs.
+    let batch = [
+        ("c2", "cargo fmt --all", "", 102),
+        ("c3", "cargo fmt --all --check", "", 103),
+        (
+            "c4",
+            "cargo test --locked -p xade-claude --test fake",
+            "running 2 tests\ntest result: ok. 2 passed; 0 failed; 0 ignored",
+            110,
+        ),
+    ];
+    let mut results = Vec::new();
+    for (id, command, output, done) in batch {
+        let (call, res) = add(id, command, output, 101, done);
+        turn.push(call);
+        results.push(res);
+    }
+    turn.extend(results);
+    let report = "pass | format | Code formatted | cargo fmt --all --check\npass | clippy | No warnings | cargo clippy --locked --workspace --all-targets -- -D warnings\npass | workspace tests | 2997 passed | cargo test --locked --workspace --no-fail-fast";
+    let mut reply = msg(
+        Role::Assistant,
+        &format!("Fixed.\n\n```checks\n{report}\n```"),
+        None,
+        None,
+    );
+    reply.created_at = base + Duration::seconds(120);
+    turn.push(reply);
+
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    // `cargo fmt --all` rewrote the file while the batch ran.
+    let edited = Some(LastEdit {
+        files: Some(base + Duration::seconds(102)),
+        locks: None,
+    });
+    let shown =
+        |name: &str| row_named(&data, name).shown_status(edited, OffsetDateTime::UNIX_EPOCH);
+    let failed: Vec<_> = data
+        .checks
+        .iter()
+        .filter(|row| row.status == CheckStatus::Failed)
+        .map(|row| row.name.clone())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the reproduced failure was fixed: {failed:?}"
+    );
+    assert_eq!(
+        shown("format"),
+        CheckStatus::Passed,
+        "it ran after the reformat"
+    );
+    assert_eq!(
+        shown("clippy"),
+        CheckStatus::OutOfDate,
+        "passed, then the reformat changed the file"
+    );
+    assert_eq!(shown("workspace tests"), CheckStatus::OutOfDate);
+}
+
+#[test]
+fn classifies_the_command_table_and_marks_outcomes() {
+    let cases = [
+        (
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "test result: ok. 3 passed; 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo build --release"}"#,
+            "    Finished `release`",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo check"}"#,
+            "error[E0308]: mismatched types",
+            true,
+            CheckKind::Build,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Ran,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "test result: FAILED. 1 passed; 1 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "anything",
+            true,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test","run_in_background":true}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Ran,
+        ),
+        (
+            "Bash",
+            r#"{"command":"npm test"}"#,
+            "Tests: 3 passed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pnpm build"}"#,
+            "done",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"vitest"}"#,
+            "Test Files 1 failed",
+            true,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pytest"}"#,
+            "1 passed in 0.1s",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pytest"}"#,
+            "=== FAILURES ===\nFAILED t.py::x",
+            true,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"go test ./..."}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"go build ./..."}"#,
+            "error: aborting",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"tsc --noEmit"}"#,
+            "",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"make"}"#,
+            "",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"python -m unittest"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "    Finished `test` profile [unoptimized]\nerror: test failed, to rerun pass `--lib`",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | head"}"#,
+            "    Finished `test` profile [unoptimized]",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Ran,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "test result: ok. 5 passed; 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "ok\nFAILED",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo build | tail"}"#,
+            "    Finished `dev` profile [unoptimized]",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pytest | tail"}"#,
+            "10 failed, 2 passed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"systemd-run --user --scope -q -- cargo test | tail"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"systemd-run --user --scope -q -E PATH -- cargo test"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"systemd-run --user --scope -q cargo test -- --nocapture"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"systemd-run --user --scope -q -E PATH cargo test"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "thread 'x' panicked at src/lib.rs:1\ntest result: ok. 1 passed; 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Ran,
+        ),
+        (
+            "Bash",
+            r#"{"command":"PATH=/usr/bin:$PATH cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"timeout 60 cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo build && cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test | tail"}"#,
+            "test result: ok. 5 passed; 0 failed\nerror: 1 target failed:",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo clippy | tail"}"#,
+            "    Finished `dev` profile\nerror: used unwrap()",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pytest | tail"}"#,
+            "1 passed 1447 failed 0",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "kill: sending signal to 357359 failed: No such process",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pytest | tail"}"#,
+            "failed 2",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Failed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"(cargo test)"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"{ cargo test; }"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"do cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"then cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"time cargo test"}"#,
+            "test result: ok. 0 failed",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"systemd-run --user --scope -q cargo test"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"timeout -k 5 60 cargo test"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo +toolchain test"}"#,
+            "test result: ok.",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"cargo nextest run"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"npm run test"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pnpm run test"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"yarn run test"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"pnpm run build"}"#,
+            "",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Bash",
+            r#"{"command":"yarn build"}"#,
+            "",
+            false,
+            CheckKind::Build,
+            CheckOutcome::Passed,
+        ),
+        (
+            "Read",
+            r#"{"command":"cargo test"}"#,
+            "",
+            false,
+            CheckKind::Tests,
+            CheckOutcome::Passed,
+        ),
+    ];
+    for (tool, payload, text, err, kind, outcome) in cases {
+        let got = classify_check(ProviderId::Claude, tool, payload, text, err);
+        if tool == "Read" {
+            assert!(got.is_none(), "non-shell tools are ignored");
+        } else {
+            let (k, o, _) = got.expect("classified");
+            assert_eq!((k, o), (kind, outcome), "{payload} / {text}");
+        }
+    }
+    for command in [
+        r#"rg "cargo test""#,
+        "echo make",
+        r#"git commit -m "fix cargo build""#,
+    ] {
+        let payload = serde_json::json!({"command": command}).to_string();
+        assert!(
+            classify_check(
+                ProviderId::Claude,
+                "Bash",
+                &payload,
+                "test result: ok.",
+                false
+            )
+            .is_none(),
+            "{command} is not a check"
+        );
+    }
+}
+
+#[test]
+fn masked_unknown_and_success_markers_rule_outcomes() {
+    // Masked commands are Ran unless a marker says otherwise.
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"cargo test | grep ok"}"#,
+            "test result: ok. 0 failed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed,
+        "explicit cargo success still counts"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"cargo test | grep ok"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Antigravity,
+            "run_command",
+            r#"{"CommandLine":"cargo test"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran,
+        "no exit code in structured data is never a pass"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Grok,
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran,
+        "Grok waits for its own exit-code capture"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Codex,
+            "Bash",
+            r#"{"command":"cd app && cargo test"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed,
+        "&& is allowed"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"cargo test; true"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"cargo test &"}"#,
+            "some output",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            r#"{"command":"vitest"}"#,
+            "Test Files  1 passed (1)\nTests: 4 passed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::Antigravity,
+            "Bash",
+            r#"{"command":"jest"}"#,
+            "FAIL src/a.test.ts\nTests: 1 failed, 2 total",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Failed,
+        "heuristics stay for providers without a trusted exit"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"npm test"}"#,
+            "Tests: 1 failed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran,
+        "an unknown wrapper runner ignores test markers"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"npm test"}"#,
+            "anything",
+            true
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Failed
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "test result: ok. 5 passed; 0 failed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed,
+        "a zero failed count is not a failure"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"cargo test"}"#,
+            "    Finished `test` profile\n5 passed; 0 failed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Ran,
+        "Finished only proves a build, not tests"
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"cargo build"}"#,
+            "    Finished `dev` profile",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed
+    );
+    assert_eq!(
+        classify_check(
+            ProviderId::OpenCode,
+            "Bash",
+            r#"{"command":"pytest"}"#,
+            "5 passed, 0 failed",
+            false
+        )
+        .unwrap()
+        .1,
+        CheckOutcome::Passed
+    );
+}
+
+#[test]
+fn structured_exit_code_is_required_for_untrusted_provider_trust() {
+    let status = |provider: ProviderId, command: &str, output: &str, structured: Option<&str>| {
+        let mut turn = shell_turn(&[(command, output, false)], None);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = structured.map(str::to_string);
+            }
+        }
+        extract(&turn, Path::new("/w"), provider, &HashSet::new()).checks[0].status
+    };
+    for provider in [
+        ProviderId::Antigravity,
+        ProviderId::OpenCode,
+        ProviderId::Local,
+        ProviderId::Grok,
+        ProviderId::Copilot,
+    ] {
+        assert_eq!(
+            status(
+                provider,
+                "cargo build",
+                "some output",
+                Some(r#"{"exit_code":0}"#)
+            ),
+            CheckStatus::Passed,
+            "{provider:?}"
+        );
+        assert_eq!(
+            status(
+                provider,
+                "cargo build",
+                "some output",
+                Some(r#"{"content":[]}"#)
+            ),
+            CheckStatus::Ran,
+            "{provider:?}: missing exit code"
+        );
+        assert_eq!(
+            status(provider, "cargo build", "some output", None),
+            CheckStatus::Ran,
+            "{provider:?}: no structured data"
+        );
+        assert_eq!(
+            status(
+                provider,
+                "cargo build",
+                "some output",
+                Some(r#"{"exit_code":7}"#)
+            ),
+            CheckStatus::Failed,
+            "{provider:?}: non-zero exit code"
+        );
+        assert_eq!(
+            status(
+                provider,
+                "cargo build",
+                "    Finished `dev` profile",
+                Some(r#"{"content":[]}"#)
+            ),
+            CheckStatus::Passed,
+            "{provider:?}: success marker still counts without exit code"
+        );
+    }
+}
+
+#[test]
+fn a_background_task_is_running_stopped_or_how_it_ended() {
+    let status = |structured: Option<&str>, running: &[&str]| {
+        let mut turn = shell_turn(&[("cargo build", "", false)], None);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = structured.map(str::to_string);
+            }
+        }
+        let running = running.iter().map(|id| id.to_string()).collect();
+        extract(&turn, Path::new("/w"), ProviderId::Claude, &running).checks[0].status
+    };
+    let task = Some(r#"{"backgroundTaskId":"task-1"}"#);
+    assert_eq!(status(None, &[]), CheckStatus::Passed);
+    let foreground = Some(r#"{"stdout":"","stderr":""}"#);
+    assert_eq!(status(foreground, &[]), CheckStatus::Passed);
+    assert_eq!(status(task, &["c0"]), CheckStatus::Running);
+    assert_eq!(status(task, &[]), CheckStatus::Stopped, "session gone");
+    for (end, expected) in [
+        ("completed", CheckStatus::Passed),
+        ("failed", CheckStatus::Failed),
+        ("stopped", CheckStatus::Stopped),
+    ] {
+        let saved = format!(r#"{{"backgroundTaskId":"task-1","xadeBackgroundEnd":"{end}"}}"#);
+        assert_eq!(status(Some(&saved), &["c0"]), expected, "{end}");
+    }
+    assert_eq!(
+        status(Some(r#"{"backgroundTaskId":""}"#), &[]),
+        CheckStatus::Passed,
+        "empty id is not a background task"
+    );
+}
+
+#[test]
+fn a_masked_background_command_that_completed_only_ran() {
+    let status = |command: &str| {
+        let mut turn = shell_turn(&[(command, "", false)], None);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json =
+                    Some(r#"{"backgroundTaskId":"b1","xadeBackgroundEnd":"completed"}"#.into());
+            }
+        }
+        extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks[0].status
+    };
+    assert_eq!(status("cd app && cargo test"), CheckStatus::Passed);
+    assert_eq!(status("cargo test | tail -5"), CheckStatus::Ran);
+    assert_eq!(status("cargo test; echo done"), CheckStatus::Ran);
+}
+
+#[test]
+fn a_completed_background_check_passes_only_when_its_exit_code_is_its_own() {
+    let status = |command: &str, structured: &str| {
+        let mut turn = shell_turn(&[(command, "", false)], None);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = Some(structured.into());
+            }
+        }
+        extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks[0].status
+    };
+    let done = r#"{"backgroundTaskId":"task-1","xadeBackgroundEnd":"completed"}"#;
+    for command in [
+        "cargo test 2>&1",
+        "cargo test &> test.log",
+        "gh pr checks 1 --watch",
+    ] {
+        assert_eq!(status(command, done), CheckStatus::Passed, "{command}");
+    }
+    for command in [
+        "cargo test 2>&1|tail -5",
+        "cargo test >test.log;echo done",
+        "cargo test 2>&1\necho done",
+    ] {
+        assert_eq!(status(command, done), CheckStatus::Ran, "{command}");
+    }
+    // The exit code is the last step's: it speaks for a lone check run there.
+    for command in [
+        "sleep 10; cargo test",
+        "sleep 10\ncargo test 2>&1",
+        "cd app && sleep 1; cargo test;",
+    ] {
+        assert_eq!(status(command, done), CheckStatus::Passed, "{command}");
+    }
+    for command in [
+        "cargo test | tail",
+        "cargo test; echo done",
+        "cargo build; cargo test",
+        "false || cargo test",
+        "cat log | wc; cargo test",
+        "sleep 10; cargo test &",
+    ] {
+        assert_eq!(status(command, done), CheckStatus::Ran, "{command}");
+    }
+    // A report naming the check reads the same.
+    for (command, expected) in [
+        ("sleep 10; cargo test", CheckStatus::Passed),
+        ("cargo test 2>&1", CheckStatus::Passed),
+        ("cargo test; echo done", CheckStatus::PassedReported),
+    ] {
+        let mut turn = shell_turn(
+            &[(command, "", false)],
+            Some("pass | tests | All | cargo test"),
+        );
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = Some(done.into());
+            }
+        }
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks[0].status, expected, "{command}");
+    }
+    // In the foreground a redirected recognized command is trusted on exit 0.
+    let foreground = r#"{"stdout":"","stderr":""}"#;
+    assert_eq!(status("cargo build 2>&1", foreground), CheckStatus::Passed);
+    assert_eq!(
+        status("sleep 10; cargo build", foreground),
+        CheckStatus::Ran
+    );
+    // `gh run watch` is a check only when its exit code follows the run.
+    for structured in [foreground, done] {
+        assert_eq!(
+            status("gh run watch 1 --exit-status", structured),
+            CheckStatus::Passed,
+            "{structured}"
+        );
+        let mut turn = shell_turn(&[("gh run watch 1", "", false)], None);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = Some(structured.into());
+            }
+        }
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert!(data.checks.is_empty(), "{structured}");
+    }
+}
+
+#[test]
+fn a_background_command_has_a_row_only_as_a_check() {
+    let rows = |command: &str, report: Option<&str>| {
+        let mut turn = shell_turn(&[(command, "", false)], report);
+        for m in &mut turn {
+            if m.role == Role::ToolResult {
+                m.tool_payload_json = Some(r#"{"backgroundTaskId":"task-1"}"#.into());
+            }
+        }
+        let running = HashSet::from(["c0".to_string()]);
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &running);
+        let rows: Vec<_> = data
+            .checks
+            .iter()
+            .map(|row| (row.name.clone(), row.status))
+            .collect();
+        (rows, data.background)
+    };
+    let running = |name: &str| (vec![(name.to_string(), CheckStatus::Running)], true);
+    assert_eq!(rows("cargo test", None), running("cargo test"));
+    assert_eq!(
+        rows("gh run watch 1 --exit-status", None),
+        running("gh run")
+    );
+    assert_eq!(rows("gh run watch 1", None), (vec![], false));
+    assert_eq!(rows("npm run dev", None), (vec![], false));
+    assert_eq!(
+        rows("./ci.sh", Some("pass | CI | Pipeline | ./ci.sh")),
+        running("CI")
+    );
+    assert_eq!(
+        rows("cargo test", Some("skip | lint | Style | later")).0,
+        [
+            ("lint".to_string(), CheckStatus::NotRun),
+            ("cargo test".to_string(), CheckStatus::Running),
+        ],
+        "the report's rows come first"
+    );
+}
+
+#[test]
+fn checks_report_table_uses_xade_evidence_and_failed_rows_come_first() {
+    let report = "PASS | card tests | A | cargo test -p a\n\
+        pass | build | B | cargo test -p b\n\
+        pass | lint | Lint | npm run lint\n\
+        pass | ghost | Ghost | ./never-ran.sh\n\
+        fail | broken | Broken | anything\n\
+        skip | suite | Full suite | not run yet";
+    let turn = shell_turn(
+        &[
+            ("cargo test -p a", "test result: ok. 0 failed", false),
+            ("cargo test -p b", "test result: FAILED. 1 failed", false),
+            ("npm run lint", "all good", false),
+        ],
+        Some(report),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Grok, &HashSet::new());
+    assert_eq!(data.checks.len(), 6);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    assert_eq!(data.checks[1].status, CheckStatus::Failed);
+    assert_eq!(row_named(&data, "card tests").status, CheckStatus::Passed);
+    assert_eq!(
+        row_named(&data, "build").status,
+        CheckStatus::Failed,
+        "Xade saw it fail, so a reported pass becomes Failed"
+    );
+    assert_eq!(
+        row_named(&data, "lint").status,
+        CheckStatus::PassedReported,
+        "ran with unknown result: reported pass, marked model-reported"
+    );
+    assert_eq!(row_named(&data, "ghost").status, CheckStatus::NotConfirmed);
+    assert_eq!(row_named(&data, "broken").status, CheckStatus::Failed);
+    let skip = row_named(&data, "suite");
+    assert_eq!(skip.status, CheckStatus::NotRun);
+    assert_eq!(skip.detail, "not run yet");
+    assert!(!skip.detail_is_command);
+}
+
+#[test]
+fn green_requires_a_whole_segment_exact_match() {
+    let turn = shell_turn(
+        &[
+            ("cargo test --no-run", "test result: ok. 0 failed", false),
+            ("echo cargo test", "cargo test", false),
+        ],
+        Some("pass | tests | Tests pass | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(
+        data.checks[0].status,
+        CheckStatus::NotConfirmed,
+        "a partial command match shows Not confirmed"
+    );
+
+    let turn = shell_turn(
+        &[(
+            "cd app && PATH=/usr/local/bin:$PATH cargo test foo 2>&1 | tail -n 20",
+            "test result: ok. 0 failed",
+            false,
+        )],
+        Some("pass | tests | Foo tests | cargo test foo"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(
+        data.checks[0].status,
+        CheckStatus::Passed,
+        "env prefixes, redirections and pipes still match a whole segment"
+    );
+
+    let turn = shell_turn(
+        &[("cargo test -p xade", "test result: ok. 0 failed", false)],
+        Some("pass | tests | Tests pass | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks[0].status, CheckStatus::NotConfirmed);
+
+    // A marker-green segment is only that segment unless the whole chain is trusted `&&`.
+    let two = "pass | linter | Style clean | cargo fmt --check\n\
+               pass | tests | Tests pass | cargo test";
+    let ok = "test result: ok. 3 passed; 0 failed";
+
+    let turn = shell_turn(&[("cargo fmt --check; cargo test", ok, false)], Some(two));
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&data, "linter").status,
+        CheckStatus::PassedReported,
+        "the semicolon chain only passed because cargo test printed its marker"
+    );
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+
+    let turn = shell_turn(
+        &[("cargo fmt --check; cargo test 2>&1 | tail -3", ok, false)],
+        Some(two),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&data, "linter").status,
+        CheckStatus::PassedReported
+    );
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+
+    let turn = shell_turn(&[("cargo fmt --check && cargo test", ok, false)], Some(two));
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&data, "linter").status,
+        CheckStatus::Passed,
+        "trusted all-&& success makes every segment green"
+    );
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+
+    let turn = shell_turn(
+        &[("cargo test; cargo fmt --check", ok, false)],
+        Some(
+            "pass | tests | Tests pass | cargo test\n\
+             pass | linter | Style clean | cargo fmt --check",
+        ),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+    assert_eq!(
+        row_named(&data, "linter").status,
+        CheckStatus::PassedReported
+    );
+}
+
+#[test]
+fn reported_rows_are_capped_at_twenty_with_failures_first_and_cut_count() {
+    let mut report = String::new();
+    for i in 0..499 {
+        report.push_str(&format!("pass | p{i} | Pass {i} | cmd {i}\n"));
+    }
+    report.push_str("fail | broken | Broken | cargo test");
+    let turn = shell_turn(&[], Some(&report));
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 20);
+    assert_eq!(data.checks_cut, 480);
+    assert_eq!(data.checks[0].name, "broken");
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn checks_block_choice_ignores_quotes_and_takes_the_last_valid_block() {
+    let quoted = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::Assistant,
+            "> ```checks\n> pass | quoted | Quoted | cargo test\n> ```",
+            None,
+            None,
+        ),
+    ];
+    let data = extract(
+        &quoted,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert!(data.checks.is_empty());
+
+    let multiple = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::Assistant,
+            "> ```checks\n> pass | quoted | Quoted | cargo test\n> ```\n\n\
+             ```checks\npass | first | First | cargo check\n```\n\n\
+             ```checks\nfail | last | Last | cargo test\n```",
+            None,
+            None,
+        ),
+    ];
+    let data = extract(
+        &multiple,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].name, "last");
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn checks_report_is_out_of_date_after_an_edit_or_restore() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let app_started = at;
+    let edit = |t: OffsetDateTime| {
+        Some(LastEdit {
+            files: Some(t),
+            locks: None,
+        })
+    };
+    let c = checks_row(CheckStatus::Passed, Some(at + Duration::seconds(10)));
+    assert_eq!(c.shown_status(None, app_started), CheckStatus::Passed);
+    assert_eq!(
+        c.shown_status(edit(at + Duration::seconds(11)), app_started),
+        CheckStatus::OutOfDate
+    );
+    assert_eq!(
+        c.shown_status(edit(at + Duration::seconds(9)), app_started),
+        CheckStatus::Passed,
+        "an edit before the check does not"
+    );
+    assert_eq!(
+        c.shown_status(None, at + Duration::seconds(11)),
+        CheckStatus::OutOfDate,
+        "a restored session never shows green"
+    );
+    assert_eq!(
+        checks_row(CheckStatus::Failed, Some(at))
+            .shown_status(edit(at + Duration::seconds(1)), app_started),
+        CheckStatus::Failed
+    );
+    assert_eq!(
+        checks_row(CheckStatus::NotRun, Some(at))
+            .shown_status(edit(at + Duration::seconds(1)), app_started),
+        CheckStatus::NotRun
+    );
+}
+
+#[test]
+fn lockfiles_only_stale_a_pass_if_changed_after_it_ended() {
+    let start = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let end = start + Duration::seconds(10);
+    let app_started = OffsetDateTime::UNIX_EPOCH;
+    let row = |ended_at| CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(start),
+        ended_at,
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+    };
+    let edit = |files: Option<OffsetDateTime>, locks: Option<OffsetDateTime>| {
+        Some(LastEdit { files, locks })
+    };
+    let mid = || Some(start + Duration::seconds(5));
+    assert_eq!(
+        row(Some(end)).shown_status(edit(None, mid()), app_started),
+        CheckStatus::Passed,
+        "a lockfile changed between start and end"
+    );
+    assert_eq!(
+        row(Some(end)).shown_status(edit(None, Some(end + Duration::seconds(1))), app_started),
+        CheckStatus::OutOfDate,
+        "a lockfile changed after the end"
+    );
+    assert_eq!(
+        row(Some(end)).shown_status(edit(mid(), None), app_started),
+        CheckStatus::OutOfDate,
+        "a source file changed between start and end"
+    );
+    assert_eq!(
+        row(Some(end)).shown_status(edit(mid(), mid()), app_started),
+        CheckStatus::OutOfDate,
+        "a source file and a lockfile changed between start and end"
+    );
+    assert_eq!(
+        row(None).shown_status(edit(None, Some(start + Duration::seconds(1))), app_started),
+        CheckStatus::OutOfDate,
+        "a background check's lockfile changed after start"
+    );
+    assert_eq!(
+        row(Some(end)).shown_status(edit(mid(), None), app_started),
+        CheckStatus::OutOfDate,
+        "a lockfile saved in the editor during the run is a file edit"
+    );
+
+    let dir = std::env::temp_dir().join(format!("xade-lock-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = dir.join("Cargo.lock");
+    std::fs::write(&lock, "lock\n").unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    let deleted = newest_edit_time(&[(lock, true)], start + Duration::seconds(5));
+    assert_eq!(deleted.locks, None, "a deleted lockfile is a file edit");
+    assert_eq!(
+        row(Some(end)).shown_status(Some(deleted), app_started),
+        CheckStatus::OutOfDate,
+        "a lockfile deleted during the run"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn checks_report_adds_an_observed_failure_the_model_omitted() {
+    let turn = shell_turn(
+        &[
+            ("npm run build", "error: build failed", true),
+            ("cargo test -p a", "test result: ok. 0 failed", false),
+        ],
+        Some("pass | card tests | Result card tests | cargo test -p a"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 2);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    assert_eq!(data.checks[0].name, "npm run build");
+    assert_eq!(data.checks[1].name, "card tests");
+    assert_eq!(data.checks[1].status, CheckStatus::Passed);
+
+    // A later successful run of the same command is the latest run and clears it.
+    let turn = shell_turn(
+        &[
+            ("npm run build", "error: build failed", true),
+            ("npm run build", "ok", false),
+        ],
+        Some("pass | build | Build | npm run build"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+}
+
+#[test]
+fn no_report_shows_observed_checks_by_command_or_none() {
+    let turn = shell_turn(
+        &[(
+            "cargo test --manifest-path foo/Cargo.toml",
+            "test result: ok. 0 failed",
+            false,
+        )],
+        None,
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].name, "cargo test");
+    assert_eq!(
+        data.checks[0].detail,
+        "cargo test --manifest-path foo/Cargo.toml"
+    );
+    assert_ne!(data.checks[0].name, "Tests");
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+    let ordinary = shell_turn(
+        &[
+            ("ls", "src", false),
+            ("git status", "clean", false),
+            ("rg missing src", "", true),
+        ],
+        None,
+    );
+    let data = extract(
+        &ordinary,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert!(data.checks.is_empty(), "ordinary commands are not checks");
+    assert!(
+        !data.saw_failure,
+        "an ordinary failing command is not a check"
+    );
+
+    let empty = shell_turn(&[], None);
+    let data = extract(&empty, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.checks.is_empty());
+}
+
+#[test]
+fn reported_command_matches_inside_a_compound_pipeline_by_tokens() {
+    let turn = shell_turn(
+        &[(
+            "cd app && PATH=/usr/bin:$PATH cargo test foo 2>&1 | tail -n 40",
+            "test result: ok. 3 passed; 0 failed",
+            false,
+        )],
+        Some("pass | tests | Foo tests | cargo test foo"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert_eq!(data.checks[0].name, "tests");
+}
+
+#[test]
+fn failed_compound_command_makes_reported_passes_unconfirmed_and_adds_a_failure() {
+    let turn = shell_turn(
+        &[(
+            "cargo fmt --check && cargo test",
+            "error: could not compile",
+            true,
+        )],
+        Some(
+            "pass | linter | Style clean | cargo fmt --check\n\
+             pass | tests | Tests pass | cargo test",
+        ),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&data, "linter").status,
+        CheckStatus::NotConfirmed,
+        "we cannot tell which part of the compound command failed"
+    );
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::NotConfirmed);
+    let observed = data
+        .checks
+        .iter()
+        .find(|row| row.name == "cargo test")
+        .expect("the omitted compound failure gets its own red row");
+    assert_eq!(observed.status, CheckStatus::Failed);
+    assert_eq!(observed.detail, "cargo fmt --check && cargo test");
+
+    // A reported failure covering the compound command avoids the extra row.
+    let turn = shell_turn(
+        &[(
+            "cargo fmt --check && cargo test",
+            "error: could not compile",
+            true,
+        )],
+        Some("fail | linter | Style fails | cargo fmt --check"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn a_printed_exit_code_settles_a_masked_check() {
+    use CheckStatus::{Failed, Passed, PassedReported};
+    let status = |command: &str, output: &str| {
+        let turn = shell_turn(
+            &[(command, output, false)],
+            Some("pass | project | All good | ./check.sh"),
+        );
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+        data.checks[0].status
+    };
+    let echo = "sed -i s/a/b/ x.css\n./check.sh; echo \"exit $?\"; git diff";
+    for (command, output, want) in [
+        (echo, "2 ok\nexit 0\n+b", Passed),
+        (echo, "exit 1\n+b", Failed),
+        ("./check.sh 2>&1\necho $?", "fine\n0", Passed),
+        ("./check.sh; echo \"[$?]\"", "[127]", Failed),
+        // Nothing says which run, or whose code, it is.
+        (echo, "exit 0\nexit 0", PassedReported),
+        (echo, "2 ok", PassedReported),
+        (
+            "./check.sh | tail -3; echo \"exit $?\"",
+            "exit 0",
+            PassedReported,
+        ),
+        ("./check.sh; ls; echo \"exit $?\"", "exit 0", PassedReported),
+        ("./check.sh; echo \"exit $? $X\"", "exit 0", PassedReported),
+        (
+            "./check.sh; echo \"exit $?\" > log",
+            "exit 0",
+            PassedReported,
+        ),
+    ] {
+        assert_eq!(status(command, output), want, "{command} -> {output}");
+    }
+    assert_ne!(status(echo, "1 test FAILED\nexit 0"), Passed);
+
+    // A known runner that failed is one red row, not a second one beside the report's.
+    let turn = shell_turn(
+        &[("npm test; echo \"exit $?\"", "exit 1", false)],
+        Some("pass | tests | All good | npm test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, Failed);
+}
+
+#[test]
+fn one_scanner_handles_quotes_redirections_and_shell_wrappers() {
+    let status = |command: &str, output: &str, reported: &str| {
+        let report = format!("pass | check | Check | {reported}");
+        let turn = shell_turn(&[(command, output, false)], Some(&report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+        data.checks[0].status
+    };
+    for (command, output, reported, expected) in [
+        (
+            "./check.sh 2>&1",
+            "",
+            "./check.sh 2>&1",
+            CheckStatus::Passed,
+        ),
+        (
+            "./check.sh &> log",
+            "",
+            "./check.sh &> log",
+            CheckStatus::Passed,
+        ),
+        (
+            r#"./check.sh --skip "a\|b;c""#,
+            "",
+            r#"./check.sh --skip "a\|b;c""#,
+            CheckStatus::Passed,
+        ),
+        (
+            "./check.sh | tail -3",
+            "",
+            "./check.sh | tail -3",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "./check.sh &",
+            "",
+            "./check.sh &",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "! ./check.sh",
+            "",
+            "! ./check.sh",
+            CheckStatus::PassedReported,
+        ),
+        (
+            r#"eval "./check.sh; true""#,
+            "",
+            r#"eval "./check.sh; true""#,
+            CheckStatus::PassedReported,
+        ),
+        (
+            "bash -lc './check.sh'",
+            "",
+            "bash -lc './check.sh'",
+            CheckStatus::Passed,
+        ),
+        (
+            "bash -lc './check.sh'",
+            "",
+            "./check.sh",
+            CheckStatus::Passed,
+        ),
+        (
+            r#"bash -c "cargo test | tail -3""#,
+            "",
+            r#"bash -c "cargo test | tail -3""#,
+            CheckStatus::PassedReported,
+        ),
+        (
+            r#"bash -c "./check.sh; echo $?""#,
+            "0",
+            r#"bash -c "./check.sh; echo $?""#,
+            CheckStatus::PassedReported,
+        ),
+        (
+            "./check.sh # it's fine\ntrue",
+            "",
+            "./check.sh # it's fine",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "./check.sh # all good",
+            "",
+            "./check.sh",
+            CheckStatus::Passed,
+        ),
+        (
+            "bash -o pipefail -c './check.sh; true'",
+            "",
+            "bash -o pipefail -c './check.sh; true'",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "bash -euo pipefail -c './check.sh | tee log; echo done'",
+            "",
+            "bash -euo pipefail -c './check.sh | tee log; echo done'",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "sudo bash -c './check.sh; true'",
+            "",
+            "sudo bash -c './check.sh; true'",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "docker run img sh -c './check.sh; true'",
+            "",
+            "docker run img sh -c './check.sh; true'",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "ssh host './check.sh; true'",
+            "",
+            "ssh host './check.sh; true'",
+            CheckStatus::PassedReported,
+        ),
+        (
+            "time ! ./check.sh",
+            "",
+            "time ! ./check.sh",
+            CheckStatus::PassedReported,
+        ),
+    ] {
+        assert_eq!(
+            status(command, output, reported),
+            expected,
+            "{command} / {reported}"
+        );
+    }
+}
+
+#[test]
+fn exit_zero_beats_output_text_for_unmasked_recognized_checks() {
+    let data = extract(
+        &shell_turn(&[("cargo test", "error: expected", false)], None),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+    let data = extract(
+        &shell_turn(
+            &[("cargo test | tail", "test result: FAILED. 1 failed", false)],
+            None,
+        ),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+
+    let report = "pass | check | Check | ./check.sh";
+    let data = extract(
+        &shell_turn(&[("./check.sh", "1 test FAILED", false)], Some(report)),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+
+    let data = extract(
+        &shell_turn(&[("./check.sh", "1 test FAILED", false)], None),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert!(data.checks.is_empty(), "no report shows no red row");
+
+    let data = extract(
+        &shell_turn(&[("cargo test", "error: boom", false)], None),
+        Path::new("/w"),
+        ProviderId::Antigravity,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn go_test_with_no_tests_is_grey_but_a_real_ok_line_is_not() {
+    let report = "pass | tests | Tests | go test ./...";
+    for output in [
+        "ok  \texample.com/pkg\t0.001s [no tests to run]\n",
+        "?   \texample.com/pkg\t[no test files]\n",
+    ] {
+        let data = extract(
+            &shell_turn(&[("go test ./...", output, false)], Some(report)),
+            Path::new("/w"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+        assert!(data.checks[0].no_tests, "{output}");
+    }
+
+    let output = "?   \texample.com/empty\t[no test files]\nok  \texample.com/pkg\t0.1s\n";
+    let data = extract(
+        &shell_turn(&[("go test ./...", output, false)], Some(report)),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert!(!data.checks[0].no_tests);
+}
+
+#[test]
+fn a_leading_comment_does_not_hide_a_failing_check() {
+    let turn = shell_turn(
+        &[(
+            "# run the tests\ncargo test",
+            "test result: FAILED. 1 failed",
+            true,
+        )],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn recognizes_more_check_forms_and_keeps_mutating_forms_unrecognized() {
+    let kind = |command: &str| {
+        let payload = serde_json::json!({"command": command}).to_string();
+        classify_check(ProviderId::Claude, "Bash", &payload, "", false).map(|(kind, ..)| kind)
+    };
+    for (command, expected) in [
+        ("cargo fmt --check", CheckKind::Build),
+        ("npm run test", CheckKind::Tests),
+        ("npm run e2e", CheckKind::Tests),
+        ("npm run build", CheckKind::Build),
+        ("npm run lint", CheckKind::Build),
+        ("npm run typecheck", CheckKind::Build),
+        ("npm run check", CheckKind::Build),
+        ("npm run format:check", CheckKind::Build),
+        ("pnpm test", CheckKind::Tests),
+        ("pnpm e2e", CheckKind::Tests),
+        ("pnpm lint", CheckKind::Build),
+        ("yarn test", CheckKind::Tests),
+        ("yarn format:check", CheckKind::Build),
+        ("bun test", CheckKind::Tests),
+        ("bun run build", CheckKind::Build),
+        ("deno test", CheckKind::Tests),
+        ("deno check", CheckKind::Build),
+        ("deno lint", CheckKind::Build),
+        ("deno fmt --check", CheckKind::Build),
+        ("eslint .", CheckKind::Build),
+        ("biome check .", CheckKind::Build),
+        ("biome lint .", CheckKind::Build),
+        ("biome ci .", CheckKind::Build),
+        ("prettier --check .", CheckKind::Build),
+        ("prettier -c .", CheckKind::Build),
+        ("ruff check .", CheckKind::Build),
+        ("ruff format --check .", CheckKind::Build),
+        ("ruff format --diff .", CheckKind::Build),
+        ("mypy .", CheckKind::Build),
+        ("pyright .", CheckKind::Build),
+        ("golangci-lint run", CheckKind::Build),
+        ("rubocop", CheckKind::Build),
+        ("dotnet test", CheckKind::Tests),
+        ("dotnet build", CheckKind::Build),
+        ("bazel test //...", CheckKind::Tests),
+        ("bazel build //...", CheckKind::Build),
+        ("swift test", CheckKind::Tests),
+        ("swift build", CheckKind::Build),
+        ("mix test", CheckKind::Tests),
+        ("zig test src/main.zig", CheckKind::Tests),
+        ("zig build", CheckKind::Build),
+        ("zig build test", CheckKind::Tests),
+        ("mvn test", CheckKind::Tests),
+        ("mvn verify", CheckKind::Tests),
+        ("mvn package", CheckKind::Build),
+        ("mvnw compile", CheckKind::Build),
+        ("gradle test", CheckKind::Tests),
+        ("gradle check", CheckKind::Tests),
+        ("gradle build", CheckKind::Build),
+        ("gradlew build", CheckKind::Build),
+        ("just test", CheckKind::Tests),
+        ("just e2e", CheckKind::Tests),
+        ("just lint", CheckKind::Build),
+        ("just check", CheckKind::Build),
+        ("just build", CheckKind::Build),
+        ("just typecheck", CheckKind::Build),
+        ("just fmt-check", CheckKind::Build),
+        ("python -m mypy .", CheckKind::Build),
+        ("python3 -m ruff check .", CheckKind::Build),
+    ] {
+        assert_eq!(kind(command), Some(expected), "{command}");
+    }
+    for command in [
+        "cargo fmt",
+        "cargo fmt # --check",
+        "cargo test --version",
+        "mypy --version",
+        "eslint --help",
+        "pytest --version",
+        "ruff check --exit-zero .",
+        "prettier --check --write .",
+        "prettier -c -w .",
+        "eslint --fix .",
+        "biome check --write .",
+        "biome check --fix .",
+        "biome lint --apply .",
+        "biome ci --apply-unsafe .",
+        "prettier --write .",
+        "prettier .",
+        "ruff check --fix .",
+        "ruff format .",
+        "golangci-lint run --fix .",
+        "rubocop -a .",
+        "rubocop -A .",
+        "rubocop --autocorrect .",
+        "rubocop --autocorrect-all .",
+        "bun build",
+        "just deploy",
+        "git diff",
+        "git status",
+    ] {
+        assert_eq!(kind(command), None, "{command}");
+    }
+}
+
+#[test]
+fn launchers_reach_the_real_command_and_short_names_stay_sensible() {
+    let kind = |command: &str| {
+        let payload = serde_json::json!({"command": command}).to_string();
+        classify_check(ProviderId::Claude, "Bash", &payload, "some output", false)
+            .map(|(kind, ..)| kind)
+    };
+    for (command, expected) in [
+        ("bunx eslint .", CheckKind::Build),
+        ("pnpx vitest run", CheckKind::Tests),
+        ("pnpm exec eslint .", CheckKind::Build),
+        ("pnpm dlx playwright test", CheckKind::Tests),
+        ("yarn dlx eslint .", CheckKind::Build),
+        ("uv run pytest", CheckKind::Tests),
+        ("uv run --with pytest mypy .", CheckKind::Build),
+        ("uv run --python 3.12 -p . mypy .", CheckKind::Build),
+        ("poetry run pytest", CheckKind::Tests),
+        ("bundle exec rubocop", CheckKind::Build),
+        ("nix develop -c cargo test", CheckKind::Tests),
+        (
+            "nix develop .#shell --command cargo build",
+            CheckKind::Build,
+        ),
+    ] {
+        assert_eq!(kind(command), Some(expected), "{command}");
+    }
+    assert_eq!(checks::short_command("pnpm exec eslint --fix ."), "eslint");
+    assert_eq!(
+        checks::short_command("nix develop -c cargo test"),
+        "cargo test"
+    );
+    assert_eq!(checks::short_command("uv run pytest"), "pytest");
+}
+
+#[test]
+fn git_diff_check_and_python_scripts_match_reported_checks() {
+    for command in [r#"git diff --check"#, r#"python3 -c "assert 1""#] {
+        let report = format!("pass | check | Check | {command}");
+        let turn = shell_turn(&[(command, "", false)], Some(&report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed, "{command}");
+    }
+    let turn = shell_turn(
+        &[(
+            "git add . && cargo test",
+            "test result: FAILED. 1 failed",
+            true,
+        )],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    let turn = shell_turn(&[("python3 -c \"print('cargo test')\"", "", false)], None);
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.checks.is_empty());
+}
+
+#[test]
+fn subagent_shell_runs_count_as_observed_checks() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let report = "pass | tests | Tests | cargo test";
+    let ok = subagent_run(
+        "cargo test",
+        base,
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    let data = extract(
+        &delegated_turn(std::slice::from_ref(&ok), report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert_eq!(data.checks[0].started_at, Some(base));
+    assert_eq!(data.checks[0].ended_at, None);
+
+    let failed = subagent_run("cargo test", base, false, "test result: FAILED");
+    let data = extract(
+        &delegated_turn(&[failed], report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn cut_subagent_output_cannot_confirm_a_masked_pass() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let report = "pass | tests | Tests | cargo test";
+    let mut masked = subagent_run(
+        "cargo test 2>&1 | tail -20",
+        base,
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    let data = extract(
+        &delegated_turn(std::slice::from_ref(&masked), report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+    masked.cut = true;
+    let data = extract(
+        &delegated_turn(&[masked], report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+
+    let mut unmasked = subagent_run(
+        "cargo test",
+        base,
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    unmasked.cut = true;
+    let data = extract(
+        &delegated_turn(&[unmasked], report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+    let mut failed = subagent_run(
+        "cargo test 2>&1 | tail -20",
+        base,
+        true,
+        "test result: FAILED. 1 failed",
+    );
+    failed.cut = true;
+    let data = extract(
+        &delegated_turn(&[failed], report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn a_later_subagent_pass_hides_the_leads_fixed_failure() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let mut turn = vec![msg(Role::User, "go", None, None)];
+    let mut lead_call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "lead-1")),
+        Some(r#"{"command":"cargo test"}"#),
+    );
+    lead_call.created_at = base;
+    let mut lead_result = msg(
+        Role::ToolResult,
+        "test result: FAILED. 1 failed",
+        Some(("Bash", "lead-1")),
+        None,
+    );
+    lead_result.is_error = true;
+    lead_result.created_at = base + Duration::seconds(1);
+    turn.extend([lead_call, lead_result]);
+    let late = subagent_run(
+        "cargo test",
+        base + Duration::seconds(10),
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    let mut payload = None;
+    xade_core::set_subagent_shell(&mut payload, &[late]);
+    let mut task_call = msg(Role::ToolCall, "", Some(("Task", "task-1")), Some("{}"));
+    task_call.created_at = base + Duration::seconds(20);
+    let mut task_result = msg(
+        Role::ToolResult,
+        "done",
+        Some(("Task", "task-1")),
+        payload.as_deref(),
+    );
+    task_result.created_at = base + Duration::seconds(21);
+    let mut reply = msg(
+        Role::Assistant,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+        None,
+        None,
+    );
+    reply.created_at = base + Duration::seconds(22);
+    turn.extend([task_call, task_result, reply]);
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert!(!data.saw_failure);
+}
+
+#[test]
+fn a_report_naming_a_whole_command_is_matched_step_by_step() {
+    use CheckStatus::{Failed, NotConfirmed, Passed, PassedReported};
+    let ok = "test result: ok. 3 passed; 0 failed";
+    let masked = "./check.sh; echo \"exit $?\"";
+    for (ran, output, is_error, reported, want) in [
+        (masked, "2 ok\nexit 0", false, masked, Passed),
+        (masked, "exit 1", false, masked, Failed),
+        (masked, "2 ok", false, masked, PassedReported),
+        (
+            "cd app && ./check.sh",
+            "",
+            false,
+            "cd app && ./check.sh",
+            Passed,
+        ),
+        (
+            "cargo test 2>&1 | tail -3",
+            ok,
+            false,
+            "cargo test 2>&1 | tail -3",
+            Passed,
+        ),
+        (
+            "cargo test | tail -3",
+            "",
+            false,
+            "cargo test | tail -3",
+            PassedReported,
+        ),
+        // One proven step never makes the other one green.
+        (
+            "./lint.sh; cargo test",
+            ok,
+            false,
+            "./lint.sh; cargo test",
+            PassedReported,
+        ),
+        (
+            "./lint.sh || true",
+            "",
+            false,
+            "./lint.sh || true",
+            PassedReported,
+        ),
+        ("./a.sh && ./b.sh", "boom", true, "./a.sh && ./b.sh", Failed),
+        // Not the same steps.
+        (
+            "./a.sh; ./b.sh; ./c.sh",
+            "",
+            false,
+            "./a.sh; ./c.sh",
+            NotConfirmed,
+        ),
+        ("./a.sh", "", false, "./a.sh && ./b.sh", NotConfirmed),
+        ("echo ./a.sh", "./a.sh", false, "./a.sh", NotConfirmed),
+    ] {
+        let report = format!("pass | project | All good | {reported}");
+        let turn = shell_turn(&[(ran, output, is_error)], Some(&report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks[0].status, want, "{ran} / {reported}");
+        assert_eq!(data.checks.len(), 1, "{ran}: {:?}", data.checks);
+    }
+}
+
+#[test]
+fn a_fixed_failure_gets_no_row_but_an_unfixed_one_stays_red() {
+    let turn = shell_turn(
+        &[
+            ("cargo test -p a", "test result: FAILED. 1 failed", true),
+            ("cargo test", "test result: ok. 10 passed; 0 failed", false),
+        ],
+        Some("pass | tests | All tests pass | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+    assert_eq!(
+        data.checks.len(),
+        1,
+        "the fixed failure gets no row: {:?}",
+        data.checks
+    );
+    assert!(!data.saw_failure, "a fixed failure is not still failed");
+
+    let turn = shell_turn(
+        &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
+        Some("pass | linter | Style clean | cargo fmt --check"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    let failed = data
+        .checks
+        .iter()
+        .find(|row| row.detail == "cargo test -p a")
+        .expect("the omitted failure is listed");
+    assert_eq!(
+        failed.status,
+        CheckStatus::Failed,
+        "with no later pass it stays red"
+    );
+    assert!(data.saw_failure);
+
+    // Same check tokens ignore wrappers, `--no-run` and `-j N`, but different filters differ.
+    let turn = shell_turn(
+        &[
+            (
+                "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p a -j 2 --no-run",
+                "error: failed",
+                true,
+            ),
+            (
+                "timeout 60 cargo test -p b",
+                "test result: ok. 1 passed; 0 failed",
+                false,
+            ),
+        ],
+        None,
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(
+        data.checks
+            .iter()
+            .any(|row| row.detail.contains("-p a") && row.status == CheckStatus::Failed),
+        "a passing -p b must not hide a failed -p a: {:?}",
+        data.checks
+    );
+    assert!(data
+        .checks
+        .iter()
+        .any(|row| row.detail.contains("-p b") && row.status == CheckStatus::Passed));
+    assert!(data.saw_failure);
+}
+
+#[test]
+fn no_report_skips_a_fixed_failure_and_clears_saw_failure() {
+    let turn = shell_turn(
+        &[
+            ("cargo test -p a", "test result: FAILED. 1 failed", true),
+            ("cargo test", "test result: ok. 10 passed; 0 failed", false),
+        ],
+        Some("view"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].detail, "cargo test");
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+    assert!(data.view);
+    assert!(!data.saw_failure);
+
+    let turn = shell_turn(
+        &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
+        Some("view"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.saw_failure);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn a_later_ran_run_with_a_reported_pass_fixes_a_failure() {
+    let turn = shell_turn(
+        &[
+            ("cargo test -p a", "test result: FAILED. 1 failed", true),
+            ("cargo test -p a 2>&1 | tail -3", "", false),
+        ],
+        Some("pass | tests | Tests pass | cargo test -p a"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+    assert!(!data.saw_failure);
+}
+
+#[test]
+fn a_masked_zero_test_run_does_not_leave_a_fixed_failure_red() {
+    let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let turn = shell_turn(
+        &[
+            ("cargo test -p a", "test result: FAILED. 1 failed", true),
+            ("cargo test -p a 2>&1 | tail -3", zero, false),
+        ],
+        Some("pass | tests | Tests pass | cargo test -p a"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
+    assert!(!data.checks[0].no_tests);
+    assert!(!data.saw_failure);
+    assert!(data
+        .checks
+        .iter()
+        .all(|row| row.status != CheckStatus::Failed));
+}
+
+#[test]
+fn a_reported_pass_that_xade_saw_fail_stays_red() {
+    let turn = shell_turn(
+        &[("cargo test -p a", "test result: FAILED. 1 failed", true)],
+        Some("pass | tests | Tests pass | cargo test -p a"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    assert!(data.saw_failure);
+}
+
+#[test]
+fn the_users_card_checks_keep_only_the_six_real_results() {
+    let failed = [
+        (
+            "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade",
+            "error: test failed",
+        ),
+        (
+            "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade -j 2",
+            "error: test failed",
+        ),
+        (
+            "timeout 60 systemd-run --user --scope -- cargo test -p xade --no-run",
+            "error: could not compile",
+        ),
+        (
+            "env FOO=bar systemd-run --user --scope -q -- cargo test -p xade",
+            "error: test failed",
+        ),
+    ];
+    let mut calls: Vec<(&str, &str, bool)> = failed
+        .iter()
+        .map(|(command, output)| (*command, *output, true))
+        .collect();
+    calls.push((
+        "PATH=/usr/bin:$PATH systemd-run --user --scope -q -- cargo test -p xade",
+        "test result: ok. 8 passed; 0 failed",
+        false,
+    ));
+    calls.push(("python3 - <<'PY'\nprint('cargo test')\nPY", "ok", false));
+    calls.push((
+        r#"grep -n "cargo test" src/checks.rs"#,
+        "src/checks.rs:1",
+        false,
+    ));
+    let report = "pass | tests | All tests | cargo test -p xade\n\
+        pass | linter | Style clean | ./lint.sh\n\
+        pass | types | Types | ./types.sh\n\
+        pass | docs | Docs | ./docs.sh\n\
+        pass | unit | Unit | ./unit.sh\n\
+        pass | e2e | Browser | ./e2e.sh";
+    let turn = shell_turn(&calls, Some(report));
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 6, "{:?}", data.checks);
+    assert_eq!(row_named(&data, "tests").status, CheckStatus::Passed);
+    assert!(
+        data.checks
+            .iter()
+            .all(|row| row.name != "systemd-run" && row.name != "python3" && row.name != "grep"),
+        "{:?}",
+        data.checks
+    );
+}
+
+#[test]
+fn off_marker_sets_checks_off_without_rows() {
+    let turn = vec![
+        msg(Role::User, "do it", None, None),
+        msg(Role::Assistant, "done\n\n```checks\noff\n```", None, None),
+    ];
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.checks_off);
+    assert!(data.checks.is_empty());
+    assert!(!data.view);
+    // Observed failures still come through red even with checks off.
+    let turn = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("off"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.checks_off);
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+}
+
+#[test]
+fn malformed_checks_block_is_treated_as_missing() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: ok. 0 failed", false)],
+        Some("not a check line\npass | | cargo test"),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].name, "cargo test");
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+}
+
+#[test]
+fn newest_edit_time_uses_mtime_and_parent_for_deleted_files() {
+    let dir = std::env::temp_dir().join(format!("xade-result-card-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.rs");
+    std::fs::write(&path, "x\n").unwrap();
+    let mtime = OffsetDateTime::from(std::fs::metadata(&path).unwrap().modified().unwrap());
+    let arrival = mtime + Duration::seconds(30);
+    assert_eq!(
+        newest_edit_time(&[(path.clone(), false)], arrival).files,
+        Some(mtime),
+        "a surviving file's edit time is its mtime, not the comparison arrival"
+    );
+    // With another session having edited after a passing check, the check is stale.
+    let c = checks_row(CheckStatus::Passed, Some(mtime - Duration::seconds(1)));
+    assert_eq!(
+        c.shown_status(
+            Some(newest_edit_time(&[(path.clone(), false)], arrival)),
+            OffsetDateTime::UNIX_EPOCH
+        ),
+        CheckStatus::OutOfDate,
+        "a teammate edit after the check makes it stale"
+    );
+    let checked_after = checks_row(CheckStatus::Passed, Some(mtime + Duration::seconds(1)));
+    assert_eq!(
+        checked_after.shown_status(
+            Some(newest_edit_time(&[(path.clone(), false)], arrival)),
+            OffsetDateTime::UNIX_EPOCH
+        ),
+        CheckStatus::Passed,
+        "an edit before the check leaves it fresh"
+    );
+    // Deleting the file for real leaves the parent directory's mtime as its edit time.
+    std::fs::remove_file(&path).unwrap();
+    let parent_mtime = OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
+    let deleted_arrival = parent_mtime + Duration::seconds(30);
+    assert_eq!(
+        newest_edit_time(&[(path.clone(), true)], deleted_arrival).files,
+        Some(parent_mtime),
+        "a deleted file uses its parent directory's mtime, not the comparison arrival"
+    );
+    assert_eq!(
+        newest_edit_time(&[(path, false)], deleted_arrival).files,
+        Some(parent_mtime),
+        "a file removed before it could be stat'd falls back to its parent's mtime"
+    );
+
+    // Removing a directory tree uses the nearest surviving ancestor's mtime.
+    let gone = dir.join("gone");
+    let nested = gone.join("nested").join("b.rs");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, "y\n").unwrap();
+    std::fs::remove_dir_all(&gone).unwrap();
+    let dir_mtime = OffsetDateTime::from(std::fs::metadata(&dir).unwrap().modified().unwrap());
+    let gone_arrival = dir_mtime + Duration::seconds(30);
+    assert_eq!(
+        newest_edit_time(&[(nested, true)], gone_arrival).files,
+        Some(dir_mtime),
+        "a removed directory's file walks up to the nearest existing ancestor"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn newest_edit_time_keeps_existing_lockfiles_apart() {
+    let dir = std::env::temp_dir().join(format!("xade-locks-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = dir.join("Cargo.lock");
+    let source = dir.join("src").join("a.rs");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "lock\n").unwrap();
+    std::fs::write(&source, "fn a() {}\n").unwrap();
+    let lock_mtime = OffsetDateTime::from(std::fs::metadata(&lock).unwrap().modified().unwrap());
+    let source_mtime =
+        OffsetDateTime::from(std::fs::metadata(&source).unwrap().modified().unwrap());
+    let arrival = lock_mtime + Duration::seconds(30);
+    let times = newest_edit_time(&[(lock.clone(), false), (source.clone(), false)], arrival);
+    assert_eq!(times.locks, Some(lock_mtime));
+    assert_eq!(times.files, Some(source_mtime));
+
+    let empty_arrival = OffsetDateTime::UNIX_EPOCH + Duration::seconds(50);
+    assert_eq!(
+        newest_edit_time(&[], empty_arrival),
+        LastEdit {
+            files: Some(empty_arrival),
+            locks: None,
+        }
+    );
+    assert!(is_lockfile(&dir.join("package-lock.json")));
+    assert!(is_lockfile(&dir.join("go.sum")));
+    assert!(!is_lockfile(&dir.join("Cargo.lock.bak")));
+    assert!(!is_lockfile(&source));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn view_marker_is_ignored_when_mixed_with_check_lines() {
+    let view = vec![
+        msg(Role::User, "show me", None, None),
+        msg(Role::Assistant, "here\n\n```checks\nview\n```", None, None),
+    ];
+    let data = extract(&view, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(data.view);
+    assert!(data.checks.is_empty());
+    assert!(!data.saw_failure);
+
+    let failed = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("view"),
+    );
+    let data = extract(
+        &failed,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert!(data.view);
+    assert!(data.saw_failure);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+
+    let failing_rg = shell_turn(&[("rg missing src", "", true)], Some("view"));
+    let data = extract(
+        &failing_rg,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert!(data.view);
+    assert!(!data.saw_failure, "an ordinary command is not a check");
+    assert!(data.checks.is_empty());
+
+    let mixed = vec![
+        msg(Role::User, "fix", None, None),
+        msg(
+            Role::Assistant,
+            "done\n\n```checks\nview\npass | linter | Style clean | cargo fmt --check\n```",
+            None,
+            None,
+        ),
+    ];
+    let data = extract(&mixed, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert!(!data.view, "mixed block uses its check lines");
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].name, "linter");
+}
+
+#[test]
+fn heredocs_quotes_and_tool_arguments_are_never_checks() {
+    let none_for = |command: &str| {
+        let payload = serde_json::json!({ "command": command }).to_string();
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            &payload,
+            "test result: ok. 0 failed",
+            false,
+        )
+    };
+    for command in [
+        "python3 - <<'PY'\ncargo test\nprint('cargo build')\nPY",
+        "cat <<EOF\ncargo test\nEOF",
+        "bash <<-EOF\n\tcargo test -p xade\n\tEOF",
+        "echo \"a; cargo test\"",
+        "echo \"cargo test\"",
+        "grep -n \"cargo test\" src/lib.rs",
+        "rg \"cargo test\"",
+        "sed -i 's/cargo test/x/' a.rs",
+        "git commit -m \"cargo test\"",
+        "python3 -c \"print('cargo test')\"",
+        "\"cargo test\"",
+    ] {
+        assert!(none_for(command).is_none(), "{command} is not a check");
+    }
+    let kotlin = r#"{"command":"python3 -m pytest -q"}"#;
+    assert_eq!(
+        classify_check(ProviderId::Claude, "Bash", kotlin, "1 passed", false)
+            .expect("python -m pytest is a check")
+            .0,
+        CheckKind::Tests
+    );
+    let opener = serde_json::json!({
+        "command": "cargo test <<'EOF'\ncargo build\nEOF"
+    })
+    .to_string();
+    assert_eq!(
+        classify_check(
+            ProviderId::Claude,
+            "Bash",
+            &opener,
+            "test result: ok. 0 failed",
+            false
+        )
+        .expect("the command before a heredoc is a check")
+        .0,
+        CheckKind::Tests
+    );
+
+    // Text in a denied command's arguments never confirms a reported check.
+    let grep = shell_turn(
+        &[("grep cargo test src/lib.rs", "ok", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let data = extract(&grep, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(
+        data.checks[0].status,
+        CheckStatus::NotConfirmed,
+        "grep arguments are data, not a cargo test run"
+    );
+
+    let script = shell_turn(
+        &[("./check.sh", "ok", false)],
+        Some("pass | project | All | ./check.sh"),
+    );
+    let data = extract(
+        &script,
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+}
+
+#[test]
+fn a_pass_after_a_failure_says_it_was_failing() {
+    let fail = ("cargo test", "test result: FAILED. 1 failed", true);
+    let pass = ("cargo test", "test result: ok. 3 passed; 0 failed", false);
+    let report = "pass | tests | Tests | cargo test";
+    let checks = |turn: Vec<Message>| {
+        extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new()).checks
+    };
+    let rows = checks(shell_turn(&[fail, pass], None));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, CheckStatus::Passed);
+    assert!(rows[0].was_failing, "without a report");
+    let rows = checks(shell_turn(&[fail, pass], Some(report)));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, CheckStatus::Passed);
+    assert!(rows[0].was_failing, "with a report");
+
+    let rows = checks(shell_turn(&[pass], None));
+    assert!(!rows[0].was_failing, "pass only");
+    let rows = checks(shell_turn(&[pass], Some(report)));
+    assert!(!rows[0].was_failing, "pass only with report");
+
+    let rows = checks(shell_turn(
+        &[
+            ("cargo test -p one", "test result: FAILED. 1 failed", true),
+            (
+                "cargo test -p two",
+                "test result: ok. 2 passed; 0 failed",
+                false,
+            ),
+        ],
+        None,
+    ));
+    assert!(rows.iter().all(|row| !row.was_failing), "another check");
+
+    let rows = checks(shell_turn(&[pass, fail], None));
+    assert_eq!(rows[0].status, CheckStatus::Failed);
+    assert!(!rows[0].was_failing, "pass then fail");
+
+    let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    let rows = checks(shell_turn(&[fail, ("cargo test", zero, false)], None));
+    assert_eq!(rows[0].status, CheckStatus::Ran);
+    assert!(!rows[0].was_failing, "zero tests without report");
+    let rows = checks(shell_turn(
+        &[fail, ("cargo test", zero, false)],
+        Some(report),
+    ));
+    assert_eq!(rows[0].status, CheckStatus::PassedReported);
+    assert!(!rows[0].was_failing, "zero tests with report");
+
+    let rows = extract(
+        &shell_turn(&[fail, ("cargo test", "no summary here", false)], None),
+        Path::new("/w"),
+        ProviderId::Grok,
+        &HashSet::new(),
+    )
+    .checks;
+    assert_eq!(rows[0].status, CheckStatus::Ran);
+    assert!(!rows[0].was_failing, "ran");
+    let rows = checks(shell_turn(
+        &[fail, ("./check.sh", "1 test FAILED", false)],
+        Some("pass | tests | Tests | ./check.sh"),
+    ));
+    let reported = rows.iter().find(|row| row.name == "tests").unwrap();
+    assert_eq!(reported.status, CheckStatus::PassedReported);
+    assert!(!reported.was_failing, "passed reported");
+
+    let build = ("cargo build", "Finished dev", false);
+    let rows = checks(shell_turn(&[fail, build], None));
+    assert!(rows.iter().all(|row| !row.was_failing), "another kind");
+}
+
+#[test]
+fn output_call_is_the_latest_matched_run_and_none_when_not_foreground() {
+    let pass = ("cargo test", "test result: ok. 3 passed; 0 failed", false);
+    let data = extract(
+        &shell_turn(&[pass, pass], None),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].output_call.as_deref(), Some("c1"));
+    let report = "pass | tests | Tests | cargo test";
+    let data = extract(
+        &shell_turn(&[pass, pass], Some(report)),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks[0].output_call.as_deref(), Some("c1"));
+
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let mut turn = vec![msg(Role::User, "go", None, None)];
+    let payload =
+        serde_json::json!({"command": "cargo test", "run_in_background": true}).to_string();
+    let mut call = msg(Role::ToolCall, "", Some(("Bash", "bg1")), Some(&payload));
+    call.created_at = base;
+    let mut result = msg(
+        Role::ToolResult,
+        "started",
+        Some(("Bash", "bg1")),
+        Some(r#"{"backgroundTaskId":"task-1"}"#),
+    );
+    result.created_at = base + Duration::seconds(1);
+    turn.push(call);
+    turn.push(result);
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].output_call, None, "background");
+
+    let ok = subagent_run(
+        "cargo test",
+        base,
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    let data = extract(
+        &delegated_turn(std::slice::from_ref(&ok), report),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].output_call, None, "subagent");
+
+    let data = extract(
+        &shell_turn(&[], Some(report)),
+        Path::new("/w"),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(data.checks.len(), 1);
+    assert_eq!(data.checks[0].status, CheckStatus::NotConfirmed);
+    assert_eq!(data.checks[0].output_call, None, "unobserved");
+}
+
+#[test]
+fn evaluate_checks_a_plain_turn_without_desktop_code() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(summary.checks.len(), 1);
+    assert_eq!(summary.checks[0].status, CheckStatus::Passed);
+    assert_eq!(summary.checks[0].name, "tests");
+    assert!(summary.reported);
+    assert!(!summary.saw_failure);
+    assert_eq!(summary.checks_cut, 0);
+}

@@ -2203,7 +2203,7 @@ fn started_clears_old_rate_and_cli_started_turn_clears_metrics() {
 
 #[test]
 fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
-    use crate::chat::checks::CheckStatus;
+    use xade_proof::CheckStatus;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     app.app_started_at = OffsetDateTime::UNIX_EPOCH;
@@ -2369,7 +2369,7 @@ fn turn_files_events_update_workspace_last_edit() {
 
 #[test]
 fn a_lockfile_rewritten_during_a_check_does_not_stale_its_passes() {
-    use crate::chat::checks::CheckStatus;
+    use xade_proof::CheckStatus;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     app.app_started_at = OffsetDateTime::UNIX_EPOCH;
@@ -2569,7 +2569,7 @@ fn a_steered_prompt_during_an_autonomous_turn_keeps_the_marker() {
 
 #[test]
 fn deleting_a_file_before_a_background_check_does_not_stale_it() {
-    use crate::chat::checks::CheckStatus;
+    use xade_proof::CheckStatus;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     app.app_started_at = OffsetDateTime::UNIX_EPOCH;

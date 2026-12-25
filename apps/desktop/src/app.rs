@@ -61,7 +61,6 @@ use crate::app::errors::{ErrorQueue, ErrorReport, ModalAction};
 use crate::chat::canvas;
 use crate::chat::composer;
 use crate::chat::media::{self, MediaCache};
-use crate::chat::result_card::LastEdit;
 use crate::chat::rich::blocks::RichBlocksCache;
 use crate::chat::rich::message;
 use crate::chat::rich::path_links::PathLinks;
@@ -92,6 +91,7 @@ use crate::workspace::layout::{PaneId, SplitDir, WorkspaceLayout};
 use crate::workspace::terminal::{pty, TerminalId, TerminalVm, Terminals};
 use crate::workspace::{Tiling, WindowKind};
 use crate::{logging, workspace};
+use xade_proof::{newest_edit_time, LastEdit};
 
 use crate::windows::changes_review_window::{ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::git::GitWindowVm;
@@ -495,14 +495,12 @@ pub(crate) fn spawn_turn_edit_scan(
         .collect();
     let bridge = bridge.clone();
     rt.spawn(async move {
-        let at = tokio::task::spawn_blocking(move || {
-            crate::chat::result_card::newest_edit_time(&files, arrival)
-        })
-        .await
-        .unwrap_or(LastEdit {
-            files: Some(arrival),
-            locks: None,
-        });
+        let at = tokio::task::spawn_blocking(move || newest_edit_time(&files, arrival))
+            .await
+            .unwrap_or(LastEdit {
+                files: Some(arrival),
+                locks: None,
+            });
         let at = if untracked {
             LastEdit {
                 files: Some(at.files.map_or(arrival, |files| files.max(arrival))),

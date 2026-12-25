@@ -804,7 +804,7 @@ fn subagent_window(
     vm: &mut SessionVm,
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
-    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
     app_started_at: time::OffsetDateTime,
 ) {
     if !vm.view_subagents {

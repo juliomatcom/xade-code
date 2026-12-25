@@ -2,180 +2,10 @@
 
 use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
+use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit};
 
-use crate::chat::result_card::LastEdit;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
-
-pub use xade_core::checks::{
-    parse_checks, ChecksBlock, ChecksReport, ReportedCheck, ReportedStatus,
-};
-
-/// A row's base status before freshness is applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CheckStatus {
-    Passed,
-    /// A pass only the model reported, with no Xade confirmation of the result.
-    PassedReported,
-    Failed,
-    NotConfirmed,
-    NotRun,
-    Ran,
-    OutOfDate,
-    /// Its background command has not ended.
-    Running,
-    /// Its background command ended with no result.
-    Stopped,
-}
-
-/// The three badge tones: failed (red), grey (unknown/not run/out of date), passed (green).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CheckTone {
-    Failed,
-    Grey,
-    Passed,
-}
-
-pub fn tone(status: CheckStatus) -> CheckTone {
-    match status {
-        CheckStatus::Failed => CheckTone::Failed,
-        CheckStatus::Passed => CheckTone::Passed,
-        CheckStatus::PassedReported
-        | CheckStatus::NotRun
-        | CheckStatus::NotConfirmed
-        | CheckStatus::OutOfDate
-        | CheckStatus::Ran
-        | CheckStatus::Running
-        | CheckStatus::Stopped => CheckTone::Grey,
-    }
-}
-
-/// One check row/badge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckRow {
-    pub status: CheckStatus,
-    pub name: String,
-    pub description: String,
-    /// The command, or the skip reason.
-    pub detail: String,
-    pub detail_is_command: bool,
-    /// When the observed run started, for staleness; `None` when never observed.
-    pub started_at: Option<OffsetDateTime>,
-    /// When the observed run ended; `None` for background commands or when not observed.
-    pub ended_at: Option<OffsetDateTime>,
-    /// A test run that ran zero tests.
-    pub no_tests: bool,
-    /// A pass that was failing earlier in the turn.
-    pub was_failing: bool,
-    /// The tool call id of the matched run, to open its output; `None` when not observed.
-    pub output_call: Option<String>,
-}
-
-impl CheckRow {
-    /// Applies the freshness rule: an edit after the check, or a restored session, is out of date.
-    pub fn shown_status(
-        &self,
-        workspace_last_edit: Option<LastEdit>,
-        app_started_at: OffsetDateTime,
-    ) -> CheckStatus {
-        if matches!(
-            self.status,
-            CheckStatus::Passed | CheckStatus::PassedReported
-        ) {
-            if let Some(at) = self.started_at {
-                let files_changed = workspace_last_edit
-                    .and_then(|edit| edit.files)
-                    .is_some_and(|t| t > at);
-                let locks_changed = workspace_last_edit
-                    .and_then(|edit| edit.locks)
-                    .is_some_and(|t| t > self.ended_at.unwrap_or(at));
-                if at < app_started_at || files_changed || locks_changed {
-                    return CheckStatus::OutOfDate;
-                }
-            }
-        }
-        self.status
-    }
-}
-
-/// Failed, then grey, then passed; keeps model order within each group.
-pub fn order_rows(rows: &mut [CheckRow]) {
-    rows.sort_by_key(|row| tone(row.status));
-}
-
-/// Rows for a report drawn in a message without a result card: no Xade evidence is at hand, so
-/// a reported pass is shown as reported by the model.
-pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
-    let mut rows: Vec<CheckRow> = report
-        .iter()
-        .map(|check| {
-            let (status, detail_is_command) = match check.status {
-                ReportedStatus::Pass => (CheckStatus::PassedReported, true),
-                ReportedStatus::Fail => (CheckStatus::Failed, true),
-                ReportedStatus::Skip => (CheckStatus::NotRun, false),
-            };
-            CheckRow {
-                status,
-                name: check.name.clone(),
-                description: check.description.clone(),
-                detail: check.detail.clone(),
-                detail_is_command,
-                started_at: None,
-                ended_at: None,
-                no_tests: false,
-                was_failing: false,
-                output_call: None,
-            }
-        })
-        .collect();
-    order_rows(&mut rows);
-    rows
-}
-
-/// A short form of a shell command, for an observed check with no model name: the detected
-/// check segment, past env assignments and wrappers.
-pub fn short_command(command: &str) -> String {
-    use crate::chat::result_card::{
-        command_start, detected_check_segment, is_env_assignment, shell_words,
-    };
-    let segment = detected_check_segment(command)
-        .unwrap_or_else(|| command.split('|').next().unwrap_or(command))
-        .trim();
-    let words = shell_words(segment);
-    let start = command_start(&words).unwrap_or(0);
-    let mut words = words[start..]
-        .iter()
-        .filter(|word| !is_env_assignment(word));
-    let Some(first) = words.next() else {
-        return String::new();
-    };
-    let program = first.rsplit('/').next().unwrap_or(first);
-    let mut parts = vec![first.to_string()];
-    let next = words.next();
-    match program {
-        "npm" | "pnpm" | "yarn" | "bun" => match next.map(String::as_str) {
-            Some("run") => {
-                parts.push("run".into());
-                if let Some(script) = words.next() {
-                    parts.push(script.to_string());
-                }
-            }
-            Some(other) => parts.push(other.to_string()),
-            None => {}
-        },
-        "python" | "python3" if next.map(String::as_str) == Some("-m") => {
-            if let Some(module) = words.next() {
-                return module.to_string();
-            }
-        }
-        _ => {
-            if let Some(word) = next.filter(|word| !word.starts_with('-')) {
-                parts.push(word.to_string());
-            }
-        }
-    }
-    parts.join(" ")
-}
 
 /// Badge names longer than about 18 characters are cut with an ellipsis.
 pub fn badge_name(name: &str) -> String {
@@ -496,7 +326,7 @@ fn command_job(command: &str, font: &egui::FontId) -> egui::text::LayoutJob {
             segments.push((segment_start, i, false));
         }
         let word = &text[start..i];
-        let env = crate::chat::result_card::is_env_assignment(word);
+        let env = xade_proof::is_env_assignment(word);
         let base = if command_start && env {
             theme::text_muted()
         } else if command_start {
@@ -1257,6 +1087,9 @@ fn expanded_row(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use xade_proof::{
+        order_rows, parse_checks, reported_rows, short_command, ChecksBlock, ReportedStatus,
+    };
 
     #[test]
     fn parses_four_fields_with_pipes_in_the_command() {
@@ -1311,33 +1144,6 @@ mod tests {
         };
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "good");
-    }
-
-    #[test]
-    fn reported_rows_order_failed_then_grey_then_passed() {
-        let Some(ChecksBlock::Report(report)) = parse_checks(
-            "pass | tests | Tests pass | cargo test\n\
-             skip | e2e | Not run yet | later\n\
-             fail | build | Build fails | cargo build\n\
-             pass | lint | Lint clean | cargo clippy",
-        ) else {
-            panic!("report");
-        };
-        let rows = reported_rows(&report);
-        let tones: Vec<_> = rows.iter().map(|row| tone(row.status)).collect();
-        assert_eq!(
-            tones,
-            [
-                CheckTone::Failed,
-                CheckTone::Grey,
-                CheckTone::Grey,
-                CheckTone::Grey
-            ]
-        );
-        assert_eq!(rows[0].name, "build");
-        assert_eq!(rows[1].status, CheckStatus::PassedReported);
-        assert_eq!(rows[2].status, CheckStatus::NotRun);
-        assert_eq!(rows[3].status, CheckStatus::PassedReported);
     }
 
     #[test]

@@ -963,14 +963,14 @@ struct TeamCaseState {
     members: HashMap<SessionId, SessionVm>,
     cache: CommonMarkCache,
     media: crate::chat::media::MediaCache,
-    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
     tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
     _rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
 }
 
 fn team_case_harness(
     member: SessionVm,
-    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
 ) -> egui_kittest::Harness<'static, TeamCaseState> {
     use xade_core::MultiSession;
     let sid = member.session.id;

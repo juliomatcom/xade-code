@@ -19,6 +19,7 @@ xade-local = { path = "../../crates/local" }
 xade-grok = { path = "../../crates/grok" }
 xade-copilot = { path = "../../crates/copilot" }
 xade-core = { path = "../../crates/core" }
+xade-proof = { path = "../../crates/proof" }
 xade-runtime = { path = "../../crates/runtime" }
 xade-store = { path = "../../crates/store" }
 xade-remote = { path = "../../crates/remote" }

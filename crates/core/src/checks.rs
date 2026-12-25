@@ -230,11 +230,12 @@ enum OpenFence {
     },
 }
 
-fn rewrite_checks(text: &str, rewrite: Rewrite) -> String {
+fn rewrite_checks(text: &str, rewrite: Rewrite) -> (String, Option<ChecksBlock>) {
     if !text.contains("```") && !text.contains("~~~") {
-        return text.to_string();
+        return (text.to_string(), None);
     }
     let mut out = String::with_capacity(text.len());
+    let mut last = None;
     let mut open: Option<OpenFence> = None;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start_matches(' ');
@@ -275,22 +276,27 @@ fn rewrite_checks(text: &str, rewrite: Rewrite) -> String {
             }) => {
                 if closes_fence(trimmed, ch, len) {
                     match parse_checks(content.trim()) {
-                        Some(ChecksBlock::Report(report)) => match rewrite {
-                            Rewrite::Plain => {
-                                out.push_str(&plain_list(&report));
-                                if line.ends_with('\n') {
-                                    out.push('\n');
+                        Some(block) => {
+                            last = Some(block.clone());
+                            match block {
+                                ChecksBlock::Report(report) => match rewrite {
+                                    Rewrite::Plain => {
+                                        out.push_str(&plain_list(&report));
+                                        if line.ends_with('\n') {
+                                            out.push('\n');
+                                        }
+                                    }
+                                    Rewrite::Strip => {
+                                        while out.ends_with("\n\n") {
+                                            out.pop();
+                                        }
+                                    }
+                                },
+                                ChecksBlock::View | ChecksBlock::Off => {
+                                    while out.ends_with("\n\n") {
+                                        out.pop();
+                                    }
                                 }
-                            }
-                            Rewrite::Strip => {
-                                while out.ends_with("\n\n") {
-                                    out.pop();
-                                }
-                            }
-                        },
-                        Some(ChecksBlock::View | ChecksBlock::Off) => {
-                            while out.ends_with("\n\n") {
-                                out.pop();
                             }
                         }
                         None => {
@@ -315,17 +321,22 @@ fn rewrite_checks(text: &str, rewrite: Rewrite) -> String {
         out.push_str(&raw);
         out.push_str(&content);
     }
-    out
+    (out, last)
 }
 
 /// `text` with every valid ```checks block shown as a plain list (and `view` blocks hidden).
 pub fn plain_text(text: &str) -> String {
-    rewrite_checks(text, Rewrite::Plain)
+    rewrite_checks(text, Rewrite::Plain).0
 }
 
 /// `text` with every valid ```checks block removed (including `view` markers).
 pub fn strip_checks(text: &str) -> String {
-    rewrite_checks(text, Rewrite::Strip)
+    rewrite_checks(text, Rewrite::Strip).0
+}
+
+/// The last valid ```checks block in `text`, if any.
+pub fn last_block(text: &str) -> Option<ChecksBlock> {
+    rewrite_checks(text, Rewrite::Strip).1
 }
 
 #[cfg(test)]
@@ -433,5 +444,25 @@ mod tests {
         let nested = "````md\n```checks\npass | a | B | c\n```\n````\n";
         assert_eq!(plain_text(nested), nested);
         assert_eq!(strip_checks(nested), nested);
+    }
+
+    #[test]
+    fn last_block_is_the_last_valid_block_ignoring_invalid_ones() {
+        let two = "Done.\n\n```checks\npass | first | First | cargo check\n```\n\n\
+                   ```checks\nfail | last | Last | cargo test\n```\n";
+        let Some(ChecksBlock::Report(report)) = last_block(two) else {
+            panic!("no block");
+        };
+        assert_eq!(report[0].name, "last");
+        assert_eq!(report[0].status, ReportedStatus::Fail);
+
+        let view = "before\n```checks\nview\n```\nafter";
+        assert_eq!(last_block(view), Some(ChecksBlock::View));
+        let off = "```checks\noff\n```";
+        assert_eq!(last_block(off), Some(ChecksBlock::Off));
+        let nothing = "no block here";
+        assert_eq!(last_block(nothing), None);
+        let only_invalid = "```checks\nnot a check\n```";
+        assert_eq!(last_block(only_invalid), None);
     }
 }

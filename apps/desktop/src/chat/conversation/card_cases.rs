@@ -718,8 +718,8 @@ fn group_turn(group: GroupCase) -> Vec<Message> {
 }
 
 /// The workspace edit time a case needs so its passing checks show out of date.
-pub(crate) fn workspace_last_edit(case: &Case) -> Option<crate::chat::result_card::LastEdit> {
-    (case.group == GroupCase::SixOutOfDate).then(|| crate::chat::result_card::LastEdit {
+pub(crate) fn workspace_last_edit(case: &Case) -> Option<xade_proof::LastEdit> {
+    (case.group == GroupCase::SixOutOfDate).then(|| xade_proof::LastEdit {
         files: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
         locks: None,
     })

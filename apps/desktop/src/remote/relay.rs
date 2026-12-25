@@ -26,7 +26,6 @@ use xade_store::{SessionCard, StoreReader, WriterHandle};
 
 use crate::chat::canvas::SnapshotPixels;
 use crate::chat::changes_summary::{self, FileChange};
-use crate::chat::checks::CheckStatus;
 use crate::chat::conversation::{
     card_kind, final_card_kinds, finished_turns, tree_in_turn, TurnCardKind,
 };
@@ -35,6 +34,7 @@ use crate::chat::result_card::ResultCardCache;
 use crate::chat::rewind_store::RewindStore;
 use crate::chat::turn_files::TurnChanges;
 use crate::workspace::changes_review::risk::is_docs_path;
+use xade_proof::CheckStatus;
 
 use super::image::{ImageDelivery, ImageMap, ImageService};
 use super::{millis, StaleTimes};

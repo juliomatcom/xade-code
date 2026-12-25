@@ -1,0 +1,395 @@
+//! Observing shell commands in a turn.
+
+use std::collections::{HashMap, HashSet};
+
+use time::OffsetDateTime;
+use xade_core::{Message, ProviderId, Role, TaskEnd};
+
+use crate::detect::{
+    classify_check, classify_check_structured, detect_command, ends_in_its_only_check,
+    has_error_line, has_success_marker, has_uppercase_failed, nonzero_failed, ran_zero_tests,
+    segment_detect, unmasked, CheckKind, CheckOutcome,
+};
+use crate::resolve::is_neutral_step;
+use crate::shell::{
+    call_command, command_tokens, is_command_segment, is_shell_tool, matching_tokens,
+    normalize_command, shell_words, split_segments, unwrap_shell,
+};
+
+/// One shell call Xade observed in a turn, regardless of whether it looks like a build or test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ObservedCheck {
+    /// The command as the tool received it, trimmed.
+    pub command: String,
+    /// The command tokens without redirections, joined by spaces.
+    pub normalized_cmd: String,
+    /// Shell-like tokens without redirections, for compound detection.
+    pub tokens: Vec<String>,
+    /// The command's shell segments, each without redirections/environment prefixes.
+    pub segments: Vec<Vec<String>>,
+    /// The outcome of each shell segment, aligned with `segments`.
+    pub segment_outcomes: Vec<CheckOutcome>,
+    /// Whether that outcome is the segment's own printed exit code, aligned with `segments`.
+    pub segment_exact: Vec<bool>,
+    /// The check kind when `detect_command` recognizes the command.
+    pub kind: Option<CheckKind>,
+    /// Whether the command combines more than one shell segment.
+    pub compound: bool,
+    pub outcome: CheckOutcome,
+    /// Whether a test segment ran zero tests.
+    pub zero_tests: bool,
+    /// When the tool call started.
+    pub started_at: OffsetDateTime,
+    /// When the tool result arrived; `None` for a background command.
+    pub ended_at: Option<OffsetDateTime>,
+    /// The tool call's id, when the command went on in the background.
+    pub background_call: Option<String>,
+    /// The tool call's id, when its output can be opened; `None` for background and subagent runs.
+    pub call_id: Option<String>,
+}
+
+/// Every shell tool call in the turn, including shell runs saved from subagent calls.
+/// Ordinary commands stay for matching reported checks; recognition (`kind`) marks the commands
+/// that can stand in for checks on their own.
+pub(crate) fn observed_shell_checks(
+    turn: &[Message],
+    provider: ProviderId,
+    running: &HashSet<String>,
+) -> Vec<ObservedCheck> {
+    let results: HashMap<&str, &Message> = turn
+        .iter()
+        .filter(|m| m.role == Role::ToolResult)
+        .filter_map(|m| Some((m.tool_use_id.as_deref()?, m)))
+        .collect();
+    let mut observed: Vec<ObservedCheck> = Vec::new();
+    // Claude writes a whole batch of calls before running them one by one, so a call starts
+    // no earlier than the results of the calls before it.
+    let mut ran_after: Option<OffsetDateTime> = None;
+    for call in turn.iter().filter(|m| m.role == Role::ToolCall) {
+        let started_at = match ran_after {
+            Some(at) if provider == ProviderId::Claude => call.created_at.max(at),
+            _ => call.created_at,
+        };
+        if let Some(done) = call.tool_use_id.as_deref().and_then(|id| results.get(id)) {
+            ran_after = Some(ran_after.map_or(done.created_at, |at| at.max(done.created_at)));
+        }
+        let Some(tool) = call.tool_name.as_deref() else {
+            continue;
+        };
+        let Some(id) = call.tool_use_id.as_deref() else {
+            continue;
+        };
+        let Some(result) = results.get(id) else {
+            continue;
+        };
+        let payload = call.tool_payload_json.as_deref().unwrap_or_default();
+        if !is_shell_tool(tool) {
+            for run in xade_core::subagent_shell(result.tool_payload_json.as_deref()) {
+                let started_at = OffsetDateTime::from_unix_timestamp_nanos(
+                    i128::from(run.started_at) * 1_000_000,
+                )
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+                let subagent_payload = serde_json::json!({"command": run.command}).to_string();
+                let command = unwrap_shell(&run.command).into_owned();
+                observed.push(observe_command(
+                    provider,
+                    "Bash",
+                    &subagent_payload,
+                    command,
+                    false,
+                    &run.output,
+                    run.is_error,
+                    None,
+                    started_at,
+                    None,
+                    id,
+                    false,
+                    run.cut,
+                    None,
+                ));
+            }
+            continue;
+        }
+        let Some((command, background)) = call_command(tool, payload) else {
+            continue;
+        };
+        let background_result =
+            xade_core::is_background_result(result.tool_payload_json.as_deref());
+        let ended_at = if background || background_result {
+            None
+        } else {
+            Some(result.created_at)
+        };
+        observed.push(observe_command(
+            provider,
+            tool,
+            payload,
+            command,
+            background,
+            &result.content_text,
+            result.is_error,
+            result.tool_payload_json.as_deref(),
+            started_at,
+            ended_at,
+            id,
+            running.contains(id),
+            false,
+            (!background && !background_result).then(|| id.to_string()),
+        ));
+    }
+    observed
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_command(
+    provider: ProviderId,
+    tool: &str,
+    payload: &str,
+    command: String,
+    background: bool,
+    output: &str,
+    is_error: bool,
+    structured_json: Option<&str>,
+    started_at: OffsetDateTime,
+    ended_at: Option<OffsetDateTime>,
+    call_id: &str,
+    running: bool,
+    cut: bool,
+    output_call: Option<String>,
+) -> ObservedCheck {
+    let outcome = observe_outcome(
+        provider,
+        tool,
+        payload,
+        &command,
+        background,
+        output,
+        is_error,
+        structured_json,
+        running,
+    );
+    let tokens = command_tokens(&command);
+    let kind = detect_command(&command).map(|(kind, _)| kind);
+    let raw_segments = split_segments(&command);
+    let compound = raw_segments.len() > 1;
+    let background_result = xade_core::is_background_result(structured_json);
+    // A background run prints nothing here, so only its exit code speaks for its steps.
+    let last_check = background_result && ends_in_its_only_check(&command);
+    let command_unmasked = unmasked(&command);
+    let trusted = outcome == CheckOutcome::Passed
+        && command_unmasked
+        && trusted_exit(provider, structured_json);
+    let mut segments = Vec::new();
+    let mut segment_outcomes = Vec::new();
+    let mut segment_exact = Vec::new();
+    let mut outcome = outcome;
+    if cut && !trusted && outcome == CheckOutcome::Passed {
+        outcome = CheckOutcome::Ran;
+    }
+    let whole = outcome;
+    let mut zero_tests = false;
+    for (i, &raw) in raw_segments.iter().enumerate() {
+        let segment = matching_tokens(raw);
+        if segment.is_empty() || !is_command_segment(raw) {
+            continue;
+        }
+        let detected = segment_detect(raw);
+        let printed = (!background)
+            .then(|| printed_exit(&command, &raw_segments, i, output))
+            .flatten()
+            // A zero next to failure text proves nothing.
+            .filter(|code| *code != 0 || !shows_failure(output));
+        let own_exit = last_check && i + 1 == raw_segments.len();
+        segment_exact.push(printed.is_some() || own_exit);
+        if printed.is_some_and(|code| code != 0) && detected.is_some() {
+            outcome = CheckOutcome::Failed;
+        }
+        let mut segment_outcome = if let Some(code) = printed {
+            if code == 0 {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            }
+        } else if whole != CheckOutcome::Passed || trusted || own_exit {
+            whole
+        } else if let Some((kind, runner)) = detected {
+            if has_success_marker(kind, runner, output) {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Ran
+            }
+        } else {
+            CheckOutcome::Ran
+        };
+        if !cut && segment_outcome == CheckOutcome::Passed {
+            if let Some((kind, runner)) = detected {
+                if kind == CheckKind::Tests && ran_zero_tests(runner, output) {
+                    segment_outcome = CheckOutcome::Ran;
+                    zero_tests = true;
+                }
+            }
+        }
+        segments.push(segment);
+        segment_outcomes.push(segment_outcome);
+    }
+    if zero_tests && outcome == CheckOutcome::Passed {
+        outcome = CheckOutcome::Ran;
+    }
+    ObservedCheck {
+        normalized_cmd: normalize_command(&command),
+        tokens,
+        segments,
+        segment_outcomes,
+        segment_exact,
+        kind,
+        compound,
+        command,
+        outcome,
+        zero_tests: zero_tests && command_unmasked,
+        started_at,
+        ended_at,
+        background_call: background_result.then(|| call_id.to_string()),
+        call_id: output_call,
+    }
+}
+
+pub(crate) fn shows_failure(output: &str) -> bool {
+    has_uppercase_failed(output) || has_error_line(output) || nonzero_failed(output)
+}
+
+/// The exit code the command itself printed for segment `i`: an `echo` with `$?` right after it
+/// (`./check.sh; echo "exit $?"`) and exactly one output line saying it. After a pipe `$?`
+/// belongs to the last command, so a piped segment has none.
+pub(crate) fn printed_exit(
+    command: &str,
+    segments: &[&str],
+    i: usize,
+    output: &str,
+) -> Option<i64> {
+    let (next, echo) = segments
+        .iter()
+        .enumerate()
+        .skip(i + 1)
+        .find(|(_, s)| !s.trim().is_empty())?;
+    let offset = |s: &str| s.as_ptr() as usize - command.as_ptr() as usize;
+    let between = command.get(offset(segments[i]) + segments[i].len()..offset(segments[next]))?;
+    if between.replace("||", "").contains('|') {
+        return None;
+    }
+    let words = shell_words(echo);
+    if words.first()? != "echo" || words != command_tokens(echo) {
+        return None;
+    }
+    let text = words[1..].join(" ");
+    let (before, after) = text.split_once("$?")?;
+    if [before, after].iter().any(|t| t.contains(['$', '`'])) {
+        return None;
+    }
+    let mut codes = output.lines().filter_map(|line| {
+        let code = line.trim().strip_prefix(before.trim_start())?;
+        let code = code.strip_suffix(after.trim_end())?;
+        (!code.is_empty() && code.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+    });
+    let code = codes.next()?.parse().ok()?;
+    codes.next().is_none().then_some(code)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_outcome(
+    provider: ProviderId,
+    tool: &str,
+    payload: &str,
+    command: &str,
+    background: bool,
+    result_text: &str,
+    is_error: bool,
+    structured_json: Option<&str>,
+    running: bool,
+) -> CheckOutcome {
+    if is_error || structured_exit_code(structured_json).is_some_and(|code| code != 0) {
+        return CheckOutcome::Failed;
+    }
+    // Its result only says it started: the saved end wins, then whether it still runs.
+    if xade_core::is_background_result(structured_json) {
+        return match xade_core::background_end(structured_json) {
+            Some(TaskEnd::Completed) if unmasked(command) || ends_in_its_only_check(command) => {
+                CheckOutcome::Passed
+            }
+            Some(TaskEnd::Completed) => CheckOutcome::Ran,
+            Some(TaskEnd::Failed) => CheckOutcome::Failed,
+            None if running => CheckOutcome::Running,
+            Some(TaskEnd::Stopped) | None => CheckOutcome::Stopped,
+        };
+    }
+    if background {
+        return CheckOutcome::Ran;
+    }
+    if let Some(outcome) = exit_verdict(provider, command, result_text, structured_json) {
+        return outcome;
+    }
+    let classified = match structured_json {
+        Some(structured) => classify_check_structured(
+            provider,
+            tool,
+            payload,
+            result_text,
+            false,
+            Some(structured),
+        ),
+        None => classify_check(provider, tool, payload, result_text, false),
+    };
+    if let Some((_, outcome, _)) = classified {
+        return outcome;
+    }
+    if shows_failure(result_text) {
+        return CheckOutcome::Failed;
+    }
+    CheckOutcome::Ran
+}
+
+/// The outcome a trusted exit 0 proves, `None` when the exit code is not the command's own or
+/// not known.
+pub(crate) fn exit_verdict(
+    provider: ProviderId,
+    command: &str,
+    output: &str,
+    structured_json: Option<&str>,
+) -> Option<CheckOutcome> {
+    if !(unmasked(command) && trusted_exit(provider, structured_json)) {
+        return None;
+    }
+    let all_recognized = split_segments(command).into_iter().all(|step| {
+        let tokens = matching_tokens(step);
+        if tokens.is_empty() || !is_command_segment(step) {
+            return true;
+        }
+        is_neutral_step(&tokens) || segment_detect(step).is_some()
+    });
+    if all_recognized || !shows_failure(output) {
+        Some(CheckOutcome::Passed)
+    } else {
+        Some(CheckOutcome::Ran)
+    }
+}
+
+/// Whether an exit-free result proves the command succeeded. Claude and Codex report a real
+/// error state; Antigravity, OpenCode/Local, Grok and Copilot are trusted only with a structured
+/// `exit_code` of 0, because a timeout moves the command to the background with no exit code.
+pub(crate) fn trusted_exit(provider: ProviderId, structured_json: Option<&str>) -> bool {
+    match provider {
+        ProviderId::Claude | ProviderId::Codex => true,
+        ProviderId::Antigravity
+        | ProviderId::OpenCode
+        | ProviderId::Local
+        | ProviderId::Grok
+        | ProviderId::Copilot => structured_exit_code(structured_json) == Some(0),
+    }
+}
+
+/// The shell exit code carried in a provider tool result's structured JSON, when present.
+pub(crate) fn structured_exit_code(structured_json: Option<&str>) -> Option<i64> {
+    let value: serde_json::Value = serde_json::from_str(structured_json?).ok()?;
+    let code = value.get(xade_core::SHELL_EXIT_CODE_KEY)?;
+    code.as_i64()
+        .or_else(|| code.as_str().and_then(|s| s.trim().parse().ok()))
+}

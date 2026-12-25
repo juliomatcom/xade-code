@@ -169,11 +169,8 @@ impl RichView<'_> {
                 }
                 RichBlock::Checks { source } => {
                     let marker = matches!(
-                        crate::chat::checks::parse_checks(source),
-                        Some(
-                            crate::chat::checks::ChecksBlock::View
-                                | crate::chat::checks::ChecksBlock::Off
-                        )
+                        xade_proof::parse_checks(source),
+                        Some(xade_proof::ChecksBlock::View | xade_proof::ChecksBlock::Off)
                     );
                     if !marker && !self.hide_checks {
                         let block_id = egui::Id::unique(("rich_checks", self.shader_owner, id, i));
@@ -429,12 +426,10 @@ fn draw(
 }
 
 fn draw_checks(ui: &mut egui::Ui, source: &str, id: egui::Id) {
-    let Some(crate::chat::checks::ChecksBlock::Report(report)) =
-        crate::chat::checks::parse_checks(source)
-    else {
+    let Some(xade_proof::ChecksBlock::Report(report)) = xade_proof::parse_checks(source) else {
         return;
     };
-    let rows = crate::chat::checks::reported_rows(&report);
+    let rows = xade_proof::reported_rows(&report);
     crate::chat::checks::show_rows_with_cut(
         ui,
         &rows,

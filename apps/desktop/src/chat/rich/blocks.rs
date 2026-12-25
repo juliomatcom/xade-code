@@ -185,7 +185,7 @@ pub fn parse_streaming(live_text: &str) -> Vec<RichBlock<'_>> {
                     let source = live_text[o.content..start].trim();
                     let valid = !source.is_empty()
                         && (kind != StreamKind::Checks
-                            || crate::chat::checks::parse_checks(source).is_some());
+                            || xade_proof::parse_checks(source).is_some());
                     if valid {
                         push_markdown_str(&mut out, &live_text[done..o.start]);
                         out.push(finished(kind, title, source));
@@ -438,7 +438,7 @@ fn split_finalized(text: &str) -> Vec<CachedBlock> {
                         let source = text[content].trim();
                         let valid = !source.is_empty()
                             && (kind != StreamKind::Checks
-                                || crate::chat::checks::parse_checks(source).is_some());
+                                || xade_proof::parse_checks(source).is_some());
                         valid.then(|| {
                             let hash = fnv1a(source.as_bytes());
                             let source = range_in(text, source);

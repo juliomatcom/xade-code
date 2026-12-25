@@ -1076,14 +1076,14 @@ fn card_harness(vm: SessionVm) -> egui_kittest::Harness<'static, CardChat> {
 
 fn card_harness_with(
     vm: SessionVm,
-    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
 ) -> egui_kittest::Harness<'static, CardChat> {
     card_harness_at(vm, workspace_last_edit, OffsetDateTime::UNIX_EPOCH)
 }
 
 fn card_harness_at(
     vm: SessionVm,
-    workspace_last_edit: Option<crate::chat::result_card::LastEdit>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
     app_started_at: OffsetDateTime,
 ) -> egui_kittest::Harness<'static, CardChat> {
     let state = CardChat {
@@ -2892,7 +2892,7 @@ fn the_result_card_review_icon_states_follow_the_review() {
         v.provider_names = vec![(ProviderId::Codex, "Codex")];
         card_harness_at(
             v,
-            edited.map(|at| crate::chat::result_card::LastEdit {
+            edited.map(|at| xade_proof::LastEdit {
                 files: Some(at),
                 locks: None,
             }),

@@ -27,13 +27,13 @@ use crate::multi::{
     WaveSnapshot,
 };
 use crate::review::{
-    call_paths, edit_call_paths, guest_message, guest_review_context, is_edit_tool, is_shell_tool,
-    shell_command, GuestReview,
+    call_paths, edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
 };
 use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
 use crate::write_ledger::ledger;
 use crate::{AppEvent, AppEventKind, TtftEvent};
+use xade_proof::{is_shell_tool, shell_command};
 
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
 pub(crate) enum ScheduledSignal {

@@ -12,7 +12,6 @@ use crate::agents::memory::card::{self, Chat};
 use crate::agents::memory::{Place, SharedMemory};
 use crate::app::SessionVm;
 use crate::chat::media::{MediaCache, MediaKey};
-use crate::chat::result_card::LastEdit;
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::{ChatLink, PathLinks};
 use crate::chat::rich::tool_card::{self, CardStatus};
@@ -23,6 +22,7 @@ use crate::ui::scroll_nav;
 use crate::ui::selection_menu;
 use crate::ui::working;
 use crate::workspace::find::ChatFind;
+use xade_proof::LastEdit;
 
 mod bubble;
 #[cfg(test)]

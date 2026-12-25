@@ -6924,6 +6924,7 @@ dependencies = [
  "xade-grok",
  "xade-local",
  "xade-opencode",
+ "xade-proof",
  "xade-remote",
  "xade-runtime",
  "xade-sandbox",
@@ -7079,6 +7080,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xade-proof"
+version = "0.51.1"
+dependencies = [
+ "serde_json",
+ "time",
+ "uuid",
+ "xade-core",
+]
+
+[[package]]
 name = "xade-remote"
 version = "0.51.1"
 dependencies = [
@@ -7123,6 +7134,7 @@ dependencies = [
  "xade-core",
  "xade-grok",
  "xade-opencode",
+ "xade-proof",
  "xade-store",
 ]
 

@@ -570,38 +570,6 @@ pub(crate) fn edit_call_paths(tool: &str, payload: &str, cwd: &Path) -> Vec<Path
         .collect()
 }
 
-/// Whether a tool runs shell commands, in any provider's naming.
-pub fn is_shell_tool(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "bash"
-            | "shell"
-            | "sh"
-            | "zsh"
-            | "powershell"
-            | "pwsh"
-            | "cmd"
-            | "run_command"
-            | "run_shell_command"
-            | "shell_command"
-            | "execute_command"
-            | "executecommand"
-            | "terminal"
-            | "command"
-            | "exec"
-            | "execute"
-    )
-}
-
-/// The command in a shell tool call's payload.
-pub fn shell_command(payload: &serde_json::Value) -> Option<&str> {
-    ["command", "cmd", "CommandLine"]
-        .into_iter()
-        .find_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-}
-
 /// The files a tool call's input names, whatever the tool: absolute, links resolved.
 pub(crate) fn call_paths(payload: &str, cwd: &Path) -> Vec<PathBuf> {
     payload_paths(payload)
