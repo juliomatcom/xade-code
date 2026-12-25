@@ -251,6 +251,18 @@ impl SessionVm {
         }
     }
 
+    /// Whether anything is actively running in this session (turn, startup, background agents,
+    /// checks, diff review, or fork preparation).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            SessionStatus::Streaming | SessionStatus::Starting
+        ) || self.background > 0
+            || !self.running_checks.is_empty()
+            || self.review_running.is_some()
+            || self.fork_preparing
+    }
+
     /// The path the tool call `tool_use_id` named (a file, or a folder for a search), when it
     /// lies inside the session's folder.
     pub fn touched_path(&self, tool_use_id: &str) -> Option<PathBuf> {

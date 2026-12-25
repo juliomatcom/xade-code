@@ -700,6 +700,7 @@ fn color_desc(key: &str) -> &'static str {
         "indicator_ok" => {
             "The checks shield, and dots, rings and bars: ready, passed or plenty left."
         }
+        "indicator_spinner" => "Spinners for active sessions (tabs, sidebar and loading).",
         "indicator_active" => "Loading spinners and the dots of what is at work or unsaved.",
         "indicator_warn" => "Dots, spinners and bars: waiting on you, or getting full.",
         "indicator_danger" => "Dots and bars: failed, full or recording.",

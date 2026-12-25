@@ -323,7 +323,7 @@ fn project_header(
                 egui::pos2(x + 4.5, rect.center().y),
                 egui::vec2(9.0, 9.0),
             );
-            crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_ok());
+            crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
             x += 9.0 + 6.0;
         } else {
             let cube_rect = egui::Rect::from_center_size(
@@ -845,7 +845,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
             egui::pos2(inner_left + 4.5, line1_y),
             egui::vec2(9.0, 9.0),
         );
-        crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_ok());
+        crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
         title_x += 14.0;
     }
 

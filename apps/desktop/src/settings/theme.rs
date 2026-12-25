@@ -254,6 +254,7 @@ const ABYSS: &[(&str, &str)] = &[
     ("ok", "#4fd8c0"),
     ("ok_bg", "#0d3a3a"),
     ("indicator_ok", "#4fd8c0"),
+    ("indicator_spinner", "#4fd8c0"),
     ("indicator_active", "#14a3a0"),
     ("indicator_idle", "#8ba6b0"),
     ("indicator_track", "#2b5260"),
@@ -382,6 +383,7 @@ macro_rules! palette {
                 if !light {
                     for (key, base) in [
                         ("indicator_ok", palette.ok),
+                        ("indicator_spinner", palette.ok),
                         ("indicator_active", palette.accent),
                         ("indicator_warn", palette.warn),
                         ("indicator_danger", palette.danger),
@@ -396,6 +398,7 @@ macro_rules! palette {
                     let light = Palette::preset(Mode::Light);
                     for key in [
                         "indicator_ok",
+                        "indicator_spinner",
                         "indicator_active",
                         "indicator_warn",
                         "indicator_danger",
@@ -501,6 +504,8 @@ palette! {
     /// Status dots, spinners, rings, usage bars and the checks shield: a small shape needs a lighter color than
     /// text does, or it reads as black on a light theme. Ready, passed or plenty left.
     indicator_ok = "#34d399", "#059669";
+    /// Working session spinners (tabs, sidebar, and session loading).
+    indicator_spinner = "#34d399", "#059669";
     /// At work: loading spinners, the dot of a streaming session and of an unsaved file.
     indicator_active = "#059669", "#059669";
     /// Waiting on you, or getting full.
@@ -1117,8 +1122,13 @@ mod palette_tests {
         for mode in [Mode::Dark, Mode::Abyss] {
             let p = Palette::preset(mode);
             assert_eq!(
-                [p.indicator_ok, p.indicator_active, p.indicator_warn],
-                [p.ok, p.accent, p.warn]
+                [
+                    p.indicator_ok,
+                    p.indicator_spinner,
+                    p.indicator_active,
+                    p.indicator_warn
+                ],
+                [p.ok, p.ok, p.accent, p.warn]
             );
             assert_eq!(
                 [p.indicator_danger, p.indicator_idle, p.indicator_track],
@@ -1128,6 +1138,7 @@ mod palette_tests {
         for mode in [Mode::Light, Mode::Sunset] {
             let p = Palette::preset(mode);
             assert!(luminance(p.indicator_ok) > luminance(p.ok));
+            assert!(luminance(p.indicator_spinner) > luminance(p.ok));
             assert!(luminance(p.indicator_active) > luminance(p.accent));
         }
 

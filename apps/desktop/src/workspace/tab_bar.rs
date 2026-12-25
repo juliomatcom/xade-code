@@ -20,16 +20,19 @@ const BUTTON: f32 = 22.0;
 const PAD: f32 = 8.0;
 const CLOSE: f32 = 16.0;
 const ICON: f32 = 12.0;
+const SPINNER_GAP: f32 = 4.0;
 
 /// What a tab shows before its title.
 #[derive(Clone, Debug)]
 pub enum TabIcon {
     Session {
         status: SessionStatus,
+        active: bool,
         provider: Option<ProviderId>,
     },
     Multi {
         status: SessionStatus,
+        active: bool,
     },
     Editor {
         dirty: bool,
@@ -84,13 +87,64 @@ pub struct TabBarOut {
     pub zones: Vec<Rect>,
 }
 
+/// Status dot color for pending or blocked sessions only; idle/starting/closed show none.
+fn status_dot_color(status: &SessionStatus) -> Option<Color32> {
+    match status {
+        SessionStatus::NeedsApproval => Some(theme::indicator_warn()),
+        SessionStatus::Error(_) => Some(theme::indicator_danger()),
+        _ => None,
+    }
+}
+
+/// Width reserved for a tab's leading indicator and its trailing gap.
+fn leading_width(ctx: &egui::Context, icon: &TabIcon) -> f32 {
+    let w = match icon {
+        TabIcon::Session {
+            status,
+            active,
+            provider,
+        } => {
+            let show_spinner = *active && *status != SessionStatus::NeedsApproval;
+            let has_sym =
+                provider.is_some_and(|p| crate::chat::conversation::cli_symbol(ctx, p).is_some());
+            match (has_sym, show_spinner) {
+                (true, true) => crate::ui::TAB_SPINNER + SPINNER_GAP + ICON,
+                (true, false) => ICON,
+                (false, true) => crate::ui::TAB_SPINNER,
+                (false, false) => {
+                    if status_dot_color(status).is_some() {
+                        ICON
+                    } else {
+                        0.0
+                    }
+                }
+            }
+        }
+        TabIcon::Multi { status, active } => {
+            if *active && *status != SessionStatus::NeedsApproval {
+                crate::ui::TAB_SPINNER
+            } else if status_dot_color(status).is_some() {
+                ICON
+            } else {
+                0.0
+            }
+        }
+        _ => ICON,
+    };
+    if w > 0.0 {
+        w + 6.0
+    } else {
+        0.0
+    }
+}
+
 /// Width a tab takes for its title, before the bar's room shrinks it.
 fn natural_width(ui: &egui::Ui, tab: &TabInfo) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(tab.title.clone(), font, Color32::PLACEHOLDER);
-    PAD + ICON + 6.0 + galley.size().x + 6.0 + CLOSE + 4.0
+    PAD + leading_width(ui.ctx(), &tab.icon) + galley.size().x + 6.0 + CLOSE + 4.0
 }
 
 /// First tab to draw so that the active one is visible when they do not all fit.
@@ -269,6 +323,7 @@ fn tab_ui(
         &tab.icon,
         TabIcon::Multi {
             status: SessionStatus::NeedsApproval,
+            ..
         }
     );
     let pill = Rect::from_min_size(
@@ -290,9 +345,10 @@ fn tab_ui(
     }
     let center_y = pill.center().y;
     let mut x = pill.left() + PAD;
-    let icon_rect = Rect::from_center_size(pos2(x + ICON / 2.0, center_y), vec2(ICON, ICON));
-    paint_icon(ui, &tab.icon, icon_rect, active);
-    x += ICON + 6.0;
+    let icon_w = paint_icon(ui, &tab.icon, pos2(x, center_y), active);
+    if icon_w > 0.0 {
+        x += icon_w + 6.0;
+    }
     let text_right = pill.right() - (CLOSE + 8.0);
     let (color, label) = if needs_approval {
         (theme::warn(), tab.title.clone())
@@ -397,49 +453,78 @@ fn tab_menu(
     });
 }
 
-fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
+fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, left_center: egui::Pos2, active: bool) -> f32 {
+    let rect = Rect::from_center_size(
+        pos2(left_center.x + ICON / 2.0, left_center.y),
+        vec2(ICON, ICON),
+    );
     let muted = if active {
         theme::text()
     } else {
         theme::text_muted()
     };
-    let dot = |ui: &egui::Ui, status: &SessionStatus| {
-        let color = match status {
-            SessionStatus::Streaming => theme::indicator_active(),
-            SessionStatus::NeedsApproval => theme::indicator_warn(),
-            SessionStatus::Error(_) => theme::indicator_danger(),
-            _ => theme::indicator_idle(),
-        };
-        if *status == SessionStatus::Streaming {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(66));
+    let dot = |ui: &egui::Ui, status: &SessionStatus| -> f32 {
+        if let Some(color) = status_dot_color(status) {
+            ui.painter().circle_filled(rect.center(), 3.5, color);
+            ICON
+        } else {
+            0.0
         }
-        ui.painter().circle_filled(rect.center(), 3.5, color);
+    };
+    let spinner = |ui: &egui::Ui, x: f32| {
+        let s = crate::ui::TAB_SPINNER;
+        let spin_rect = Rect::from_center_size(pos2(x + s / 2.0, left_center.y), vec2(s, s));
+        crate::ui::paint_tab_spinner(ui.painter(), spin_rect);
     };
     match icon {
-        TabIcon::Session { status, provider } => {
+        TabIcon::Session {
+            status,
+            active,
+            provider,
+        } => {
+            let show_spinner = *active && *status != SessionStatus::NeedsApproval;
             match provider.and_then(|p| crate::chat::conversation::cli_symbol(ui.ctx(), p)) {
+                Some(tex) if show_spinner => {
+                    spinner(ui, left_center.x);
+                    let sym_x = left_center.x + crate::ui::TAB_SPINNER + SPINNER_GAP;
+                    let sym_rect = Rect::from_center_size(
+                        pos2(sym_x + ICON / 2.0, left_center.y),
+                        vec2(ICON, ICON),
+                    );
+                    egui::Image::new(&tex)
+                        .fit_to_exact_size(sym_rect.size())
+                        .paint_at(ui, sym_rect);
+                    crate::ui::TAB_SPINNER + SPINNER_GAP + ICON
+                }
                 Some(tex) => {
                     egui::Image::new(&tex)
                         .fit_to_exact_size(rect.size())
                         .paint_at(ui, rect);
-                    // The status rides on the symbol's corner.
-                    let corner = Rect::from_center_size(rect.right_bottom(), vec2(6.0, 6.0));
-                    ui.painter()
-                        .circle_filled(corner.center(), 3.0, theme::bg_app());
-                    let small = Rect::from_center_size(corner.center(), vec2(5.0, 5.0));
-                    let color = match status {
-                        SessionStatus::Streaming => theme::indicator_active(),
-                        SessionStatus::NeedsApproval => theme::indicator_warn(),
-                        SessionStatus::Error(_) => theme::indicator_danger(),
-                        _ => theme::indicator_idle(),
-                    };
-                    ui.painter().circle_filled(small.center(), 2.5, color);
+                    // Only pending or blocked states show a dot on the symbol's corner.
+                    if let Some(color) = status_dot_color(status) {
+                        let corner = Rect::from_center_size(rect.right_bottom(), vec2(6.0, 6.0));
+                        ui.painter()
+                            .circle_filled(corner.center(), 3.0, theme::bg_app());
+                        let small = Rect::from_center_size(corner.center(), vec2(5.0, 5.0));
+                        ui.painter().circle_filled(small.center(), 2.5, color);
+                    }
+                    ICON
+                }
+                None if show_spinner => {
+                    spinner(ui, left_center.x);
+                    crate::ui::TAB_SPINNER
                 }
                 None => dot(ui, status),
             }
         }
-        TabIcon::Multi { status } => dot(ui, status),
+        TabIcon::Multi { status, active } => {
+            if *active && *status != SessionStatus::NeedsApproval {
+                spinner(ui, left_center.x);
+                crate::ui::TAB_SPINNER
+            } else {
+                dot(ui, status)
+            }
+        }
         TabIcon::Editor { dirty, glyph } => {
             if *dirty {
                 ui.painter()
@@ -447,14 +532,31 @@ fn paint_icon(ui: &mut egui::Ui, icon: &TabIcon, rect: Rect, active: bool) {
             } else {
                 controls::paint_centered_glyph(ui, rect, glyph, ICON, muted);
             }
+            ICON
         }
-        TabIcon::Terminal => controls::paint_centered_glyph(ui, rect, icons::TERMINAL, ICON, muted),
-        TabIcon::Guide => controls::paint_centered_glyph(ui, rect, icons::GUIDE, ICON, muted),
-        TabIcon::Database => controls::paint_centered_glyph(ui, rect, icons::DATABASE, ICON, muted),
-        TabIcon::Usage => controls::paint_centered_glyph(ui, rect, icons::USAGE, ICON, muted),
-        TabIcon::Git => controls::paint_centered_glyph(ui, rect, icons::GIT_BRANCH, ICON, muted),
+        TabIcon::Terminal => {
+            controls::paint_centered_glyph(ui, rect, icons::TERMINAL, ICON, muted);
+            ICON
+        }
+        TabIcon::Guide => {
+            controls::paint_centered_glyph(ui, rect, icons::GUIDE, ICON, muted);
+            ICON
+        }
+        TabIcon::Database => {
+            controls::paint_centered_glyph(ui, rect, icons::DATABASE, ICON, muted);
+            ICON
+        }
+        TabIcon::Usage => {
+            controls::paint_centered_glyph(ui, rect, icons::USAGE, ICON, muted);
+            ICON
+        }
+        TabIcon::Git => {
+            controls::paint_centered_glyph(ui, rect, icons::GIT_BRANCH, ICON, muted);
+            ICON
+        }
         TabIcon::ChangesReview | TabIcon::Preview => {
             controls::paint_centered_glyph(ui, rect, icons::CHANGES_REVIEW, ICON, muted);
+            ICON
         }
     }
 }
@@ -471,5 +573,147 @@ mod tests {
         assert_eq!(first_visible(&widths, 2.0, 2, 250.0), 1);
         assert_eq!(first_visible(&widths, 2.0, 5, 250.0), 4);
         assert_eq!(first_visible(&widths, 2.0, 5, 50.0), 5);
+    }
+
+    fn tab_shapes(icon: &TabIcon) -> (Vec<egui::Shape>, f32) {
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        let full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0))),
+                ..Default::default()
+            },
+            |ui| {
+                width = paint_icon(ui, icon, pos2(10.0, 20.0), true);
+            },
+        );
+        let mut shapes = Vec::new();
+        fn collect(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|x| collect(x, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        for c in &full.shapes {
+            collect(&c.shape, &mut shapes);
+        }
+        full.drop_without_applying_deltas();
+        (shapes, width)
+    }
+
+    #[test]
+    fn active_session_tab_draws_green_spinner_before_provider_icon_with_no_dot() {
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::Idle,
+            active: true,
+            provider: Some(ProviderId::Claude),
+        });
+        let spinner = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Path(p) => Some(p),
+                _ => None,
+            })
+            .expect("active session tab should draw spinner path");
+        let img_rect = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill_texture_id() != egui::TextureId::default() => {
+                    Some(r.rect)
+                }
+                egui::Shape::Mesh(m) => Some(m.calc_bounds()),
+                _ => None,
+            })
+            .expect("active session tab should keep provider icon");
+        let green = egui::epaint::ColorMode::Solid(theme::indicator_spinner());
+        assert_eq!(spinner.stroke.color, green);
+        assert!(
+            spinner.points.iter().all(|p| p.x < img_rect.left()),
+            "spinner should sit left of provider icon"
+        );
+        assert!(
+            !shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))),
+            "active session tab should not draw a dot"
+        );
+        assert_eq!(width, crate::ui::TAB_SPINNER + SPINNER_GAP + ICON);
+    }
+
+    #[test]
+    fn active_multi_tab_draws_green_spinner_instead_of_dot() {
+        let (shapes, width) = tab_shapes(&TabIcon::Multi {
+            status: SessionStatus::Idle,
+            active: true,
+        });
+        let green = egui::epaint::ColorMode::Solid(theme::indicator_spinner());
+        let has_green_spinner = shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Path(p) if p.stroke.color == green));
+        assert!(has_green_spinner);
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))));
+        assert_eq!(width, crate::ui::TAB_SPINNER);
+    }
+
+    #[test]
+    fn idle_tabs_show_no_dot_and_no_spinner() {
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::Idle,
+            active: false,
+            provider: Some(ProviderId::Claude),
+        });
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))));
+        assert_eq!(width, ICON);
+
+        let (shapes, width) = tab_shapes(&TabIcon::Multi {
+            status: SessionStatus::Idle,
+            active: false,
+        });
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))));
+        assert_eq!(width, 0.0);
+    }
+
+    #[test]
+    fn pending_and_blocked_session_tabs_keep_their_dot() {
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::NeedsApproval,
+            active: true,
+            provider: Some(ProviderId::Claude),
+        });
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Circle(c) if c.fill == theme::indicator_warn())));
+        assert_eq!(width, ICON);
+
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::Error("boom".into()),
+            active: false,
+            provider: Some(ProviderId::Claude),
+        });
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(shapes
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Circle(c) if c.fill == theme::indicator_danger())));
+        assert_eq!(width, ICON);
+
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::Error("boom".into()),
+            active: true,
+            provider: Some(ProviderId::Claude),
+        });
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))));
+        assert_eq!(width, crate::ui::TAB_SPINNER + SPINNER_GAP + ICON);
+
+        // Starting is active, so it gets a spinner and no dot.
+        let (shapes, width) = tab_shapes(&TabIcon::Session {
+            status: SessionStatus::Starting,
+            active: true,
+            provider: Some(ProviderId::Claude),
+        });
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Path(_))));
+        assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_))));
+        assert_eq!(width, crate::ui::TAB_SPINNER + SPINNER_GAP + ICON);
     }
 }

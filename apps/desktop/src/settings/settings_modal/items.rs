@@ -315,6 +315,7 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "danger",
             "cache_fresh",
             "indicator_ok",
+            "indicator_spinner",
             "indicator_active",
             "indicator_warn",
             "indicator_danger",

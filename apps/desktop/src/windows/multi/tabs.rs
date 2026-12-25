@@ -68,6 +68,25 @@ fn member_dots(
     });
 }
 
+enum TabIndicator {
+    None,
+    Spinner,
+    Dot,
+}
+
+fn member_indicator(m: &SessionVm) -> (TabIndicator, SessionStatus) {
+    let status = m.shown_status();
+    if status == SessionStatus::NeedsApproval {
+        (TabIndicator::Dot, status)
+    } else if m.is_active() {
+        (TabIndicator::Spinner, status)
+    } else if matches!(status, SessionStatus::Error(_)) {
+        (TabIndicator::Dot, status)
+    } else {
+        (TabIndicator::None, status)
+    }
+}
+
 /// Width of a tab's label in the body font the tab row draws it with.
 fn tab_label_width(ui: &egui::Ui, text: &str) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -102,9 +121,14 @@ pub(super) fn tab_bar(
                     handle.to_string()
                 };
                 let has_icon = conversation::cli_symbol(ui.ctx(), m.session.provider_id).is_some();
+                let (ind, _) = member_indicator(m);
+                let indicator_w = match ind {
+                    TabIndicator::Spinner => crate::ui::TAB_SPINNER + 5.0,
+                    TabIndicator::Dot => 10.0 + 5.0,
+                    TabIndicator::None => 0.0,
+                };
                 widths.push(
-                    16.0 + 10.0
-                        + 5.0
+                    16.0 + indicator_w
                         + if has_icon { 15.0 + 5.0 } else { 0.0 }
                         + 5.0
                         + DOTS_WIDTH
@@ -147,7 +171,25 @@ pub(super) fn tab_bar(
                     };
                     let mut dots = None;
                     if tab_item(ui, ("multi_tab_member", vm.multi.id, sid), selected, |ui| {
-                        session::status_dot(ui, &m.shown_status());
+                        let (ind, status) = member_indicator(m);
+                        match ind {
+                            TabIndicator::Spinner => {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(crate::ui::TAB_SPINNER, crate::ui::TAB_SPINNER),
+                                    egui::Sense::hover(),
+                                );
+                                if ui.is_rect_visible(rect) {
+                                    crate::ui::paint_tab_spinner(ui.painter(), rect);
+                                }
+                                resp.on_hover_text(if status == SessionStatus::Starting {
+                                    tw.session_status_starting
+                                } else {
+                                    tw.session_status_streaming
+                                });
+                            }
+                            TabIndicator::Dot => session::status_dot(ui, &status),
+                            TabIndicator::None => {}
+                        }
                         if let Some(tex) = conversation::cli_symbol(ui.ctx(), m.session.provider_id)
                         {
                             ui.add(

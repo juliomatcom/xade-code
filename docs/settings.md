@@ -198,6 +198,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `warn_bg` | `#3a2d0e` | `#f5e6bf` | Muted fill behind warning-colored text (the Computer Use pill while on). |
 | `danger` | `#f85149` | `#b81e28` | Errors, failed tool calls, destructive buttons and the Stop tint. |
 | `indicator_ok` | `#34d399` | `#059669` | The checks shield, and status dots, rings and usage bars: ready, passed or plenty left. |
+| `indicator_spinner` | `#34d399` | `#059669` | Spinners for active sessions (tabs, sidebar and session loading). |
 | `indicator_active` | `#059669` | `#059669` | Loading spinners, and the dot of a streaming session or unsaved file. |
 | `indicator_warn` | `#d29922` | `#b7791f` | The same shapes when waiting on you or getting full. |
 | `indicator_danger` | `#f85149` | `#d1383d` | The same shapes when failed, full or recording. |

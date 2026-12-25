@@ -54,6 +54,11 @@ fn spinner_stroke(rect: egui::Rect) -> (f32, f32) {
     (stroke_w, (rect.height() - stroke_w) * 0.5 - 0.5)
 }
 
+/// Size and stroke of a working tab's spinner: a little larger than the 9 px sidebar spinner,
+/// with a thinner ring for a wider center hole.
+pub const TAB_SPINNER: f32 = 12.0;
+const TAB_SPINNER_STROKE: f32 = 1.5;
+
 /// One frame of `spinner` filling the square `rect`; asks for the next.
 pub fn paint_spinner(painter: &egui::Painter, rect: egui::Rect) {
     paint_spinner_in(painter, rect, crate::settings::theme::indicator_active());
@@ -62,6 +67,29 @@ pub fn paint_spinner(painter: &egui::Painter, rect: egui::Rect) {
 /// [`paint_spinner`] in a color of its own.
 pub fn paint_spinner_in(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
     let (stroke_w, radius) = spinner_stroke(rect);
+    paint_spinner_arc(painter, rect, stroke_w, radius, color);
+}
+
+/// Working tab spinner: a little larger than the 9 px sidebar spinner with a wider hole inside,
+/// in `theme::indicator_spinner`.
+pub fn paint_tab_spinner(painter: &egui::Painter, rect: egui::Rect) {
+    let radius = (rect.height() - TAB_SPINNER_STROKE) * 0.5 - 0.5;
+    paint_spinner_arc(
+        painter,
+        rect,
+        TAB_SPINNER_STROKE,
+        radius,
+        crate::settings::theme::indicator_spinner(),
+    );
+}
+
+fn paint_spinner_arc(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    stroke_w: f32,
+    radius: f32,
+    color: egui::Color32,
+) {
     let n_points = ((radius * 4.0).round() as u32).clamp(24, 128);
     let time = painter.ctx().input(|i| i.time);
     let start = time * std::f64::consts::TAU;
@@ -145,5 +173,28 @@ mod tests {
         );
         let hidden = delay(500.0).unwrap();
         assert!(hidden > SPINNER_FRAME, "off screen: {hidden:?}");
+    }
+
+    #[test]
+    fn tab_spinner_is_larger_with_a_wider_hole_than_the_sidebar_spinner() {
+        let (side_stroke, side_r) = spinner_stroke(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::splat(9.0),
+        ));
+        let side_outer = 2.0 * (side_r + side_stroke * 0.5);
+        let side_hole = 2.0 * (side_r - side_stroke * 0.5);
+
+        let tab_r = (TAB_SPINNER - TAB_SPINNER_STROKE) * 0.5 - 0.5;
+        let tab_outer = 2.0 * (tab_r + TAB_SPINNER_STROKE * 0.5);
+        let tab_hole = 2.0 * (tab_r - TAB_SPINNER_STROKE * 0.5);
+
+        assert!(tab_outer > side_outer, "{tab_outer} vs {side_outer}");
+        assert!(tab_hole > side_hole, "{tab_hole} vs {side_hole}");
+        assert!(
+            tab_hole / tab_outer > side_hole / side_outer,
+            "hole ratio: {} vs {}",
+            tab_hole / tab_outer,
+            side_hole / side_outer
+        );
     }
 }

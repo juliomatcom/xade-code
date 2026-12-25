@@ -188,7 +188,7 @@ fn paint_session_loading(ui: &mut egui::Ui, rect: egui::Rect) {
         egui::pos2(rect.center().x - spinner_side * 0.5, top),
         egui::vec2(spinner_side, spinner_side),
     );
-    crate::ui::paint_spinner_in(painter, spinner_rect, theme::indicator_ok());
+    crate::ui::paint_spinner_in(painter, spinner_rect, theme::indicator_spinner());
     painter.galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,
@@ -226,6 +226,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         TabIcon::Session {
                             status: vm.shown_status(),
+                            active: vm.is_active(),
                             provider: Some(vm.session.provider_id),
                         },
                         tw.session_close,
@@ -240,6 +241,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                             title,
                             TabIcon::Session {
                                 status: SessionStatus::Idle,
+                                active: false,
                                 provider: card.map(|card| card.provider_id),
                             },
                             tw.session_close,
@@ -255,6 +257,11 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         TabIcon::Multi {
                             status: vm.aggregate_status(&app.sessions),
+                            active: vm.member_ids.iter().any(|sid| {
+                                app.sessions
+                                    .get(sid)
+                                    .is_some_and(crate::app::SessionVm::is_active)
+                            }),
                         },
                         tw.multi_close,
                     ),
@@ -268,6 +275,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                             title,
                             TabIcon::Multi {
                                 status: SessionStatus::Idle,
+                                active: false,
                             },
                             tw.multi_close,
                         )
