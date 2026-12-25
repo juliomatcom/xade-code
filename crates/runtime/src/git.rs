@@ -30,6 +30,8 @@ pub enum GitState {
         files: Vec<(PathBuf, char)>,
         /// More files changed than `files` holds.
         files_truncated: bool,
+        /// The commit HEAD points at; `None` before the first commit.
+        head_oid: Option<String>,
     },
     NotARepo,
     GitMissing,
@@ -425,9 +427,11 @@ pub fn parse_porcelain_v2(out: &str) -> GitState {
         }
     }
     let detached = head.as_deref() == Some("(detached)");
+    let oid = oid.filter(|o| o != "(initial)");
     GitState::Repo {
         branch: head.filter(|_| !detached),
         detached_sha: oid
+            .as_ref()
             .filter(|_| detached)
             .map(|s| s.chars().take(7).collect()),
         has_upstream,
@@ -439,6 +443,7 @@ pub fn parse_porcelain_v2(out: &str) -> GitState {
         changed,
         files,
         files_truncated,
+        head_oid: oid,
     }
 }
 
@@ -473,6 +478,7 @@ mod tests {
             changed: HashSet::new(),
             files: Vec::new(),
             files_truncated: false,
+            head_oid: Some("0123456789abcdef0123456789abcdef01234567".into()),
         }
     }
 
@@ -654,10 +660,12 @@ mod tests {
     #[test]
     fn initial_commit() {
         let out = "# branch.oid (initial)\n# branch.head main\n";
-        assert_eq!(
-            parsed(out),
-            repo(Some("main"), None, false, (0, 0), (0, 0, 0))
-        );
+        let mut want = repo(Some("main"), None, false, (0, 0), (0, 0, 0));
+        if let GitState::Repo { head_oid, .. } = &mut want {
+            // No commit yet: no HEAD to compare a file with.
+            *head_oid = None;
+        }
+        assert_eq!(parsed(out), want);
     }
 
     /// A fresh repo with untracked files only (no commit yet) still reports its branch.

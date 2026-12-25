@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use xade_store::WriteOp;
 
 use crate::support::Xade;
@@ -177,5 +177,61 @@ fn an_unselected_workspace_is_scanned_when_it_is_clicked() {
             .git
             .iter()
             .any(|(dir, _)| dir.ends_with("second/lib"))
+    });
+}
+
+/// A file committed in the workspace's repo opens in the editor; typing at the end of its last
+/// line marks that line, and only it, as changed since the last commit (the model the gutter
+/// paints from, worked out off the UI thread after the typing pauses).
+#[test]
+fn an_edited_line_of_a_committed_file_is_marked_in_the_gutter() {
+    let mut x = Xade::start_prepared(&[("notes.txt", "one\ntwo\nthree")], [1280.0, 800.0], |ws| {
+        git(ws, &["init", "-q"]);
+        git(ws, &["add", "-A"]);
+        git(ws, &["commit", "-q", "-m", "init"]);
+    });
+    x.press(egui::Modifiers::COMMAND, egui::Key::P);
+    x.type_text("notes");
+    x.wait_for("the picker to list notes.txt", |ui| {
+        ui.query_by_label_contains("notes.txt").is_some()
+    });
+    x.press(egui::Modifiers::NONE, egui::Key::Enter);
+    let editor_box = |ui: &egui_kittest::Harness<'static, xade::App>| {
+        ui.query_all_by_role(Role::MultilineTextInput)
+            .find(|n| {
+                n.accesskit_node()
+                    .value()
+                    .is_some_and(|v| v.starts_with("one\ntwo"))
+            })
+            .map(|n| n.rect())
+    };
+    x.wait_up_to(Duration::from_secs(30), "the file window", |ui| {
+        editor_box(ui).is_some()
+    });
+    // `(first line, end line, kind)`, 0-based and end-exclusive.
+    let marks = |x: &Xade| -> Vec<(usize, usize, String)> {
+        x.ui.state()
+            .editors
+            .map
+            .values()
+            .flat_map(|vm| vm.marks.marks().to_vec())
+            .map(|m| (m.start, m.end, format!("{:?}", m.kind)))
+            .collect()
+    };
+    assert!(marks(&x).is_empty(), "nothing changed yet");
+
+    // Below the text, so the caret lands at the end of the last line.
+    let at = editor_box(&x.ui).unwrap().center();
+    x.click_at(at);
+    x.type_text("!");
+    x.wait_until("the edit", |x| {
+        x.ui.state()
+            .editors
+            .map
+            .values()
+            .any(|vm| vm.text == "one\ntwo\nthree!")
+    });
+    x.wait_until("the changed line's mark", |x| {
+        marks(x) == [(2, 3, "Modified".to_string())]
     });
 }
