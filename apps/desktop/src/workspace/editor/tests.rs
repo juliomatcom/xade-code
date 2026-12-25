@@ -1126,6 +1126,129 @@ fn right_click_paste_inserts_text_and_ctrl_z_undoes_it() {
     assert!(!vm.paste_text(&ctx, "ignored"));
 }
 
+#[test]
+fn formatting_markdown_uses_xade_fmt_on_unsaved_text_and_undoes_once() {
+    let dir = std::env::temp_dir().join(format!("xade-ed-fmt-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("notes.md");
+    let on_disk = "#  On disk\n";
+    std::fs::write(&path, on_disk).unwrap();
+    let unsaved = "#  Title\n\nIntro    text here\n";
+    let expected = xade_tools::format_markdown(unsaved).unwrap();
+    assert!(expected.contains("Intro text here"), "{expected:?}");
+    let old_cursor = unsaved.find("here").unwrap();
+    let new_cursor = expected.find("here").unwrap();
+
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let mut ed = Editors::default();
+    let id = ed.create(Some(path.clone()), unsaved.into());
+    let vm = ed.map.get_mut(&id).unwrap();
+    let mut cache = CommonMarkCache::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+    let mut frame = |vm: &mut EditorVm, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut job = None;
+        ctx.run_ui(input, |ui| {
+            job = show(ui, vm, &mut cache, TextOptions::default()).highlight;
+        })
+        .drop_without_applying_deltas();
+        if let Some(job) = job {
+            vm.highlighted(job.run().unwrap());
+        }
+    };
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    frame(vm, vec![]);
+    frame(vm, vec![]);
+    let click = egui::pos2(200.0, 120.0);
+    for pressed in [true, false] {
+        frame(
+            vm,
+            vec![
+                egui::Event::PointerMoved(click),
+                egui::Event::PointerButton {
+                    pos: click,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    vm.last_cursor = Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+        old_cursor,
+    )));
+    assert!(matches!(vm.format_markdown(&ctx), Ok(true)));
+    assert_eq!(vm.text, expected);
+    assert!(vm.dirty, "formatting an edit leaves the buffer dirty");
+    let caret: usize = vm.last_cursor.unwrap().primary.index.into();
+    assert_eq!(
+        caret, new_cursor,
+        "the cursor stays with the same word on its line"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        on_disk,
+        "formatting never writes the file"
+    );
+    frame(vm, vec![]);
+    frame(vm, vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
+    assert_eq!(vm.text, unsaved, "one undo restores the buffer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formatting_formatted_markdown_keeps_it_clean_and_leaves_the_cursor() {
+    let formatted = xade_tools::format_markdown("#  Title\n\n-   item\n").unwrap();
+    let ctx = egui::Context::default();
+    let mut ed = Editors::default();
+    let id = ed.create(
+        Some(PathBuf::from("/tmp/xade-nope/notes.md")),
+        formatted.clone(),
+    );
+    let vm = ed.map.get_mut(&id).unwrap();
+    let cursor = egui::text::CCursorRange::one(egui::text::CCursor::new(2));
+    vm.last_cursor = Some(cursor);
+    assert!(matches!(vm.format_markdown(&ctx), Ok(false)));
+    assert_eq!(vm.text, formatted);
+    assert!(!vm.dirty, "already formatted text is not dirty");
+    assert_eq!(vm.last_cursor, Some(cursor));
+}
+
+#[test]
+fn formatting_applies_only_to_editable_markdown() {
+    let ctx = egui::Context::default();
+    let mut ed = Editors::default();
+    let text = "#  Title\n";
+    let plain = ed.create(Some(PathBuf::from("/tmp/xade-nope/notes.txt")), text.into());
+    let vm = ed.map.get_mut(&plain).unwrap();
+    assert!(matches!(vm.format_markdown(&ctx), Ok(false)));
+    assert_eq!(vm.text, text);
+    assert!(!vm.dirty);
+
+    let markdown = ed.create(Some(PathBuf::from("/tmp/xade-nope/notes.md")), text.into());
+    let vm = ed.map.get_mut(&markdown).unwrap();
+    vm.preview = true;
+    assert!(matches!(vm.format_markdown(&ctx), Ok(false)));
+    assert_eq!(vm.text, text);
+    assert!(!vm.dirty);
+    vm.preview = false;
+    vm.loading = true;
+    assert!(matches!(vm.format_markdown(&ctx), Ok(false)));
+    assert_eq!(vm.text, text);
+    assert!(!vm.dirty);
+}
+
 /// Draws `vm` for `n` frames of 16 ms in a window `width` x 700 and returns the on-screen y
 /// (the middle) of the row of the editor text that holds `marker`, from the last frame.
 fn row_y_of(

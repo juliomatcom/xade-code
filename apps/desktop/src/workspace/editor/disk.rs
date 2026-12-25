@@ -45,10 +45,33 @@ pub fn check_disk(job: DiskJob) -> Option<(EditorId, SystemTime, DiskChange)> {
 }
 
 pub enum SaveOutcome {
-    Saved(PathBuf),
+    Saved {
+        path: PathBuf,
+        /// The text written, when formatting changed it.
+        formatted: Option<String>,
+        /// Why the text could not be formatted; it was written as typed.
+        format_error: Option<String>,
+    },
     /// The save dialog was dismissed.
     Cancelled,
     Failed(String),
+}
+
+/// Formats the lines of a Markdown `text` that differ from the file at `path` (all of them when
+/// there is none): `None` when nothing changes or it is not Markdown.
+pub fn format_for_save(path: &Path, text: &str) -> Result<Option<String>, String> {
+    if !xade_tools::is_markdown_path(path) {
+        return Ok(None);
+    }
+    let before = match std::fs::read_to_string(path) {
+        Ok(before) => before,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Without it the changed lines are unknown.
+        Err(e) => return Err(e.to_string()),
+    };
+    let formatted =
+        xade_tools::format_markdown_changes(&before, text).map_err(|e| e.to_string())?;
+    Ok((formatted != text).then_some(formatted))
 }
 
 pub fn mtime(path: &Path) -> Option<SystemTime> {

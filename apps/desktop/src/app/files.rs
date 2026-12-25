@@ -831,6 +831,8 @@ impl App {
             .and_then(|p| p.parent())
             .map_or(dir, |p| p.to_path_buf());
         let bridge = self.bridge.clone();
+        let format = self.config.format_markdown_on_save;
+        let memory_dir = self.memory_dir.clone();
         self.rt.spawn(async move {
             let path = match known {
                 Some(p) => p,
@@ -855,10 +857,28 @@ impl App {
                 }
             };
             let target = path.clone();
-            let written =
-                tokio::task::spawn_blocking(move || editor::write_atomic(&target, &text)).await;
+            let written = tokio::task::spawn_blocking(move || {
+                // Memory files have a line format of their own.
+                let memory = target.parent().map(file_tree::normalize_path)
+                    == Some(file_tree::normalize_path(&memory_dir));
+                let (formatted, format_error) = if format && !memory {
+                    match editor::format_for_save(&target, &text) {
+                        Ok(formatted) => (formatted, None),
+                        Err(e) => (None, Some(e)),
+                    }
+                } else {
+                    (None, None)
+                };
+                editor::write_atomic(&target, formatted.as_deref().unwrap_or(&text))?;
+                Ok::<_, std::io::Error>((formatted, format_error))
+            })
+            .await;
             let outcome = match written {
-                Ok(Ok(())) => SaveOutcome::Saved(path),
+                Ok(Ok((formatted, format_error))) => SaveOutcome::Saved {
+                    path,
+                    formatted,
+                    format_error,
+                },
                 Ok(Err(e)) => SaveOutcome::Failed(e.to_string()),
                 Err(e) => SaveOutcome::Failed(e.to_string()),
             };
@@ -877,8 +897,16 @@ impl App {
         vm.busy = false;
         let close = std::mem::take(&mut vm.close_after_save);
         match outcome {
-            SaveOutcome::Saved(path) => {
+            SaveOutcome::Saved {
+                path,
+                formatted,
+                format_error,
+            } => {
+                // Text typed since then stays; its next save formats it.
                 if vm.revision == revision {
+                    if let Some(text) = formatted {
+                        vm.apply_formatted(&self.bridge.ctx, &text);
+                    }
                     vm.dirty = false;
                 }
                 vm.disk_mtime = editor::mtime(&path);
@@ -886,6 +914,9 @@ impl App {
                 vm.path = Some(path.clone());
                 if close && !vm.dirty {
                     self.close_editor(id);
+                }
+                if let Some(e) = format_error {
+                    self.report(ErrorReport::new(crate::i18n::t().app.err_format_file, e));
                 }
                 self.refresh_memory(&path);
                 // A save may be the first change in a nested repo, or a new repo's first file.

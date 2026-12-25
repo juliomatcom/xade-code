@@ -239,7 +239,7 @@ fn an_unchanged_editor_poll_is_silent_and_a_changed_file_reloads() {
 fn save_writes_atomically_and_clears_dirty() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
-    let path = dir.join("note.md");
+    let path = dir.join("note.txt");
     let id = app.editors.create(Some(path.clone()), String::new());
     {
         let vm = app.editors.map.get_mut(&id).unwrap();
@@ -268,6 +268,61 @@ fn save_writes_atomically_and_clears_dirty() {
     app.editors.map.get_mut(&id).unwrap().revision = 3;
     pump(&mut app);
     assert!(app.editors.map[&id].dirty);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Saves `text` over `before` at `path` and returns the file and the editor's text after it.
+fn save_text(app: &mut App, path: &Path, before: &str, text: &str) -> (String, String) {
+    std::fs::write(path, before).unwrap();
+    let id = app.editors.create(Some(path.to_path_buf()), text.into());
+    app.editors.map.get_mut(&id).unwrap().dirty = true;
+    app.save_editor(id, false, false);
+    pump(app);
+    let vm = &app.editors.map[&id];
+    assert!(!vm.dirty && !vm.busy, "{}", path.display());
+    assert!(app.errors.current().is_none());
+    (std::fs::read_to_string(path).unwrap(), vm.text.clone())
+}
+
+#[test]
+fn saving_markdown_formats_only_the_changed_lines_while_the_setting_is_on() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let before = "#  Title\n\nold\n\nLast    line\n";
+    let text = "#  Title\n\nnew    words\n\nLast    line\n";
+    let formatted = "#  Title\n\nnew words\n\nLast    line\n";
+    let both = |s: &str| (s.to_string(), s.to_string());
+
+    let md = dir.join("note.md");
+    assert_eq!(save_text(&mut app, &md, before, text), both(formatted));
+    let txt = dir.join("note.txt");
+    assert_eq!(save_text(&mut app, &txt, before, text), both(text));
+    let memory = app.memory_dir.clone();
+    std::fs::create_dir_all(&memory).unwrap();
+    let memory = memory.join("global.md");
+    assert_eq!(save_text(&mut app, &memory, before, text), both(text));
+
+    app.config.format_markdown_on_save = false;
+    assert_eq!(save_text(&mut app, &md, before, text), both(text));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_typed_while_a_formatted_save_runs_is_kept() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let path = dir.join("note.md");
+    let id = app.editors.create(Some(path.clone()), "a    b\n".into());
+    app.save_editor(id, false, false);
+    let vm = app.editors.map.get_mut(&id).unwrap();
+    vm.text = "a    b\nmore\n".into();
+    vm.revision += 1;
+    vm.dirty = true;
+    pump(&mut app);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a b\n");
+    let vm = &app.editors.map[&id];
+    assert_eq!(vm.text, "a    b\nmore\n");
+    assert!(vm.dirty);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -1,5 +1,6 @@
 //! Built-in validators and the Markdown formatter behind `xade check` and `xade fmt`.
 
+mod changed_lines;
 pub mod cli;
 mod expr;
 mod json_check;
@@ -255,18 +256,22 @@ pub(crate) fn check_entries_with_deadline(
     run
 }
 
-/// Formats Markdown text, keeping the file's own line endings.
+/// Formats Markdown text, keeping the file's own line endings. Tables stay as written: aligning
+/// them takes the formatter memory that grows with the square of their cells (1 GB for 50 KB).
 pub fn format_markdown(text: &str) -> Result<String, ToolsError> {
     let mut builder = ConfigurationBuilder::new();
     builder
         .text_wrap(TextWrap::Maintain)
-        .new_line_kind(NewLineKind::Auto);
+        .new_line_kind(NewLineKind::Auto)
+        .table_skip_format(true);
     let config = builder.build();
     let pool = ArenaPool::new();
     let formatted = dprint_plugin_markdown::format_text(text, &config, &pool, |_, _, _| Ok(None))
         .map_err(|error| ToolsError::Format(error.to_string()))?;
     Ok(formatted.unwrap_or_else(|| text.to_owned()))
 }
+
+pub use changed_lines::format_markdown_changes;
 
 /// Formats a Markdown file in place; returns whether its contents changed.
 pub fn format_file(path: &Path) -> Result<bool, ToolsError> {
@@ -417,7 +422,8 @@ fn classifies_by_path(path: &Path) -> bool {
     )
 }
 
-fn is_markdown_path(path: &Path) -> bool {
+/// Whether the file name says Markdown.
+pub fn is_markdown_path(path: &Path) -> bool {
     matches!(
         path.extension()
             .and_then(|ext| ext.to_str())

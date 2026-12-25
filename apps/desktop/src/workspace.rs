@@ -1054,11 +1054,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for job in highlights {
         app.highlight_later(job);
     }
-    if let Some(e) = errors.pop() {
-        app.report(crate::app::errors::ErrorReport::new(
-            crate::i18n::t().workspace.workspace_reload_failed,
-            e,
-        ));
+    if let Some((title, e)) = errors.pop() {
+        app.report(crate::app::errors::ErrorReport::new(title, e));
     }
 
     for (pane_id, idx) in activations {

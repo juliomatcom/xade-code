@@ -7262,6 +7262,7 @@ dependencies = [
  "saphyr-parser",
  "serde",
  "serde_json",
+ "similar",
  "thiserror 2.0.21",
  "toml",
  "xade-core",

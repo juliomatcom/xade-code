@@ -47,7 +47,11 @@ pub(super) fn defaults_json() -> String {
         ("theme_mode", value(Mode::default().key())),
         (
             "editor",
-            json_object([("insert_spaces", value(true)), ("tab_size", value(2))]),
+            json_object([
+                ("insert_spaces", value(true)),
+                ("tab_size", value(2)),
+                ("format_markdown_on_save", value(true)),
+            ]),
         ),
         (
             "remote",
@@ -362,6 +366,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
             block(vec![
                 ("insert_spaces", cfg.insert_spaces.into()),
                 ("tab_size", cfg.tab_size.into()),
+                (
+                    "format_markdown_on_save",
+                    cfg.format_markdown_on_save.into(),
+                ),
             ]),
         ),
         (

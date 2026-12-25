@@ -198,6 +198,16 @@ pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
 /// A prompt with this makes the model edit `script.sh` through a shell tool call.
 pub const SHELL_PROMPT: &str = "SHELL_WRITE";
 
+/// A prompt with this edits `note.md` and runs the built-in `xade_check` MCP tool on it,
+/// reporting its pass.
+pub const XADE_CHECK_PROMPT: &str = "RUN_XADE_CHECK";
+/// The reply `XADE_CHECK_PROMPT` ends with.
+pub const XADE_CHECK_REPLIED: &str = "Checked the Markdown file.";
+/// A prompt with this edits `report.md` and reports a check for it without making any call.
+pub const REPORTED_CHECK_PROMPT: &str = "REPORT_XADE_CHECK";
+/// The reply `REPORTED_CHECK_PROMPT` ends with.
+pub const REPORTED_CHECK_REPLIED: &str = "Reported a check without calling it.";
+
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
 /// A prompt with this streams pieces over about 1.6 s before its final reply, so the live token
@@ -380,6 +390,82 @@ impl AgentProvider for FakeProvider {
                                 is_error: false,
                                 structured_json: None,
                             });
+                        }
+                        if text.contains(XADE_CHECK_PROMPT) {
+                            let path = cwd.join("note.md");
+                            let note = "#  Note\n\nSome    text\n";
+                            let _ = std::fs::write(&path, note);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-note".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": note,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-note".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-note".into(),
+                                name: "mcp__xade_tools__xade_check".into(),
+                                input_json: serde_json::json!({"paths": ["note.md"]}).to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-note".into(),
+                                output: "Report as: xade check note.md\nxade-check: ok files=1\n"
+                                    .into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{XADE_CHECK_REPLIED}\n\n```checks\npass | markdown | Markdown is valid | xade check note.md\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
+                        if text.contains(REPORTED_CHECK_PROMPT) {
+                            let path = cwd.join("report.md");
+                            let report = "#  Report\n";
+                            let _ = std::fs::write(&path, report);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-report".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": report,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-report".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{REPORTED_CHECK_REPLIED}\n\n```checks\npass | markdown | Markdown is valid | xade check report.md\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
                         }
                         if text.contains(TURN_DIGEST_PROMPT) {
                             let _ = ev_tx.send(ProviderEvent::AssistantText {

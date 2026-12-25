@@ -40,6 +40,8 @@ pub struct Strings {
     pub editor_conflicts: fn(usize) -> String,
     /// Closes an editor discarding its changes.
     pub editor_dont_save: &'static str,
+    /// Reformats a Markdown file in the editor.
+    pub editor_format: &'static str,
     /// Keeps the editor's text over the file changed on disk.
     pub editor_keep_mine: &'static str,
     /// Overlay while a file loads.
@@ -198,6 +200,7 @@ pub const EN: Strings = Strings {
     editor_close_file: "Close file",
     editor_conflicts: |n| format!("{n} {}", if n == 1 { "conflict" } else { "conflicts" }),
     editor_dont_save: "Don't Save",
+    editor_format: "Format",
     editor_keep_mine: "Keep mine",
     editor_loading_file: "Loading file\u{2026}",
     editor_loading_preview: "Loading preview\u{2026}",

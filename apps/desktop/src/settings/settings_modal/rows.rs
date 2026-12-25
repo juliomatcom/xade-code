@@ -295,6 +295,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::InsertSpaces => {
                 controls::checkbox(ui, &mut draft.cfg.insert_spaces, t.sm_enabled);
             }
+            Setting::FormatMarkdownOnSave => {
+                controls::checkbox(ui, &mut draft.cfg.format_markdown_on_save, t.sm_enabled);
+            }
             Setting::PortMapping => {
                 controls::checkbox(ui, &mut draft.cfg.remote_port_mapping, t.sm_enabled);
             }

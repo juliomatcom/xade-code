@@ -38,7 +38,8 @@ impl Default for TextOptions {
 
 pub struct EditorOut {
     pub view: ViewOut,
-    pub error: Option<String>,
+    /// What failed and why.
+    pub error: Option<(&'static str, String)>,
     /// To run off the UI thread and give back with `EditorVm::highlighted`.
     pub highlight: Option<HighlightJob>,
 }
@@ -132,6 +133,7 @@ pub(super) fn content(
     let path = vm.path.clone();
     let mut reveal_in_sidebar = None;
     let mut reveal_in_explorer = None;
+    let mut format_clicked = false;
     header::header_with_menu(
         ui,
         &controls::file_badge,
@@ -154,12 +156,15 @@ pub(super) fn content(
                 if controls::toggle(ui, img.actual_size, "1:1").clicked() {
                     img.actual_size = !img.actual_size;
                 }
-            } else if markdown_file
-                && !vm.loading
-                && controls::toggle(ui, vm.preview, t.editor_preview).clicked()
-            {
-                let frame = ui.ctx().cumulative_frame_nr();
-                vm.switching.get_or_insert(frame);
+            } else if markdown_file && !vm.loading {
+                if controls::toggle(ui, vm.preview, t.editor_preview).clicked() {
+                    let frame = ui.ctx().cumulative_frame_nr();
+                    vm.switching.get_or_insert(frame);
+                }
+                // Formatting would read conflict markers as Markdown.
+                if !vm.preview && vm.conflict_count() == 0 && ui.button(t.editor_format).clicked() {
+                    format_clicked = true;
+                }
             }
         },
         |ui| {
@@ -198,7 +203,7 @@ pub(super) fn content(
                 show_image(ui, vm, &title);
             } else {
                 if vm.disk_changed {
-                    out.error = disk_bar(ui, vm);
+                    out.error = disk_bar(ui, vm).map(|e| (t.workspace_reload_failed, e));
                 }
                 if vm.preview && markdown_file {
                     let id = crate::workspace::find::preview_id(vm.id);
@@ -244,6 +249,11 @@ pub(super) fn content(
                 }
             }
         });
+    if format_clicked {
+        if let Err(error) = vm.format_markdown(ui.ctx()) {
+            out.error = Some((crate::i18n::t().app.err_format_file, error.to_string()));
+        }
+    }
     out
 }
 

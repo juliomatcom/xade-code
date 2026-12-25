@@ -133,6 +133,8 @@ pub struct Config {
     pub insert_spaces: bool,
     /// How many spaces Tab inserts when `insert_spaces` is on (1 to 8).
     pub tab_size: usize,
+    /// Whether saving a Markdown file formats the lines changed since the last save.
+    pub format_markdown_on_save: bool,
     /// Whether the session text box breaks long words anywhere (CSS `word-break: break-all`).
     pub input_break_all: bool,
     /// Whether a plain launch reopens the windows left open (they are saved only while true).
@@ -231,6 +233,7 @@ impl Default for Config {
             show_whitespace: true,
             word_wrap: true,
             insert_spaces: true,
+            format_markdown_on_save: true,
             tab_size: 2,
             input_break_all: true,
             restore_windows: true,
@@ -339,6 +342,13 @@ impl Config {
                     None => {}
                     Some(Value::Bool(b)) => cfg.insert_spaces = *b,
                     Some(_) => return Err("editor.insert_spaces must be true or false".into()),
+                }
+                match block.get("format_markdown_on_save") {
+                    None => {}
+                    Some(Value::Bool(b)) => cfg.format_markdown_on_save = *b,
+                    Some(_) => {
+                        return Err("editor.format_markdown_on_save must be true or false".into())
+                    }
                 }
                 match block.get("tab_size") {
                     None => {}

@@ -382,7 +382,7 @@ fn a_file_gets_its_window_before_it_is_read_and_cannot_be_saved_until_then() {
 fn dirty_close_asks_and_each_choice_acts() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
-    let path = dir.join("a.md");
+    let path = dir.join("a.txt");
     let make = |app: &mut App, dirty: bool| {
         let id = app.editors.create(Some(path.clone()), "x".into());
         app.editors.map.get_mut(&id).unwrap().dirty = dirty;

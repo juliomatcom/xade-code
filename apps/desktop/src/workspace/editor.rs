@@ -126,6 +126,61 @@ fn range_of(start: usize, end: usize) -> egui::text::CCursorRange {
     )
 }
 
+/// Maps a char cursor through formatting: it stays on the same line (clamped to the formatted
+/// line count) and within the line keeps its place beside unchanged text or in the changed run.
+fn format_caret(old: &str, new: &str, cursor: usize) -> usize {
+    let (line, col) = cursor_line_col(old, cursor.min(old.chars().count()));
+    let old_lines: Vec<&str> = old.split('\n').collect();
+    let new_lines: Vec<&str> = new.split('\n').collect();
+    let new_line = line.min(new_lines.len().saturating_sub(1));
+    let old_line = old_lines.get(line).copied().unwrap_or("");
+    let new_line_text = new_lines.get(new_line).copied().unwrap_or("");
+    let new_col = map_line_col(old_line, new_line_text, col);
+    let start: usize = new_lines
+        .iter()
+        .take(new_line)
+        .map(|l| l.chars().count() + 1)
+        .sum();
+    start + new_col
+}
+
+fn cursor_line_col(text: &str, cursor: usize) -> (usize, usize) {
+    let mut line = 0;
+    let mut col = 0;
+    for c in text.chars().take(cursor) {
+        if c == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn map_line_col(old: &str, new: &str, col: usize) -> usize {
+    let old: Vec<char> = old.chars().collect();
+    let new: Vec<char> = new.chars().collect();
+    let col = col.min(old.len());
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    if col <= prefix {
+        return col.min(new.len());
+    }
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(old.len() - prefix)
+        .min(new.len() - prefix);
+    if col >= old.len() - suffix {
+        return new.len() - (old.len() - col);
+    }
+    let changed = new.len() - suffix - prefix;
+    prefix + (col - prefix).min(changed)
+}
+
 pub struct EditorVm {
     pub id: EditorId,
     pub path: Option<PathBuf>,
@@ -394,6 +449,30 @@ impl EditorVm {
         true
     }
 
+    /// Formats the Markdown buffer with the same formatter as `xade fmt` as one undo step,
+    /// keeping the cursor near the same line and column, and never saving the file. Returns
+    /// whether the text changed; text already formatted is left untouched and clean.
+    pub fn format_markdown(&mut self, ctx: &egui::Context) -> Result<bool, xade_tools::ToolsError> {
+        if !self.is_editable() || !self.is_markdown() {
+            return Ok(false);
+        }
+        let formatted = xade_tools::format_markdown(&self.text)?;
+        if formatted == self.text {
+            return Ok(false);
+        }
+        self.apply_formatted(ctx, &formatted);
+        ctx.memory_mut(|m| m.request_focus(editor_text_id(self.id)));
+        Ok(true)
+    }
+
+    /// Swaps the text for its `formatted` version as one undo step, keeping the cursor on its
+    /// line. Does not take the focus: a save can end while another window has it.
+    pub fn apply_formatted(&mut self, ctx: &egui::Context, formatted: &str) {
+        let before = self.last_cursor.unwrap_or_else(|| range_of(0, 0));
+        let caret = format_caret(&self.text, formatted, before.primary.index.into());
+        self.replace(ctx, before, 0..self.text.len(), formatted, caret);
+    }
+
     /// Replaces the conflict block that starts at char `start` with the side `choice` keeps, as
     /// one undo step, and puts the caret where the block was. Never saves or stages anything.
     pub fn resolve_conflict(
@@ -438,6 +517,19 @@ impl EditorVm {
         with: &str,
         caret: usize,
     ) {
+        self.replace(ctx, before, bytes, with, caret);
+        ctx.memory_mut(|m| m.request_focus(editor_text_id(self.id)));
+    }
+
+    /// `splice` without taking the focus.
+    fn replace(
+        &mut self,
+        ctx: &egui::Context,
+        before: egui::text::CCursorRange,
+        bytes: std::ops::Range<usize>,
+        with: &str,
+        caret: usize,
+    ) {
         let edit_id = editor_text_id(self.id);
         let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
         let mut undoer = state.undoer();
@@ -452,7 +544,6 @@ impl EditorVm {
         self.last_cursor = Some(caret);
         state.cursor.set_char_range(Some(caret));
         state.store(ctx, edit_id);
-        ctx.memory_mut(|m| m.request_focus(edit_id));
     }
 
     /// Fills a loading editor with what was read.

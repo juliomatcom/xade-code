@@ -187,6 +187,65 @@ fn background_checks_report_on_the_turns_card() {
     });
 }
 
+/// A turn running `xade_check` shows Passed on its card, turns Out of date after a later edit,
+/// and a model-reported pass with no matching call stays Not confirmed.
+#[test]
+fn checks_show_passed_out_of_date_and_not_confirmed() {
+    use crate::fake_provider::{
+        EDIT_PROMPT, REPORTED_CHECK_PROMPT, REPORTED_CHECK_REPLIED, XADE_CHECK_PROMPT,
+        XADE_CHECK_REPLIED,
+    };
+    let t = &xade::i18n::EN.chat;
+    let passed = (t.checks_count_passed)(1);
+    let old = (t.checks_count_out_of_date)(1);
+    let unconfirmed = (t.checks_count_not_confirmed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+
+    x.write(XADE_CHECK_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the passed check on the turn's card", |ui| {
+        ui.query_by_label(&passed).is_some()
+            && ui.query_by_label_contains(XADE_CHECK_REPLIED).is_some()
+    });
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        1,
+        "the turn's card holds its check and changed file"
+    );
+
+    x.write(EDIT_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the earlier pass out of date after an edit", |ui| {
+        ui.query_by_label(&old).is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_none(),
+        "the pass is no longer shown as fresh"
+    );
+
+    x.write(REPORTED_CHECK_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the unconfirmed reported check", |ui| {
+        ui.query_by_label(&unconfirmed).is_some()
+            && ui.query_by_label_contains(REPORTED_CHECK_REPLIED).is_some()
+    });
+    x.settle();
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "the reported check's card is beside the first turn's"
+    );
+    let last =
+        x.ui.get_all_by_label(t.result_show_checks_files)
+            .last()
+            .expect("the reported check's card arrow");
+    last.click();
+    x.settle();
+    x.wait_for("the row reads Not confirmed", |ui| {
+        ui.query_by_label_contains(t.checks_not_confirmed).is_some()
+    });
+}
+
 /// A session whose process exits while checks run shows them stopped, never spinning.
 #[test]
 fn background_checks_stop_with_their_session() {

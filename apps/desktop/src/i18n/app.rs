@@ -296,6 +296,8 @@ pub struct Strings {
     pub err_restore_window: &'static str,
     /// Title: a file could not be saved.
     pub err_save_file: &'static str,
+    /// Title: a Markdown file could not be formatted; its text is as typed.
+    pub err_format_file: &'static str,
     /// Warning: a pasted image could not be saved.
     pub err_save_image: fn(&str) -> String,
     /// Title: saving stopped working.
@@ -555,6 +557,7 @@ pub const EN: Strings = Strings {
     err_open_file: "Could not open the file",
     err_restore_window: "Could not reopen window",
     err_save_file: "Could not save the file",
+    err_format_file: "Could not format the file",
     err_save_image: |e| format!("Could not save the image: {e}"),
     err_saving_disabled: "Saving is disabled",
     err_saving_disabled_body: |reason| format!("{reason}. New messages and sessions are no longer saved; restart Xade Code to recover."),

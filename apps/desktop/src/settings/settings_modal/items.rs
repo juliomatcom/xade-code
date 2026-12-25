@@ -92,6 +92,7 @@ pub enum Setting {
     ShowWhitespace,
     InsertSpaces,
     TabSize,
+    FormatMarkdownOnSave,
     ForkHandoffPrompt,
     ForkResumePrompt,
     DiffReviewPrompt,
@@ -105,7 +106,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 29] = [
+    pub const ALL: [Setting; 30] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -125,6 +126,7 @@ impl Setting {
         Setting::ShowWhitespace,
         Setting::InsertSpaces,
         Setting::TabSize,
+        Setting::FormatMarkdownOnSave,
         Setting::ForkHandoffPrompt,
         Setting::ForkResumePrompt,
         Setting::DiffReviewPrompt,
@@ -160,6 +162,7 @@ impl Setting {
             Setting::ShowWhitespace => "show_whitespace",
             Setting::InsertSpaces => "editor.insert_spaces",
             Setting::TabSize => "editor.tab_size",
+            Setting::FormatMarkdownOnSave => "editor.format_markdown_on_save",
             Setting::ForkHandoffPrompt => "fork_handoff_prompt",
             Setting::ForkResumePrompt => "fork_resume_prompt",
             Setting::DiffReviewPrompt => "diff_review_prompt",
@@ -193,7 +196,8 @@ impl Setting {
             Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
-            | Setting::TabSize => Tab::Editor,
+            | Setting::TabSize
+            | Setting::FormatMarkdownOnSave => Tab::Editor,
             Setting::ForkHandoffPrompt | Setting::ForkResumePrompt | Setting::DiffReviewPrompt => {
                 Tab::Prompts
             }
@@ -235,6 +239,9 @@ impl Setting {
             Setting::ShowWhitespace => (|t| t.sm_show_whitespace, |t| t.sm_show_whitespace_desc),
             Setting::InsertSpaces => (|t| t.sm_insert_spaces, |t| t.sm_insert_spaces_desc),
             Setting::TabSize => (|t| t.sm_tab_size, |t| t.sm_tab_size_desc),
+            Setting::FormatMarkdownOnSave => {
+                (|t| t.sm_format_on_save, |t| t.sm_format_on_save_desc)
+            }
             Setting::ForkHandoffPrompt => (
                 |t| t.sm_fork_handoff_prompt,
                 |t| t.sm_fork_handoff_prompt_desc,

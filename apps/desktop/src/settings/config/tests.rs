@@ -150,6 +150,11 @@ fn tab_settings_default_to_two_spaces_and_are_checked() {
     assert_eq!((cfg.insert_spaces, cfg.tab_size), (true, 2));
     let err = Config::parse(r#"{"editor":1}"#).unwrap_err();
     assert_eq!(err, "editor must be a block of settings");
+    assert!(cfg.format_markdown_on_save, "on by default");
+    let cfg = Config::parse(r#"{"editor":{"format_markdown_on_save":false}}"#).unwrap();
+    assert!(!cfg.format_markdown_on_save);
+    let err = Config::parse(r#"{"editor":{"format_markdown_on_save":1}}"#).unwrap_err();
+    assert!(err.contains("editor.format_markdown_on_save"));
     // The top-level spelling is not a setting.
     let cfg = Config::parse(r#"{"tab_size":9,"insert_spaces":false}"#).unwrap();
     assert_eq!((cfg.insert_spaces, cfg.tab_size), (true, 2));
@@ -1041,6 +1046,7 @@ fn changed_config() -> Config {
         word_wrap: false,
         insert_spaces: false,
         tab_size: 4,
+        format_markdown_on_save: false,
         input_break_all: false,
         restore_windows: false,
         terminal_shell: Some(PathBuf::from("/bin/zsh")),

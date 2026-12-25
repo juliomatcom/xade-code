@@ -29,6 +29,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
+            | Setting::FormatMarkdownOnSave
             | Setting::DisabledTools
             | Setting::PortMapping
     )
@@ -270,6 +271,7 @@ impl Draft {
             Setting::WordWrap => a.word_wrap == b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace == b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
+            Setting::FormatMarkdownOnSave => a.format_markdown_on_save == b.format_markdown_on_save,
             Setting::DisabledTools => a.local_ai_disabled_tools == b.local_ai_disabled_tools,
             Setting::PortMapping => a.remote_port_mapping == b.remote_port_mapping,
             _ => text(),
@@ -294,6 +296,9 @@ impl Draft {
             Setting::WordWrap => a.word_wrap = b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace = b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,
+            Setting::FormatMarkdownOnSave => {
+                a.format_markdown_on_save = b.format_markdown_on_save;
+            }
             Setting::DisabledTools => a.local_ai_disabled_tools = b.local_ai_disabled_tools.clone(),
             Setting::PortMapping => a.remote_port_mapping = b.remote_port_mapping,
             _ => {
