@@ -17,8 +17,8 @@ Verified against `copilot` 1.0.121 with fixtures in `crates/copilot/fixtures/` (
 - `session/load` `{sessionId, cwd, mcpServers:[]}` replays the whole history as `session/update`s BEFORE its response (load_replay): Xade mutes updates while a load is in flight and takes `sessionId` from the response. Unknown id → `-32002 "Resource not found"` (bad_load). There is no `session/resume`.
 - `session/set_config_option` `{sessionId, configId, value}` answers `{configOptions}` and emits `config_option_update` (ignored); `mode` also emits `current_mode_update` (ignored).
 
-## Computer Use
-- Copilot rejects stdio servers in ACP `mcpServers`; it takes `--additional-mcp-config <json>` (`type:"local"`, `${VAR}` expanded from its environment), names the tool `xade_computer-computer` and asks permission for it (computer, recorded on 1.0.109 with a fake model).
+## MCP servers
+- Copilot rejects stdio servers in ACP `mcpServers`; it takes `--additional-mcp-config <json>` (`type:"local"`, `${VAR}` expanded from its environment) for `xade_computer` and/or `xade_tools`, naming tools `xade_computer-computer` (computer, recorded on 1.0.109 with a fake model) and `xade_tools-xade_check`. Auto off auto-allows only exact `xade_tools-xade_check` when the tools server is attached and the call is `kind:"other"` with only `paths` strings; other tools ask. The tools server is wired but not live-verified (CLI signed out; fake-process tests only).
 
 ## Permissions
 - Xade pins every new and loaded session: `allow_all` → `off`, `mode` → `…/session-modes#agent`, then `model` (`model` select by id or category), then effort (`thought_level` select), each only when advertised, different from `currentValue` and wished (non-empty model, non-Default effort). Never `session/set_model`. Queued prompts wait for the pins.

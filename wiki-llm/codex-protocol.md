@@ -2,10 +2,10 @@
 Verified against `codex-cli` 0.172.0 (`gpt-6-luna`) with fixtures in `crates/codex/fixtures/` (re-record with `crates/codex/scripts/record.py <scenario> <sandbox outside $HOME>` after a CLI upgrade; costs API tokens). Fixture lines are `{"dir": "in"|"out"|"meta", "frame": …}`; `meta {"restart":true}` marks a process restart (`resume`). Integration is `codex app-server` (JSON-RPC 2.0, NDJSON on stdio); `codex exec --json` has no approval channel or interrupt and is not used.
 
 ## Spawn
-- `codex app-server` with `cwd` = session directory, no other flags and environment untouched except for Computer Use (below); child leads its own process group (`process_group(0)`, `kill_on_drop(true)`).
+- `codex app-server` with `cwd` = session directory, no other flags and environment untouched except for MCP server `-c` overrides (below); child leads its own process group (`process_group(0)`, `kill_on_drop(true)`).
 - Closing stdin exits 0. Responses omit `"jsonrpc"`; notifications may carry top-level `emittedAtMs`; treat both as optional.
 - Binary lookup: `$PATH`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`.
-- Computer Use adds `-c mcp_servers.xade_computer={command,args,env_vars,default_tools_approval_mode}`: `approve` with Auto on (`approvalPolicy:"never"` refuses a tool needing approval), `prompt` with Auto off; the process respawns on an Auto change.
+- MCP servers add `-c mcp_servers.<name>={command,args,env_vars,default_tools_approval_mode}`: `xade_computer` uses `approve` with Auto on (`approvalPolicy:"never"` refuses a tool needing approval) and `prompt` with Auto off, and the process respawns on an Auto change; `xade_tools` is always `approve` on CLI ≥ 0.171 (`supports_tools`, no Auto respawn) and exposes exact tool `mcp__xade_tools__xade_check`.
 - Its approval is the server request `mcpServer/elicitation/request` (`serverName`, `_meta.codex_approval_kind:"mcp_tool_call"`, no item id), answered `{action:"accept"|"decline", content:null}`; the call is an `mcpToolCall` item. Other servers' calls and elicitations stay unhandled (computer, recorded on 0.171 with a fake model).
 
 ## Handshake and preflight
