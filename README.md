@@ -2,28 +2,26 @@
 
 <div align="center"><h1 align="center">Xade Code</h1></div>
 
-<p align="center"><strong>Code with Multi-Model AI Teams. Open, Free and Independent.</strong></p>
+<p align="center"><strong>Your coding agents, working as a team. With proof they got it right.</strong></p>
 
 <p align="center"><a href="#install"><b>Install</b></a> · <a href="#downloads"><b>Downloads</b></a> · <a href="https://github.com/juliomatcom/xade-code/releases/latest"><b>Releases</b></a> · <a href="docs/README.md"><b>Docs</b></a></p>
 
-Bring your own subscription and run a **team of coding agents across providers** in one place: they plan, build, review, share memory, and hand off work to each other while you lead. Xade Code is built to make teams of different models and providers work together as nowhere else—not to chase 1:1 feature parity with each individual CLI—all in a native Rust app with no Electron. **100% free and source-available (MITNC-1.0)**
+Run Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot, and [local models](docs/local.md) together in one fast, native app. Bring your own subscriptions. When an agent finishes, Xade shows you what actually passed, what changed, and how it looks, so you don't have to take its word for it.
 
-Works with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot, and with [Local AI](docs/local.md) for open models on your own computer.
+Free and source-available (MITNC-1.0).
 
-<p align="center"><a href="https://xadecode.com/"><img src="docs/images/multi-session.webp" alt="Xade Code demo: Antigravity, Claude Code and OpenCode on one Multi-Session team plan, code and test a feature beside a solo session running a live water shader, ending on a live checkout preview and a card with four passed checks" width="100%"></a></p>
+<p align="center"><a href="https://xadecode.com/"><img src="docs/images/multi-session-hero.webp" alt="Xade Code showing a solo session with a live water shader next to a multi-model team with a live checkout preview and an expanded Result Card showing 4 verified checks and 1 changed file" width="100%"></a></p>
 
 ## Why Xade Code
 
-- **Teams of models.** Put several models in one window and one folder with [Multi-Session](docs/multi-session.md), and save reusable [Teams](docs/teams.md) with their own roster, `instructions.md`, and team memory. Message everyone or one `@handle`, and they hand work to each other.
-- **Evaluation and Proof.** Agents claim; Xade proves. Every finished turn lands in one Result Card with independently verified checks, exact changed files (even when teammates share a repo), live visual previews with Point-and-Fix, and one-click cross-model review. [How it works](docs/evaluation-and-proof.md).
-- **Shared memory across models.** Plain markdown memory files (workspace, global, and per team) are injected on turn 1 across every provider. Edit them directly, use `/remember` and `/forget`, or approve/undo changes proposed by your agents, with built-in secret guards.
-- **Native Rust.** A GPU-rendered app, with no Electron and no web runtime.
-- **Your setup, as is.** Xade Code drives your installed Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Grok (`grok`) and GitHub Copilot (`copilot`) CLIs: your login, settings, instruction files, MCP servers, skills and permission rules all apply (with Auto off, OpenCode asks where one of your rules would deny; see [its guide](docs/opencode.md), for Grok see [its guide](docs/grok.md), and for Copilot see [its guide](docs/copilot.md); for Local AI, which needs no CLI, see [its guide](docs/local.md)). No Xade Code account and no API keys to paste.
-- **Drive it from your phone.** Follow and steer your sessions from your phone's browser with [Remote Relay](docs/remote.md): peer-to-peer, no account.
-- **Hit a limit? Switch providers.** Fork a session to another provider; the new agent starts from a summary of the work.
-- **No telemetry.** Session history, teams and memory live on your machine. The agents still send prompts and code to their model providers.
-
-**Simple. Opinionated. Really fast.** Xade Code does one thing well, makes the choices for you, and never trades speed for features. Our focus is **Teams and cross-provider interaction**: we do not aim to keep pace with every individual provider's standalone features, so we can make a team of providers work together better than anywhere else. These principles lead every change to the project.
+- 🛡️ **See what was checked, and what wasn't.** Every finished turn ends in one card showing the checks Xade actually saw pass, fail, or get skipped, so you never have to guess or dig through logs. You also get the exact files changed (even with multiple agents in the same repo), live visual previews you can click on to point out fixes, and a one-click review from another model. [How it works](docs/evaluation-and-proof.md).
+- 👥 **Teams that work together.** Put different models in the same folder with [Multi-Session](docs/multi-session.md), or save reusable [Teams](docs/teams.md) with their own instructions and memory. Message the whole team or ping one `@handle`.
+- 🧠 **Shared memory.** Plain markdown files keep context across every model. Edit them yourself, use `/remember` and `/forget`, or approve what your agents suggest.
+- 🔌 **Keep your setup.** Uses the CLIs you already have installed (`claude`, `codex`, `agy`, `opencode`, `grok`, `copilot`), with your existing logins, MCP servers, skills, and rules. No Xade account, no API keys to paste. Guides: [OpenCode](docs/opencode.md), [Grok](docs/grok.md), [Copilot](docs/copilot.md), [Local AI](docs/local.md).
+- ⚡ **Fast and native.** Built in Rust. No Electron, no browser engine running underneath.
+- 📱 **Steer from your phone.** Check in and keep sessions moving from your phone's browser with [Remote Relay](docs/remote.md): peer-to-peer, no account needed.
+- 🔀 **Switch when you hit a limit.** Fork a session to another provider and pick up where you left off.
+- 🔒 **Stays on your machine.** No telemetry. History, teams, and memory live locally (your prompts and code still go to whichever model providers you use).
 
 ## What else it does
 
