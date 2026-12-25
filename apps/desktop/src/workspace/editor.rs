@@ -677,6 +677,8 @@ impl Editors {
                 text_galley: TextGalley::default(),
                 last_cursor: None,
                 preview_heights: VirtualHeights::default(),
+                marks: marks::ChangeMarks::default(),
+                conflicts: conflict::Conflicts::default(),
             },
         );
         id
