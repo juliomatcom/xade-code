@@ -29,6 +29,7 @@ use crate::app::{App, SessionVm};
 use crate::chat::media::MediaCache;
 use crate::settings::config::SendMode;
 use crate::settings::{background, theme};
+use crate::ui::icons;
 use crate::windows::changes_review_window::{self, ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::database::{self, DatabaseVm};
 use crate::windows::git::{self as git_window, GitWindowVm};
@@ -273,14 +274,24 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                     }
                 },
                 WindowKind::Editor(id) => match app.editors.map.get(&id) {
-                    Some(vm) => (
-                        vm.title(),
-                        TabIcon::Editor { dirty: vm.dirty },
-                        tt.editor_close_file,
-                    ),
+                    Some(vm) => {
+                        let title = vm.title();
+                        let glyph = icons::for_file(&title);
+                        (
+                            title,
+                            TabIcon::Editor {
+                                dirty: vm.dirty,
+                                glyph,
+                            },
+                            tt.editor_close_file,
+                        )
+                    }
                     None => (
                         String::new(),
-                        TabIcon::Editor { dirty: false },
+                        TabIcon::Editor {
+                            dirty: false,
+                            glyph: icons::FILE,
+                        },
                         tt.editor_close_file,
                     ),
                 },
