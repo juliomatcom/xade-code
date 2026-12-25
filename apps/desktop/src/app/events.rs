@@ -1106,15 +1106,28 @@ impl App {
                     vm.background_started(tool_use_id.clone());
                 }
                 if let Some(handle) = vm.prints.remove(&tool_use_id) {
-                    if !handle.is_finished() {
-                        handle.abort();
-                    } else if !background_result {
+                    if background_result {
+                        if !handle.is_finished() {
+                            handle.abort();
+                        }
+                    } else {
+                        let late = !handle.is_finished();
+                        let call_started_at = vm
+                            .messages
+                            .iter()
+                            .rev()
+                            .find(|m| {
+                                m.role == Role::ToolCall
+                                    && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                            })
+                            .map_or(at, |m| m.created_at);
                         let session = id;
                         let tool_id = tool_use_id.clone();
                         let print_root = root.clone();
                         let cwd = dir.clone();
                         let bridge = self.bridge.clone();
                         self.rt.spawn(async move {
+                            // A late "before" print still has its own timeout and is awaited.
                             let before = match handle.await {
                                 Ok(result) => result,
                                 Err(_) => Err(xade_proof::PrintError::Unsupported),
@@ -1130,6 +1143,8 @@ impl App {
                                 tool_use_id: tool_id,
                                 root: print_root,
                                 taken_at,
+                                call_started_at,
+                                late,
                                 before,
                                 after,
                             });

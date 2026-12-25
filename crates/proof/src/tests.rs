@@ -3251,6 +3251,89 @@ fn shown_status_adds_the_tree_print_to_the_time_rule() {
 }
 
 #[test]
+fn a_matching_print_started_at_or_after_an_edit_proves_the_pass_fresh() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let end = at + Duration::seconds(2);
+    let edit = at + Duration::seconds(5);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let other = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    let row = |tree| CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(at),
+        ended_at: Some(end),
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+        tree,
+    };
+    let last = |files, locks, tree| {
+        Some(LastEdit {
+            files,
+            locks,
+            tree: Some(tree),
+        })
+    };
+
+    assert_eq!(
+        row(Some(print)).shown_status(last(Some(edit), None, (print, edit)), end),
+        CheckStatus::Passed,
+        "a matching print started at the file edit proves it"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            last(Some(edit), None, (print, edit + Duration::seconds(1))),
+            end
+        ),
+        CheckStatus::Passed,
+        "a matching print started after the file edit proves it"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            last(Some(edit), None, (print, edit - Duration::seconds(1))),
+            end
+        ),
+        CheckStatus::OutOfDate,
+        "a print older than the file edit does not prove it"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(last(None, Some(edit), (print, edit)), end),
+        CheckStatus::Passed,
+        "a matching print started at the lockfile edit proves it"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            last(None, Some(edit), (print, edit - Duration::seconds(1))),
+            end
+        ),
+        CheckStatus::OutOfDate,
+        "a print older than the lockfile edit does not prove it"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(last(None, None, (other, edit)), end),
+        CheckStatus::OutOfDate,
+        "a different print is out of date"
+    );
+    assert_eq!(
+        row(Some(print)).shown_status(
+            last(Some(edit), Some(edit), (other, edit + Duration::seconds(1))),
+            end
+        ),
+        CheckStatus::OutOfDate,
+        "a different print is out of date even when taken later"
+    );
+}
+
+#[test]
 fn last_edit_merge_keeps_the_later_tree_and_newest_ignores_it() {
     let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
     let first = TreePrint {

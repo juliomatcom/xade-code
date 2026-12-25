@@ -124,6 +124,11 @@ pub enum UiMsg {
         tool_use_id: String,
         root: PathBuf,
         taken_at: OffsetDateTime,
+        /// When the check's tool call started; a late "before" print stores nothing when an
+        /// edit was recorded after this.
+        call_started_at: OffsetDateTime,
+        /// The "before" print was still running when the tool result arrived.
+        late: bool,
         before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
         after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
     },

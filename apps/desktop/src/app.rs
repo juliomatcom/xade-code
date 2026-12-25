@@ -554,12 +554,15 @@ impl App {
             .contains(root)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_check_print(
         &mut self,
         session: SessionId,
         tool_use_id: String,
         root: PathBuf,
         taken_at: OffsetDateTime,
+        call_started_at: OffsetDateTime,
+        late: bool,
         before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
         after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
     ) {
@@ -572,7 +575,13 @@ impl App {
             return;
         };
         if let Ok(before) = before {
-            if before.files == after.files {
+            let edited_after_start = late
+                && self
+                    .workspace_last_edit
+                    .get(&root)
+                    .and_then(|edit| edit.newest())
+                    .is_some_and(|at| at > call_started_at);
+            if before.files == after.files && !edited_after_start {
                 let text = after.to_text();
                 if let Some(vm) = self.sessions.get_mut(&session) {
                     if let Some(result) = vm.messages.iter_mut().rev().find(|m| {
@@ -1356,7 +1365,13 @@ impl App {
             }
             UiMsg::WorkspaceEditTime { root, at } => {
                 if at != LastEdit::default() {
-                    self.merge_workspace_edit(root, at);
+                    self.merge_workspace_edit(root.clone(), at);
+                }
+                // A tree-only reply (such as a refresh's) must never start another refresh.
+                if (at.files.is_some() || at.locks.is_some())
+                    && self.shown_tree_print_root().as_deref() == Some(root.as_path())
+                {
+                    self.refresh_tree_print(root);
                 }
             }
             UiMsg::CheckPrint {
@@ -1364,9 +1379,20 @@ impl App {
                 tool_use_id,
                 root,
                 taken_at,
+                call_started_at,
+                late,
                 before,
                 after,
-            } => self.on_check_print(session, tool_use_id, root, taken_at, before, after),
+            } => self.on_check_print(
+                session,
+                tool_use_id,
+                root,
+                taken_at,
+                call_started_at,
+                late,
+                before,
+                after,
+            ),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {

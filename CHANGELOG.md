@@ -7,6 +7,9 @@
 - **Format Markdown in the editor**: the **Format** button in a Markdown file window formats the buffer with the same formatter as `xade fmt`, including unsaved changes, without saving the file. One undo restores the previous text, and an already formatted file stays clean. Tables are left as you wrote them.
 - **Format Markdown on save**: saving a Markdown file now tidies the lines you changed and leaves the rest of the file alone. On by default; turn it off in **Settings > Editor**.
 
+### Bug Fixes 🐛
+- **Checks stay green when only timestamps change**: switching a branch away and back, or undoing an edit to the same files, no longer leaves passing checks marked **Out of date**, and quick `xade_check` calls now keep their proof too. Files ignored by git (such as `.env`) are outside this proof.
+
 ## 0.60.0 - 2026-12-25
 
 ### New ✨

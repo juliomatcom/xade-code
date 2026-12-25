@@ -8,8 +8,9 @@ use crate::resolve::{CheckRow, CheckStatus};
 use crate::tree_print::TreePrint;
 
 impl CheckRow {
-    /// Applies the freshness rule: an edit after the check, a different tree print, or a
-    /// restored session without a matching print, is out of date.
+    /// Applies the freshness rule: a different tree print, or a restored session without a
+    /// matching print, is out of date; an edit after the check is out of date unless a matching
+    /// print was started at or after that edit. No print either side leaves 2.8 behavior.
     pub fn shown_status(
         &self,
         workspace_last_edit: Option<LastEdit>,
@@ -20,16 +21,21 @@ impl CheckRow {
             CheckStatus::Passed | CheckStatus::PassedReported
         ) {
             if let Some(at) = self.started_at {
-                let files_changed = workspace_last_edit
-                    .and_then(|edit| edit.files)
-                    .is_some_and(|t| t > at);
-                let locks_changed = workspace_last_edit
-                    .and_then(|edit| edit.locks)
-                    .is_some_and(|t| t > self.ended_at.unwrap_or(at));
-                let same = match (self.tree, workspace_last_edit.and_then(|edit| edit.tree)) {
+                let now_print = workspace_last_edit.and_then(|edit| edit.tree);
+                let same = match (self.tree, now_print) {
                     (Some(a), Some((b, _))) => Some(a == b),
                     _ => None,
                 };
+                let tree_at = now_print.map(|(_, at)| at);
+                let proven = |t: OffsetDateTime| {
+                    same == Some(true) && tree_at.is_some_and(|started| started >= t)
+                };
+                let files_changed = workspace_last_edit
+                    .and_then(|edit| edit.files)
+                    .is_some_and(|t| t > at && !proven(t));
+                let locks_changed = workspace_last_edit
+                    .and_then(|edit| edit.locks)
+                    .is_some_and(|t| t > self.ended_at.unwrap_or(at) && !proven(t));
                 let out_of_date = files_changed
                     || locks_changed
                     || same == Some(false)
