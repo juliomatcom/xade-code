@@ -272,6 +272,38 @@ impl CardMode {
     }
 }
 
+fn drawer_height(data: &TurnResultData, files: usize, show_all: bool, mode: CardMode) -> f32 {
+    let (checks_rows, checks_cut) = if mode.has_checks() {
+        (data.checks.len(), data.checks_cut)
+    } else {
+        (0, 0)
+    };
+    let has_checks = checks_rows > 0 || checks_cut > 0;
+    let has_files = files > 0;
+    if !has_checks && !has_files {
+        return 0.0;
+    }
+    let mut height = changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
+    if has_checks {
+        height += checks_expanded_height(checks_rows, checks_cut);
+        if mode == CardMode::Full
+            && data
+                .checks
+                .iter()
+                .any(|row| row.status == CheckStatus::Failed)
+        {
+            height += FIX_BUTTON_HEIGHT;
+        }
+    }
+    if has_checks && has_files {
+        height += CHECKS_FILES_DIVIDER;
+    }
+    if has_files {
+        height += changes_summary::files_expanded_height(files, show_all);
+    }
+    height
+}
+
 /// Row estimate for the virtualized transcript: the new 42 px row, the picture cap and
 /// expanded checks/files under the same arrow. Closed by default; matches the drawn heights.
 pub fn row_estimate(
@@ -292,33 +324,7 @@ pub fn row_estimate(
         height += PICTURE_MAX_HEIGHT;
     }
     if open && row_present {
-        let (checks_rows, checks_cut) = if mode.has_checks() {
-            (data.checks.len(), data.checks_cut)
-        } else {
-            (0, 0)
-        };
-        let has_checks = checks_rows > 0 || checks_cut > 0;
-        let has_files = files > 0;
-        if has_checks || has_files {
-            height += changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
-            if has_checks {
-                height += checks_expanded_height(checks_rows, checks_cut);
-                if mode == CardMode::Full
-                    && data
-                        .checks
-                        .iter()
-                        .any(|row| row.status == CheckStatus::Failed)
-                {
-                    height += FIX_BUTTON_HEIGHT;
-                }
-            }
-            if has_checks && has_files {
-                height += CHECKS_FILES_DIVIDER;
-            }
-            if has_files {
-                height += changes_summary::files_expanded_height(files, show_all);
-            }
-        }
+        height += drawer_height(data, files, show_all, mode);
     }
     height
 }
@@ -1401,73 +1407,63 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         *open = !*open;
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
-    if *open {
+    let progress = changes_summary::expand_progress(ui, view.id, *open);
+    if progress > 0.0 {
         ui.painter().hline(
             row_rect.x_range(),
             row_rect.bottom(),
-            egui::Stroke::new(1.0, divider_color()),
+            egui::Stroke::new(1.0, divider_color().linear_multiply(progress)),
         );
     }
 
-    if *open {
-        let rows = &view.data.checks;
-        let has_checks = !rows.is_empty() || view.data.checks_cut > 0;
-        let has_files = !view.files.is_empty();
-        if has_checks || has_files {
-            egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: changes_summary::CARD_ROW_PAD as i8,
-                    right: changes_summary::CARD_ROW_PAD as i8,
-                    top: changes_summary::CARD_EXPANDED_TOP as i8,
-                    bottom: changes_summary::CARD_EXPANDED_BOTTOM as i8,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if has_checks {
-                        match checks::show_expanded_rows(
-                            ui,
-                            rows,
-                            view.data.checks_cut,
-                            view.workspace_last_edit,
-                            view.app_started_at,
-                            view.current,
-                            view.busy,
-                        ) {
-                            Some(checks::ExpandedClick::FixFailed) => {
-                                let failed: Vec<&CheckRow> = rows
-                                    .iter()
-                                    .filter(|row| {
-                                        row.shown_status(
-                                            view.workspace_last_edit,
-                                            view.app_started_at,
-                                        ) == CheckStatus::Failed
-                                    })
-                                    .collect();
-                                out.action = Some(ResultCardAction::FixFailed(
-                                    checks::fix_failed_prompt(&failed),
-                                ));
-                            }
-                            Some(checks::ExpandedClick::OpenOutput(call_id)) => {
-                                out.action = Some(ResultCardAction::OpenOutput(call_id));
-                            }
-                            None => {}
-                        }
+    let rows = &view.data.checks;
+    let has_checks = !rows.is_empty() || view.data.checks_cut > 0;
+    let has_files = !view.files.is_empty();
+    if progress > 0.0 && (has_checks || has_files) {
+        let show_all = changes_summary::shows_all(ui.ctx(), view.id);
+        let fallback_h = drawer_height(view.data, view.files.len(), show_all, view.mode);
+        changes_summary::show_drawer(ui, view.id, progress, fallback_h, |ui| {
+            if has_checks {
+                match checks::show_expanded_rows(
+                    ui,
+                    rows,
+                    view.data.checks_cut,
+                    view.workspace_last_edit,
+                    view.app_started_at,
+                    view.current,
+                    view.busy,
+                ) {
+                    Some(checks::ExpandedClick::FixFailed) => {
+                        let failed: Vec<&CheckRow> = rows
+                            .iter()
+                            .filter(|row| {
+                                row.shown_status(view.workspace_last_edit, view.app_started_at)
+                                    == CheckStatus::Failed
+                            })
+                            .collect();
+                        out.action = Some(ResultCardAction::FixFailed(checks::fix_failed_prompt(
+                            &failed,
+                        )));
                     }
-                    if has_checks && has_files {
-                        let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
-                        ui.painter().hline(
-                            ui.max_rect().x_range(),
-                            y,
-                            egui::Stroke::new(1.0, divider_color()),
-                        );
-                        ui.add_space(CHECKS_FILES_DIVIDER);
+                    Some(checks::ExpandedClick::OpenOutput(call_id)) => {
+                        out.action = Some(ResultCardAction::OpenOutput(call_id));
                     }
-                    if has_files {
-                        out.card.file =
-                            changes_summary::file_rows(ui, view.id, view.cwd, view.files);
-                    }
-                });
-        }
+                    None => {}
+                }
+            }
+            if has_checks && has_files {
+                let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    y,
+                    egui::Stroke::new(1.0, divider_color()),
+                );
+                ui.add_space(CHECKS_FILES_DIVIDER);
+            }
+            if has_files {
+                out.card.file = changes_summary::file_rows(ui, view.id, view.cwd, view.files);
+            }
+        });
     }
     out
 }

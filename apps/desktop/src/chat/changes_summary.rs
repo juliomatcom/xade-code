@@ -237,6 +237,84 @@ pub(crate) fn set_expanded(ctx: &egui::Context, id: Uuid, open: bool) {
     ctx.data_mut(|d| d.insert_temp(open_id(id), open));
 }
 
+const DRAWER_ANIM_SECS: f32 = 0.14;
+
+/// Smoothly eased expand factor in `0.0..=1.0` for card `id`.
+/// Snaps immediately when `ui.style().animation_time <= 0.0`.
+pub(crate) fn expand_progress(ui: &egui::Ui, id: Uuid, open: bool) -> f32 {
+    let anim_id = egui::Id::unique(("changes_open_anim", id));
+    let duration = if ui.style().animation_time <= 0.0 {
+        0.0
+    } else {
+        DRAWER_ANIM_SECS
+    };
+    let t = ui.ctx().animate_bool_with_time(anim_id, open, duration);
+    // Smoothstep: C1-continuous on open, close, and mid-click reversal.
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn drawer_height_id(id: Uuid) -> egui::Id {
+    egui::Id::unique(("changes_drawer_height", id))
+}
+
+/// Draws a card's expanded drawer with a smooth clipped slide-and-fade reveal.
+/// Returns `None` while fully closed; draws unclipped at full opacity once settled at `1.0`.
+pub(crate) fn show_drawer<R>(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    progress: f32,
+    fallback_height: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    if progress <= 0.0 {
+        return None;
+    }
+    let width = ui.available_width();
+    let margin = egui::Margin {
+        left: CARD_ROW_PAD as i8,
+        right: CARD_ROW_PAD as i8,
+        top: CARD_EXPANDED_TOP as i8,
+        bottom: CARD_EXPANDED_BOTTOM as i8,
+    };
+    if progress >= 1.0 {
+        let resp = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+        let full_h = resp.response.rect.height();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(drawer_height_id(id), full_h));
+        return Some(resp.inner);
+    }
+    let remembered = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(drawer_height_id(id)))
+        .unwrap_or(fallback_height)
+        .max(1.0);
+    let shown_h = (remembered * progress).max(1.0);
+    let (slot, _) = ui.allocate_exact_size(egui::vec2(width, shown_h), egui::Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                slot.min,
+                egui::vec2(width, remembered.max(shown_h)),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.shrink_clip_rect(slot);
+    child.multiply_opacity(progress.clamp(0.15, 1.0));
+    let resp = egui::Frame::new()
+        .inner_margin(margin)
+        .show(&mut child, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+    let full_h = resp.response.rect.height();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(drawer_height_id(id), full_h));
+    Some(resp.inner)
+}
+
 fn show_all_id(id: Uuid) -> egui::Id {
     egui::Id::unique(("changes_rows_all", id))
 }
@@ -754,20 +832,15 @@ pub fn body_with_review(
         open = !open;
         set_expanded(ui.ctx(), id, open);
     }
-    let file = if open {
-        let mut clicked = None;
-        egui::Frame::new()
-            .inner_margin(egui::Margin {
-                left: CARD_ROW_PAD as i8,
-                right: CARD_ROW_PAD as i8,
-                top: CARD_EXPANDED_TOP as i8,
-                bottom: CARD_EXPANDED_BOTTOM as i8,
-            })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                clicked = file_rows(ui, id, cwd, files);
-            });
-        clicked
+    let progress = expand_progress(ui, id, open);
+    let show_all = shows_all(ui.ctx(), id);
+    let fallback_h =
+        CARD_EXPANDED_TOP + CARD_EXPANDED_BOTTOM + files_expanded_height(files.len(), show_all);
+    let file = if !files.is_empty() {
+        show_drawer(ui, id, progress, fallback_h, |ui| {
+            file_rows(ui, id, cwd, files)
+        })
+        .flatten()
     } else {
         None
     };
@@ -1436,5 +1509,54 @@ mod tests {
         assert_eq!(out, expected);
         assert!(out.chars().count() <= 12);
         assert!(calls.get() <= 12, "{} measure calls", calls.get());
+    }
+
+    #[test]
+    fn drawer_expand_animates_smoothly_when_enabled_and_snaps_when_disabled() {
+        let ctx = egui::Context::default();
+        let id = Uuid::new_v4();
+        let run = |time: f64, anim_time: f32, open: bool| -> f32 {
+            let mut progress = 0.0;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.style_mut().animation_time = anim_time;
+                    progress = expand_progress(ui, id, open);
+                },
+            );
+            out.textures_delta.clear();
+            progress
+        };
+
+        // Start closed with animations enabled.
+        assert_eq!(run(0.0, DRAWER_ANIM_SECS, false), 0.0);
+        // Trigger expand at t = 0.0, then sample halfway through (70 ms).
+        let _ = run(0.0, DRAWER_ANIM_SECS, true);
+        let mid = run(0.07, DRAWER_ANIM_SECS, true);
+        assert!(
+            mid > 0.0 && mid < 1.0,
+            "mid-expand progress should be strictly between 0 and 1, got {mid}"
+        );
+        // Settled after full duration.
+        assert_eq!(run(0.20, DRAWER_ANIM_SECS, true), 1.0);
+        // Mid-collapse at +70 ms.
+        let _ = run(0.20, DRAWER_ANIM_SECS, false);
+        let mid_close = run(0.27, DRAWER_ANIM_SECS, false);
+        assert!(
+            mid_close > 0.0 && mid_close < 1.0,
+            "mid-collapse progress should be strictly between 0 and 1, got {mid_close}"
+        );
+        assert_eq!(run(0.45, DRAWER_ANIM_SECS, false), 0.0);
+
+        // With animation_time == 0.0, toggles snap immediately.
+        assert_eq!(run(0.50, 0.0, true), 1.0);
+        assert_eq!(run(0.51, 0.0, false), 0.0);
     }
 }
