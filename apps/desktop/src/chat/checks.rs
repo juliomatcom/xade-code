@@ -992,7 +992,12 @@ fn expanded_row(
     } else {
         Sense::hover()
     };
-    let left = child.add(egui::Label::new(job).sense(sense));
+    let left_has_tip = clickable_script || clickable_output || (!detail.is_empty() && !is_script);
+    let left = child.add(
+        egui::Label::new(job)
+            .sense(sense)
+            .show_tooltip_when_elided(!left_has_tip),
+    );
     let mut clicked_output = None;
     let left = if clickable_script {
         if left.clicked() {
@@ -1024,7 +1029,11 @@ fn expanded_row(
             child.add_space(cmd_pad_x);
             let resp = if let Some(galley) = command_galley {
                 child
-                    .add(egui::Label::new(galley).sense(Sense::hover()))
+                    .add(
+                        egui::Label::new(galley)
+                            .sense(Sense::hover())
+                            .show_tooltip_when_elided(false),
+                    )
                     .on_hover_text(with_duration(row, detail.to_string()))
             } else if script_chip {
                 let resp = child.add(
@@ -1034,7 +1043,8 @@ fn expanded_row(
                             .color(theme::text_muted()),
                     )
                     .sense(Sense::click())
-                    .truncate(),
+                    .truncate()
+                    .show_tooltip_when_elided(false),
                 );
                 if resp.clicked() {
                     request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
@@ -1075,7 +1085,8 @@ fn expanded_row(
                             .color(theme::text_muted()),
                     )
                     .sense(Sense::hover())
-                    .truncate(),
+                    .truncate()
+                    .show_tooltip_when_elided(false),
                 )
                 .on_hover_text(with_duration(row, detail.to_string()));
         }
