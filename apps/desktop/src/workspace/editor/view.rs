@@ -538,22 +538,37 @@ fn conflict_marks(
         .skip_while(|b| b.end < first)
         .take_while(|b| b.start <= last)
     {
-        for (chars, color) in [
+        let mut current_rect = None;
+        for (i, (chars, color)) in [
             (&block.current, theme::diff_del_bg()),
             (&block.incoming, theme::diff_add_bg()),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if chars.is_empty() {
                 continue;
             }
             let top = cursor_line_rect(galley, pos, chars.start, bounds);
             let bottom = cursor_line_rect(galley, pos, chars.end - 1, bounds);
-            shapes.push(egui::Shape::rect_filled(top.union(bottom), 0.0, color));
+            let band = top.union(bottom);
+            if i == 0 {
+                current_rect = Some(band);
+            }
+            shapes.push(egui::Shape::rect_filled(band, 0.0, color));
         }
         let row = galley.pos_from_cursor(egui::text::CCursor::new(block.start));
-        let right = clip.right().min(bounds.right()) - 4.0;
+        let right = clip.right().min(bounds.right()) - 6.0;
+        let height = row.height().max(ui.spacing().interact_size.y + 4.0);
+        // Keep the buttons strictly inside the current-side container (with a small top inset).
+        let top = match current_rect {
+            Some(band) if band.height() >= height + 6.0 => band.top() + 3.0,
+            Some(band) => band.top() + ((band.height() - height) * 0.5).max(0.0),
+            None => (pos.y + row.min.y).max(bounds.top()),
+        };
         let rect = egui::Rect::from_min_max(
-            egui::pos2(bounds.left().max(clip.left()), pos.y + row.min.y),
-            egui::pos2(right, pos.y + row.max.y),
+            egui::pos2(bounds.left().max(clip.left()), top),
+            egui::pos2(right, top + height),
         );
         if !rect.intersects(clip) {
             continue;
@@ -564,14 +579,16 @@ fn conflict_marks(
                 .max_rect(rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        row_ui.spacing_mut().button_padding.y = 0.0;
+        row_ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+        row_ui.spacing_mut().item_spacing.x = 6.0;
         // Right to left: the last one reads first.
         for (label, choice) in [
             (t.editor_accept_both, ConflictChoice::Both),
             (t.editor_accept_incoming, ConflictChoice::Incoming),
             (t.editor_accept_current, ConflictChoice::Current),
         ] {
-            if row_ui.small_button(label).clicked() {
+            let btn = egui::Button::new(RichText::new(label).small()).min_size(egui::Vec2::ZERO);
+            if row_ui.add(btn).clicked() {
                 clicked = Some((block.start, choice));
             }
         }
