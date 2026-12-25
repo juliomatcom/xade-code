@@ -13,6 +13,7 @@ pub mod search_select;
 pub mod selection_menu;
 pub mod splitter;
 pub mod text_drag;
+pub mod theme_swatch;
 pub mod working;
 
 /// Redraw interval of a spinner on screen.

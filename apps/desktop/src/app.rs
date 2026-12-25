@@ -1368,6 +1368,12 @@ impl App {
             UiMsg::BackgroundLoaded { request, result } => {
                 self.on_background_loaded(&request, result);
             }
+            UiMsg::ThemePreviewLoaded { key, result } => {
+                if let Err(e) = &result {
+                    tracing::debug!("theme preview picture: {e}");
+                }
+                background::set_preview(&self.bridge.ctx, key, result.ok());
+            }
             UiMsg::AiSettingsResult { epoch, result } => self.on_ai_settings_result(epoch, result),
             UiMsg::DirListed { path, result } => self.tree.loaded(&path, result),
             UiMsg::UpdateChecked(status) => self.update_status = Some(status),
