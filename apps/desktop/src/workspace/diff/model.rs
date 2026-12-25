@@ -2,17 +2,22 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use similar::{ChangeTag, DiffOp, TextDiff};
+use similar::{capture_diff_slices_deadline, Algorithm, DiffOp, DiffTag, TextDiff};
 
 /// Past this many lines on either side the modal says "File too large to diff".
 pub const MAX_LINES: usize = 5_000;
 /// Files bigger than this are never read from disk for a pending diff.
 const MAX_READ_BYTES: u64 = 2_000_000;
-/// Skip character-level inline diffing on very long (e.g. minified) lines.
-const MAX_INLINE_BYTES: usize = 1_024;
+/// Skip the inline word diff on very long (e.g. minified) lines.
+const MAX_INLINE_BYTES: usize = 500;
+/// Skip it too when the changed words cover more than this share (percent) of either line: the
+/// whole-line tint already says it.
+const MAX_INLINE_CHANGED_PERCENT: usize = 60;
+/// Time budget of one inline word diff.
+const INLINE_TIMEOUT: Duration = Duration::from_millis(5);
 
 pub fn is_code_change(tool: &str) -> bool {
     matches!(
@@ -33,8 +38,9 @@ pub struct Cell {
     pub line_no: usize,
     pub text: String,
     pub kind: Kind,
-    /// Byte ranges in `text` that changed relative to the paired line (or trailing whitespace on
-    /// an unpaired added/deleted line), emphasized in the diff viewer with visible whitespace.
+    /// Byte ranges in `text` (on char boundaries) of the words that changed relative to the
+    /// paired line, or trailing whitespace on an unpaired added/deleted line; computed once when
+    /// the diff is built and emphasized in the diff viewer with visible whitespace.
     pub highlights: Vec<Range<usize>>,
 }
 
@@ -411,41 +417,80 @@ fn pair_runs(rows: &mut Vec<Row>, dels: Vec<Cell>, adds: Vec<Cell>) {
     }
 }
 
-/// Character-level changed byte ranges for a paired `(old, new)` line.
+/// Changed byte ranges, by word, for a paired `(old, new)` line; empty when the line is too long
+/// or mostly rewritten, since the whole-line tint says it already.
 fn inline_highlights(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let none = || {
+        (
+            trailing_ws_range(old).into_iter().collect(),
+            trailing_ws_range(new).into_iter().collect(),
+        )
+    };
     if old.len() > MAX_INLINE_BYTES || new.len() > MAX_INLINE_BYTES {
         return (Vec::new(), Vec::new());
     }
-    let diff = TextDiff::configure()
-        .timeout(Duration::from_millis(5))
-        .diff_chars(old, new);
-    let both_ws_only = old.trim().is_empty() && new.trim().is_empty();
-    if !both_ws_only && diff.ratio() < 0.5 {
-        return (
-            trailing_ws_range(old).into_iter().collect(),
-            trailing_ws_range(new).into_iter().collect(),
-        );
-    }
+    let (old_starts, new_starts) = (token_starts(old), token_starts(new));
+    let (old_tokens, new_tokens) = (tokens(old, &old_starts), tokens(new, &new_starts));
+    let ops = capture_diff_slices_deadline(
+        Algorithm::Myers,
+        &old_tokens,
+        &new_tokens,
+        Some(Instant::now() + INLINE_TIMEOUT),
+    );
     let (mut old_ranges, mut new_ranges) = (Vec::new(), Vec::new());
-    let (mut old_off, mut new_off) = (0usize, 0usize);
-    for change in diff.iter_all_changes() {
-        let len = change.value().len();
-        match change.tag() {
-            ChangeTag::Equal => {
-                old_off += len;
-                new_off += len;
-            }
-            ChangeTag::Delete => {
-                push_range(&mut old_ranges, old_off..old_off + len);
-                old_off += len;
-            }
-            ChangeTag::Insert => {
-                push_range(&mut new_ranges, new_off..new_off + len);
-                new_off += len;
-            }
+    for op in ops.iter().filter(|op| op.tag() != DiffTag::Equal) {
+        let (o, n) = (op.old_range(), op.new_range());
+        if !o.is_empty() {
+            push_range(&mut old_ranges, old_starts[o.start]..old_starts[o.end]);
+        }
+        if !n.is_empty() {
+            push_range(&mut new_ranges, new_starts[n.start]..new_starts[n.end]);
         }
     }
+    let covered = |ranges: &[Range<usize>], len: usize| {
+        ranges.iter().map(|r| r.len()).sum::<usize>() * 100 > len * MAX_INLINE_CHANGED_PERCENT
+    };
+    let both_ws_only = old.trim().is_empty() && new.trim().is_empty();
+    if !both_ws_only && (covered(&old_ranges, old.len()) || covered(&new_ranges, new.len())) {
+        return none();
+    }
     (old_ranges, new_ranges)
+}
+
+/// Byte offset of every token of `s`, then `s.len()`: token `i` is `s[starts[i]..starts[i + 1]]`.
+/// Tokens are a run of word characters (letters, digits, `_`), a run of whitespace, or one
+/// punctuation character, so a renamed identifier is one token.
+fn token_starts(s: &str) -> Vec<usize> {
+    #[derive(PartialEq)]
+    enum Class {
+        Word,
+        Space,
+        Other,
+    }
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            Class::Word
+        } else if c.is_whitespace() {
+            Class::Space
+        } else {
+            Class::Other
+        }
+    };
+    let mut starts = Vec::new();
+    let mut prev = Class::Other;
+    for (i, c) in s.char_indices() {
+        let cur = class(c);
+        if cur == Class::Other || cur != prev {
+            starts.push(i);
+        }
+        prev = cur;
+    }
+    starts.push(s.len());
+    starts
+}
+
+fn tokens<'a>(s: &'a str, starts: &[usize]) -> Vec<&'a str> {
+    starts.windows(2).map(|w| &s[w[0]..w[1]]).collect()
 }
 
 fn push_range(ranges: &mut Vec<Range<usize>>, r: Range<usize>) {
@@ -692,5 +737,92 @@ mod tests {
             panic!("expected unpaired added line 2");
         };
         assert_eq!(r2.highlights, vec![3..5]);
+    }
+
+    fn marks(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        let rows = rows_from_text(old, new, 1);
+        let Row::Pair(Some(l), Some(r)) = &rows[0] else {
+            panic!("expected a paired row")
+        };
+        (l.highlights.clone(), r.highlights.clone())
+    }
+
+    #[test]
+    fn a_renamed_identifier_highlights_only_that_word_on_both_sides() {
+        let (old, new) = (
+            "let total_count = items.len();\n",
+            "let item_count = items.len();\n",
+        );
+        let (l, r) = marks(old, new);
+        assert_eq!(l, vec![4..15]);
+        assert_eq!(&old[l[0].clone()], "total_count");
+        assert_eq!(r, vec![4..14]);
+        assert_eq!(&new[r[0].clone()], "item_count");
+    }
+
+    #[test]
+    fn hunk_pairs_get_word_ranges_too() {
+        let hunks = vec![json!({
+            "oldStart": 1, "newStart": 1,
+            "lines": ["-call(alpha, beta, gamma)", "+call(alpha, delta, gamma)"]
+        })];
+        let rows = rows_from_hunks(&hunks);
+        let Row::Pair(Some(l), Some(r)) = &rows[0] else {
+            panic!("expected a paired row")
+        };
+        assert_eq!(&l.text[l.highlights[0].clone()], "beta");
+        assert_eq!(&r.text[r.highlights[0].clone()], "delta");
+        assert_eq!((l.highlights.len(), r.highlights.len()), (1, 1));
+    }
+
+    #[test]
+    fn identical_text_and_unpaired_lines_have_no_word_ranges() {
+        assert_eq!(marks("same line\n", "same line\n"), (vec![], vec![]));
+        let rows = rows_from_text("keep\n", "keep\nadded line\n", 1);
+        let Row::Pair(None, Some(r)) = &rows[1] else {
+            panic!("expected an added line")
+        };
+        assert!(r.highlights.is_empty());
+    }
+
+    #[test]
+    fn a_fully_rewritten_line_has_no_word_ranges() {
+        let (l, r) = marks("alpha beta gamma\n", "one two three four\n");
+        assert!(l.is_empty() && r.is_empty());
+        // One short word swapped in a short line is most of it.
+        let (l, r) = marks("x\n", "y\n");
+        assert!(l.is_empty() && r.is_empty());
+    }
+
+    #[test]
+    fn a_very_long_line_has_no_word_ranges() {
+        let long = "word ".repeat(MAX_INLINE_BYTES / 5 + 1);
+        let (old, new) = (format!("{long}a\n"), format!("{long}b\n"));
+        let (l, r) = marks(&old, &new);
+        assert!(l.is_empty() && r.is_empty());
+        // The same edit in a line under the cap is highlighted.
+        let (l, r) = marks("word word a\n", "word word b\n");
+        assert_eq!((l.len(), r.len()), (1, 1));
+        assert_eq!((l[0].clone(), r[0].clone()), (10..11, 10..11));
+    }
+
+    #[test]
+    fn word_ranges_sit_on_char_boundaries_for_non_ascii_text() {
+        let (old, new) = (
+            "let café = résumé(\"naïve 🎉 ok\");\n",
+            "let café = résumé(\"naïve 🚀 ok\");\n",
+        );
+        let (l, r) = marks(old, new);
+        assert_eq!(&old[l[0].clone()], "🎉");
+        assert_eq!(&new[r[0].clone()], "🚀");
+        let (old, new) = ("let niño = año(1);\n", "let niña = año(1);\n");
+        let (l, r) = marks(old, new);
+        assert_eq!(&old[l[0].clone()], "niño");
+        assert_eq!(&new[r[0].clone()], "niña");
+        for (text, ranges) in [(old, &l), (new, &r)] {
+            for range in ranges {
+                assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+            }
+        }
     }
 }
