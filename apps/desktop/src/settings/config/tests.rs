@@ -651,6 +651,24 @@ fn save_font_size_keeps_every_other_key_in_the_file() {
 }
 
 #[test]
+fn concurrent_font_size_saves_end_on_the_newest_size() {
+    let dir = std::env::temp_dir().join(format!("xade-font-saver-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    std::fs::write(&path, "{\"font_size\": 13.5}\n").unwrap();
+    let saver = FontSizeSaver::default();
+    std::thread::scope(|scope| {
+        for size in 14..22 {
+            saver.request(size as f32);
+            scope.spawn(|| saver.save(&path).unwrap());
+        }
+    });
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(Config::parse(&after).unwrap().font_size, 21.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn zoom_steps_one_point_within_the_font_size_range() {
     assert_eq!(FontZoom::In.apply(13.5), 14.5);
     assert_eq!(FontZoom::Out.apply(13.5), 12.5);

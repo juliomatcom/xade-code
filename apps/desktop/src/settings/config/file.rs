@@ -509,6 +509,27 @@ pub(super) fn with_font_size(text: &str, size: f32) -> Result<String, String> {
     with_raw_key(text, &object, "font_size", &f32_value(size).to_string())
 }
 
+/// Saves of `font_size`, which a held zoom key asks for faster than the disk answers: one write
+/// at a time, each of the newest size, so an older one never lands last.
+#[derive(Default)]
+pub struct FontSizeSaver {
+    newest: AtomicU32,
+    writing: Mutex<()>,
+}
+
+impl FontSizeSaver {
+    /// Records `size` as the one to save. Never blocks.
+    pub fn request(&self, size: f32) {
+        self.newest.store(size.to_bits(), Ordering::SeqCst);
+    }
+
+    /// Writes the newest requested size. Blocking.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        save_font_size(path, f32::from_bits(self.newest.load(Ordering::SeqCst)))
+    }
+}
+
 /// Sets `language` (`None` is `"auto"`) the way `save_theme_mode` sets its key. Blocking.
 pub fn save_language(path: &Path, language: Option<Locale>) -> Result<(), String> {
     save_string_key(path, "language", language_key(language))

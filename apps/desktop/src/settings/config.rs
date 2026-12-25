@@ -2,7 +2,8 @@
 //! font and colors the file names. The color keys and defaults live in `theme.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{FontData, FontDefinitions, FontFamily};

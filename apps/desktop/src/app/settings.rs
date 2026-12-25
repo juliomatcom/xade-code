@@ -496,8 +496,10 @@ impl App {
             return;
         };
         let bridge = self.bridge.clone();
+        let saver = self.font_size_saver.clone();
+        saver.request(size);
         self.rt.spawn_blocking(move || {
-            if let Err(e) = config::save_font_size(&path, size) {
+            if let Err(e) = saver.save(&path) {
                 bridge.send(UiMsg::Warn((crate::i18n::t().app.font_size_not_saved)(&e)));
             }
         });

@@ -275,6 +275,7 @@ pub struct App {
     pub config: Config,
     /// The settings.json config on disk, the base for the AI Settings preview and Save.
     pub(crate) disk_config: Config,
+    pub(crate) font_size_saver: std::sync::Arc<config::FontSizeSaver>,
     /// Why the last settings.json read failed, if it did; disables AI Settings Ask and Save.
     pub(crate) disk_config_error: Option<String>,
     /// The Configure with AI panel while it is open.
@@ -654,6 +655,7 @@ impl App {
             // Holds the family `theme::apply` installed; `apply_config` rebuilds for another.
             config: Config::default(),
             disk_config: config.clone(),
+            font_size_saver: Default::default(),
             disk_config_error: config_error.clone(),
             ai_settings: None,
             ai_settings_epoch: 0,
@@ -849,6 +851,7 @@ impl App {
             raise: None,
             config: Config::default(),
             disk_config: Config::default(),
+            font_size_saver: Default::default(),
             disk_config_error: None,
             ai_settings: None,
             ai_settings_epoch: 0,
