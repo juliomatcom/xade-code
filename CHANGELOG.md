@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.58.4 - 2026-12-25
+## 0.59.0 - 2026-12-25
+
+### New ✨
+- **Font zoom shortcuts**: zoom text in, out, or back to default with `Cmd+=`, `Cmd+-`, and `Cmd+0` (or from the **Window** menu), updating `font_size` in `settings.json`.
+- **Theme previews**: the **Theme** menu now shows a color swatch beside each theme and a miniature app preview on hover before you switch.
+- **File type icons**: files in the sidebar tree and on editor tabs now show distinct icons by file type.
+- **Editor gutter change marks**: open files in a git repo show added, modified, and deleted line markers beside the line numbers.
+- **One-click merge conflict resolution**: conflict blocks (`<<<<<<<` / `=======` / `>>>>>>>`) in file editors are highlighted with **Accept current**, **Accept incoming**, and **Accept both** buttons (single-step undo, never auto-saves or stages).
 
 ### Improvements 🙌
+- **Word-level diff highlights**: modified lines in the diff viewer now highlight the changed words instead of scattered characters.
 - **Cleaner multi-line check scripts**: multi-line shell commands on the result card now show as a compact `script (N lines)` label instead of a clipped first line or long hover tooltip. Click it to read the full script in a syntax-highlighted editor window.
 
 ## 0.58.3 - 2026-12-24
