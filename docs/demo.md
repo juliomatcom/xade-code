@@ -17,7 +17,7 @@ The demo video and screenshots used on the website, README, and docs are recorde
 
 The script runs the ignored `demo` release tests, writes intermediate captures to `target/demo-media`, and encodes the final assets into:
 
-- `site/public/` (`multi-session.mp4`, `multi-session.webm`, `app.webp`, `app-poster.webp`, `app-home.webp`, `app-terminals.webp`, `app-usage.webp`, `multi-session-new.webp`, and the Computer Use clip `computer-use.mp4`, `computer-use.webm`, `computer-use-poster.webp`)
+- `site/public/` (`multi-session.mp4`, `multi-session.webm`, `app.webp`, `app-poster.webp`, `app-home.webp`, `app-terminals.webp`, `app-usage.webp`, `app-remote.webp`, `multi-session-new.webp`)
 - `docs/images/` (`multi-session.webp`, `multi-session-new.webp`, `multi-session-member.webp`, `multi-session-team.webp`)
 
 The social share image (`site/public/og.png`) is made by hand, not by this script.

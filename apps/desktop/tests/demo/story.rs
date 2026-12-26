@@ -65,21 +65,21 @@ const BACKGROUND: [(&str, &str, &str, &str, &str); 3] = [
         "Codex",
         "gpt-5.5-codex",
         "Upgrade the storefront to React 19",
-        "Updating the packages first, then I'll fix what the type check finds.",
+        "Updating the packages first, then I'll fix what the type check finds.\n\n- `react` and `react-dom` to 19, with their types\n- Replace `forwardRef` in 11 form components\n- Move the cart to `useOptimistic`, so it updates before the server answers\n\nThen the storefront tests and a production build.",
         "npm install react@19 react-dom@19",
     ),
     (
         "Grok",
         "grok-4.7",
         "Load test the orders API",
-        "I'll ramp up to 500 requests a second and watch p99.",
+        "I'll ramp up to 500 requests a second and watch p99.\n\n- Warm up at 50 for a minute\n- Step to 200, then 500, holding two minutes each\n- Fail the run if p99 passes 300 ms or errors pass 0.1%\n\nThe slowest query so far is the order history join.",
         "k6 run load/orders.js",
     ),
     (
         "Copilot",
         "gpt-5.5",
         "Add dark mode to the settings page",
-        "Moving the hard-coded colors into CSS variables first.",
+        "Moving the hard-coded colors into CSS variables first.\n\n- 34 colors in `settings.css` become 9 tokens\n- A dark set under `prefers-color-scheme`\n- A toggle that remembers the choice\n\nContrast is checked on every pair before I wire the toggle.",
         "npm run dev",
     ),
 ];
@@ -1044,12 +1044,12 @@ fn history(root: &Path, shop: &Path) -> Vec<ImportedSession> {
         }
     };
     vec![
-        session(1, shop, "Fix token expiry bug", OPUS, 1, "`verify()` never checked the `exp` claim. It now rejects expired tokens, and a new test covers an expired token and a valid one."),
-        session(2, &web, "Why is the build slow on CI?", SONNET, 3, "The cache key ignored the lockfile, so every run reinstalled dependencies. Keying on the lockfile hash cut the install step from 94s to 6s."),
-        session(3, &payments, "Rename Account to Workspace", OPUS, 26, "Renamed the type, its table and 14 call sites. The migration keeps the old name as a view for one release so rollbacks stay safe."),
-        session(4, &web, "Flaky e2e test on Safari", SONNET, 50, "The test raced the animation. Waiting for the transition end event instead of a fixed timeout made it pass 200 runs in a row."),
-        session(5, shop, "Add request logging middleware", FABLE, 5, "Added a middleware that logs each request's method, path, status and duration, and wired it in where the router is built."),
-        session(6, &web, "Audit accessibility of the nav", SONNET, 28, "Contrast passes. The menu button had no accessible name and focus was lost when the drawer closed. Both are fixed."),
-        session(7, &payments, "Write release notes for v2.3", FABLE, 8, "Grouped the changes into Added, Changed and Fixed, with the user-facing items first, and linked each entry to its pull request."),
+        session(1, shop, "Fix token expiry bug", OPUS, 1, "`verify()` never checked the `exp` claim. It now rejects expired tokens, and a new test covers an expired token and a valid one.\n\n- `auth/verify.rs`: compare `exp` with the clock, allowing 30s of skew\n- `auth/refresh.rs`: a refresh no longer extends a dead token\n\nAll 18 auth tests pass."),
+        session(2, &web, "Why is the build slow on CI?", SONNET, 3, "The cache key ignored the lockfile, so every run reinstalled dependencies. Keying on the lockfile hash cut the install step from 94s to 6s.\n\n- Cache key: lockfile hash and Node version\n- Build and test now run as parallel jobs\n\nA full run went from 7m 40s to 3m 05s."),
+        session(3, &payments, "Rename Account to Workspace", OPUS, 26, "Renamed the type, its table and 14 call sites. The migration keeps the old name as a view for one release so rollbacks stay safe.\n\n- Migration `0043` renames the table and its indexes\n- The API accepts `account_id` until the next version\n\nType check and the billing tests pass."),
+        session(4, &web, "Flaky e2e test on Safari", SONNET, 50, "The test raced the animation. Waiting for the transition end event instead of a fixed timeout made it pass 200 runs in a row.\n\n- The drawer test waits for `transitionend`\n- The same helper replaces four other sleeps\n\nThe suite is 11s faster."),
+        session(5, shop, "Add request logging middleware", FABLE, 5, "Added a middleware that logs each request's method, path, status and duration, and wired it in where the router is built.\n\n- Request ids are passed on to the payments API\n- Health checks are left out of the log\n- Slow requests over 500 ms log a warning"),
+        session(6, &web, "Audit accessibility of the nav", SONNET, 28, "Contrast passes. The menu button had no accessible name and focus was lost when the drawer closed. Both are fixed.\n\n- The button is named \"Open menu\" and reports its state\n- Closing the drawer returns focus to the button\n- Escape closes it"),
+        session(7, &payments, "Write release notes for v2.3", FABLE, 8, "Grouped the changes into Added, Changed and Fixed, with the user-facing items first, and linked each entry to its pull request.\n\n- **Added:** saved carts, gift notes at checkout\n- **Changed:** faster product search\n- **Fixed:** tax on promo codes, a double charge on retry"),
     ]
 }

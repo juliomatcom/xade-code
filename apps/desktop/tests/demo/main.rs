@@ -8,6 +8,7 @@ mod computer;
 mod cursor;
 mod lens;
 mod provider;
+mod remote;
 mod stage;
 mod story;
 mod usage;
@@ -25,6 +26,13 @@ fn record() {
 fn record_terminals() {
     let out = std::env::var_os("XADE_DEMO_OUT").expect("set XADE_DEMO_OUT to an output folder");
     story::record_terminals(std::path::Path::new(&out));
+}
+
+#[test]
+#[ignore = "renders media on a GPU or Mesa; run scripts/record-demo.sh"]
+fn record_remote() {
+    let out = std::env::var_os("XADE_DEMO_OUT").expect("set XADE_DEMO_OUT to an output folder");
+    remote::record(std::path::Path::new(&out));
 }
 
 #[test]

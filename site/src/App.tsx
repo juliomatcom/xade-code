@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import Carousel, { ChartIcon, CursorIcon } from "./Carousel";
+import Carousel, { ChartIcon } from "./Carousel";
 import Backdrop from "./Backdrop";
 import ScrollArrows from "./ScrollArrows";
 import SpeedCharts from "./SpeedCharts";
 import MultiSession from "./MultiSession";
+import ThanksModal from "./ThanksModal";
 import { CliRow } from "./Clis";
 import { getFaq } from "./faq";
 import { DownloadIcon, Footer, GitHubIcon, Header, INSTALL, INSTALL_WIN, RELEASES, REPO } from "./Layout";
@@ -158,7 +159,6 @@ const getFeatures = (t: TFunction): [string, string, () => ReactNode, string?][]
   [t("home.features.rewind.title"), t("home.features.rewind.desc"), () => <RewindIcon />, "/rewind/"],
   [t("home.features.schedules.title"), t("home.features.schedules.desc"), () => <ClockIcon />, "/schedules/"],
   [t("home.features.direct.title"), t("home.features.direct.desc"), () => <GridIcon />, "/teams/"],
-  [t("home.features.computerUse.title"), t("home.features.computerUse.desc"), () => <CursorIcon className="size-4 shrink-0" />, "/computer-use/"],
   [t("home.features.voice.title"), t("home.features.voice.desc"), () => <MicIcon />],
 ];
 
@@ -262,6 +262,7 @@ export default function App() {
   const pillars = getPillars(t);
   const features = getFeatures(t);
   const [os, setOs] = useState<DetectedOs>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   useEffect(() => {
     setOs(detectOs());
   }, []);
@@ -513,7 +514,7 @@ export default function App() {
               </div>
               <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {downloads.map(([os, arch, file]) => (
-                  <a key={file} href={`${REPO}/releases/latest/download/${file}`} className="group rounded-xl border border-edge bg-ink/60 p-5 transition hover:border-jade">
+                  <a key={file} href={`${REPO}/releases/latest/download/${file}`} onClick={(e) => setDownloadUrl(e.currentTarget.href)} className="group rounded-xl border border-edge bg-ink/60 p-5 transition hover:border-jade">
                     <div className="flex items-center gap-3 text-white">
                       {os === "macOS" ? <AppleIcon /> : os === "Windows" ? <WindowsIcon /> : <LinuxIcon />}
                       <span className="text-lg font-semibold">{os}</span>
@@ -571,6 +572,7 @@ export default function App() {
         </section>
       </main>
 
+      <ThanksModal url={downloadUrl} onClose={() => setDownloadUrl(null)} />
       <Footer />
       <ScrollArrows />
     </div>

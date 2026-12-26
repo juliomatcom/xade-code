@@ -6,7 +6,7 @@ import { activeLocale, href, LOCALE_LABEL, LOCALE_NAME, LOCALE_TAGS, LOCALES, pa
 // Legal name shown in the footer.
 const OWNER = "Julio César Martín Cabrera";
 export const REPO = "https://github.com/juliomatcom/xade-code";
-const X_PROFILE = "https://x.com/xadecode";
+export const X_PROFILE = "https://x.com/xadecode";
 export const RELEASES = `${REPO}/releases/latest`;
 export const INSTALL = `curl -fsSL https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.sh | sh`;
 export const INSTALL_WIN = `irm https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.ps1 | iex`;
@@ -303,16 +303,6 @@ function useFeatureMenuItems() {
       ),
     },
     {
-      href: href("/computer-use/"),
-      title: t("layout.header.computerUse"),
-      desc: t("layout.featuresMenu.computerUse"),
-      icon: (
-        <svg viewBox="0 0 16 16" className="size-4 shrink-0 text-jade" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3.5 2.5l9 4.5-4 1.5-1.5 4-3.5-10z" />
-        </svg>
-      ),
-    },
-    {
       href: href("/shared-memory/"),
       title: t("layout.footer.sharedMemory"),
       desc: t("layout.featuresMenu.sharedMemory"),
@@ -539,7 +529,6 @@ export function Footer() {
               <li><a href={href("/teams/")} className="hover:text-white">{t("layout.footer.teams")}</a></li>
               <li><a href={href("/evaluation-and-proof/")} className="hover:text-white">{t("layout.footer.proof")}</a></li>
               <li><a href={href("/local-ai/")} className="hover:text-white">{t("layout.footer.localAi")}</a></li>
-              <li><a href={href("/computer-use/")} className="hover:text-white">{t("layout.footer.computerUse")}</a></li>
               <li><a href={href("/rewind/")} className="hover:text-white">{t("layout.footer.rewind")}</a></li>
               <li><a href={href("/schedules/")} className="hover:text-white">{t("layout.footer.schedules")}</a></li>
               <li><a href={href("/shared-memory/")} className="hover:text-white">{t("layout.footer.sharedMemory")}</a></li>

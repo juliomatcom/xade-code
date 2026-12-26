@@ -42,12 +42,6 @@
       "ogTitle": "Warunki korzystania z usługi — Xade Code",
       "ogDescription": "Podstawowe warunki korzystania z Xade Code i xadecode.com: licencja MITNC-1.0 z dostępnym kodem źródłowym, znaki towarowe, zewnętrzne CLI i zastrzeżenie „w stanie, w jakim jest”."
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "Pozwól agentowi kodującemu w Xade Code widzieć i sterować aplikacjami na własnym pulpicie: bez VM i bez Docker. Dla każdej sesji osobno, domyślnie wyłączone, z zatwierdzeniami i skrótem Stop. Najpierw macOS; Windows i Linux z X11 w wersji podglądowej.",
-      "ogTitle": "Computer Use: Twój agent, Twój pulpit",
-      "ogDescription": "Włącz na jedną sesję, a agent kodujący odczyta okna, kliknie i wpisze tekst w Twoich aplikacjach, a Ty zachowasz przycisk Zatrzymaj."
-    },
     "rewind": {
       "title": "Xade Code Rewind: podróż w czasie po kodzie do dowolnej tury",
       "description": "Cofnij drzewo robocze do dokładnego stanu sprzed dowolnej tury agenta. Rewind przywraca tylko pliki zmienione po tym punkcie — nie ruszając Twoich pozostałych zmian — i czysto resetuje agenta.",
@@ -56,9 +50,9 @@
     },
     "schedules": {
       "title": "Zaplanowane zadania Xade Code: agenty kodujące, które pracują, gdy Cię nie ma",
-      "description": "Zaplanuj prompt tak, by uruchomił się raz, co kilka minut, codziennie lub w wybrane dni robocze. Xade Code uruchamia go w tle wybranym modelem i zostawia wynik na Home jako zwykły czat, który możesz otworzyć i kontynuować.",
+      "description": "Zaplanuj prompt tak, by uruchomił się raz, co kilka minut, codziennie lub w wybrane dni robocze. Xade Code uruchamia go w tle wybranym modelem i zostawia wynik w Sessions jako zwykły czat, który możesz otworzyć i kontynuować.",
       "ogTitle": "Zaplanowane zadania Xade Code: agenty kodujące, które pracują, gdy Cię nie ma",
-      "ogDescription": "Zaplanuj uruchamianie promptów agentów bez nadzoru w tle. Przeczytaj wynik na Home, a potem pisz dalej."
+      "ogDescription": "Zaplanuj uruchamianie promptów agentów bez nadzoru w tle. Przeczytaj wynik w Sessions, a potem pisz dalej."
     },
     "web": {
       "title": "Xade Code Remote: steruj Xade Code z telefonu | Xade Code",
@@ -93,7 +87,6 @@
       "downloadTitle": "Pobierz Xade Code",
       "closeMenu": "Zamknij menu",
       "openMenu": "Otwórz menu",
-      "computerUse": "Computer Use",
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "Najważniejsze",
@@ -118,7 +111,6 @@
       "license": "Licencja MITNC-1.0",
       "rights": "© {{year}} {{owner}}. Wszelkie prawa zastrzeżone.",
       "licenseNote": "Kod źródłowy Xade Code udostępniono na <license>licencji MITNC-1.0</license>. Xade Code oraz logo Xade Code są znakami towarowymi: {{owner}}; licencja nie przyznaje praw do nazwy ani logo.",
-      "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
       "schedules": "Zaplanowane zadania",
@@ -129,7 +121,6 @@
       "localAi": "Uruchamiaj otwarte modele GGUF lokalnie, bez klucza API",
       "rewind": "Cofnij drzewo robocze w czasie do dowolnej tury",
       "schedules": "Uruchamiaj prompty agentów w tle według harmonogramu",
-      "computerUse": "Pozwól agentowi widzieć i obsługiwać aplikacje",
       "sharedMemory": "Trwałe notatki współdzielone między dostawcami",
       "proof": "Zweryfikowane testy, dokładne diffy i wizualny dowód w każdej turze"
     }
@@ -164,17 +155,17 @@
         "label": "Terminale",
         "alt": "Xade Code z czterema oknami obok siebie: sesja Claude Code po edycji checkoutu oraz trzy terminale z testami, serwerem deweloperskim i gitem"
       },
-      "home": {
-        "label": "Start",
-        "alt": "Widok główny Xade Code: siatka przeszukiwalnych sesji, w tym karta Multi-Session z uchwytami członków, ze statusem i licznikami pamięci podręcznej promptów"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Demo Computer Use w Xade Code: włączenie sterowania pulpitem w sesji i wysłanie wiadomości w tle przy widocznym pasku Stop"
-      },
       "usage": {
         "label": "Użycie",
         "alt": "Okno użycia Xade Code, karta przeglądu: koszt, tokeny, odczyty z cache, prompty i aktywne dni z ostatnich 30 dni, z wykresami według dostawcy i obszaru roboczego"
+      },
+      "anywhere": {
+        "label": "Działa wszędzie",
+        "alt": "Remote Relay w Xade Code na iPhonie obok aplikacji desktopowej: trwająca sesja z zaliczonymi testami i prośba o zgodę z przyciskami Zatwierdź i Odmów"
+      },
+      "sessions": {
+        "label": "Sesje",
+        "alt": "Widok główny Xade Code: siatka przeszukiwalnych sesji, w tym karta Multi-Session z uchwytami członków, ze statusem i licznikami pamięci podręcznej promptów"
       }
     },
     "scroll": {
@@ -265,17 +256,13 @@
         "title": "Git na widoku",
         "desc": "Gałąź i liczba zmienionych plików pozostają widoczne na dolnym pasku."
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "Pozwól sesji czytać, klikać i pisać w innych aplikacjach na pulpicie, z zatwierdzeniami i skrótem Zatrzymaj. Najpierw macOS."
-      },
       "rewind": {
         "title": "Rewind (Podróż w czasie)",
         "desc": "Cofnij drzewo robocze do stanu sprzed dowolnej tury. Cofane są wyłącznie pliki zmienione w tych turach — Twoje inne niezatwierdzone zmiany pozostają nienaruszone."
       },
       "schedules": {
         "title": "Zaplanowane zadania",
-        "desc": "Uruchom prompt raz, co kilka minut, codziennie lub w wybrane dni robocze. Działa w tle, a wynik czeka na Home jako zwykły czat."
+        "desc": "Uruchom prompt raz, co kilka minut, codziennie lub w wybrane dni robocze. Działa w tle, a wynik czeka w Sessions jako zwykły czat."
       },
       "direct": {
         "title": "Bezpośrednie wiadomości zespołu",
@@ -419,6 +406,21 @@
       "title": "Agenci twierdzą. Xade udowadnia.",
       "text": "Każdy agent mówi «testy przechodzą». Xade to sprawdza. Każda zakończona tura trafia na jedną kartę z testami, które Xade naprawdę widział na zielono, dokładną listą zmienionych plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem.",
       "cta": "Zobacz Ewaluację i dowód"
+    },
+    "thanks": {
+      "title": "Dziękujemy za pobranie Xade Code!",
+      "retry": "Jeśli pobieranie się nie rozpoczęło, <retry>kliknij tutaj</retry>.",
+      "close": "Zamknij",
+      "star": {
+        "title": "Daj gwiazdkę",
+        "desc": "Xade Code jest darmowy i powstaje otwarcie. Gwiazdka pomaga innym go znaleźć.",
+        "cta": "Gwiazdka na GitHubie"
+      },
+      "follow": {
+        "title": "Obserwuj nas na X",
+        "desc": "Wydania, ogłoszenia i porady.",
+        "cta": "Obserwuj na X"
+      }
     }
   },
   "t3": {
@@ -732,8 +734,7 @@
       "teamsLink": "Zapisane zespoły →",
       "privateEyebrow": "Prywatnie",
       "privateTitle": "Działa na Twoim komputerze",
-      "privateBody": "Modele lokalne działają na Twoim komputerze, więc Twoje prompty i kod tam zostają. Jedynym użyciem sieci jest pobieranie narzędzi Xade Code z GitHub i modeli z Hugging Face.",
-      "computerLink": "Sesje lokalne też mogą używać Computer Use"
+      "privateBody": "Modele lokalne działają na Twoim komputerze, więc Twoje prompty i kod tam zostają. Jedynym użyciem sieci jest pobieranie narzędzi Xade Code z GitHub i modeli z Hugging Face."
     },
     "limits": {
       "title": "Warto wiedzieć",
@@ -1114,122 +1115,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "Twój agent, na",
-      "headingAccent": "własnym pulpicie.",
-      "intro": "Włącz na jedną sesję, a agent będzie czytał Twoje okna, klikał, pisał i przewijał w innych aplikacjach. Bez VM i bez Docker. Domyślnie wyłączone.",
-      "cta": "Zainstaluj Xade Code",
-      "github": "Zobacz na GitHub"
-    },
-    "how": {
-      "title": "Trzy kroki",
-      "steps": {
-        "enable": {
-          "title": "Włącz",
-          "text": "Kliknij przycisk Computer obok Auto w sesji. Za pierwszym razem Xade Code pobiera cua-driver (open source) i go weryfikuje."
-        },
-        "allow": {
-          "title": "Przyznaj dostęp",
-          "text": "W macOS przyznaj uprawnienia Dostępność i Nagrywanie ekranu dla Cua Driver, a nie dla Xade Code."
-        },
-        "ask": {
-          "title": "Zapytaj",
-          "text": "Podaj zadanie. Gdy Auto jest wyłączone, zatwierdzasz każdą akcję."
-        }
-      }
-    },
-    "modes": {
-      "title": "Dwa sposoby sterowania",
-      "background": {
-        "title": "W tle",
-        "text": "Dane wejściowe trafiają do aplikacji docelowej, a Ty pracujesz dalej. Niektóre aplikacje potrzebują prawdziwego kursora; w macOS Xade Code próbuje raz z nim i o tym informuje."
-      },
-      "foreground": {
-        "title": "Kursor systemowy",
-        "text": "Agent używa Twojej myszy i klawiatury, a okno docelowe jest na wierzchu. W macOS dotknięcie ich zatrzymuje agenta przed jego następną akcją."
-      }
-    },
-    "control": {
-      "title": "Ty masz kontrolę",
-      "items": {
-        "stop": {
-          "title": "Zatrzymaj z dowolnego miejsca",
-          "text": "Pasek z przyciskiem Zatrzymaj pozostaje na wierzchu, a Ctrl+Alt+Shift+K działa w każdej aplikacji."
-        },
-        "one": {
-          "title": "Jeden sterujący naraz",
-          "text": "Tylko jedna sesja steruje komputerem; pozostałe czekają na swoją kolej."
-        },
-        "xade": {
-          "title": "Nigdy sam Xade Code",
-          "text": "Okien Xade Code nie można kontrolować, więc agent nie może zatwierdzać własnych działań."
-        },
-        "sandbox": {
-          "title": "To nie jest sandbox",
-          "text": "Agent działa na Twoim koncie, w Twoich aplikacjach. Obserwuj go i wyłącz Auto przy ważnych sprawach."
-        }
-      },
-      "eyebrow": "Twarde zabezpieczenia"
-    },
-    "faq": {
-      "title": "Pytania",
-      "items": {
-        "which": {
-          "q": "Które agenty to obsługują?",
-          "a": "Claude Code, Codex 0.171 lub nowszy, OpenCode, GitHub Copilot i Lokalne AI, w pojedynczych sesjach. Antigravity i Grok jeszcze tego nie oferują."
-        },
-        "platforms": {
-          "q": "Na jakich komputerach?",
-          "a": "Najpierw macOS. Windows i Linux z X11 są w wersji podglądowej. Wayland nie jest obsługiwany."
-        },
-        "see": {
-          "q": "Co widzi model?",
-          "a": "Numerowaną listę elementów okna i, jeśli na to pozwolisz, zrzuty ekranu tego okna. Modele lokalne czytają listę tekstową."
-        },
-        "stored": {
-          "q": "Co jest zapisywane?",
-          "a": "Xade Code nie zapisuje zrzutów ekranu ani tego, co wpisuje narzędzie. Tekst odczytany z okien jest zapisywany razem z czatem, a własna CLI dostawcy prowadzi własną historię."
-        },
-        "leaves": {
-          "q": "Czy coś opuszcza mój komputer?",
-          "a": "To, co czyta model, trafia do jego dostawcy, tak jak Twoje prompty i kod. Przy korzystaniu z funkcji Lokalne AI wszystko zostaje na Twoim komputerze."
-        }
-      }
-    },
-    "cta": {
-      "title": "Wypróbuj w jednej sesji",
-      "body": "Za darmo i z dostępnym kodem źródłowym. Użyj CLI agenta, którego już masz, albo uruchom model lokalny."
-    },
-    "stage": {
-      "strip": "Wydanie · sterowanie Team chat (Bg)",
-      "videoAlt": "Demo Computer Use w Xade Code: włączenie sterowania pulpitem i wysłanie wiadomości na #releases w oknie czatu",
-      "platforms": "macOS · Windows i Linux X11 (podgląd)"
-    },
-    "inspector": {
-      "eyebrow": "Jak to naprawdę działa",
-      "title": "Czyta okno. Klika po numerze. Nie zabiera kursora.",
-      "subtitle": "Najedź lub kliknij numerowany element poniżej i przełącz między trybem Tło a Kursor systemu, aby zobaczyć, jak Xade Code steruje oknem.",
-      "modeLabel": "Podgląd trybu sterowania",
-      "pickHint": "najedź lub kliknij numer",
-      "bgStatus": "Tło · twój kursor pozostaje wolny",
-      "fgStatus": "Kursor systemu · porusza prawdziwą myszą"
-    },
-    "when": {
-      "goodEyebrow": "Gdzie sprawdza się najlepiej",
-      "goodTitle": "Do zadań bez API",
-      "goodItems": {
-        "native": "Testowanie natywnych aplikacji macOS, Windows, egui, Tauri, Electron lub symulatorów, których Playwright nie obsłuży.",
-        "loggedIn": "Praca w otwartych portalach za SSO i 2FA bez generowania kluczy API ani pisania scraperów.",
-        "glue": "Łączenie aplikacji: odczyt danych z PDF, arkusza lub aplikacji desktopowej i wpisanie ich gdzie indziej.",
-        "background": "Zlecanie żmudnych przepływów UI w trybie Tło, gdy nadal korzystasz z myszy i klawiatury."
-      },
-      "ruleEyebrow": "Uczciwa zasada",
-      "ruleQuote": "Jeśli zadanie ma CLI, API lub test Playwright, Computer Use jest złym narzędziem.",
-      "ruleDetail": "Te narzędzia są szybsze i pewniejsze. Po Computer Use sięgaj tam, gdzie brak interfejsu skryptowego — i zostaw Auto wyłączone przy ważnych działaniach."
-    }
-  },
   "toc": {
     "home": {
       "hero": "Przegląd",
@@ -1263,14 +1148,6 @@
       "gguf": "Dowolny GGUF",
       "hybrid": "Hybryda",
       "limits": "Ograniczenia",
-      "questions": "FAQ",
-      "cta": "Wypróbuj"
-    },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "Mechanika",
-      "when": "Zastosowania",
-      "control": "Zabezpieczenia",
       "questions": "FAQ",
       "cta": "Wypróbuj"
     },
@@ -1441,10 +1318,10 @@
       "eyebrow": "Zaplanowane zadania",
       "heading": "Agenty, które pracują",
       "headingAccent": "gdy Cię nie ma",
-      "intro": "Wybierz prompt, folder i godzinę. Xade Code uruchamia go w tle z wybranym dostawcą i modelem, a wynik czeka na Home jako zwykły czat, który możesz otworzyć i kontynuować.",
+      "intro": "Wybierz prompt, folder i godzinę. Xade Code uruchamia go w tle z wybranym dostawcą i modelem, a wynik czeka w Sessions jako zwykły czat, który możesz otworzyć i kontynuować.",
       "cta": "Wypróbuj",
       "github": "Zobacz na GitHub",
-      "imageAlt": "Ilustracja Xade Code Scheduled Tasks: szmaragdowy, świecący zegar wysyła zaplanowane uruchomienia do kart Home z odznakami Success, Blocked i Running."
+      "imageAlt": "Ilustracja Xade Code Scheduled Tasks: szmaragdowy, świecący zegar wysyła zaplanowane uruchomienia do kart Sessions z odznakami Success, Blocked i Running."
     },
     "how": {
       "title": "Jak to działa",
@@ -1466,8 +1343,8 @@
           "text": "Prompt wysyłany jest z krótką notatką: nikt nie jest obecny, przyjmij rozsądne założenia i zakończ. Agent kończy ze statusem success, blocked lub failure, który Xade Code odczytuje i ukrywa w czacie."
         },
         "home": {
-          "title": "Wyniki na Home",
-          "text": "Każde uruchomienie pojawia się na Home z ikoną zegara i odznaką: Trwa, Success, Blocked lub Failed. Otwórz kartę, aby przeczytać raport, a potem wyślij wiadomość uzupełniającą jak w każdym innym czacie."
+          "title": "Wyniki w Sessions",
+          "text": "Każde uruchomienie pojawia się w Sessions z ikoną zegara i odznaką: Trwa, Success, Blocked lub Failed. Otwórz kartę, aby przeczytać raport, a potem wyślij wiadomość uzupełniającą jak w każdym innym czacie."
         },
         "backup": {
           "title": "Przechowywane w folderze danych",
@@ -1547,7 +1424,7 @@
         },
         "window": {
           "q": "Czy uruchomienie przerwie moją pracę?",
-          "a": "Nie. Zaplanowane uruchomienie nie otwiera okna i nie przejmuje fokusa. Jego karta pojawia się na Home, gdy chcesz zajrzeć."
+          "a": "Nie. Zaplanowane uruchomienie nie otwiera okna i nie przejmuje fokusa. Jego karta pojawia się w Sessions, gdy chcesz zajrzeć."
         },
         "approval": {
           "q": "Co, jeśli agent potrzebuje zgody?",
@@ -1555,7 +1432,7 @@
         },
         "continue": {
           "q": "Czy mogę pisać dalej po uruchomieniu?",
-          "a": "Tak. Otwórz kartę na Home lub Open session w oknie Schedules. To zwykły czat, a wiadomość uzupełniająca kontynuuje go jak każdą inną sesję."
+          "a": "Tak. Otwórz kartę w Sessions lub Open session w oknie Schedules. To zwykły czat, a wiadomość uzupełniająca kontynuuje go jak każdą inną sesję."
         },
         "backup": {
           "q": "Czy harmonogramy są częścią kopii zapasowej?",

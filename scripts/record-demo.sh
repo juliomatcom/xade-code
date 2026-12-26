@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 out="$(pwd)/target/demo-media"
 rm -rf "$out"
 # One at a time: each test sets `HOME` and `PATH` for the whole process.
-XADE_DEMO_OUT="$out" XADE_DEMO_FFMPEG="$(command -v ffmpeg)" cargo test -p xade --release --test demo -- --ignored --test-threads=1
+XADE_DEMO_OUT="$out" XADE_DEMO_FFMPEG="$(command -v ffmpeg)" cargo test -p xade --release --test demo -- --ignored --test-threads=1 --skip record_computer_use
 
 web=site/public
 docs=docs/images
@@ -33,6 +33,8 @@ magick "$out/team.png" -resize 1480x -quality 80 "$web/app-poster.webp"
 still home "$web/app-home.webp" 2960x
 still terminals "$web/app-terminals.webp" 2960x
 still usage "$web/app-usage.webp" 2960x
+# Shown at two thirds of the carousel's width, beside the phone.
+still remote "$web/app-remote.webp" 2400x
 # The New Multi-Session dialog alone, cut from the middle of its frame.
 magick "$out/modal.png" -gravity center -crop 2420x1342+0+0 +repage -resize 1620x \
   -quality 86 "$web/multi-session-new.webp"
@@ -40,15 +42,4 @@ cp "$web/multi-session-new.webp" "$docs/multi-session-new.webp"
 still member "$docs/multi-session-member.webp" 1480x
 still team-done "$docs/multi-session-team.webp" 1480x
 
-# The Computer Use clip, and its still: the note sent, the Stop strip still up. Each video's
-# scene times, for captions, are in $out/*.beats.txt.
-clip="$out/computer-use-master.mp4"
-ffmpeg -y -loglevel error -i "$clip" -an -c:v libx264 -preset veryslow -crf 26 \
-  -pix_fmt yuv420p -movflags +faststart "$web/computer-use.mp4"
-ffmpeg -y -loglevel error -i "$clip" -an -c:v libvpx-vp9 -crf 38 -b:v 0 -row-mt 1 \
-  -pix_fmt yuv420p "$web/computer-use.webm"
-still_at=$(awk -F'\t' '/Done:/ { print $1 - 0.2 }' "$out/computer-use-master.beats.txt")
-ffmpeg -y -loglevel error -ss "$still_at" -i "$clip" -frames:v 1 "$out/computer-use.png"
-magick "$out/computer-use.png" -resize 1480x -quality 80 "$web/computer-use-poster.webp"
-
-ls -l "$web"/multi-session.* "$web"/computer-use* "$web"/app*.webp "$docs"
+ls -l "$web"/multi-session.* "$web"/app*.webp "$docs"

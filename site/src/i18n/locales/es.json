@@ -42,12 +42,6 @@
       "ogTitle": "Términos del servicio — Xade Code",
       "ogDescription": "Condiciones básicas para usar Xade Code y xadecode.com: licencia MITNC-1.0 con código fuente disponible, marcas, CLI de terceros y exención de garantías «tal cual»."
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "Permite que un agente de programación en Xade Code vea y controle apps en tu propio escritorio: sin VM ni Docker. Por sesión y desactivado por defecto, con aprobaciones y un atajo para detener. macOS primero; Windows y Linux con X11 en vista previa.",
-      "ogTitle": "Computer Use: tu agente, tu escritorio",
-      "ogDescription": "Actívalo para una sesión y tu agente de programación podrá leer ventanas, hacer clic y escribir en tus apps, mientras conservas el botón de detener."
-    },
     "rewind": {
       "title": "Xade Code Rewind: viaja en el tiempo por tu código hasta cualquier turno",
       "description": "Devuelve tu árbol de trabajo al estado exacto anterior a cualquier turno. Rewind restaura solo los archivos modificados después de ese punto —sin tocar tu propio trabajo pendiente— y reinicia el agente en limpio.",
@@ -56,9 +50,9 @@
     },
     "schedules": {
       "title": "Tareas programadas de Xade Code: agentes de código que trabajan mientras no estás",
-      "description": "Programa un prompt para que se ejecute una vez, cada pocos minutos, a diario o en los días laborables que elijas. Xade Code lo ejecuta en segundo plano con el modelo que elijas y deja el resultado en Home como un chat normal que puedes abrir y continuar.",
+      "description": "Programa un prompt para que se ejecute una vez, cada pocos minutos, a diario o en los días laborables que elijas. Xade Code lo ejecuta en segundo plano con el modelo que elijas y deja el resultado en Sessions como un chat normal que puedes abrir y continuar.",
       "ogTitle": "Tareas programadas de Xade Code: agentes de código que trabajan mientras no estás",
-      "ogDescription": "Programa prompts de agentes para que se ejecuten sin supervisión en segundo plano. Lee el resultado en Home y luego sigue chateando."
+      "ogDescription": "Programa prompts de agentes para que se ejecuten sin supervisión en segundo plano. Lee el resultado en Sessions y luego sigue chateando."
     },
     "web": {
       "title": "Xade Code Remote: controla Xade Code desde tu teléfono | Xade Code",
@@ -93,7 +87,6 @@
       "downloadTitle": "Descargar Xade Code",
       "closeMenu": "Cerrar menú",
       "openMenu": "Abrir menú",
-      "computerUse": "Computer Use",
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "Destacados",
@@ -118,7 +111,6 @@
       "license": "Licencia MITNC-1.0",
       "rights": "© {{year}} {{owner}}. Todos los derechos reservados.",
       "licenseNote": "El código fuente de Xade Code se publica bajo la <license>licencia MITNC-1.0</license>. Xade Code y el logotipo de Xade Code son marcas de {{owner}}; la licencia no concede derechos sobre el nombre ni el logotipo.",
-      "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
       "schedules": "Tareas programadas",
@@ -129,7 +121,6 @@
       "localAi": "Ejecuta modelos GGUF en local, sin clave API",
       "rewind": "Viaja en el tiempo por tu código hasta cualquier turno",
       "schedules": "Ejecuta prompts de agentes en segundo plano según un horario",
-      "computerUse": "Deja que un agente vea y controle apps de escritorio",
       "sharedMemory": "Notas persistentes compartidas entre proveedores",
       "proof": "Comprobaciones verificadas, diffs exactos y prueba visual en cada turno"
     }
@@ -164,17 +155,17 @@
         "label": "Terminales",
         "alt": "Xade Code con cuatro ventanas en mosaico: una sesión de Claude Code que acaba de editar el checkout, junto a tres terminales con pruebas, un servidor de desarrollo y git"
       },
-      "home": {
-        "label": "Inicio",
-        "alt": "Vista de inicio de Xade Code: una cuadrícula de sesiones con búsqueda, incluida una tarjeta de Multisesión con sus handles de miembros, y temporizadores de estado y de caché de prompts"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Demo de Computer Use en Xade Code: activar el control del escritorio en una sesión y enviar un mensaje de versión en segundo plano mientras la barra Stop permanece visible"
-      },
       "usage": {
         "label": "Uso",
         "alt": "Ventana de uso de Xade Code, pestaña de resumen: coste, tokens, lecturas de caché, prompts y días activos de los últimos 30 días, con gráficos por proveedor y por espacio de trabajo"
+      },
+      "anywhere": {
+        "label": "En cualquier lugar",
+        "alt": "Remote Relay de Xade Code en un iPhone, junto a la app de escritorio: una sesión en curso con comprobaciones superadas y una solicitud de permiso con Aprobar y Denegar"
+      },
+      "sessions": {
+        "label": "Sesiones",
+        "alt": "Vista de inicio de Xade Code: una cuadrícula de sesiones con búsqueda, incluida una tarjeta de Multisesión con sus handles de miembros, y temporizadores de estado y de caché de prompts"
       }
     },
     "scroll": {
@@ -265,17 +256,13 @@
         "title": "Git a la vista",
         "desc": "La rama y la cantidad de archivos modificados permanecen visibles en la barra inferior."
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "Permite que una sesión lea, haga clic y escriba en otras apps de tu escritorio, con aprobaciones y un atajo para detener. Primero macOS."
-      },
       "rewind": {
         "title": "Rewind (Viaje en el tiempo)",
         "desc": "Devuelve tu árbol de trabajo al estado anterior a cualquier turno. Solo se revierten los archivos que esos turnos modificaron; tus demás cambios sin confirmar siguen intactos."
       },
       "schedules": {
         "title": "Tareas programadas",
-        "desc": "Ejecuta un prompt una vez, cada pocos minutos, a diario o en los días laborables que elijas. Se ejecuta en segundo plano y el resultado espera en Home como un chat normal."
+        "desc": "Ejecuta un prompt una vez, cada pocos minutos, a diario o en los días laborables que elijas. Se ejecuta en segundo plano y el resultado espera en Sessions como un chat normal."
       },
       "direct": {
         "title": "Mensajes directos al equipo",
@@ -419,6 +406,21 @@
       "title": "Los agentes afirman. Xade demuestra.",
       "text": "Todos los agentes dicen «los tests pasan». Xade lo verifica. Cada turno terminado llega en una sola tarjeta con las comprobaciones que Xade vio pasar, los archivos exactos que ese turno cambió, vistas previas en vivo donde señalar fallos y revisión con otro modelo en un clic.",
       "cta": "Ver Evaluación y Prueba"
+    },
+    "thanks": {
+      "title": "¡Gracias por descargar Xade Code!",
+      "retry": "Si la descarga no ha empezado, <retry>haz clic aquí</retry>.",
+      "close": "Cerrar",
+      "star": {
+        "title": "Dale una estrella",
+        "desc": "Xade Code es gratis y se desarrolla en abierto. Una estrella ayuda a que otros lo encuentren.",
+        "cta": "Estrella en GitHub"
+      },
+      "follow": {
+        "title": "Síguenos en X",
+        "desc": "Versiones, anuncios y consejos.",
+        "cta": "Seguir en X"
+      }
     }
   },
   "t3": {
@@ -732,8 +734,7 @@
       "teamsLink": "Equipos guardados →",
       "privateEyebrow": "Privado",
       "privateTitle": "Se ejecuta en tu computadora",
-      "privateBody": "Los modelos locales se ejecutan en tu computadora, así que tus prompts y tu código permanecen allí. El único uso de red es descargar las herramientas de Xade Code desde GitHub y los modelos desde Hugging Face.",
-      "computerLink": "Las sesiones locales también pueden usar Computer Use"
+      "privateBody": "Los modelos locales se ejecutan en tu computadora, así que tus prompts y tu código permanecen allí. El único uso de red es descargar las herramientas de Xade Code desde GitHub y los modelos desde Hugging Face."
     },
     "limits": {
       "title": "Bueno saber",
@@ -1114,122 +1115,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "Tu agente, en",
-      "headingAccent": "tu propio escritorio.",
-      "intro": "Actívalo para una sesión y el agente podrá leer tus ventanas, hacer clic, escribir y desplazarse en otras apps. Sin VM ni Docker. Desactivado por defecto.",
-      "cta": "Instalar Xade Code",
-      "github": "Ver en GitHub"
-    },
-    "how": {
-      "title": "Tres pasos",
-      "steps": {
-        "enable": {
-          "title": "Actívalo",
-          "text": "Haz clic en el botón Computer junto a Auto en una sesión. La primera vez, Xade Code descarga el cua-driver de código abierto y lo verifica."
-        },
-        "allow": {
-          "title": "Concede acceso",
-          "text": "En macOS, da los permisos de Accesibilidad y Grabación de pantalla a Cua Driver, no a Xade Code."
-        },
-        "ask": {
-          "title": "Pide",
-          "text": "Pide la tarea. Con Auto desactivado, apruebas cada acción."
-        }
-      }
-    },
-    "modes": {
-      "title": "Dos formas de controlar",
-      "background": {
-        "title": "Segundo plano",
-        "text": "La entrada va a la app de destino mientras tú sigues trabajando. Algunas apps necesitan el cursor real; en macOS, Xade Code lo intenta una vez con él y lo indica."
-      },
-      "foreground": {
-        "title": "Cursor del sistema",
-        "text": "El agente usa tu ratón y tu teclado, con la ventana de destino al frente. En macOS, tocarlos lo detiene antes de su siguiente acción."
-      }
-    },
-    "control": {
-      "title": "Tú mantienes el control",
-      "items": {
-        "stop": {
-          "title": "Detén desde cualquier lugar",
-          "text": "Una barra con un botón Detener se mantiene encima, y Ctrl+Alt+Shift+K funciona en cualquier app."
-        },
-        "one": {
-          "title": "Un solo controlador a la vez",
-          "text": "Solo una sesión controla la computadora; las demás esperan su turno."
-        },
-        "xade": {
-          "title": "Nunca Xade Code mismo",
-          "text": "Las ventanas de Xade Code no pueden controlarse, así que un agente no puede aprobar sus propias acciones."
-        },
-        "sandbox": {
-          "title": "No es un sandbox",
-          "text": "El agente actúa con tu cuenta en tus apps. Obsérvalo y mantén Auto desactivado en lo que importe."
-        }
-      },
-      "eyebrow": "Límites estrictos"
-    },
-    "faq": {
-      "title": "Preguntas",
-      "items": {
-        "which": {
-          "q": "¿Qué agentes lo admiten?",
-          "a": "Claude Code, Codex 0.171 o posterior, OpenCode, GitHub Copilot e IA local, en sesiones individuales. Antigravity y Grok todavía no lo ofrecen."
-        },
-        "platforms": {
-          "q": "¿En qué computadoras?",
-          "a": "Primero macOS. Windows y Linux con X11 están en vista previa. Wayland no es compatible."
-        },
-        "see": {
-          "q": "¿Qué ve el modelo?",
-          "a": "Una lista numerada de los elementos de una ventana y, si lo permites, capturas de esa ventana. Los modelos locales leen la lista de texto."
-        },
-        "stored": {
-          "q": "¿Qué se guarda?",
-          "a": "Xade Code no guarda capturas ni lo que escribe la herramienta. El texto leído de las ventanas se guarda con el chat, y la CLI del proveedor conserva su propio historial."
-        },
-        "leaves": {
-          "q": "¿Sale algo de mi computadora?",
-          "a": "Lo que lee el modelo va a su proveedor, igual que tus prompts y tu código. Con IA local, se queda en tu computadora."
-        }
-      }
-    },
-    "cta": {
-      "title": "Pruébalo en una sesión",
-      "body": "Gratis y con código fuente disponible. Usa la CLI de agente que ya tienes, o ejecuta un modelo local."
-    },
-    "stage": {
-      "strip": "Notas de versión · controlando Team chat (Bg)",
-      "videoAlt": "Demo de Computer Use en Xade Code: activar el control del escritorio y enviar un mensaje a #releases en una ventana de chat",
-      "platforms": "macOS · Windows y Linux X11 (vista previa)"
-    },
-    "inspector": {
-      "eyebrow": "Cómo funciona realmente",
-      "title": "Lee la ventana. Hace clic por marca. Deja libre tu cursor.",
-      "subtitle": "Pasa el ratón o haz clic en una marca numerada abajo y cambia entre Segundo plano y Cursor del SO para ver cómo Xade Code actúa sobre una ventana real.",
-      "modeLabel": "Vista previa del modo de control",
-      "pickHint": "pasa o haz clic en una marca",
-      "bgStatus": "Segundo plano · tu cursor queda libre",
-      "fgStatus": "Cursor del SO · mueve el ratón real"
-    },
-    "when": {
-      "goodEyebrow": "Dónde brilla",
-      "goodTitle": "Hecho para la última milla sin API",
-      "goodItems": {
-        "native": "Probar apps nativas de macOS, Windows, egui, Tauri, Electron o simuladores donde Playwright no llega.",
-        "loggedIn": "Actuar en portales donde ya iniciaste sesión con SSO y 2FA, sin crear claves de API ni scrapers.",
-        "glue": "Tareas entre apps: leer datos de un PDF, hoja de cálculo o app de escritorio e introducirlos en otra.",
-        "background": "Delegar flujos tediosos de 20 clics en segundo plano mientras sigues usando tu ratón y teclado."
-      },
-      "ruleEyebrow": "La regla honesta",
-      "ruleQuote": "Si una tarea tiene CLI, API o test de Playwright, Computer Use es la herramienta equivocada.",
-      "ruleDetail": "Esas opciones son más rápidas y fiables. Usa Computer Use cuando no exista una interfaz programable — y mantén Auto desactivado para lo importante."
-    }
-  },
   "toc": {
     "home": {
       "hero": "Resumen",
@@ -1263,14 +1148,6 @@
       "gguf": "Cualquier GGUF",
       "hybrid": "Nube mixta",
       "limits": "Límites",
-      "questions": "Preguntas",
-      "cta": "Pruébalo"
-    },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "Funcionamiento",
-      "when": "Ejemplos",
-      "control": "Salvaguardas",
       "questions": "Preguntas",
       "cta": "Pruébalo"
     },
@@ -1441,10 +1318,10 @@
       "eyebrow": "Tareas programadas",
       "heading": "Agentes que trabajan",
       "headingAccent": "mientras no estás",
-      "intro": "Elige un prompt, una carpeta y una hora. Xade Code lo ejecuta en segundo plano con el proveedor y el modelo que elijas, y el resultado espera en Home como un chat normal que puedes abrir y continuar.",
+      "intro": "Elige un prompt, una carpeta y una hora. Xade Code lo ejecuta en segundo plano con el proveedor y el modelo que elijas, y el resultado espera en Sessions como un chat normal que puedes abrir y continuar.",
       "cta": "Pruébalo",
       "github": "Ver en GitHub",
-      "imageAlt": "Ilustración de Xade Code Scheduled Tasks: un reloj esmeralda luminoso envía ejecuciones programadas a tarjetas de Home con insignias Success, Blocked y Running."
+      "imageAlt": "Ilustración de Xade Code Scheduled Tasks: un reloj esmeralda luminoso envía ejecuciones programadas a tarjetas de Sessions con insignias Success, Blocked y Running."
     },
     "how": {
       "title": "Cómo funciona",
@@ -1466,8 +1343,8 @@
           "text": "El prompt se envía con una nota breve: no hay ningún usuario presente, haz suposiciones razonables y termina. El agente acaba con un estado de success, blocked o failure, que Xade Code lee y oculta del chat."
         },
         "home": {
-          "title": "Resultados en Home",
-          "text": "Cada ejecución aparece en Home con un icono de reloj y una insignia: En curso, Success, Blocked o Failed. Abre la tarjeta para leer el informe y luego envía un mensaje de seguimiento como en cualquier otro chat."
+          "title": "Resultados en Sessions",
+          "text": "Cada ejecución aparece en Sessions con un icono de reloj y una insignia: En curso, Success, Blocked o Failed. Abre la tarjeta para leer el informe y luego envía un mensaje de seguimiento como en cualquier otro chat."
         },
         "backup": {
           "title": "Guardado en tu carpeta de datos",
@@ -1547,7 +1424,7 @@
         },
         "window": {
           "q": "¿Una ejecución interrumpirá mi trabajo?",
-          "a": "No. Una ejecución programada no abre ninguna ventana ni roba el foco. Su tarjeta aparece en Home cuando quieras verla."
+          "a": "No. Una ejecución programada no abre ninguna ventana ni roba el foco. Su tarjeta aparece en Sessions cuando quieras verla."
         },
         "approval": {
           "q": "¿Qué pasa si el agente necesita una aprobación?",
@@ -1555,7 +1432,7 @@
         },
         "continue": {
           "q": "¿Puedo seguir chateando después de una ejecución?",
-          "a": "Sí. Abre la tarjeta en Home o Open session en el diálogo de Schedules. Es un chat normal, y un mensaje de seguimiento lo continúa como cualquier otra sesión."
+          "a": "Sí. Abre la tarjeta en Sessions o Open session en el diálogo de Schedules. Es un chat normal, y un mensaje de seguimiento lo continúa como cualquier otra sesión."
         },
         "backup": {
           "q": "¿Las tareas programadas forman parte de mi copia de seguridad?",

@@ -2,27 +2,22 @@ import type { TFunction } from "i18next";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { activeLocale } from "./i18n";
+import Phone from "./Phone";
+import RemoteSlide from "./RemoteSlide";
 
 // A video slide shows `src` until it plays: keep that still small, it is the largest paint of the page.
-type SlideIcon = "multi" | "computer" | "terminals" | "home" | "usage";
-type Slide = { label: string; src: string; alt: string; icon: SlideIcon; video?: string };
+type SlideIcon = "multi" | "terminals" | "sessions" | "usage" | "anywhere";
+// A slide without `src` is drawn in HTML (RemoteSlide). A video with `phone` plays in front of that
+// capture of the same session on a phone.
+type Slide = { label: string; src?: string; alt: string; icon: SlideIcon; video?: string; phone?: string };
 
 const getSlides = (t: TFunction): Slide[] => [
-  { label: t("home.carousel.multi.label"), src: "/app-poster.webp", icon: "multi", video: "/multi-session", alt: t("home.carousel.multi.alt") },
-  { label: t("home.carousel.computer.label"), src: "/computer-use-poster.webp", icon: "computer", video: "/computer-use", alt: t("home.carousel.computer.alt") },
+  { label: t("home.carousel.multi.label"), src: "/app-poster.webp", icon: "multi", video: "/multi-session", phone: "/app-team-phone.webp", alt: t("home.carousel.multi.alt") },
+  { label: t("home.carousel.anywhere.label"), icon: "anywhere", alt: t("home.carousel.anywhere.alt") },
   { label: t("home.carousel.terminals.label"), src: "/app-terminals.webp", icon: "terminals", alt: t("home.carousel.terminals.alt") },
-  { label: t("home.carousel.home.label"), src: "/app-home.webp", icon: "home", alt: t("home.carousel.home.alt") },
   { label: t("home.carousel.usage.label"), src: "/app-usage.webp", icon: "usage", alt: t("home.carousel.usage.alt") },
+  { label: t("home.carousel.sessions.label"), src: "/app-home.webp", icon: "sessions", alt: t("home.carousel.sessions.alt") },
 ];
-
-export function CursorIcon({ className = "size-4 shrink-0" }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 3l14 9.5-6.2 1.4-2.8 6.1L5 3z" />
-      <path d="M12.5 14l4 4" />
-    </svg>
-  );
-}
 
 export function ChartIcon() {
   return (
@@ -46,8 +41,13 @@ function TabIcon({ kind }: { kind: SlideIcon }) {
       </svg>
     );
   }
-  if (kind === "computer") {
-    return <CursorIcon className="size-4 shrink-0" />;
+  if (kind === "anywhere") {
+    return (
+      <svg {...props}>
+        <rect x="7" y="2.5" width="10" height="19" rx="2" />
+        <path d="M11 18.5h2" />
+      </svg>
+    );
   }
   if (kind === "terminals") {
     return (
@@ -62,10 +62,9 @@ function TabIcon({ kind }: { kind: SlideIcon }) {
   }
   return (
     <svg {...props}>
-      <rect x="3" y="3" width="7" height="7" rx="1" />
-      <rect x="14" y="3" width="7" height="7" rx="1" />
-      <rect x="3" y="14" width="7" height="7" rx="1" />
-      <rect x="14" y="14" width="7" height="7" rx="1" />
+      <path d="m12 3 9 5-9 5-9-5 9-5z" />
+      <path d="m3 12.5 9 5 9-5" />
+      <path d="m3 17 9 5 9-5" />
     </svg>
   );
 }
@@ -87,6 +86,9 @@ export default function Carousel() {
   const [playing, setPlaying] = useState(false);
   const videos = useRef<Record<number, HTMLVideoElement | null>>({});
   const stopped = useRef(false); // the visitor pressed pause
+  const tabs = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLSpanElement>(null); // the active slide's progress
+  const shown = useRef(0); // how long the active still has been up, in ms
 
   const go = (n: number) => setI((n + slides.length) % slides.length);
 
@@ -105,10 +107,38 @@ export default function Carousel() {
     if (!slides[i].video) setPlaying(false);
   }, [i]);
 
+  // Keeps the active tab in view on narrow screens, without scrolling the page.
   useEffect(() => {
-    if (slides[i].video || hovered || reducedMotion()) return;
-    const id = setTimeout(() => go(i + 1), STILL_MS);
-    return () => clearTimeout(id);
+    const list = tabs.current;
+    const tab = list?.children[i] as HTMLElement | undefined;
+    if (list && tab) list.scrollTo({ left: tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2, behavior: "smooth" });
+  }, [i]);
+
+  useEffect(() => {
+    shown.current = 0;
+  }, [i]);
+
+  // Draws the progress bar from the video's own time, or from how long a still has been up, and
+  // advances a finished still. Hovering the picture holds a still where it is.
+  useEffect(() => {
+    let frame = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      let progress: number;
+      if (slides[i].video) {
+        const v = videos.current[i];
+        progress = v?.duration ? v.currentTime / v.duration : 0;
+      } else {
+        if (!hovered && !reducedMotion()) shown.current += now - last;
+        progress = Math.min(shown.current / STILL_MS, 1);
+      }
+      last = now;
+      if (bar.current) bar.current.style.scale = `${progress} 1`;
+      if (!slides[i].video && progress >= 1) go(i + 1);
+      else frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
   }, [i, hovered]);
 
   const toggle = () => {
@@ -134,74 +164,25 @@ export default function Carousel() {
       aria-roledescription="carousel"
       aria-label={t("home.carousel.region")}
       className="group relative"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setHovered(true)}
+      onFocus={(e) => e.target.matches(":focus-visible") && setHovered(true)}
       onBlur={() => setHovered(false)}
     >
-      <div className="relative w-full overflow-hidden rounded-xl border border-edge shadow-[0_30px_120px_-20px_rgb(16_185_129/0.3)]" style={{ aspectRatio: `${WIDTH} / ${HEIGHT}` }}>
-        {slides.map((s, n) =>
-          s.video ? (
-            <video
-              key={s.label}
-              ref={(el) => {
-                videos.current[n] = el;
-              }}
-              poster={s.src}
-              width={WIDTH}
-              height={HEIGHT}
-              muted
-              playsInline
-              preload="metadata"
-              aria-label={s.alt}
-              aria-hidden={n !== i}
-              onPlay={() => n === i && setPlaying(true)}
-              onPause={() => n === i && setPlaying(false)}
-              onEnded={() => ended(n)}
-              className={layer(n)}
-            >
-              <source src={`${s.video}.webm`} type="video/webm" />
-              <source src={`${s.video}.mp4`} type="video/mp4" />
-              <track kind="captions" src={`/captions${s.video}.${vttLang}.vtt`} srcLang={locale} label={s.label} default />
-              <img src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} />
-            </video>
-          ) : (
-            <img key={s.label} src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} loading="lazy" aria-hidden={n !== i} className={layer(n)} />
-          ),
-        )}
-      </div>
-
-      <button
-        onClick={() => go(i - 1)}
-        aria-label={t("home.carousel.previous")}
-        className="absolute left-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-ink/70 text-white opacity-0 backdrop-blur transition hover:border-jade focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        ‹
-      </button>
-      <button
-        onClick={() => go(i + 1)}
-        aria-label={t("home.carousel.next")}
-        className="absolute right-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-ink/70 text-white opacity-0 backdrop-blur transition hover:border-jade focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        ›
-      </button>
-
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-        <div className="flex flex-wrap items-center justify-center gap-2" role="tablist" aria-label={t("home.carousel.choose")}>
+      <div className="mx-auto mb-4 flex w-fit max-w-full items-center gap-1 rounded-2xl border border-edge bg-ink/85 p-1.5 shadow-[0_6px_22px_rgb(0_0_0/0.65)]">
+        <div ref={tabs} className="relative flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label={t("home.carousel.choose")}>
           {slides.map((s, n) => (
             <button
               key={s.label}
               role="tab"
               aria-selected={n === i}
               onClick={() => setI(n)}
-              className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-medium transition ${
-                n === i
-                  ? "border-jade bg-jade text-ink shadow-sm shadow-jade/25"
-                  : "border-slate-600/80 bg-slab text-slate-200 hover:border-jade hover:text-white"
+              className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition sm:px-4 ${
+                n === i ? "bg-slab text-white" : "text-slate-400 hover:bg-slab/60 hover:text-white"
               }`}
             >
-              <TabIcon kind={s.icon} />
-              <span>{s.label}</span>
+              <span className={n === i ? "text-jade" : ""}>
+                <TabIcon kind={s.icon} />
+              </span>
+              <span className="whitespace-nowrap">{s.label}</span>
             </button>
           ))}
         </div>
@@ -210,7 +191,7 @@ export default function Carousel() {
             onClick={toggle}
             aria-label={playing ? t("home.carousel.pause") : t("home.carousel.play")}
             title={playing ? t("home.carousel.pause") : t("home.carousel.play")}
-            className="inline-flex size-9 items-center justify-center rounded-full border border-slate-600/80 bg-slab text-slate-200 transition hover:border-jade hover:text-white"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slab hover:text-white"
           >
             {playing ? (
               <svg className="size-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -224,6 +205,66 @@ export default function Carousel() {
             )}
           </button>
         )}
+      </div>
+
+      <div className="relative" onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+        <div className="relative w-full overflow-hidden rounded-xl border border-edge shadow-[0_30px_120px_-20px_rgb(16_185_129/0.3)]" style={{ aspectRatio: `${WIDTH} / ${HEIGHT}` }}>
+          {slides.map((s, n) =>
+            !s.src ? (
+              <RemoteSlide key={s.label} alt={s.alt} hidden={n !== i} className={layer(n)} />
+            ) : s.video ? (
+              <div key={s.label} aria-hidden={n !== i} className={`${layer(n)} bg-[radial-gradient(120%_100%_at_15%_50%,#064e3b_0%,#020617_62%)] [container-type:inline-size]`}>
+                {s.phone && (
+                  <div aria-hidden="true">
+                    <Phone src={s.phone} eager className="absolute left-[2cqw] top-[4.9cqw] origin-top-left scale-[0.9]" />
+                  </div>
+                )}
+                <video
+                  ref={(el) => {
+                    videos.current[n] = el;
+                  }}
+                  poster={s.src}
+                  width={WIDTH}
+                  height={HEIGHT}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  aria-label={s.alt}
+                  onPlay={() => n === i && setPlaying(true)}
+                  onPause={() => n === i && setPlaying(false)}
+                  onEnded={() => ended(n)}
+                  className="absolute right-[1.5%] top-1/2 w-[86%] -translate-y-1/2 rounded-lg border border-white/15 shadow-2xl"
+                >
+                  <source src={`${s.video}.webm`} type="video/webm" />
+                  <source src={`${s.video}.mp4`} type="video/mp4" />
+                  <track kind="captions" src={`/captions${s.video}.${vttLang}.vtt`} srcLang={locale} label={s.label} default />
+                  <img src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} />
+                </video>
+              </div>
+            ) : (
+              <img key={s.label} src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} loading="lazy" aria-hidden={n !== i} className={layer(n)} />
+            ),
+          )}
+        </div>
+
+        <button
+          onClick={() => go(i - 1)}
+          aria-label={t("home.carousel.previous")}
+          className="absolute left-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-ink/70 text-white opacity-0 backdrop-blur transition hover:border-jade focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          ‹
+        </button>
+        <button
+          onClick={() => go(i + 1)}
+          aria-label={t("home.carousel.next")}
+          className="absolute right-3 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-ink/70 text-white opacity-0 backdrop-blur transition hover:border-jade focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          ›
+        </button>
+      </div>
+
+      <div aria-hidden="true" className="mt-4 h-1 overflow-hidden rounded-full bg-edge">
+        <span ref={bar} className="block h-full origin-left scale-x-0 bg-gradient-to-r from-jade-deep to-jade" />
       </div>
     </div>
   );

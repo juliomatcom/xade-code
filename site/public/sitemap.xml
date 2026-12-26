@@ -7,7 +7,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -79,7 +79,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -113,7 +113,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -185,7 +185,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -219,7 +219,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -291,7 +291,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -325,7 +325,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -397,55 +397,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/es/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/pl/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/zh-tw/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>

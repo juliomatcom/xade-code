@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import App from "./App";
-import ComputerUse from "./ComputerUse";
 import EvaluationProof from "./EvaluationProof";
 import Privacy from "./Privacy";
 import Rewind from "./Rewind";
@@ -26,7 +25,6 @@ const PAGES: Record<string, [keyof Messages["meta"], () => ReactNode]> = {
   "schedules/index.html": ["schedules", () => <Schedules />],
   "teams/index.html": ["teams", () => <Teams />],
   "local-ai/index.html": ["localAi", () => <LocalAI />],
-  "computer-use/index.html": ["computerUse", () => <ComputerUse />],
   "evaluation-and-proof/index.html": ["proof", () => <EvaluationProof />],
   "privacy/index.html": ["privacy", () => <Privacy />],
   "terms/index.html": ["terms", () => <Terms />],

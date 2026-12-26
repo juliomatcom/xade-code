@@ -42,12 +42,6 @@
       "ogTitle": "Terms of Service — Xade Code",
       "ogDescription": "Basic terms for using Xade Code and xadecode.com: MITNC-1.0 source-available license, trademarks, third-party CLIs, and as-is disclaimer."
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "Let a coding agent in Xade Code see and control apps on your own desktop: no VM, no Docker. Per session, off by default, with approvals and a Stop shortcut. macOS first; Windows and Linux X11 in preview.",
-      "ogTitle": "Computer Use: your agent, your desktop",
-      "ogDescription": "Turn it on for one session and your coding agent can read windows, click and type in your apps, while you keep the Stop button."
-    },
     "rewind": {
       "title": "Xade Code Rewind: time travel your code to any turn",
       "description": "Time travel your working tree back to before any agent turn. Rewind restores only the files changed after that checkpoint—leaving unrelated work untouched—and resets the agent cleanly.",
@@ -56,9 +50,9 @@
     },
     "schedules": {
       "title": "Xade Code Scheduled Tasks: coding agents that run while you're away",
-      "description": "Schedule a prompt to run once, every few minutes, daily or on chosen weekdays. Xade Code runs it in the background with the model you pick and leaves the result on Home as a normal chat you can open and continue.",
+      "description": "Schedule a prompt to run once, every few minutes, daily or on chosen weekdays. Xade Code runs it in the background with the model you pick and leaves the result in Sessions as a normal chat you can open and continue.",
       "ogTitle": "Xade Code Scheduled Tasks: coding agents that run while you're away",
-      "ogDescription": "Schedule agent prompts to run unattended in the background. Read the result on Home, then keep chatting."
+      "ogDescription": "Schedule agent prompts to run unattended in the background. Read the result in Sessions, then keep chatting."
     },
     "web": {
       "title": "Xade Code Remote: control Xade Code from your phone | Xade Code",
@@ -95,7 +89,6 @@
       "downloadTitle": "Download Xade Code",
       "closeMenu": "Close menu",
       "openMenu": "Open menu",
-      "computerUse": "Computer Use",
       "features": "Highlights",
       "remote": "Remote",
       "proof": "Evaluation & Proof"
@@ -120,7 +113,6 @@
       "license": "MITNC-1.0 License",
       "rights": "© {{year}} {{owner}}. All rights reserved.",
       "licenseNote": "The Xade Code source code is released under the <license>MITNC-1.0 License</license>. Xade Code and the Xade Code logo are trademarks of {{owner}}; the license does not grant rights to the name or logo.",
-      "computerUse": "Computer Use",
       "x": "X",
       "proof": "Evaluation & Proof"
     },
@@ -129,7 +121,6 @@
       "localAi": "Run open GGUF models locally, no API key",
       "rewind": "Time travel your working tree to any turn",
       "schedules": "Run agent prompts in the background on a schedule",
-      "computerUse": "Let an agent see and control desktop apps",
       "sharedMemory": "Persistent notes shared across every provider",
       "proof": "Verified checks, exact diffs, and live visual proof on every turn"
     }
@@ -164,17 +155,17 @@
         "label": "Terminals",
         "alt": "Xade Code with four tiled windows: a Claude Code session that just edited checkout, beside three terminals running tests, a dev server and git"
       },
-      "home": {
-        "label": "Home",
-        "alt": "Xade Code Home view: a grid of searchable sessions, including a Multi-Session card with its member handles, with status and prompt-cache timers"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Xade Code Computer Use demo: enabling desktop control for a session and posting a release message to a chat window in the background while the Stop strip stays visible"
-      },
       "usage": {
         "label": "Usage",
         "alt": "Xade Code Usage window, Overview tab: cost, tokens, cache reads, prompts and active days for the last 30 days, with charts by provider and by workspace"
+      },
+      "anywhere": {
+        "label": "Run anywhere",
+        "alt": "Xade Code Remote Relay on an iPhone, beside the desktop app: a running session with passed checks and a permission request with Approve and Deny"
+      },
+      "sessions": {
+        "label": "Sessions",
+        "alt": "Xade Code Sessions view: a grid of searchable sessions, including a Multi-Session card with its member handles, with status and prompt-cache timers"
       }
     },
     "scroll": {
@@ -265,17 +256,13 @@
         "title": "Git in view",
         "desc": "The branch and changed-file count stay visible in the bottom bar."
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "Let a session read, click and type in other apps on your desktop, with approvals and a Stop shortcut. macOS first."
-      },
       "rewind": {
         "title": "Rewind (Time Travel)",
         "desc": "Roll your working tree back to before any turn. Only the files changed by those turns revert—your other uncommitted edits stay intact."
       },
       "schedules": {
         "title": "Scheduled Tasks",
-        "desc": "Run a prompt once, every few minutes, daily or on chosen weekdays. It runs in the background and the result waits on Home as a normal chat."
+        "desc": "Run a prompt once, every few minutes, daily or on chosen weekdays. It runs in the background and the result waits in Sessions as a normal chat."
       },
       "direct": {
         "title": "Direct team messages",
@@ -419,6 +406,21 @@
       "title": "Agents Claim. Xade Proves.",
       "text": "Every agent says \"tests pass.\" Xade verifies it. Each finished turn lands in one Result Card with checks Xade actually saw pass, the exact files that turn changed, live visual previews you can click to fix, and one-click cross-model review.",
       "cta": "See Evaluation & Proof"
+    },
+    "thanks": {
+      "title": "Thanks for downloading Xade Code!",
+      "retry": "If your download has not started, <retry>click here</retry>.",
+      "close": "Close",
+      "star": {
+        "title": "Star the project",
+        "desc": "Xade Code is free and built in the open. A star helps others find it.",
+        "cta": "Star on GitHub"
+      },
+      "follow": {
+        "title": "Follow us on X",
+        "desc": "Releases, announcements and tips.",
+        "cta": "Follow on X"
+      }
     }
   },
   "t3": {
@@ -732,8 +734,7 @@
       "teamsLink": "Saved Teams →",
       "privateEyebrow": "Private",
       "privateTitle": "Runs on your machine",
-      "privateBody": "Local models run on your computer, so your prompts and code stay there. The only network use is downloading Xade Code's tools from GitHub and models from Hugging Face.",
-      "computerLink": "Local sessions can use Computer Use too"
+      "privateBody": "Local models run on your computer, so your prompts and code stay there. The only network use is downloading Xade Code's tools from GitHub and models from Hugging Face."
     },
     "limits": {
       "title": "Good to know",
@@ -1114,122 +1115,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "Your agent, on",
-      "headingAccent": "your own desktop.",
-      "intro": "Turn it on for one session and the agent can read your windows, click, type and scroll in other apps. No VM, no Docker. Off by default.",
-      "cta": "Install Xade Code",
-      "github": "View on GitHub"
-    },
-    "how": {
-      "title": "Three steps",
-      "steps": {
-        "enable": {
-          "title": "Turn it on",
-          "text": "Click the Computer button next to Auto in a session. The first time, Xade Code downloads the open-source cua-driver and checks it."
-        },
-        "allow": {
-          "title": "Grant access",
-          "text": "On macOS, give Accessibility and Screen Recording to Cua Driver, not to Xade Code."
-        },
-        "ask": {
-          "title": "Ask",
-          "text": "Ask for the task. With Auto off you approve every action."
-        }
-      }
-    },
-    "modes": {
-      "title": "Two ways to drive",
-      "background": {
-        "title": "Background",
-        "text": "Input goes to the target app while you keep working. Some apps need the real cursor; on macOS Xade Code then tries once with it and says so."
-      },
-      "foreground": {
-        "title": "OS cursor",
-        "text": "The agent uses your mouse and keyboard, with the target window in front. On macOS, touching them stops it before its next action."
-      }
-    },
-    "control": {
-      "title": "You stay in control",
-      "items": {
-        "stop": {
-          "title": "Stop from anywhere",
-          "text": "A strip with a Stop button stays on top, and Ctrl+Alt+Shift+K works in any app."
-        },
-        "one": {
-          "title": "One driver at a time",
-          "text": "Only one session controls the computer; the others wait their turn."
-        },
-        "xade": {
-          "title": "Never Xade Code itself",
-          "text": "Xade Code's own windows cannot be controlled, so an agent cannot approve its own actions."
-        },
-        "sandbox": {
-          "title": "Not a sandbox",
-          "text": "The agent acts with your account in your apps. Watch it, and keep Auto off for anything that matters."
-        }
-      },
-      "eyebrow": "Hard guardrails"
-    },
-    "faq": {
-      "title": "Questions",
-      "items": {
-        "which": {
-          "q": "Which agents support it?",
-          "a": "Claude Code, Codex 0.171 or newer, OpenCode, GitHub Copilot and Local AI, in single sessions. Antigravity and Grok do not offer it yet."
-        },
-        "platforms": {
-          "q": "Which computers?",
-          "a": "macOS first. Windows and Linux with X11 are a preview. Wayland is not supported."
-        },
-        "see": {
-          "q": "What does the model see?",
-          "a": "A numbered list of the elements in a window and, if you allow it, screenshots of that window. Local models read the text list."
-        },
-        "stored": {
-          "q": "What is saved?",
-          "a": "Xade Code saves neither screenshots nor what the tool types. Text read from windows is saved with the chat, and the provider's own CLI keeps its own history."
-        },
-        "leaves": {
-          "q": "Does anything leave my computer?",
-          "a": "What the model reads goes to its provider, like your prompts and code. With Local AI it stays on your computer."
-        }
-      }
-    },
-    "cta": {
-      "title": "Try it on one session",
-      "body": "Free and source-available. Bring the agent CLI you already use, or run a local model."
-    },
-    "stage": {
-      "strip": "Release notes · controlling Team chat (Bg)",
-      "videoAlt": "Xade Code Computer Use demo: enabling desktop control and sending a message to #releases in a desktop chat window",
-      "platforms": "macOS · Windows & Linux X11 (preview)"
-    },
-    "inspector": {
-      "eyebrow": "How it actually works",
-      "title": "Reads the window. Clicks by mark. Leaves your cursor alone.",
-      "subtitle": "Hover or click a numbered mark below, then switch between Background and OS cursor to see how Xade Code targets a real desktop window.",
-      "modeLabel": "Control mode preview",
-      "pickHint": "hover or click a mark",
-      "bgStatus": "Background · your cursor stays free",
-      "fgStatus": "OS cursor · moves real mouse"
-    },
-    "when": {
-      "goodEyebrow": "Where it shines",
-      "goodTitle": "Built for the no-API last mile",
-      "goodItems": {
-        "native": "Testing native macOS, Windows, egui, Tauri, Electron, or simulator apps that Playwright cannot touch.",
-        "loggedIn": "Acting inside already-logged-in portals behind SSO and 2FA without minting API keys or writing scrapers.",
-        "glue": "Cross-app glue work: reading data from a PDF, spreadsheet, or desktop app and entering it elsewhere.",
-        "background": "Offloading boring 20-click UI chores in Background mode while you keep your mouse and keyboard."
-      },
-      "ruleEyebrow": "The honest rule",
-      "ruleQuote": "If a task has a CLI, API, or Playwright test, Computer Use is the wrong tool.",
-      "ruleDetail": "Those are faster, cheaper, and more reliable. Reach for Computer Use when no scriptable interface exists — and keep Auto off for anything that matters."
-    }
-  },
   "toc": {
     "home": {
       "hero": "Overview",
@@ -1263,14 +1148,6 @@
       "gguf": "Any GGUF",
       "hybrid": "Cloud mix",
       "limits": "Limits",
-      "questions": "FAQ",
-      "cta": "Try it"
-    },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "Mechanics",
-      "when": "Use cases",
-      "control": "Guardrails",
       "questions": "FAQ",
       "cta": "Try it"
     },
@@ -1441,10 +1318,10 @@
       "eyebrow": "Scheduled Tasks",
       "heading": "Agents that work",
       "headingAccent": "while you're away",
-      "intro": "Pick a prompt, a folder and a time. Xade Code runs it in the background with the provider and model you choose, and the result waits on Home as a normal chat you can open and continue.",
+      "intro": "Pick a prompt, a folder and a time. Xade Code runs it in the background with the provider and model you choose, and the result waits in Sessions as a normal chat you can open and continue.",
       "cta": "Try it",
       "github": "View on GitHub",
-      "imageAlt": "Illustration of Xade Code Scheduled Tasks: a glowing emerald clock sending scheduled runs to Home cards with Success, Blocked and Running badges."
+      "imageAlt": "Illustration of Xade Code Scheduled Tasks: a glowing emerald clock sending scheduled runs to session cards with Success, Blocked and Running badges."
     },
     "how": {
       "title": "How it works",
@@ -1466,8 +1343,8 @@
           "text": "The prompt is sent with a short note: no user is present, make reasonable assumptions and finish. The agent ends with a status of success, blocked or failure, which Xade Code reads and hides from the chat."
         },
         "home": {
-          "title": "Results on Home",
-          "text": "Each run shows up on Home with a clock icon and a badge: Running, Success, Blocked or Failed. Open the card to read the report, then send a follow-up message like in any other chat."
+          "title": "Results in Sessions",
+          "text": "Each run shows up in Sessions with a clock icon and a badge: Running, Success, Blocked or Failed. Open the card to read the report, then send a follow-up message like in any other chat."
         },
         "backup": {
           "title": "Kept in your data folder",
@@ -1547,7 +1424,7 @@
         },
         "window": {
           "q": "Will a run interrupt my work?",
-          "a": "No. A scheduled run opens no window and takes no focus. Its card appears on Home when you want to look."
+          "a": "No. A scheduled run opens no window and takes no focus. Its card appears in Sessions when you want to look."
         },
         "approval": {
           "q": "What if the agent needs approval?",
@@ -1555,7 +1432,7 @@
         },
         "continue": {
           "q": "Can I keep chatting after a run?",
-          "a": "Yes. Open the card on Home or Open session in the Schedules dialog. It is a normal chat, and a follow-up message continues it like any other session."
+          "a": "Yes. Open the card in Sessions or Open session in the Schedules dialog. It is a normal chat, and a follow-up message continues it like any other session."
         },
         "backup": {
           "q": "Are schedules part of my backup?",

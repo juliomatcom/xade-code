@@ -42,12 +42,6 @@
       "ogTitle": "服務條款 — Xade Code",
       "ogDescription": "使用 Xade Code 與 xadecode.com 的基本條款：MITNC-1.0 原始碼可用授權、商標、第三方 CLI，以及依現狀提供的免責聲明。"
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "讓 Xade Code 中的程式代理看見並控制你自己桌面上的應用程式，不需要 VM 或 Docker。以工作階段為單位，預設關閉，並提供核准機制與停止快捷鍵。目前以 macOS 為先；Windows 與 Linux（X11）為預覽版。",
-      "ogTitle": "Computer Use：你的代理，你的桌面",
-      "ogDescription": "為單一工作階段開啟後，你的程式代理就能讀取視窗、點擊並在應用程式中輸入，而你隨時可以按下停止按鈕。"
-    },
     "rewind": {
       "title": "Xade Code Rewind：將程式碼時光倒流至任意回合",
       "description": "將你的工作樹精準回溯到任意代理回合之前的狀態。Rewind 只還原該檢查點之後修改的檔案——不碰你其他未提交的工作——並乾淨重置代理。",
@@ -56,9 +50,9 @@
     },
     "schedules": {
       "title": "Xade Code 排程任務：讓代理在你離開時持續運作",
-      "description": "排程一則提示，讓它執行一次、每隔幾分鐘、每天或在指定的平日執行。Xade Code 會以你選擇的模型在背景執行，並將結果保留在 Home 上，成為可開啟並接續對話的一般聊天。",
+      "description": "排程一則提示，讓它執行一次、每隔幾分鐘、每天或在指定的平日執行。Xade Code 會以你選擇的模型在背景執行，並將結果保留在 Sessions 中，成為可開啟並接續對話的一般聊天。",
       "ogTitle": "Xade Code 排程任務：讓代理在你離開時持續運作",
-      "ogDescription": "排程代理提示在背景無人值守地執行。在 Home 讀取結果，然後繼續對話。"
+      "ogDescription": "排程代理提示在背景無人值守地執行。在 Sessions 讀取結果，然後繼續對話。"
     },
     "web": {
       "title": "Xade Code Remote：從手機控制 Xade Code | Xade Code",
@@ -93,7 +87,6 @@
       "downloadTitle": "下載 Xade Code",
       "closeMenu": "關閉選單",
       "openMenu": "開啟選單",
-      "computerUse": "Computer Use",
       "rewind": "Rewind",
       "schedules": "Schedules",
       "features": "亮點功能",
@@ -118,7 +111,6 @@
       "license": "MITNC-1.0 授權",
       "rights": "© {{year}} {{owner}}。保留所有權利。",
       "licenseNote": "Xade Code 原始碼以 <license>MITNC-1.0 授權</license> 釋出。Xade Code 與 Xade Code 標誌為 {{owner}} 的商標；本授權不授予名稱或標誌的使用權。",
-      "computerUse": "Computer Use",
       "x": "X",
       "rewind": "Rewind",
       "schedules": "排程任務",
@@ -129,7 +121,6 @@
       "localAi": "在本機執行開放 GGUF 模型，無需 API 金鑰",
       "rewind": "將你的工作樹時光倒流至任意回合",
       "schedules": "依排程在背景執行代理提示",
-      "computerUse": "讓代理檢視並操作桌面應用程式",
       "sharedMemory": "跨所有供應商共用的持久化筆記",
       "proof": "每回合皆附驗證檢查、精確差異與即時視覺實證"
     }
@@ -164,17 +155,17 @@
         "label": "終端機",
         "alt": "Xade Code 的四個並排視窗：剛修改完結帳功能的 Claude Code 工作階段，旁邊是三個分別執行測試、開發伺服器與 git 的終端機"
       },
-      "home": {
-        "label": "首頁",
-        "alt": "Xade Code 首頁檢視：可搜尋的工作階段格狀排列，包含附有成員代號的 Multi-Session 卡片，並顯示狀態與提示快取計時器"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Xade Code Computer Use 示範：在工作階段中啟用桌面控制，於背景向聊天視窗發佈版本訊息，同時保持 Stop 橫條可見"
-      },
       "usage": {
         "label": "用量",
         "alt": "Xade Code 用量視窗的總覽分頁：最近 30 天的費用、Token、快取讀取、提示與活躍天數，並附有依供應商與工作區分類的圖表"
+      },
+      "anywhere": {
+        "label": "隨處可用",
+        "alt": "iPhone 上的 Xade Code Remote Relay 與桌面應用程式並列：執行中的工作階段、已通過的檢查，以及附有核准與拒絕按鈕的權限請求"
+      },
+      "sessions": {
+        "label": "工作階段",
+        "alt": "Xade Code 首頁檢視：可搜尋的工作階段格狀排列，包含附有成員代號的 Multi-Session 卡片，並顯示狀態與提示快取計時器"
       }
     },
     "scroll": {
@@ -265,17 +256,13 @@
         "title": "Git 一目了然",
         "desc": "分支與變更檔案數量會持續顯示在底部列。"
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "讓工作階段讀取、點擊並在桌面的其他應用程式中輸入，並提供核准機制與停止快捷鍵。目前先支援 macOS。"
-      },
       "rewind": {
         "title": "Rewind（時光倒流）",
         "desc": "將工作樹回溯到任意回合之前的狀態。只會還原這些回合修改的檔案，你其他未提交的編輯完整保留。"
       },
       "schedules": {
         "title": "排程任務",
-        "desc": "執行一則提示一次、每隔幾分鐘、每天或指定的平日。它在背景執行，結果會以一般聊天的形式等待在 Home。"
+        "desc": "執行一則提示一次、每隔幾分鐘、每天或指定的平日。它在背景執行，結果會以一般聊天的形式等待在 Sessions。"
       },
       "direct": {
         "title": "團隊直接訊息",
@@ -419,6 +406,21 @@
       "title": "代理口說無憑。Xade 拿出實證。",
       "text": "每個代理都會說「測試全過」。Xade 幫你查證。每次回合結束都匯總在一張結果卡中：只有 Xade 親眼確認通過的檢查才會亮綠燈、只列出該回合實際改動的檔案、附上可點選標記修正的即時畫面，還能一鍵請其他模型審查。",
       "cta": "了解評估與實證"
+    },
+    "thanks": {
+      "title": "感謝下載 Xade Code！",
+      "retry": "如果下載沒有開始，請<retry>點此</retry>。",
+      "close": "關閉",
+      "star": {
+        "title": "為專案加星",
+        "desc": "Xade Code 免費且公開開發。一顆星能讓更多人發現它。",
+        "cta": "在 GitHub 加星"
+      },
+      "follow": {
+        "title": "在 X 追蹤我們",
+        "desc": "版本發布、公告與使用技巧。",
+        "cta": "在 X 追蹤"
+      }
     }
   },
   "t3": {
@@ -732,8 +734,7 @@
       "teamsLink": "已儲存的團隊 →",
       "privateEyebrow": "隱私",
       "privateTitle": "在你的電腦上執行",
-      "privateBody": "本機模型在你的電腦上執行，因此你的提示詞與程式碼都留在本機。唯一的網路用途是從 GitHub 下載 Xade Code 的工具，以及從 Hugging Face 下載模型。",
-      "computerLink": "本機工作階段也能使用 Computer Use"
+      "privateBody": "本機模型在你的電腦上執行，因此你的提示詞與程式碼都留在本機。唯一的網路用途是從 GitHub 下載 Xade Code 的工具，以及從 Hugging Face 下載模型。"
     },
     "limits": {
       "title": "須知",
@@ -1114,122 +1115,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "你的代理，",
-      "headingAccent": "就在你自己的桌面上。",
-      "intro": "為單一工作階段開啟後，代理就能讀取你的視窗，並在其他應用程式中點擊、輸入與捲動。不需要 VM 或 Docker。預設關閉。",
-      "cta": "安裝 Xade Code",
-      "github": "在 GitHub 上查看"
-    },
-    "how": {
-      "title": "三個步驟",
-      "steps": {
-        "enable": {
-          "title": "開啟",
-          "text": "在工作階段中點擊 Auto 旁的 Computer 按鈕。第一次使用時，Xade Code 會下載並驗證開源的 cua-driver。"
-        },
-        "allow": {
-          "title": "授予存取權",
-          "text": "在 macOS 中，請將「輔助使用」與「螢幕錄製」權限授予 Cua Driver，而非 Xade Code。"
-        },
-        "ask": {
-          "title": "提出要求",
-          "text": "說明任務。關閉 Auto 時，每個動作都需要你核准。"
-        }
-      }
-    },
-    "modes": {
-      "title": "兩種操作方式",
-      "background": {
-        "title": "背景",
-        "text": "輸入會送往目標應用程式，你可以繼續工作。部分應用程式需要實際游標；在 macOS 上，Xade Code 會改用實際游標嘗試一次並告知你。"
-      },
-      "foreground": {
-        "title": "系統游標",
-        "text": "代理會使用你的滑鼠與鍵盤，目標視窗置於最前。在 macOS 上，碰觸它們會在下一個動作前停止代理。"
-      }
-    },
-    "control": {
-      "title": "由你掌控",
-      "items": {
-        "stop": {
-          "title": "隨時停止",
-          "text": "帶有停止按鈕的列會保持在最上層，Ctrl+Alt+Shift+K 在任何應用程式中都有效。"
-        },
-        "one": {
-          "title": "一次只有一個控制者",
-          "text": "只有一個工作階段能控制電腦，其餘的會等待輪流。"
-        },
-        "xade": {
-          "title": "絕不控制 Xade Code 本身",
-          "text": "Xade Code 自己的視窗無法被控制，因此代理無法核准自己的動作。"
-        },
-        "sandbox": {
-          "title": "不是沙箱",
-          "text": "代理會以你的帳號在你的應用程式中執行動作。請留意觀察，並在重要事務上保持 Auto 關閉。"
-        }
-      },
-      "eyebrow": "硬性護欄"
-    },
-    "faq": {
-      "title": "常見問題",
-      "items": {
-        "which": {
-          "q": "哪些代理支援？",
-          "a": "Claude Code、Codex 0.171 或更新版本、OpenCode、GitHub Copilot，以及本機 AI，皆適用於單一工作階段。Antigravity 與 Grok 尚未提供此功能。"
-        },
-        "platforms": {
-          "q": "哪些電腦支援？",
-          "a": "目前以 macOS 為先。Windows 與 Linux（X11）為預覽版。不支援 Wayland。"
-        },
-        "see": {
-          "q": "模型看得到什麼？",
-          "a": "視窗中元素的編號清單，以及（若你允許）該視窗的螢幕截圖。本機模型讀取文字清單。"
-        },
-        "stored": {
-          "q": "會儲存什麼？",
-          "a": "Xade Code 不會儲存螢幕截圖，也不會儲存工具輸入的內容。從視窗讀取的文字會與聊天一併儲存，而供應商的 CLI 會保留其自己的歷史紀錄。"
-        },
-        "leaves": {
-          "q": "有東西會離開我的電腦嗎？",
-          "a": "模型讀取的內容會傳送給其供應商，就像你的提示詞與程式碼一樣。使用本機 AI 時，內容會留在你的電腦上。"
-        }
-      }
-    },
-    "cta": {
-      "title": "在單一工作階段中試用",
-      "body": "免費且原始碼可用。使用你已有的代理 CLI，或執行本機模型。"
-    },
-    "stage": {
-      "strip": "版本公告 · 正在控制 Team chat (背景)",
-      "videoAlt": "Xade Code Computer Use 示範：啟用桌面控制並在桌面聊天視窗的 #releases 頻道發送訊息",
-      "platforms": "macOS · Windows 與 Linux X11（預覽版）"
-    },
-    "inspector": {
-      "eyebrow": "實際運作方式",
-      "title": "讀取視窗、依標記點擊、不搶走你的游標。",
-      "subtitle": "將滑鼠移到或點擊下方編號標記，並切換「背景」與「系統游標」模式，直接體驗 Xade Code 如何精準操作真實桌面視窗。",
-      "modeLabel": "控制模式預覽",
-      "pickHint": "懸停或點擊標記",
-      "bgStatus": "背景模式 · 你的游標完全自由",
-      "fgStatus": "系統游標 · 移動實體滑鼠"
-    },
-    "when": {
-      "goodEyebrow": "最擅長的場景",
-      "goodTitle": "專為沒有 API 的最後一哩路而生",
-      "goodItems": {
-        "native": "測試 Playwright 無法觸及的原生 macOS、Windows、egui、Tauri、Electron 或模擬器應用程式。",
-        "loggedIn": "直接在已登入 SSO 與 2FA 的網站後台操作，不必申請 API 金鑰或撰寫爬蟲。",
-        "glue": "跨應用串接：從 PDF、試算表或桌面軟體讀取資料並填入另一個介面。",
-        "background": "在背景模式交辦繁瑣的 20 步點擊流程，同時繼續使用你的滑鼠與鍵盤。"
-      },
-      "ruleEyebrow": "坦白的原則",
-      "ruleQuote": "如果任務有 CLI、API 或 Playwright 測試，Computer Use 就是錯誤的工具。",
-      "ruleDetail": "那些方式更快也更可靠。只有在沒有可程式化介面時才使用 Computer Use，遇到重要操作請保持關閉 Auto。"
-    }
-  },
   "toc": {
     "home": {
       "hero": "總覽",
@@ -1263,14 +1148,6 @@
       "gguf": "任意 GGUF",
       "hybrid": "雲端混用",
       "limits": "限制",
-      "questions": "常見問題",
-      "cta": "試用"
-    },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "運作方式",
-      "when": "適用情境",
-      "control": "安全護欄",
       "questions": "常見問題",
       "cta": "試用"
     },
@@ -1441,10 +1318,10 @@
       "eyebrow": "排程任務",
       "heading": "代理持續工作",
       "headingAccent": "你不在時也不停歇",
-      "intro": "選擇提示、資料夾與時間。Xade Code 會以你選擇的供應商與模型在背景執行，結果以一般聊天的形式保留在 Home，你可以開啟並接續對話。",
+      "intro": "選擇提示、資料夾與時間。Xade Code 會以你選擇的供應商與模型在背景執行，結果以一般聊天的形式保留在 Sessions，你可以開啟並接續對話。",
       "cta": "試用",
       "github": "在 GitHub 上查看",
-      "imageAlt": "Xade Code Scheduled Tasks 插圖：一座發光的翠綠色時鐘將排程執行送往 Home 卡片，卡片上帶有 Success、Blocked 與 Running 標章。"
+      "imageAlt": "Xade Code Scheduled Tasks 插圖：一座發光的翠綠色時鐘將排程執行送往 Sessions 卡片，卡片上帶有 Success、Blocked 與 Running 標章。"
     },
     "how": {
       "title": "運作方式",
@@ -1466,8 +1343,8 @@
           "text": "提示會附上一段簡短說明：目前沒有使用者在場，請自行做合理假設並完成任務。代理最後會以 success、blocked 或 failure 的狀態結束，Xade Code 會讀取此狀態並在對話中隱藏。"
         },
         "home": {
-          "title": "結果顯示在 Home",
-          "text": "每次執行都會在 Home 顯示，附有時鐘圖示與標籤：執行中、Success、Blocked 或 Failed。開啟卡片即可閱讀報告，之後如同其他對話一樣傳送後續訊息。"
+          "title": "結果顯示在 Sessions",
+          "text": "每次執行都會在 Sessions 顯示，附有時鐘圖示與標籤：執行中、Success、Blocked 或 Failed。開啟卡片即可閱讀報告，之後如同其他對話一樣傳送後續訊息。"
         },
         "backup": {
           "title": "保存在 Xade Code 的資料夾",
@@ -1547,7 +1424,7 @@
         },
         "window": {
           "q": "執行會打斷我的工作嗎？",
-          "a": "不會。排程執行不會開啟視窗，也不會搶走焦點。你想查看時，它的卡片會出現在 Home。"
+          "a": "不會。排程執行不會開啟視窗，也不會搶走焦點。你想查看時，它的卡片會出現在 Sessions。"
         },
         "approval": {
           "q": "如果代理需要核准怎麼辦？",
@@ -1555,7 +1432,7 @@
         },
         "continue": {
           "q": "執行後可以繼續聊天嗎？",
-          "a": "可以。在 Home 開啟卡片，或在 Schedules 對話框中按 Open session。它是一般聊天，後續訊息會像其他工作階段一樣接續對話。"
+          "a": "可以。在 Sessions 開啟卡片，或在 Schedules 對話框中按 Open session。它是一般聊天，後續訊息會像其他工作階段一樣接續對話。"
         },
         "backup": {
           "q": "排程是否包含在備份中？",
