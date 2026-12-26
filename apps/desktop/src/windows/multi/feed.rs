@@ -226,7 +226,7 @@ impl FeedCards {
                     changes: &mut m.changes,
                     result_cards: &mut m.result_cards,
                     turn_files: &m.turn_files,
-                    running: &m.running_checks,
+                    running: &m.background_checks,
                 },
             );
             places.extend(
@@ -278,6 +278,7 @@ impl FeedCards {
             owner,
             checks_enabled: m.session.checks_enabled,
             busy,
+            running_checks: &m.running_checks,
             workspace_last_edit: env.workspace_last_edit,
             app_started_at: env.app_started_at,
         };
@@ -285,7 +286,7 @@ impl FeedCards {
             changes: &mut m.changes,
             result_cards: &mut m.result_cards,
             turn_files: &m.turn_files,
-            running: &m.running_checks,
+            running: &m.background_checks,
         };
         let click = turn.show(ui, rows, env.media, caches)?;
         Some((id, click))

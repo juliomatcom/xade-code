@@ -462,6 +462,18 @@ impl App {
                 tracing::warn!(session = %id.0, error = %msg, "a session closed while loading failed to open");
             }
             (id, AppEventKind::Error(msg)) => {
+                match id {
+                    Some(id) => {
+                        if let Some(vm) = self.sessions.get_mut(&id) {
+                            vm.running_checks.clear();
+                        }
+                    }
+                    None => {
+                        for vm in self.sessions.values_mut() {
+                            vm.running_checks.clear();
+                        }
+                    }
+                }
                 if let Some(modal) = self.teams_modal.as_mut() {
                     modal.on_error();
                 }
@@ -561,6 +573,7 @@ impl App {
                             vm.status = SessionStatus::Closed;
                             vm.background = 0;
                             vm.stop_background();
+                            vm.running_checks.clear();
                             vm.computer_on = false;
                             vm.turn_base = None;
                         }
@@ -593,8 +606,9 @@ impl App {
                     ) {
                         vm.rewind.sending = false;
                     }
+                    let previous = vm.status.clone();
                     let was_busy = matches!(
-                        vm.status,
+                        previous,
                         SessionStatus::Starting
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
@@ -607,6 +621,15 @@ impl App {
                         vm.token_rate = None;
                     }
                     vm.status = status;
+                    if matches!(vm.status, SessionStatus::Error(_))
+                        || (vm.status == SessionStatus::Idle
+                            && matches!(
+                                previous,
+                                SessionStatus::Streaming | SessionStatus::NeedsApproval
+                            ))
+                    {
+                        vm.running_checks.clear();
+                    }
                     if matches!(vm.status, SessionStatus::Idle | SessionStatus::Error(_)) {
                         vm.hold_metrics_at_turn_end();
                     }

@@ -358,6 +358,130 @@ pub(crate) fn resolve_checks(
     rows
 }
 
+/// Updates a finished turn's rows from checks observed or reported in later turns. A command row
+/// rerun later takes that run's status and times; a row without a command (for example `NotRun`
+/// with a skip reason) picks up a later reported check with the same name and its run.
+pub(crate) fn apply_later_checks(
+    rows: &mut [CheckRow],
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) {
+    if rows.is_empty() || (observed.is_empty() && report.is_none()) {
+        return;
+    }
+    for row in rows.iter_mut() {
+        if row.detail_is_command {
+            if !row.detail.trim().is_empty() {
+                if let Some(matched) = latest_matching(observed, &row.detail) {
+                    apply_later_match(row, &matched, observed, report);
+                }
+            }
+            continue;
+        }
+        let Some(report) = report else {
+            continue;
+        };
+        let Some(check) = report.iter().rev().find(|check| {
+            check.name.eq_ignore_ascii_case(&row.name)
+                && check.status != ReportedStatus::Skip
+                && !check.detail.trim().is_empty()
+        }) else {
+            continue;
+        };
+        if let Some(matched) = latest_matching(observed, &check.detail) {
+            if apply_later_match(row, &matched, observed, Some(report)) {
+                row.detail = check.detail.clone();
+                row.detail_is_command = true;
+            }
+        } else if check.status == ReportedStatus::Fail {
+            row.status = CheckStatus::Failed;
+            row.detail = check.detail.clone();
+            row.detail_is_command = true;
+        }
+    }
+    order_rows(rows);
+}
+
+/// Whether a later `Ran` (an unknown result) is claimed as a pass by a report entry for the same
+/// observed run.
+fn reported_pass_for(
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+    matched: &ObservedMatch<'_>,
+) -> bool {
+    report.is_some_and(|report| {
+        report.iter().any(|check| {
+            check.status == ReportedStatus::Pass
+                && latest_matching(observed, &check.detail)
+                    .is_some_and(|pass| std::ptr::eq(pass.obs, matched.obs))
+        })
+    })
+}
+
+/// The status `matched` gives `row` in a later turn, or `None` when the row must stay unchanged.
+fn later_check_status(
+    row: &CheckRow,
+    matched: &ObservedMatch<'_>,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) -> Option<CheckStatus> {
+    if row.status == CheckStatus::Failed && matched.obs.zero_tests {
+        return None;
+    }
+    match matched.outcome {
+        CheckOutcome::Passed => Some(CheckStatus::Passed),
+        CheckOutcome::Failed if matched.exact => Some(CheckStatus::Failed),
+        CheckOutcome::Failed if row.status == CheckStatus::Failed => None,
+        CheckOutcome::Failed => Some(CheckStatus::NotConfirmed),
+        CheckOutcome::Running => Some(CheckStatus::Running),
+        CheckOutcome::Stopped => Some(CheckStatus::Stopped),
+        CheckOutcome::Ran => {
+            if reported_pass_for(observed, report, matched) {
+                Some(CheckStatus::PassedReported)
+            } else if row.status == CheckStatus::Failed {
+                None
+            } else {
+                Some(CheckStatus::Ran)
+            }
+        }
+    }
+}
+
+/// Applies `matched` to `row` and returns whether the row changed; a result that proves nothing
+/// about a failure leaves every field (including the failure's output and times) untouched.
+fn apply_later_match(
+    row: &mut CheckRow,
+    matched: &ObservedMatch<'_>,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+) -> bool {
+    let Some(status) = later_check_status(row, matched, observed, report) else {
+        return false;
+    };
+    let previous = row.status;
+    row.status = status;
+    match (matched.outcome, status) {
+        (CheckOutcome::Passed, CheckStatus::Passed) if previous == CheckStatus::Failed => {
+            row.was_failing = true;
+        }
+        (CheckOutcome::Failed, CheckStatus::Failed) => row.was_failing = false,
+        _ => {}
+    }
+    let not_confirmed = status == CheckStatus::NotConfirmed;
+    row.started_at = (!not_confirmed).then_some(matched.obs.started_at);
+    row.ended_at = if not_confirmed {
+        None
+    } else {
+        matched.obs.ended_at
+    };
+    row.no_tests = obs_no_tests(matched.obs, status);
+    row.output_call = matched.obs.call_id.clone();
+    row.tree = (status == CheckStatus::Passed)
+        .then_some(matched.obs.tree)
+        .flatten();
+    true
+}
+
 /// Whether a row should say "0 tests ran" for its matched observation.
 pub(crate) fn obs_no_tests(obs: &ObservedCheck, status: CheckStatus) -> bool {
     obs.zero_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported)

@@ -97,6 +97,7 @@ pub fn show(
         changes,
         result_cards,
         turn_files,
+        background_checks,
         running_checks,
         live_text,
         thinking_tokens,
@@ -134,7 +135,7 @@ pub fn show(
             changes,
             result_cards,
             turn_files,
-            running: running_checks,
+            running: background_checks,
         },
     );
     // Scrolls to the current match once per step.
@@ -349,6 +350,7 @@ pub fn show(
                             owner: shader_owner,
                             checks_enabled,
                             busy,
+                            running_checks,
                             workspace_last_edit,
                             app_started_at,
                         };
@@ -356,7 +358,7 @@ pub fn show(
                             changes,
                             result_cards,
                             turn_files,
-                            running: running_checks,
+                            running: background_checks,
                         };
                         if let Some(click) = turn.show(ui, &mut rows, media, caches) {
                             card_click = click;

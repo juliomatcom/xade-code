@@ -240,6 +240,8 @@ pub(crate) struct TurnView<'a> {
     pub owner: ShaderOwner,
     pub checks_enabled: bool,
     pub busy: bool,
+    /// Check names triggered from the current card; they spin in place of their Run button.
+    pub running_checks: &'a [String],
     pub workspace_last_edit: Option<LastEdit>,
     pub app_started_at: OffsetDateTime,
 }
@@ -268,7 +270,9 @@ impl CardClick {
         match self.action {
             Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
             Some(ResultCardAction::RunChecks) => vm.run_checks = true,
-            Some(ResultCardAction::FixFailed(text)) => vm.fix_failed = Some(text),
+            Some(ResultCardAction::FixFailed { prompt, names }) => {
+                vm.fix_failed = Some((prompt, names));
+            }
             Some(ResultCardAction::OpenOutput(call_id)) => {
                 let Some(result) = vm.messages.iter().find(|m| {
                     m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(call_id.as_str())
@@ -372,17 +376,26 @@ impl TurnView<'_> {
         let open = changes_summary::is_expanded(ui.ctx(), id);
         let show_all = changes_summary::shows_all(ui.ctx(), id);
         let result = match kind {
-            TurnCardKind::Full => Some(CardMode::Full),
-            TurnCardKind::Row => Some(CardMode::Row),
-            TurnCardKind::PictureOnly => Some(CardMode::PictureOnly),
-            TurnCardKind::Framed => None,
-        }
-        .map(|mode| {
-            (
-                mode,
+            TurnCardKind::Full => Some((
+                CardMode::Full,
+                result_cards.get_with_later(
+                    turn,
+                    &self.messages[self.plan.end + 1..],
+                    self.cwd,
+                    self.provider,
+                    running,
+                ),
+            )),
+            TurnCardKind::Row => Some((
+                CardMode::Row,
                 result_cards.get(turn, self.cwd, self.provider, running),
-            )
-        });
+            )),
+            TurnCardKind::PictureOnly => Some((
+                CardMode::PictureOnly,
+                result_cards.get(turn, self.cwd, self.provider, running),
+            )),
+            TurnCardKind::Framed => None,
+        };
         let spec = RowSpec {
             key: scroll_list::key((id, "changes")),
             estimate: match result {
@@ -420,6 +433,7 @@ impl TurnView<'_> {
                         } else {
                             self.reviewers
                         };
+                        let current = mode == CardMode::Full;
                         let card = result_card::show(
                             ui,
                             media,
@@ -436,8 +450,9 @@ impl TurnView<'_> {
                                 owner: self.owner,
                                 mode,
                                 checks_enabled: self.checks_enabled,
-                                current: mode == CardMode::Full,
+                                current,
                                 busy: self.busy,
+                                running_checks: if current { self.running_checks } else { &[] },
                             },
                         );
                         click.action = card.action;

@@ -16,7 +16,7 @@ pub struct SessionVm {
     /// Background agents still running after the turn; Claude only.
     pub background: u32,
     /// Tool calls whose background command has not ended; their card rows spin.
-    pub running_checks: std::collections::HashSet<String>,
+    pub background_checks: std::collections::HashSet<String>,
     /// Prints of the working tree taken before recognized shell checks, by tool call id.
     pub prints: std::collections::HashMap<
         String,
@@ -62,8 +62,11 @@ pub struct SessionVm {
     pub checks_changed: Option<bool>,
     /// The card's off badge asked for one hidden check-only turn.
     pub run_checks: bool,
-    /// The card's "Fix failed" button asked for this visible message.
-    pub fix_failed: Option<String>,
+    /// The card's "Fix failed" or per-check Run button asked for this visible message and the
+    /// check names to mark as running while it goes out.
+    pub fix_failed: Option<(String, Vec<String>)>,
+    /// Check names triggered from the result card, spinning until the turn ends or errors.
+    pub running_checks: Vec<String>,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.
@@ -208,13 +211,13 @@ impl SessionVm {
 
     /// The call's command went on in the background.
     pub fn background_started(&mut self, tool_use_id: String) {
-        self.running_checks.insert(tool_use_id);
+        self.background_checks.insert(tool_use_id);
         self.result_cards = Default::default();
     }
 
     /// Records how a background command ended: on its result and its card.
     pub fn background_ended(&mut self, tool_use_id: &str, end: xade_core::TaskEnd) {
-        self.running_checks.remove(tool_use_id);
+        self.background_checks.remove(tool_use_id);
         let Some(result) =
             self.messages.iter_mut().rev().find(|m| {
                 m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id)
@@ -228,8 +231,8 @@ impl SessionVm {
 
     /// The provider process is gone, and its background commands with it.
     pub fn stop_background(&mut self) {
-        if !self.running_checks.is_empty() {
-            self.running_checks.clear();
+        if !self.background_checks.is_empty() {
+            self.background_checks.clear();
             self.result_cards = Default::default();
         }
         self.clear_prints();
@@ -258,7 +261,7 @@ impl SessionVm {
             self.status,
             SessionStatus::Streaming | SessionStatus::Starting
         ) || self.background > 0
-            || !self.running_checks.is_empty()
+            || !self.background_checks.is_empty()
             || self.review_running.is_some()
             || self.fork_preparing
     }

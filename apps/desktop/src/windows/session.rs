@@ -140,8 +140,8 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             session_id: vm.session.id,
         });
     }
-    if let Some(text) = vm.fix_failed.take() {
-        if vm.status != SessionStatus::Idle {
+    if let Some((text, names)) = vm.fix_failed.take() {
+        if vm.status != SessionStatus::Idle || !vm.running_checks.is_empty() {
             return;
         }
         if let Some(multi_id) = vm.session.multi_session_id {
@@ -154,11 +154,13 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
                 steer: false,
                 context: env.ide_context.map(str::to_string),
             });
+            vm.running_checks = names;
         } else {
             if vm.rewind.sending || vm.rewind.busy {
                 return;
             }
             composer::send_now(vm, env, text, None);
+            vm.running_checks = names;
             vm.scroll_to_end = true;
         }
     }
@@ -878,8 +880,10 @@ mod tests {
         let env = env(&tx, &media);
         let mut vm = test_support::vm("my draft".into());
         let text = "Fix these failed checks:\n- tests: `cargo test`";
-        vm.fix_failed = Some(text.into());
+        let names = vec!["tests".to_string()];
+        vm.fix_failed = Some((text.into(), names.clone()));
         flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.running_checks, names);
         assert_eq!(vm.input, "my draft");
         assert!(vm.scroll_to_end);
         let user: Vec<_> = vm
@@ -907,6 +911,13 @@ mod tests {
             _ => panic!("not Send"),
         }
         assert!(rx.try_recv().is_err(), "only one command");
+
+        // Another Run or Fix failed while the triggered checks run is dropped.
+        vm.fix_failed = Some(("fix".into(), vec!["build".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert!(vm.fix_failed.is_none(), "a second request is dropped");
+        assert_eq!(vm.running_checks, names, "the first names stay");
+        assert!(rx.try_recv().is_err(), "a second request sends nothing");
     }
 
     #[test]
@@ -919,9 +930,11 @@ mod tests {
         vm.session.multi_session_id = Some(multi_id);
         vm.session.agent_handle = Some("opus-1".into());
         let text = "Fix these failed checks:\n- tests: `cargo test @name`";
-        vm.fix_failed = Some(text.into());
+        let names = vec!["tests".to_string()];
+        vm.fix_failed = Some((text.into(), names.clone()));
         flush_checks_actions(&mut vm, &env);
         assert_eq!(vm.input, "draft");
+        assert_eq!(vm.running_checks, names);
         let sent = rx.try_recv().expect("one SendMulti");
         match sent {
             ManagerCmd::SendMulti {
@@ -951,17 +964,19 @@ mod tests {
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.status = SessionStatus::Streaming;
-        vm.fix_failed = Some("fix".into());
+        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert_eq!(vm.input, "draft");
         assert!(vm.fix_failed.is_none(), "the request is dropped");
+        assert!(vm.running_checks.is_empty(), "a skipped send sets no names");
         assert!(rx.try_recv().is_err(), "busy sends nothing");
 
         vm.status = SessionStatus::Idle;
         vm.session.multi_session_id = Some(MultiSessionId::new());
-        vm.fix_failed = Some("fix".into());
+        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "no handle sends nothing");
+        assert!(vm.running_checks.is_empty(), "no handle sets no names");
         assert!(vm.input.is_empty() || vm.input == "draft");
     }
 
@@ -972,12 +987,13 @@ mod tests {
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.rewind.sending = true;
-        vm.fix_failed = Some("fix".into());
+        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "rewind sending sends nothing");
         assert_eq!(vm.input, "draft");
         assert!(vm.messages.is_empty());
         assert!(vm.fix_failed.is_none());
+        assert!(vm.running_checks.is_empty());
     }
 
     #[test]
@@ -987,11 +1003,12 @@ mod tests {
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.rewind.busy = true;
-        vm.fix_failed = Some("fix".into());
+        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "rewind busy sends nothing");
         assert_eq!(vm.input, "draft");
         assert!(vm.messages.is_empty());
         assert!(vm.fix_failed.is_none());
+        assert!(vm.running_checks.is_empty());
     }
 }

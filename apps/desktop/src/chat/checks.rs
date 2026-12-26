@@ -37,6 +37,11 @@ const ROW_SPINNER: f32 = 11.0;
 const ROW_SPINNER_GAP: f32 = 5.0;
 /// Below this width the command is dropped so the description keeps the room.
 const COMMAND_MIN_WIDTH: f32 = 460.0;
+/// The trailing per-check Run button and the gap before it.
+const RUN_BUTTON_SIZE: f32 = 22.0;
+const RUN_BUTTON_GAP: f32 = 4.0;
+/// The spinner in the Run slot, matching the `Thinking…` spinner.
+const RUN_SPINNER: f32 = 12.0;
 
 pub(crate) fn status_word(status: CheckStatus) -> &'static str {
     let t = &crate::i18n::t().chat;
@@ -454,6 +459,9 @@ pub fn show_rows_with_cut(
         None,
         workspace_last_edit,
         app_started_at,
+        false,
+        &[],
+        id,
     );
 }
 
@@ -463,6 +471,8 @@ pub(crate) enum ExpandedClick {
     FixFailed,
     /// The left label of a row with observed output.
     OpenOutput(String),
+    /// The per-check Run button, holding its prompt and the check name to spin.
+    RunCheck { prompt: String, names: Vec<String> },
 }
 
 /// Expanded checks of a card: the cut count (when reported rows were cut) and one row per
@@ -477,6 +487,8 @@ pub(crate) fn show_expanded_rows(
     app_started_at: OffsetDateTime,
     current: bool,
     busy: bool,
+    running_checks: &[String],
+    id: egui::Id,
 ) -> Option<ExpandedClick> {
     // The pointer anywhere over the rows sets every vessel moving. What `show_cut_and_rows` puts
     // above them comes first: the line for cut rows, then a gap.
@@ -493,6 +505,7 @@ pub(crate) fn show_expanded_rows(
         ),
     );
     let motion = vessel::enabled().then(|| vessel::motion(ui, card, area, rows.len()));
+    let allow_run = current && !busy && running_checks.is_empty();
     let clicked = show_cut_and_rows(
         ui,
         rows,
@@ -501,6 +514,9 @@ pub(crate) fn show_expanded_rows(
         motion,
         workspace_last_edit,
         app_started_at,
+        allow_run,
+        running_checks,
+        id,
     );
     if clicked.is_some() {
         return clicked;
@@ -508,26 +524,79 @@ pub(crate) fn show_expanded_rows(
     let has_failed = rows
         .iter()
         .any(|row| row.shown_status(workspace_last_edit, app_started_at) == CheckStatus::Failed);
-    if current && !busy && has_failed {
+    if allow_run && has_failed {
         ui.add_space(4.0);
-        let button = egui::Button::new(
-            RichText::new(crate::i18n::t().chat.checks_fix_failed)
-                .small()
-                .color(theme::accent()),
-        )
-        .fill(theme::glass(theme::bg_terminal()))
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(theme::BUTTON_RADIUS))
-        .min_size(egui::Vec2::ZERO);
-        if ui
-            .add(button)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        if fix_failed_button(ui, crate::i18n::t().chat.checks_fix_failed) {
             return Some(ExpandedClick::FixFailed);
         }
     }
     None
+}
+
+/// "Fix failed": muted text on a transparent background, turning green with a hover fill.
+fn fix_failed_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let measure = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::text_muted());
+    // Flush with the row icons: the button rect wraps the text alone, while hover paints a
+    // padded pill just outside it.
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(measure.size().x, 20.0), Sense::click());
+    let pill = egui::Rect::from_min_max(
+        egui::pos2(rect.left() - 6.0, rect.top()),
+        egui::pos2(rect.right() + 6.0, rect.bottom()),
+    );
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    let hovered = response.hovered() || response.has_focus();
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(pill, radius, theme::active_fill());
+    } else if hovered {
+        ui.painter()
+            .rect_filled(pill, radius, theme::glass(theme::bg_hover()));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            pill,
+            radius,
+            egui::Stroke::new(1.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if hovered {
+        theme::ok()
+    } else {
+        theme::text_muted()
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
+}
+
+/// A one-line command safe to quote in a prompt, if the row holds one.
+pub(crate) fn safe_single_line_command(row: &CheckRow) -> Option<&str> {
+    let detail = row.detail.trim();
+    (row.detail_is_command
+        && !detail.is_empty()
+        && !detail.contains('\n')
+        && detail.chars().count() <= 200
+        && !detail.contains('`'))
+    .then_some(detail)
 }
 
 /// The visible message the "Fix failed" button sends.
@@ -537,15 +606,9 @@ pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
     for row in rows.iter().take(5) {
         out.push_str("\n- ");
         out.push_str(&row.name);
-        let detail = row.detail.trim();
-        if row.detail_is_command
-            && !detail.is_empty()
-            && !detail.contains('\n')
-            && detail.chars().count() <= 200
-            && !detail.contains('`')
-        {
+        if let Some(command) = safe_single_line_command(row) {
             out.push_str(": `");
-            out.push_str(detail);
+            out.push_str(command);
             out.push('`');
         }
     }
@@ -558,6 +621,40 @@ pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
     out
 }
 
+/// The visible message a check's Run button sends: run only this check, change no files, report.
+pub(crate) fn run_check_prompt(row: &CheckRow) -> String {
+    let t = &crate::i18n::t().chat;
+    let mut out = String::from(t.checks_run_single_header);
+    out.push_str("\n- ");
+    out.push_str(&row.name);
+    if row.status == CheckStatus::NotRun || !row.detail_is_command {
+        let description = row.description.trim();
+        if !description.is_empty() {
+            out.push_str(" \u{2014} ");
+            out.push_str(description);
+        }
+        let reason = row.detail.trim();
+        if !reason.is_empty() {
+            out.push_str(": ");
+            out.push_str(reason);
+        }
+    } else if let Some(command) = safe_single_line_command(row) {
+        out.push_str(": `");
+        out.push_str(command);
+        out.push('`');
+    } else {
+        let description = row.description.trim();
+        if !description.is_empty() {
+            out.push_str(" \u{2014} ");
+            out.push_str(description);
+        }
+    }
+    out.push_str("\n\n");
+    out.push_str(t.checks_run_single_tail);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_cut_and_rows(
     ui: &mut egui::Ui,
     rows: &[CheckRow],
@@ -567,6 +664,9 @@ fn show_cut_and_rows(
     vessels: Option<vessel::Motion>,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    allow_run: bool,
+    running_checks: &[String],
+    id: egui::Id,
 ) -> Option<ExpandedClick> {
     if cut > 0 {
         ui.add_space(2.0);
@@ -578,8 +678,23 @@ fn show_cut_and_rows(
     }
     if open {
         ui.add_space(4.0);
+        let run_slot = !running_checks.is_empty()
+            || (allow_run
+                && rows.iter().any(|row| {
+                    run_button_eligible(row.shown_status(workspace_last_edit, app_started_at))
+                }));
         for (index, row) in rows.iter().enumerate() {
-            let clicked = expanded_row(ui, row, workspace_last_edit, app_started_at);
+            let clicked = expanded_row(
+                ui,
+                row,
+                workspace_last_edit,
+                app_started_at,
+                allow_run,
+                run_slot,
+                running_checks,
+                id,
+                index,
+            );
             if let Some(motion) = vessels {
                 let size = egui::vec2(ui.available_width(), vessel::space());
                 let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -592,6 +707,11 @@ fn show_cut_and_rows(
         }
     }
     None
+}
+
+/// Whether a row gets the per-check Run button: not green and not already running.
+fn run_button_eligible(status: CheckStatus) -> bool {
+    tone(status) != CheckTone::Passed && status != CheckStatus::Running
 }
 
 /// The checks shield, outlined in black like a CLI's mark; struck through while off.
@@ -882,15 +1002,27 @@ pub(crate) fn take_open_scripts(ctx: &egui::Context) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expanded_row(
     ui: &mut egui::Ui,
     row: &CheckRow,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    allow_run: bool,
+    run_slot: bool,
+    running_checks: &[String],
+    id: egui::Id,
+    index: usize,
 ) -> Option<ExpandedClick> {
     let status = row.shown_status(workspace_last_edit, app_started_at);
     let (icon, color) = badge_visual(tone(status));
     let width = ui.available_width();
+    let slot = if run_slot {
+        RUN_BUTTON_SIZE + RUN_BUTTON_GAP
+    } else {
+        0.0
+    };
+    let content_width = (width - slot).max(1.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, EXPANDED_ROW_HEIGHT), Sense::hover());
     let mono = TextStyle::Monospace.resolve(ui.style());
     let body = TextStyle::Body.resolve(ui.style());
@@ -963,9 +1095,9 @@ fn expanded_row(
         0.0
     };
     let left_width = if show_command {
-        (width - command_box_width - gap - spinner_width).max(1.0)
+        (content_width - command_box_width - gap - spinner_width).max(1.0)
     } else {
-        (width - spinner_width).max(1.0)
+        (content_width - spinner_width).max(1.0)
     };
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_rows = 1;
@@ -1016,12 +1148,14 @@ fn expanded_row(
             theme::text_muted(),
         );
     }
+    let content_rect =
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - slot, rect.bottom()));
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(content_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.shrink_clip_rect(rect);
+    child.shrink_clip_rect(content_rect);
     child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     if running {
         crate::ui::spinner(&mut child, ROW_SPINNER);
@@ -1070,13 +1204,15 @@ fn expanded_row(
             let bg_slot = child.painter().add(egui::Shape::Noop);
             child.add_space(cmd_pad_x);
             let resp = if let Some(galley) = command_galley {
-                child
-                    .add(
-                        egui::Label::new(galley)
-                            .sense(Sense::hover())
-                            .show_tooltip_when_elided(false),
-                    )
-                    .on_hover_text(with_duration(row, detail.to_string()))
+                Some(
+                    child
+                        .add(
+                            egui::Label::new(galley)
+                                .sense(Sense::hover())
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(with_duration(row, detail.to_string())),
+                )
             } else if script_chip {
                 let resp = child.add(
                     egui::Label::new(
@@ -1091,32 +1227,36 @@ fn expanded_row(
                 if resp.clicked() {
                     request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
                 }
-                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(with_duration(
-                        row,
-                        crate::i18n::t().chat.checks_open_script.to_string(),
-                    ))
+                Some(
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(with_duration(
+                            row,
+                            crate::i18n::t().chat.checks_open_script.to_string(),
+                        )),
+                )
             } else {
-                return clicked_output.map(ExpandedClick::OpenOutput);
+                None
             };
-            child.add_space(cmd_pad_x);
-            let pill = egui::Rect::from_min_max(
-                egui::pos2(resp.rect.left() - cmd_pad_x, resp.rect.top() - cmd_pad_y),
-                egui::pos2(
-                    resp.rect.right() + cmd_pad_x,
-                    resp.rect.bottom() + cmd_pad_y,
-                ),
-            );
-            child.painter().set(
-                bg_slot,
-                egui::epaint::RectShape::new(
-                    pill,
-                    egui::CornerRadius::same(theme::BUTTON_RADIUS),
-                    theme::glass(theme::bg_terminal()),
-                    egui::Stroke::NONE,
-                    egui::StrokeKind::Outside,
-                ),
-            );
+            if let Some(resp) = resp {
+                child.add_space(cmd_pad_x);
+                let pill = egui::Rect::from_min_max(
+                    egui::pos2(resp.rect.left() - cmd_pad_x, resp.rect.top() - cmd_pad_y),
+                    egui::pos2(
+                        resp.rect.right() + cmd_pad_x,
+                        resp.rect.bottom() + cmd_pad_y,
+                    ),
+                );
+                child.painter().set(
+                    bg_slot,
+                    egui::epaint::RectShape::new(
+                        pill,
+                        egui::CornerRadius::same(theme::BUTTON_RADIUS),
+                        theme::glass(theme::bg_terminal()),
+                        egui::Stroke::NONE,
+                        egui::StrokeKind::Outside,
+                    ),
+                );
+            }
         } else {
             child.add_space(cmd_pad_x);
             child
@@ -1133,7 +1273,53 @@ fn expanded_row(
                 .on_hover_text(with_duration(row, detail.to_string()));
         }
     }
-    clicked_output.map(ExpandedClick::OpenOutput)
+    let mut clicked = clicked_output.map(ExpandedClick::OpenOutput);
+    let spinning = running_checks.iter().any(|name| name == &row.name)
+        && status != CheckStatus::Running
+        && tone(status) != CheckTone::Passed;
+    if run_slot && spinning {
+        let button_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
+            egui::Vec2::splat(RUN_BUTTON_SIZE),
+        );
+        if ui.is_rect_visible(button_rect) {
+            crate::ui::paint_spinner(
+                ui.painter(),
+                egui::Rect::from_center_size(button_rect.center(), egui::Vec2::splat(RUN_SPINNER)),
+            );
+        }
+        let tip = crate::i18n::t().chat.checks_running;
+        let response = ui
+            .interact(button_rect, id.with(("check_spin", index)), Sense::hover())
+            .on_hover_text(tip);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
+    } else if run_slot && allow_run && run_button_eligible(status) {
+        let button_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
+            egui::Vec2::splat(RUN_BUTTON_SIZE),
+        );
+        let hovered = ui.rect_contains_pointer(button_rect);
+        let color = if hovered {
+            theme::ok()
+        } else {
+            theme::text_muted()
+        };
+        let tip = (crate::i18n::t().chat.checks_run_single_tip)(&row.name);
+        if controls::card_icon_button(
+            ui,
+            button_rect,
+            id.with(("check_run", index)),
+            icons::PLAY,
+            &tip,
+            color,
+        ) {
+            clicked = Some(ExpandedClick::RunCheck {
+                prompt: run_check_prompt(row),
+                names: vec![row.name.clone()],
+            });
+        }
+    }
+    clicked
 }
 
 #[cfg(test)]
@@ -1516,8 +1702,28 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            expanded_row(ui, &long_row, None, OffsetDateTime::UNIX_EPOCH);
-            expanded_row(ui, &short_row, None, OffsetDateTime::UNIX_EPOCH);
+            expanded_row(
+                ui,
+                &long_row,
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+                false,
+                false,
+                &[],
+                egui::Id::unique("row_test"),
+                0,
+            );
+            expanded_row(
+                ui,
+                &short_row,
+                None,
+                OffsetDateTime::UNIX_EPOCH,
+                false,
+                false,
+                &[],
+                egui::Id::unique("row_test"),
+                1,
+            );
         });
         out.textures_delta.clear();
         fn collect(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
@@ -1676,6 +1882,60 @@ mod tests {
         }
         assert!(!prompt.contains("check 5") && !prompt.contains("check 6"));
         assert!(prompt.contains("- and 2 more"));
+    }
+
+    #[test]
+    fn run_check_prompt_quotes_safe_commands_and_falls_back_otherwise() {
+        let t = crate::i18n::EN.chat;
+        let safe = CheckRow {
+            status: CheckStatus::Failed,
+            name: "tests".into(),
+            description: "Runs tests".into(),
+            detail: "cargo test -p xade".into(),
+            detail_is_command: true,
+            ..failed_row("tests", "cargo test -p xade", true)
+        };
+        assert_eq!(
+            run_check_prompt(&safe),
+            format!(
+                "{}\n- tests: `cargo test -p xade`\n\n{}",
+                t.checks_run_single_header, t.checks_run_single_tail
+            )
+        );
+        let mut multiline = failed_row("script", "echo one\necho two", true);
+        multiline.description = "Runs the echo script".into();
+        let mut long = failed_row("long", &format!("cargo test {}", "x".repeat(190)), true);
+        long.description = "Long test run".into();
+        let backtick = failed_row("ticks", "cargo test `x`", true);
+        for row in [&multiline, &long, &backtick] {
+            let prompt = run_check_prompt(row);
+            assert!(
+                prompt.starts_with(&format!("{}\n- {}", t.checks_run_single_header, row.name)),
+                "{prompt}"
+            );
+            assert!(!prompt.contains(&format!("\n- {}: ", row.name)), "{prompt}");
+            assert!(!prompt.contains(row.detail.as_str()), "{prompt}");
+            if !row.description.is_empty() {
+                assert!(prompt.contains(&row.description), "{prompt}");
+            }
+        }
+        let skip = CheckRow {
+            status: CheckStatus::NotRun,
+            name: "suite".into(),
+            description: "Full suite".into(),
+            detail: "before release".into(),
+            detail_is_command: false,
+            ..failed_row("suite", "before release", false)
+        };
+        let prompt = run_check_prompt(&skip);
+        assert!(
+            prompt.starts_with(&format!(
+                "{}\n- suite \u{2014} Full suite: before release\n\n",
+                t.checks_run_single_header
+            )),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with(t.checks_run_single_tail), "{prompt}");
     }
 
     #[test]

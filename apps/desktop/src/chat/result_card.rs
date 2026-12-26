@@ -213,15 +213,20 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
-    /// Send a visible message asking the model to fix the failed checks.
-    FixFailed(String),
+    /// Send a visible message asking the model to fix the failed checks or to run one check,
+    /// with the check names that spin while the turn runs.
+    FixFailed { prompt: String, names: Vec<String> },
     /// Open the output of a check's tool call.
     OpenOutput(String),
 }
 
-/// Per-turn result data, keyed by `(last message id, turn len)`.
+/// Per-turn result data, keyed by `(last message id, turn len)`, plus the current Full card's
+/// data after later turns' checks rerun the same checks.
 #[derive(Default)]
-pub struct ResultCardCache(HashMap<(Uuid, usize), TurnResultData>);
+pub struct ResultCardCache {
+    cards: HashMap<(Uuid, usize), TurnResultData>,
+    latest_merged: Option<((Uuid, usize, Uuid, usize), TurnResultData)>,
+}
 
 static EMPTY: TurnResultData = TurnResultData {
     checks: Vec::new(),
@@ -250,9 +255,42 @@ impl ResultCardCache {
         let Some(last) = turn.last() else {
             return &EMPTY;
         };
-        self.0
+        self.cards
             .entry((last.id, turn.len()))
             .or_insert_with(|| extract(turn, cwd, provider, running))
+    }
+
+    /// Like [`get`](Self::get), then applies check runs and reports from `later` turns, so a
+    /// rerun of the same check changes the current Full card's rows in place.
+    pub fn get_with_later(
+        &mut self,
+        turn: &[Message],
+        later: &[Message],
+        cwd: &Path,
+        provider: ProviderId,
+        running: &HashSet<String>,
+    ) -> &TurnResultData {
+        if later.is_empty() {
+            return self.get(turn, cwd, provider, running);
+        }
+        let (Some(turn_last), Some(later_last)) = (turn.last(), later.last()) else {
+            return self.get(turn, cwd, provider, running);
+        };
+        let key = (turn_last.id, turn.len(), later_last.id, later.len());
+        let cached = self
+            .latest_merged
+            .as_ref()
+            .is_some_and(|(at, _)| *at == key);
+        if !cached {
+            let mut merged = self.get(turn, cwd, provider, running).clone();
+            xade_proof::apply_later_turns(&mut merged.checks, later, provider, running);
+            merged.saw_failure = merged
+                .checks
+                .iter()
+                .any(|row| row.status == CheckStatus::Failed);
+            self.latest_merged = Some((key, merged));
+        }
+        self.latest_merged.as_ref().map_or(&EMPTY, |(_, data)| data)
     }
 }
 
@@ -468,6 +506,8 @@ pub struct CardView<'a> {
     pub current: bool,
     /// Whether the session is busy; a busy current card cannot start a check run.
     pub busy: bool,
+    /// Check names triggered from the current card; their rows spin and the Run buttons hide.
+    pub running_checks: &'a [String],
 }
 
 /// What the card asked for.
@@ -1435,6 +1475,8 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.app_started_at,
                     view.current,
                     view.busy,
+                    view.running_checks,
+                    egui::Id::unique(("result_checks", view.id)),
                 ) {
                     Some(checks::ExpandedClick::FixFailed) => {
                         let failed: Vec<&CheckRow> = rows
@@ -1444,9 +1486,14 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                                     == CheckStatus::Failed
                             })
                             .collect();
-                        out.action = Some(ResultCardAction::FixFailed(checks::fix_failed_prompt(
-                            &failed,
-                        )));
+                        let names = failed.iter().map(|row| row.name.clone()).collect();
+                        out.action = Some(ResultCardAction::FixFailed {
+                            prompt: checks::fix_failed_prompt(&failed),
+                            names,
+                        });
+                    }
+                    Some(checks::ExpandedClick::RunCheck { prompt, names }) => {
+                        out.action = Some(ResultCardAction::FixFailed { prompt, names });
                     }
                     Some(checks::ExpandedClick::OpenOutput(call_id)) => {
                         out.action = Some(ResultCardAction::OpenOutput(call_id));
@@ -2103,6 +2150,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                 },
@@ -2192,6 +2240,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                 },
@@ -2281,6 +2330,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                running_checks: &[],
                             },
                         );
                     },
@@ -2404,6 +2454,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                running_checks: &[],
                             },
                         );
                     },
@@ -2529,6 +2580,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                running_checks: &[],
                             },
                         );
                     },
@@ -2715,6 +2767,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: false,
                                 busy: false,
+                                running_checks: &[],
                             },
                         );
                     },
@@ -3281,6 +3334,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                running_checks: &[],
                             },
                         );
                     },
@@ -3687,6 +3741,7 @@ mod tests {
                                         checks_enabled: state.checks_enabled,
                                         current: state.current,
                                         busy: false,
+                                        running_checks: &[],
                                     },
                                 );
                             }
@@ -3709,6 +3764,7 @@ mod tests {
                                         checks_enabled: true,
                                         current: false,
                                         busy: false,
+                                        running_checks: &[],
                                     },
                                 );
                             }
@@ -3833,6 +3889,7 @@ mod tests {
                             checks_enabled: state.checks_enabled,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                     if let Some(action) = out.action {
@@ -3960,6 +4017,7 @@ mod tests {
                                 checks_enabled: false,
                                 current: state.current,
                                 busy: state.busy,
+                                running_checks: &[],
                             },
                         );
                         state.card_open = changes_summary::is_expanded(ui.ctx(), Uuid::nil());
@@ -4069,6 +4127,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                 },
@@ -4177,6 +4236,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: state.current,
                                 busy: state.busy,
+                                running_checks: &[],
                             },
                         );
                         if let Some(action) = out.action {
@@ -4196,10 +4256,11 @@ mod tests {
         assert!(h.query_by_label("Fix failed").is_some());
         h.get_by_label("Fix failed").click();
         h.run_steps(2);
-        let Some(ResultCardAction::FixFailed(prompt)) = &h.state().action else {
+        let Some(ResultCardAction::FixFailed { prompt, names }) = &h.state().action else {
             panic!("no fix action: {:?}", h.state().action);
         };
         assert!(prompt.starts_with("Fix these failed checks:\n- tests: `cargo test`\n\n"));
+        assert_eq!(names, &vec!["tests".to_string()]);
 
         for (status, current, busy) in [
             (Some(CheckStatus::Failed), false, false),
@@ -4265,6 +4326,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                 },
@@ -4388,6 +4450,7 @@ mod tests {
                                     checks_enabled: state.checks_enabled,
                                     current: state.current,
                                     busy: false,
+                                    running_checks: &[],
                                 },
                             );
                         },
@@ -4472,6 +4535,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            running_checks: &[],
                         },
                     );
                 },
@@ -4553,5 +4617,463 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    struct RunCardState {
+        data: TurnResultData,
+        media: MediaCache,
+        current: bool,
+        busy: bool,
+        running_checks: Vec<String>,
+        action: Option<ResultCardAction>,
+    }
+
+    fn run_card_harness(
+        data: TurnResultData,
+        current: bool,
+        busy: bool,
+    ) -> egui_kittest::Harness<'static, RunCardState> {
+        run_card_harness_with_checks(data, current, busy, Vec::new())
+    }
+
+    fn run_card_harness_with_checks(
+        data: TurnResultData,
+        current: bool,
+        busy: bool,
+        running_checks: Vec<String>,
+    ) -> egui_kittest::Harness<'static, RunCardState> {
+        let state = RunCardState {
+            data,
+            media: MediaCache::default(),
+            current,
+            busy,
+            running_checks,
+            action: None,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([760.0, 600.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut RunCardState| {
+                    let out = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: state.current,
+                            busy: state.busy,
+                            running_checks: if state.current {
+                                &state.running_checks
+                            } else {
+                                &[]
+                            },
+                        },
+                    );
+                    if let Some(action) = out.action {
+                        state.action = Some(action);
+                    }
+                },
+                state,
+            );
+        h.run_steps(2);
+        h
+    }
+
+    fn run_row(status: CheckStatus, name: &str, detail: &str) -> CheckRow {
+        CheckRow {
+            status,
+            name: name.into(),
+            description: String::new(),
+            detail: detail.into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+        }
+    }
+
+    #[test]
+    fn per_check_run_button_shows_on_non_green_non_running_rows_only() {
+        use egui_kittest::kittest::Queryable;
+        let t = crate::i18n::EN.chat;
+        let rows = vec![
+            run_row(CheckStatus::Failed, "tests", "cargo test"),
+            run_row(CheckStatus::Passed, "build", "cargo build"),
+            run_row(CheckStatus::Running, "lint", "cargo clippy"),
+            CheckRow {
+                detail_is_command: false,
+                ..run_row(CheckStatus::NotRun, "suite", "before release")
+            },
+        ];
+        let mut h = run_card_harness(
+            TurnResultData {
+                checks: rows.clone(),
+                ..Default::default()
+            },
+            true,
+            false,
+        );
+        h.get_by_label(t.result_show_checks_files).click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Run tests").is_some());
+        assert!(
+            h.query_by_label("Run suite").is_some(),
+            "a not-run row gets a Run button"
+        );
+        assert!(h.query_by_label("Run build").is_none(), "green row");
+        assert!(h.query_by_label("Run lint").is_none(), "running row");
+        h.get_by_label("Run tests").click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().action,
+            Some(ResultCardAction::FixFailed {
+                prompt: checks::run_check_prompt(&rows[0]),
+                names: vec!["tests".to_string()],
+            })
+        );
+
+        for (current, busy) in [(false, false), (true, true)] {
+            let mut h = run_card_harness(
+                TurnResultData {
+                    checks: vec![run_row(CheckStatus::Failed, "tests", "cargo test")],
+                    ..Default::default()
+                },
+                current,
+                busy,
+            );
+            h.get_by_label(t.result_show_checks_files).click();
+            h.run_steps(2);
+            assert!(
+                h.query_by_label("Run tests").is_none(),
+                "current={current} busy={busy}"
+            );
+        }
+
+        let mut standalone = egui_kittest::Harness::builder()
+            .with_size([760.0, 400.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, _: &mut ()| {
+                    checks::show_rows_with_cut(
+                        ui,
+                        &[run_row(CheckStatus::Failed, "tests", "cargo test")],
+                        0,
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                        egui::Id::unique("standalone_checks"),
+                    );
+                },
+                (),
+            );
+        standalone.run_steps(2);
+        standalone.get_by_label("tests").click();
+        standalone.run_steps(2);
+        assert!(
+            standalone
+                .query_by_label_contains("Failed  tests")
+                .is_some(),
+            "the standalone checks block expanded"
+        );
+        assert!(
+            standalone.query_by_label("Run tests").is_none(),
+            "a message checks block has no Run button"
+        );
+    }
+
+    fn spinner_shapes(h: &egui_kittest::Harness<'static, RunCardState>) -> usize {
+        fn walk(shape: &egui::Shape, count: &mut usize) {
+            match shape {
+                egui::Shape::Path(path)
+                    if !path.closed
+                        && path.points.len() > 2
+                        && path.stroke.width >= 1.4
+                        && path.stroke.color
+                            == egui::epaint::ColorMode::Solid(theme::indicator_active()) =>
+                {
+                    *count += 1;
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, count)),
+                _ => {}
+            }
+        }
+        let mut count = 0;
+        for clipped in &h.output().shapes {
+            walk(&clipped.shape, &mut count);
+        }
+        count
+    }
+
+    #[test]
+    fn triggered_checks_swap_the_play_button_for_a_spinner_and_keep_the_slot() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let t = crate::i18n::EN.chat;
+        let rows = vec![
+            run_row(CheckStatus::Failed, "tests", "cargo test -p xade"),
+            run_row(CheckStatus::Passed, "build", "cargo build --release"),
+            run_row(CheckStatus::Running, "lint", "cargo clippy"),
+        ];
+        let data = TurnResultData {
+            checks: rows,
+            ..Default::default()
+        };
+        let command_right = |h: &egui_kittest::Harness<'static, RunCardState>| -> f32 {
+            let labels: Vec<(String, egui::Rect)> = h
+                .query_all_by_role(egui::accesskit::Role::Label)
+                .filter_map(|node| {
+                    let text = node.accesskit_node().value()?;
+                    Some((text, node.rect()))
+                })
+                .collect();
+            labels
+                .iter()
+                .find(|(text, _)| text.starts_with("cargo test -p xade"))
+                .unwrap_or_else(|| panic!("no command label: {labels:?}"))
+                .1
+                .max
+                .x
+        };
+
+        let mut idle = run_card_harness(data.clone(), true, false);
+        idle.get_by_label(t.result_show_checks_files).click();
+        idle.run_steps(2);
+        assert!(idle.query_by_label("Run tests").is_some());
+        assert_eq!(
+            spinner_shapes(&idle),
+            2,
+            "the closed running count ring and the Running row's left spinner"
+        );
+        let idle_right = command_right(&idle);
+
+        let mut running = run_card_harness_with_checks(
+            data.clone(),
+            true,
+            false,
+            vec!["tests".into(), "build".into(), "lint".into()],
+        );
+        running.get_by_label(t.result_show_checks_files).click();
+        running.run_steps(2);
+        assert!(
+            running.query_by_label("Run tests").is_none(),
+            "the triggered row's Run button becomes a spinner"
+        );
+        assert!(
+            running.query_by_label("Fix failed").is_none(),
+            "Fix failed hides while triggered checks run"
+        );
+        assert_eq!(
+            running.query_all_by_label("Running").count(),
+            1,
+            "the per-check spinner carries its accessible label"
+        );
+        assert_eq!(
+            spinner_shapes(&running),
+            3,
+            "tests adds one right spinner to the closed ring and the Running row's left spinner"
+        );
+        let running_right = command_right(&running);
+        assert!(
+            (running_right - idle_right).abs() < 1.0,
+            "the command keeps its right edge from the play button to the spinner: idle {idle_right} vs running {running_right}"
+        );
+
+        let mut only_running =
+            run_card_harness_with_checks(data.clone(), true, false, vec!["lint".into()]);
+        only_running
+            .get_by_label(t.result_show_checks_files)
+            .click();
+        only_running.run_steps(2);
+        assert_eq!(
+            spinner_shapes(&only_running),
+            2,
+            "a Running row named in the list keeps its one left spinner and add no right one"
+        );
+        assert!(only_running.query_by_label("Running").is_none());
+        assert!(only_running.query_by_label("Run tests").is_none());
+
+        let passed = TurnResultData {
+            checks: vec![run_row(
+                CheckStatus::Passed,
+                "build",
+                "cargo build --release",
+            )],
+            ..Default::default()
+        };
+        let mut green = run_card_harness_with_checks(passed, true, false, vec!["build".into()]);
+        green.get_by_label(t.result_show_checks_files).click();
+        green.run_steps(2);
+        assert_eq!(spinner_shapes(&green), 0, "a Passed row never spins");
+
+        let older_data = TurnResultData {
+            checks: vec![run_row(CheckStatus::Failed, "tests", "cargo test -p xade")],
+            ..Default::default()
+        };
+        let mut older =
+            run_card_harness_with_checks(older_data, false, false, vec!["tests".into()]);
+        older.get_by_label(t.result_show_checks_files).click();
+        older.run_steps(2);
+        assert_eq!(
+            spinner_shapes(&older),
+            0,
+            "older cards get no triggered spinner"
+        );
+        assert!(older.query_by_label("Running").is_none());
+    }
+
+    #[test]
+    fn per_check_run_button_keeps_command_chips_aligned() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let rows = vec![
+            run_row(CheckStatus::Failed, "tests", "cargo test -p xade"),
+            run_row(CheckStatus::Passed, "build", "cargo build --release"),
+            CheckRow {
+                detail_is_command: false,
+                ..run_row(CheckStatus::OutOfDate, "suite", "left for later")
+            },
+        ];
+        let mut h = run_card_harness(
+            TurnResultData {
+                checks: rows,
+                ..Default::default()
+            },
+            true,
+            false,
+        );
+        h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .click();
+        h.run_steps(2);
+        let labels: Vec<(String, egui::Rect)> = h
+            .query_all_by_role(egui::accesskit::Role::Label)
+            .filter_map(|node| {
+                let text = node.accesskit_node().value()?;
+                Some((text, node.rect()))
+            })
+            .collect();
+        let mut rights = Vec::new();
+        for command in [
+            "cargo test -p xade",
+            "cargo build --release",
+            "left for later",
+        ] {
+            let (_, rect) = labels
+                .iter()
+                .find(|(text, _)| text.starts_with(command))
+                .unwrap_or_else(|| panic!("no label for {command}: {labels:?}"));
+            rights.push(rect.max.x);
+        }
+        let first = rights[0];
+        assert!(
+            rights.iter().all(|right| (right - first).abs() < 1.0),
+            "commands with and without a Run button share a right edge: {rights:?}"
+        );
+        let run = h.get_by_label("Run tests").rect();
+        assert!(
+            run.left() >= first,
+            "the Run button sits after the command: {run:?} {first}"
+        );
+        let shape_max = h
+            .output()
+            .shapes
+            .iter()
+            .map(|shape| shape.shape.visual_bounding_rect().max.x)
+            .fold(0.0_f32, f32::max);
+        assert!(
+            shape_max <= 760.5,
+            "content runs past the width: {shape_max}"
+        );
+    }
+
+    #[test]
+    fn later_no_file_reruns_turn_the_current_cards_rows_green_or_red() {
+        use egui_kittest::kittest::Queryable;
+        let t = crate::i18n::EN.chat;
+        let failed = shell_turn(
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+            Some("fail | tests | Tests | cargo test"),
+        );
+        let passed = shell_turn(
+            &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+            Some("pass | tests | Tests | cargo test"),
+        );
+
+        let mut cache = ResultCardCache::default();
+        let green = cache
+            .get_with_later(
+                &failed,
+                &passed,
+                Path::new("/tmp"),
+                ProviderId::Claude,
+                &HashSet::new(),
+            )
+            .clone();
+        assert_eq!(row_named(&green, "tests").status, CheckStatus::Passed);
+        assert!(row_named(&green, "tests").was_failing);
+        let mut h = run_card_harness(green, true, false);
+        assert!(h.query_by_label("1 passed").is_some());
+        h.get_by_label(t.result_show_checks_files).click();
+        h.run_steps(2);
+        assert!(
+            h.query_by_label_contains("Passed  was failing  tests")
+                .is_some(),
+            "the rerun turned the row green and kept the was-failing note"
+        );
+        assert!(
+            h.query_by_label("Run tests").is_none(),
+            "a green row has no Run button"
+        );
+
+        let mut cache = ResultCardCache::default();
+        let red = cache
+            .get_with_later(
+                &passed,
+                &failed,
+                Path::new("/tmp"),
+                ProviderId::Claude,
+                &HashSet::new(),
+            )
+            .clone();
+        assert_eq!(row_named(&red, "tests").status, CheckStatus::Failed);
+        let mut h = run_card_harness(red, true, false);
+        assert!(h.query_by_label("1 failed").is_some());
+        h.get_by_label(t.result_show_checks_files).click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Failed  tests").is_some());
+        assert!(
+            h.query_by_label("Run tests").is_some(),
+            "a red row keeps its Run button"
+        );
+
+        let base = extract(
+            &passed,
+            Path::new("/tmp"),
+            ProviderId::Claude,
+            &HashSet::new(),
+        );
+        let mut cache = ResultCardCache::default();
+        assert_eq!(
+            cache
+                .get_with_later(
+                    &passed,
+                    &[],
+                    Path::new("/tmp"),
+                    ProviderId::Claude,
+                    &HashSet::new()
+                )
+                .checks,
+            base.checks
+        );
     }
 }

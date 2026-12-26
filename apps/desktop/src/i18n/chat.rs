@@ -357,6 +357,12 @@ pub struct Strings {
     pub checks_fix_failed_more: fn(usize) -> String,
     /// Fix-failed prompt: instructions after the check list.
     pub checks_fix_failed_tail: &'static str,
+    /// Run-check button tooltip (check name).
+    pub checks_run_single_tip: fn(&str) -> String,
+    /// Run-check prompt: first line.
+    pub checks_run_single_header: &'static str,
+    /// Run-check prompt: instructions after the check.
+    pub checks_run_single_tail: &'static str,
     /// Checks report: nothing reported or observed.
     pub checks_none: &'static str,
     /// Card row while checks are off.
@@ -623,6 +629,9 @@ pub const EN: Strings = Strings {
     checks_fix_failed_header: "Fix these failed checks:",
     checks_fix_failed_more: |n| format!("- and {n} more"),
     checks_fix_failed_tail: "Run each one again first. For each, say whether the failure comes from the current changes, was there before, or is uncertain, and why. Fix only the ones the current changes caused. Do not weaken, skip or delete a test to make it pass.\nThen run them again and report the result.",
+    checks_run_single_tip: |name| format!("Run {name}"),
+    checks_run_single_header: "Run this check:",
+    checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
     checks_none: "No checks reported",
     checks_off: "Checks off",
     checks_switch_on_tip: "Checks are on. Click to skip tests, builds and linters.",

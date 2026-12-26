@@ -3727,3 +3727,250 @@ fn an_xade_check_result_keeps_its_stored_tree_print() {
         "an equal stored print cancels the restart rule"
     );
 }
+
+#[test]
+fn later_turns_update_rows_in_place() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let failed = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let mut summary = evaluate(&failed, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Failed);
+
+    let passed = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        &passed,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert!(row.was_failing, "a pass after a failure says was failing");
+    assert_eq!(row.output_call.as_deref(), Some("c0"));
+    assert!(row.ended_at.is_some());
+
+    let fresh = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let mut old = evaluate(
+        &shell_turn(
+            &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+            Some("pass | tests | Tests | cargo test"),
+        ),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let edited_at = base + Duration::seconds(200);
+    let workspace_edit = Some(LastEdit {
+        files: Some(edited_at),
+        locks: None,
+        tree: None,
+    });
+    assert_eq!(
+        row_named(&old, "tests").shown_status(workspace_edit, base),
+        CheckStatus::OutOfDate
+    );
+    let mut later = fresh;
+    for m in &mut later {
+        m.created_at += Duration::seconds(300);
+    }
+    apply_later_turns(&mut old.checks, &later, ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&old, "tests").shown_status(workspace_edit, base),
+        CheckStatus::Passed,
+        "a later pass refreshes an out-of-date row"
+    );
+
+    let mut broken = evaluate(
+        &shell_turn(
+            &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+            Some("pass | tests | Tests | cargo test"),
+        ),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let failed_again = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    apply_later_turns(
+        &mut broken.checks,
+        &failed_again,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&broken, "tests");
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert!(!row.was_failing);
+    assert!(row.tree.is_none());
+}
+
+#[test]
+fn a_not_run_row_takes_a_later_reported_check_with_the_same_name() {
+    let mut summary = evaluate(
+        &shell_turn(&[], Some("skip | suite | Full suite | before release")),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "suite");
+    assert_eq!(row.status, CheckStatus::NotRun);
+    assert_eq!(row.detail, "before release");
+    assert!(!row.detail_is_command);
+
+    let later = shell_turn(
+        &[(
+            "cargo test --workspace",
+            "test result: ok. 4 passed; 0 failed",
+            false,
+        )],
+        Some("pass | suite | Full suite | cargo test --workspace"),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        &later,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "suite");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.detail, "cargo test --workspace");
+    assert!(row.detail_is_command);
+    assert_eq!(row.output_call.as_deref(), Some("c0"));
+
+    let mut unreported = evaluate(
+        &shell_turn(&[], Some("skip | suite | Full suite | before release")),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    apply_later_turns(
+        &mut unreported.checks,
+        &shell_turn(
+            &[],
+            Some("fail | Suite | Full suite | cargo test --workspace"),
+        ),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&unreported, "suite");
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert_eq!(row.detail, "cargo test --workspace");
+    assert!(row.detail_is_command);
+}
+
+#[test]
+fn later_results_that_prove_nothing_leave_a_failed_row_unchanged() {
+    let failed_turn = || {
+        let turn = shell_turn(
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+            Some("fail | tests | Tests | cargo test"),
+        );
+        let summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+        assert_eq!(row_named(&summary, "tests").status, CheckStatus::Failed);
+        assert!(row_named(&summary, "tests").started_at.is_some());
+        assert!(row_named(&summary, "tests").output_call.is_some());
+        let before = row_named(&summary, "tests").clone();
+        (summary, before)
+    };
+
+    // A chained later command where another step fails: the reported step is not proven to fail.
+    let (mut chained, before) = failed_turn();
+    let later = shell_turn(
+        &[("cargo test && cargo build", "error: build failed", true)],
+        None,
+    );
+    apply_later_turns(
+        &mut chained.checks,
+        &later,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(row_named(&chained, "tests"), &before);
+
+    // A later run with an unknown result and no reported pass proves nothing. Grok is not
+    // trusted from a bare error flag, so output without a success marker stays unknown.
+    let (mut ran, before) = failed_turn();
+    let later = shell_turn(&[("cargo test", "done", false)], None);
+    apply_later_turns(&mut ran.checks, &later, ProviderId::Grok, &HashSet::new());
+    assert_eq!(row_named(&ran, "tests"), &before);
+
+    // A later zero-test pass proves nothing either.
+    let (mut zero, before) = failed_turn();
+    let zero_output = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let later = shell_turn(
+        &[("cargo test", zero_output, false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    apply_later_turns(
+        &mut zero.checks,
+        &later,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(row_named(&zero, "tests"), &before);
+
+    let (mut zero_plain, before) = failed_turn();
+    let later = shell_turn(&[("cargo test", zero_output, false)], None);
+    apply_later_turns(
+        &mut zero_plain.checks,
+        &later,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(row_named(&zero_plain, "tests"), &before);
+}
+
+#[test]
+fn a_later_chained_failure_marks_a_passed_row_not_confirmed() {
+    let passed = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let mut summary = evaluate(&passed, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Passed);
+    let later = shell_turn(
+        &[("cargo test && cargo build", "error: build failed", true)],
+        None,
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        &later,
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::NotConfirmed);
+    assert!(row.started_at.is_none());
+    assert!(row.ended_at.is_none());
+    assert!(row.tree.is_none());
+    assert!(!row.no_tests);
+}
+
+#[test]
+fn a_later_ran_with_a_matching_reported_pass_is_passed_reported() {
+    let failed = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let mut summary = evaluate(&failed, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Failed);
+    let later = shell_turn(
+        &[("cargo test", "done", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        &later,
+        ProviderId::Grok,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::PassedReported);
+    assert_eq!(row.output_call.as_deref(), Some("c0"));
+    assert!(row.started_at.is_some());
+}

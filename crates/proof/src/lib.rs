@@ -81,6 +81,26 @@ pub fn evaluate_block(
     }
 }
 
+/// Updates a finished turn's check rows from shell runs and checks reports in later turns, so a
+/// rerun of the same check changes its row in place.
+pub fn apply_later_turns(
+    rows: &mut [CheckRow],
+    later_messages: &[Message],
+    provider: ProviderId,
+    running: &HashSet<String>,
+) {
+    let observed = observed_shell_checks(later_messages, provider, running);
+    let report = later_messages
+        .iter()
+        .filter(|m| m.role == Role::Assistant)
+        .rev()
+        .find_map(|m| match xade_core::checks::last_block(&m.content_text) {
+            Some(ChecksBlock::Report(report)) => Some(report),
+            _ => None,
+        });
+    resolve::apply_later_checks(rows, &observed, report.as_deref());
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

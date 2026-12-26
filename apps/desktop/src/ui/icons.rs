@@ -11,6 +11,7 @@ pub const DATABASE: &str = "\u{10E1DE}"; // database
 pub const USAGE: &str = "\u{10E152}"; // chart-bar-horizontal, stood up by subset-icons.py
 pub const WORKSPACE: &str = "\u{10E560}"; // desktop
 pub const STOP: &str = "\u{10E46C}"; // stop
+pub const PLAY: &str = "\u{10E3D0}"; // play
 pub const PAUSE: &str = "\u{10E39E}"; // pause
 pub const CLOSE: &str = "\u{10E4F6}"; // x
 pub const COLLAPSE: &str = "\u{10E32A}"; // minus
@@ -273,6 +274,7 @@ mod tests {
             DATABASE,
             WORKSPACE,
             STOP,
+            PLAY,
             PAUSE,
             CLOSE,
             COLLAPSE,

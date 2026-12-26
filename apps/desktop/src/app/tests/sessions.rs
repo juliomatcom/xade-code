@@ -2660,7 +2660,7 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
     let read_check = |app: &mut App| {
         let vm = app.sessions.get_mut(&sid).unwrap();
         let messages = vm.messages.clone();
-        let running = vm.running_checks.clone();
+        let running = vm.background_checks.clone();
         vm.result_cards
             .get(&messages, &dir, ProviderId::Claude, &running)
             .checks
@@ -3323,5 +3323,72 @@ fn a_tree_only_workspace_edit_time_starts_no_refresh() {
         );
         app.on_msg(msg);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn triggered_check_names_clear_on_turn_end_errors_and_team_close() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    let vm = app.build_session_vm(session, Vec::new(), SessionStatus::Starting);
+    app.sessions.insert(sid, vm);
+    let set = |app: &mut App, names: &[&str]| {
+        app.sessions.get_mut(&sid).unwrap().running_checks =
+            names.iter().map(|s| s.to_string()).collect();
+    };
+    let status = |status| AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(status),
+    };
+
+    // A cold session's Starting -> Idle is not the end of a turn: the names stay.
+    set(&mut app, &["tests"]);
+    app.on_app_event(status(SessionStatus::Idle));
+    assert_eq!(app.sessions[&sid].running_checks, vec!["tests".to_string()]);
+
+    // Idle -> Streaming keeps them; Streaming -> Idle clears them.
+    app.on_app_event(status(SessionStatus::Streaming));
+    assert_eq!(app.sessions[&sid].running_checks, vec!["tests".to_string()]);
+    app.on_app_event(status(SessionStatus::Idle));
+    assert!(app.sessions[&sid].running_checks.is_empty());
+
+    // An Error status clears them.
+    set(&mut app, &["tests"]);
+    app.on_app_event(status(SessionStatus::Streaming));
+    app.on_app_event(status(SessionStatus::Error("boom".into())));
+    assert!(app.sessions[&sid].running_checks.is_empty());
+
+    // A failed send error with the session id clears that session.
+    set(&mut app, &["tests"]);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Error("send failed".into()),
+    });
+    assert!(app.sessions[&sid].running_checks.is_empty());
+
+    // A failed team send reports with no session id and clears every session.
+    let other = SessionId::new();
+    let mut other_session = crate::chat::composer::test_support::vm(String::new()).session;
+    other_session.id = other;
+    let other_vm = app.build_session_vm(other_session, Vec::new(), SessionStatus::Idle);
+    app.sessions.insert(other, other_vm);
+    set(&mut app, &["tests"]);
+    app.sessions.get_mut(&other).unwrap().running_checks = vec!["build".into()];
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::Error("send failed".into()),
+    });
+    assert!(app.sessions[&sid].running_checks.is_empty());
+    assert!(app.sessions[&other].running_checks.is_empty());
+
+    // A team member closing clears its names and keeps its window.
+    app.sessions.get_mut(&sid).unwrap().session.multi_session_id = Some(MultiSessionId::new());
+    set(&mut app, &["tests"]);
+    app.on_app_event(status(SessionStatus::Closed));
+    assert!(app.sessions.contains_key(&sid));
+    assert!(app.sessions[&sid].running_checks.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
