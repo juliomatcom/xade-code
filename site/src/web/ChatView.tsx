@@ -543,18 +543,16 @@ export function ChatView(props: {
               }}
             />
           )}
-          {/* One slot, by priority: recording or transcribing (their own controls) > the turn's Stop > Send > Mic. */}
+          {/* The mic stays whenever voice works, also during a turn and with a draft (speech is appended). */}
           {!voice.busy && props.voice && voice.hasBuffer && <RetryButton onClick={voice.retry} />}
-          {!voice.busy && props.voice && !running && !(isMulti ? hasTeamBody(text, handles) : text.trim().length > 0) ? (
-            <MicButton onClick={voice.begin} />
-          ) : (
-            !voice.busy && (
-              <button type="submit" className="primary send" aria-label={t("send")} title={t("send")} disabled={!text.trim()}>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 19V5M5 12l7-7 7 7" />
-                </svg>
-              </button>
-            )
+          {!voice.busy && props.voice && <MicButton onClick={voice.begin} />}
+          {/* Send appears only once there is something to send. */}
+          {!voice.busy && (isMulti ? hasTeamBody(text, handles) : text.trim().length > 0) && (
+            <button type="submit" className="primary send" aria-label={t("send")} title={t("send")}>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+            </button>
           )}
           {/* Stop always sits rightmost, as on the desktop. */}
           {running && !voice.busy && (

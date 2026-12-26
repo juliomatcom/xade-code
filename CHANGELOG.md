@@ -9,6 +9,7 @@
 
 ### Bug Fixes 🐛
 - **Checks stay green when only timestamps change**: switching a branch away and back, or undoing an edit to the same files, no longer leaves passing checks marked **Out of date**, and quick `xade_check` calls now keep their proof too. Files ignored by git (such as `.env`) are outside this proof.
+- **The mic no longer disappears on the phone**: the remote page now keeps the voice button visible while the agent is working and after you have typed something, so you can dictate a follow-up or add to a draft.
 
 ## 0.60.0 - 2026-12-25
 
