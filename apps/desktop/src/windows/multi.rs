@@ -284,6 +284,7 @@ pub fn show(
                             &handles,
                             env.workspace_last_edit,
                             env.app_started_at,
+                            env.checks_loading,
                         );
                         session::flush_checks_actions(member, env);
                     }

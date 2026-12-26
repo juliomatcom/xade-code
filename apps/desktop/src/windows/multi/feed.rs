@@ -279,6 +279,7 @@ impl FeedCards {
             checks_enabled: m.session.checks_enabled,
             busy,
             running_checks: &m.running_checks,
+            checks_loading: env.checks_loading,
             workspace_last_edit: env.workspace_last_edit,
             app_started_at: env.app_started_at,
         };

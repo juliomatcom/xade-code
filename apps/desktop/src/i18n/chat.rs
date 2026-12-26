@@ -339,6 +339,10 @@ pub struct Strings {
     pub checks_count_not_run: fn(usize) -> String,
     pub checks_running: &'static str,
     pub checks_stopped: &'static str,
+    /// Checks report: restored printed passes are waiting on the first tree print.
+    pub checks_loading: &'static str,
+    /// Checks report: expanded status word while a restored pass loads.
+    pub checks_loading_word: &'static str,
     /// Checks report: hover text for a model-reported pass.
     pub checks_reported_by_model: &'static str,
     /// Checks report: a test run that ran zero tests.
@@ -618,6 +622,8 @@ pub const EN: Strings = Strings {
     checks_count_not_run: |n| format!("{n} not run"),
     checks_running: "Running",
     checks_stopped: "Stopped",
+    checks_loading: "Loading checks…",
+    checks_loading_word: "Loading",
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_no_tests: "0 tests ran",
     checks_was_failing: "was failing",

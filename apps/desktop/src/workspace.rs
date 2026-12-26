@@ -146,6 +146,8 @@ pub struct Env<'a> {
     pub workspace_last_edit: Option<xade_proof::LastEdit>,
     /// When this app process started; older checks read as stale.
     pub app_started_at: time::OffsetDateTime,
+    /// Whether a restored printed pass is still waiting on the first tree print.
+    pub checks_loading: bool,
     /// Takes the working tree's snapshot before a turn's prompt goes out; `None` sends at once.
     pub presnap: Option<&'a crate::app::PreSnap>,
 }
@@ -153,7 +155,7 @@ pub struct Env<'a> {
 /// Builds the `Env` of a window from `App`'s fields, so the borrow stays on those fields and
 /// leaves the others (`md_cache`, the layout) free.
 macro_rules! env {
-    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr) => {
+    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr) => {
         Env {
             cmd_tx: &$app.cmd_tx,
             providers: &$app.providers,
@@ -166,6 +168,7 @@ macro_rules! env {
             media: &$app.media,
             workspace_last_edit: $ws_edit,
             app_started_at: $app.app_started_at,
+            checks_loading: $checks_loading,
             presnap: Some($presnap),
         }
     };
@@ -603,6 +606,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .and_then(|vm| app.workspace_last_edit_for(vm.multi.workspace_id, &vm.cwd)),
             _ => None,
         };
+        let checks_loading = match kind {
+            WindowKind::Session(id) => app
+                .sessions
+                .get(&id)
+                .is_some_and(|vm| app.checks_loading_for(vm.session.workspace_id, &vm.cwd)),
+            WindowKind::MultiSession(id) => app
+                .multi_sessions
+                .get(&id)
+                .is_some_and(|vm| app.checks_loading_for(vm.multi.workspace_id, &vm.cwd)),
+            _ => false,
+        };
         let taken = if collapsed {
             None
         } else {
@@ -660,7 +674,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ide_context.as_deref(),
             focused,
             &presnap,
-            pane_edit
+            pane_edit,
+            checks_loading
         );
         let is_maximized = app.layout.maximized_pane == Some(pane_id);
         let wid = pane_win_id(pane_id);
@@ -1003,7 +1018,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ide_context.as_deref(),
                             focused,
                             &presnap,
-                            pane_edit
+                            pane_edit,
+                            checks_loading
                         );
                         opens.extend(diff_modal_for(&ctx, id, vm, &env));
                     }
@@ -1024,7 +1040,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     ide_context.as_deref(),
                                     focused,
                                     &presnap,
-                                    pane_edit
+                                    pane_edit,
+                                    checks_loading
                                 );
                                 opens.extend(diff_modal_for(&ctx, sid, m, &env));
                             }

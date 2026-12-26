@@ -3111,7 +3111,7 @@ fn a_tree_print_timeout_is_not_retried_within_the_run() {
     proof_git(&repo, &["config", "filter.slow.required", "true"]);
     proof_write(&repo, "slow.txt", "two\n");
 
-    app.refresh_tree_print(repo.clone());
+    app.refresh_tree_print(repo.clone(), false);
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     while !app.tree_print_timed_out(&repo) {
         assert!(
@@ -3136,7 +3136,7 @@ fn a_tree_print_timeout_is_not_retried_within_the_run() {
     while let Ok(msg) = app.events_rx.try_recv() {
         app.on_msg(msg);
     }
-    app.refresh_tree_print(repo.clone());
+    app.refresh_tree_print(repo.clone(), false);
     std::thread::sleep(Duration::from_millis(200));
     while let Ok(msg) = app.events_rx.try_recv() {
         app.on_msg(msg);
@@ -3390,5 +3390,191 @@ fn triggered_check_names_clear_on_turn_end_errors_and_team_close() {
     app.on_app_event(status(SessionStatus::Closed));
     assert!(app.sessions.contains_key(&sid));
     assert!(app.sessions[&sid].running_checks.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn wait_for_first_tree_print(app: &mut App, root: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !app.tree_print_tried.contains(root) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "first tree print did not finish for {}",
+            root.display()
+        );
+        if let Ok(msg) = app
+            .events_rx
+            .recv_timeout(left.min(Duration::from_millis(100)))
+        {
+            app.on_msg(msg);
+        }
+    }
+}
+
+#[test]
+fn the_first_tree_print_starts_without_waiting_for_the_git_tick() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "a.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+    app.sessions.get_mut(&sid).unwrap().has_tree_print = true;
+
+    assert!(
+        app.checks_loading_for(ws, &repo),
+        "a restored printed pass loads from the first frame"
+    );
+    app.update(&egui::Context::default());
+    assert!(
+        app.tree_print_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&repo),
+        "the first print starts without waiting for the 5 s git tick"
+    );
+    wait_for_first_tree_print(&mut app, &repo);
+    assert!(!app.checks_loading_for(ws, &repo));
+    assert!(app
+        .workspace_last_edit_for(ws, &repo)
+        .is_some_and(|edit| edit.tree.is_some()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unsupported_first_tree_print_ends_loading_without_retrying() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let plain = dir.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &plain);
+    app.sessions.get_mut(&sid).unwrap().has_tree_print = true;
+
+    assert!(app.checks_loading_for(ws, &plain));
+    app.update(&egui::Context::default());
+    wait_for_first_tree_print(&mut app, &plain);
+    assert!(!app.checks_loading_for(ws, &plain));
+    assert!(app.workspace_last_edit_for(ws, &plain).is_none());
+    assert!(app.tree_print_tried.contains(&plain));
+    assert!(!app.tree_print_timed_out(&plain));
+    app.update(&egui::Context::default());
+    assert!(
+        app.tree_print_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "an unsupported root is not retried"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_roots_print_one_after_the_other() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let one = dir.join("one");
+    let two = dir.join("two");
+    for repo in [&one, &two] {
+        init_proof_repo(repo);
+        proof_write(repo, "a.txt", "one\n");
+        proof_git(repo, &["add", "."]);
+        proof_git(repo, &["commit", "-qm", "init"]);
+    }
+    let ws = WorkspaceId::new();
+    for repo in [&one, &two] {
+        let sid = SessionId::new();
+        proof_session(&mut app, ws, sid, repo);
+        app.sessions.get_mut(&sid).unwrap().has_tree_print = true;
+    }
+    app.update(&egui::Context::default());
+    let first = {
+        let inflight = app.tree_print_inflight.lock().unwrap();
+        assert_eq!(inflight.len(), 1, "only one root prints at a time");
+        inflight.iter().next().cloned().unwrap()
+    };
+    let second = if first == one {
+        two.clone()
+    } else {
+        one.clone()
+    };
+    wait_for_first_tree_print(&mut app, &first);
+    assert!(app.checks_loading_for(ws, &second));
+    assert!(app.tree_print_inflight.lock().unwrap().is_empty());
+    app.update(&egui::Context::default());
+    assert!(
+        app.tree_print_inflight.lock().unwrap().contains(&second),
+        "the second root starts once the first finishes"
+    );
+    wait_for_first_tree_print(&mut app, &second);
+    assert!(!app.checks_loading_for(ws, &one));
+    assert!(!app.checks_loading_for(ws, &two));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_tree_print_timeout_ends_loading_but_is_not_recorded() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, ".gitattributes", "slow.txt filter=slow\n");
+    proof_write(&repo, "slow.txt", "one\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let fifo = dir.join("blocked");
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    let filter = format!("read line < '{}'; cat", fifo.display());
+    proof_git(&repo, &["config", "filter.slow.clean", &filter]);
+    proof_git(&repo, &["config", "filter.slow.required", "true"]);
+    proof_write(&repo, "slow.txt", "two\n");
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+    app.sessions.get_mut(&sid).unwrap().has_tree_print = true;
+
+    app.refresh_tree_print(repo.clone(), true);
+    wait_for_first_tree_print(&mut app, &repo);
+    assert!(
+        !app.tree_print_timed_out(&repo),
+        "a first startup timeout does not disable prints"
+    );
+    assert!(!app.checks_loading_for(ws, &repo));
+    {
+        use std::io::Write;
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        let _ = writer.write_all(b"\n");
+    }
+
+    app.refresh_tree_print(repo.clone(), false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !app.tree_print_timed_out(&repo) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the second print did not time out"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(app.tree_print_timed_out(&repo));
+    {
+        use std::io::Write;
+        if let Ok(mut writer) = std::fs::OpenOptions::new().write(true).open(&fifo) {
+            let _ = writer.write_all(b"\n");
+        }
+    }
+    let _ = std::fs::remove_file(&fifo);
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

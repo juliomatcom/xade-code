@@ -242,6 +242,8 @@ pub(crate) struct TurnView<'a> {
     pub busy: bool,
     /// Check names triggered from the current card; they spin in place of their Run button.
     pub running_checks: &'a [String],
+    /// Restored printed passes are waiting on the first tree print.
+    pub checks_loading: bool,
     pub workspace_last_edit: Option<LastEdit>,
     pub app_started_at: OffsetDateTime,
 }
@@ -453,6 +455,7 @@ impl TurnView<'_> {
                                 current,
                                 busy: self.busy,
                                 running_checks: if current { self.running_checks } else { &[] },
+                                checks_loading: self.checks_loading,
                             },
                         );
                         click.action = card.action;

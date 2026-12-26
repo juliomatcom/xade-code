@@ -108,6 +108,7 @@ pub fn show(
                     &[],
                     env.workspace_last_edit,
                     env.app_started_at,
+                    env.checks_loading,
                 )
             }
         });
@@ -122,6 +123,7 @@ pub fn show(
         env.media,
         env.workspace_last_edit,
         env.app_started_at,
+        env.checks_loading,
     );
     flush_checks_actions(vm, env);
     out
@@ -808,6 +810,7 @@ fn subagent_window(
     media: &MediaCache,
     workspace_last_edit: Option<xade_proof::LastEdit>,
     app_started_at: time::OffsetDateTime,
+    checks_loading: bool,
 ) {
     if !vm.view_subagents {
         return;
@@ -835,6 +838,7 @@ fn subagent_window(
                 &[],
                 workspace_last_edit,
                 app_started_at,
+                checks_loading,
             );
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
         });
@@ -861,6 +865,7 @@ mod tests {
             presnap: None,
             workspace_last_edit: None,
             app_started_at: OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
             cmd_tx: tx,
             providers: &[],
             fork_targets: &[],

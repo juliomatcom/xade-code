@@ -460,6 +460,7 @@ pub fn show_rows_with_cut(
         workspace_last_edit,
         app_started_at,
         false,
+        false,
         &[],
         id,
     );
@@ -487,6 +488,7 @@ pub(crate) fn show_expanded_rows(
     app_started_at: OffsetDateTime,
     current: bool,
     busy: bool,
+    checks_loading: bool,
     running_checks: &[String],
     id: egui::Id,
 ) -> Option<ExpandedClick> {
@@ -514,6 +516,7 @@ pub(crate) fn show_expanded_rows(
         motion,
         workspace_last_edit,
         app_started_at,
+        checks_loading,
         allow_run,
         running_checks,
         id,
@@ -664,6 +667,7 @@ fn show_cut_and_rows(
     vessels: Option<vessel::Motion>,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    checks_loading: bool,
     allow_run: bool,
     running_checks: &[String],
     id: egui::Id,
@@ -681,7 +685,10 @@ fn show_cut_and_rows(
         let run_slot = !running_checks.is_empty()
             || (allow_run
                 && rows.iter().any(|row| {
-                    run_button_eligible(row.shown_status(workspace_last_edit, app_started_at))
+                    !check_loading(row, checks_loading, app_started_at)
+                        && run_button_eligible(
+                            row.shown_status(workspace_last_edit, app_started_at),
+                        )
                 }));
         for (index, row) in rows.iter().enumerate() {
             let clicked = expanded_row(
@@ -689,6 +696,7 @@ fn show_cut_and_rows(
                 row,
                 workspace_last_edit,
                 app_started_at,
+                checks_loading,
                 allow_run,
                 run_slot,
                 running_checks,
@@ -698,7 +706,11 @@ fn show_cut_and_rows(
             if let Some(motion) = vessels {
                 let size = egui::vec2(ui.available_width(), vessel::space());
                 let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
-                let status = row.shown_status(workspace_last_edit, app_started_at);
+                let status = if check_loading(row, checks_loading, app_started_at) {
+                    CheckStatus::OutOfDate
+                } else {
+                    row.shown_status(workspace_last_edit, app_started_at)
+                };
                 vessel::paint(ui, slot, status, motion, index);
             }
             if clicked.is_some() {
@@ -712,6 +724,21 @@ fn show_cut_and_rows(
 /// Whether a row gets the per-check Run button: not green and not already running.
 fn run_button_eligible(status: CheckStatus) -> bool {
     tone(status) != CheckTone::Passed && status != CheckStatus::Running
+}
+
+/// Whether a restored printed pass is waiting on the first tree print.
+pub(crate) fn check_loading(
+    row: &CheckRow,
+    checks_loading: bool,
+    app_started_at: OffsetDateTime,
+) -> bool {
+    checks_loading
+        && matches!(
+            row.status,
+            CheckStatus::Passed | CheckStatus::PassedReported
+        )
+        && row.tree.is_some()
+        && row.started_at.is_some_and(|at| at < app_started_at)
 }
 
 /// The checks shield, outlined in black like a CLI's mark; struck through while off.
@@ -1008,6 +1035,7 @@ fn expanded_row(
     row: &CheckRow,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    checks_loading: bool,
     allow_run: bool,
     run_slot: bool,
     running_checks: &[String],
@@ -1015,6 +1043,7 @@ fn expanded_row(
     index: usize,
 ) -> Option<ExpandedClick> {
     let status = row.shown_status(workspace_last_edit, app_started_at);
+    let loading = check_loading(row, checks_loading, app_started_at);
     let (icon, color) = badge_visual(tone(status));
     let width = ui.available_width();
     let slot = if run_slot {
@@ -1088,8 +1117,9 @@ fn expanded_row(
     let command_box_width = command_width + 2.0 * cmd_pad_x;
     let gap = 8.0;
     let running = status == CheckStatus::Running;
-    // A running row's spinner stands in for its icon.
-    let spinner_width = if running {
+    let spinner_left = running || loading;
+    // A running or loading row's spinner stands in for its icon.
+    let spinner_width = if spinner_left {
         ROW_SPINNER + ROW_SPINNER_GAP
     } else {
         0.0
@@ -1116,11 +1146,20 @@ fn expanded_row(
                 },
             );
         };
-    if !running {
+    if !spinner_left {
         append(&mut job, icon, body.clone(), color);
         append(&mut job, " ", body.clone(), color);
     }
-    append(&mut job, status_word(status), body.clone(), color);
+    if loading {
+        append(
+            &mut job,
+            crate::i18n::t().chat.checks_loading_word,
+            body.clone(),
+            theme::text_muted(),
+        );
+    } else {
+        append(&mut job, status_word(status), body.clone(), color);
+    }
     if row.was_failing && status == CheckStatus::Passed {
         append(
             &mut job,
@@ -1157,7 +1196,7 @@ fn expanded_row(
     );
     child.shrink_clip_rect(content_rect);
     child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-    if running {
+    if spinner_left {
         crate::ui::spinner(&mut child, ROW_SPINNER);
         child.add_space(ROW_SPINNER_GAP);
     }
@@ -1274,7 +1313,8 @@ fn expanded_row(
         }
     }
     let mut clicked = clicked_output.map(ExpandedClick::OpenOutput);
-    let spinning = running_checks.iter().any(|name| name == &row.name)
+    let spinning = !loading
+        && running_checks.iter().any(|name| name == &row.name)
         && status != CheckStatus::Running
         && tone(status) != CheckTone::Passed;
     if run_slot && spinning {
@@ -1293,7 +1333,7 @@ fn expanded_row(
             .interact(button_rect, id.with(("check_spin", index)), Sense::hover())
             .on_hover_text(tip);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
-    } else if run_slot && allow_run && run_button_eligible(status) {
+    } else if run_slot && allow_run && !loading && run_button_eligible(status) {
         let button_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
             egui::Vec2::splat(RUN_BUTTON_SIZE),
@@ -1709,6 +1749,7 @@ mod tests {
                 OffsetDateTime::UNIX_EPOCH,
                 false,
                 false,
+                false,
                 &[],
                 egui::Id::unique("row_test"),
                 0,
@@ -1718,6 +1759,7 @@ mod tests {
                 &short_row,
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
                 false,
                 false,
                 &[],

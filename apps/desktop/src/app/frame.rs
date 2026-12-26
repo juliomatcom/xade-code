@@ -90,8 +90,27 @@ impl App {
         printed.then(|| workspace_root_for(&self.home.workspaces, vm.multi.workspace_id, &vm.cwd))
     }
 
+    /// The first root still waiting on its first tree print, the focused root first, then the
+    /// other sessions with a stored print.
+    fn first_loading_tree_print_root(&self) -> Option<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(root) = self.shown_tree_print_root() {
+            roots.push(root);
+        }
+        for vm in self.sessions.values() {
+            if !vm.has_tree_print {
+                continue;
+            }
+            let root = workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots.into_iter().find(|root| self.tree_print_loading(root))
+    }
+
     /// Takes a fresh tree print of `root` off the UI thread, one at a time per root.
-    pub(super) fn refresh_tree_print(&mut self, root: PathBuf) {
+    pub(super) fn refresh_tree_print(&mut self, root: PathBuf, first: bool) {
         if self.tree_print_timed_out(&root)
             || !self
                 .tree_print_inflight
@@ -102,7 +121,6 @@ impl App {
             return;
         }
         let bridge = self.bridge.clone();
-        let inflight = Arc::clone(&self.tree_print_inflight);
         let timeouts = Arc::clone(&self.tree_print_timeouts);
         self.rt.spawn(async move {
             let started_at = OffsetDateTime::now_utc();
@@ -112,19 +130,19 @@ impl App {
                     ..Default::default()
                 },
                 Err(xade_proof::PrintError::TimedOut) => {
-                    timeouts
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(root.clone());
+                    // A slow first print at startup must not disable prints for the whole run;
+                    // the normal 5 s tick may retry and record a later timeout.
+                    if !first {
+                        timeouts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(root.clone());
+                    }
                     LastEdit::default()
                 }
                 Err(xade_proof::PrintError::Unsupported) => LastEdit::default(),
             };
-            inflight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&root);
-            bridge.send(UiMsg::WorkspaceEditTime { root, at });
+            bridge.send(UiMsg::TreePrintDone { root, at });
         });
     }
 
@@ -202,6 +220,18 @@ impl App {
         self.finish_restore();
         self.refresh_tree();
         self.run_due_import();
+        // Start the first tree print without waiting for the 5 s git tick, one at a time.
+        if self
+            .tree_print_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            if let Some(root) = self.first_loading_tree_print_root() {
+                let first = !self.tree_print_tried.contains(&root);
+                self.refresh_tree_print(root, first);
+            }
+        }
         ctx.request_repaint_after(running::POLL);
         if let Some(changed) = self.home.search_changed_at {
             let wait = home::SEARCH_DEBOUNCE.saturating_sub(changed.elapsed());
@@ -239,7 +269,8 @@ impl App {
                             self.refresh_git(r);
                         }
                         if let Some(root) = self.shown_tree_print_root() {
-                            self.refresh_tree_print(root);
+                            let first = !self.tree_print_tried.contains(&root);
+                            self.refresh_tree_print(root, first);
                         }
                     }
                     self.refresh_git(d);

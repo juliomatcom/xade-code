@@ -42,6 +42,7 @@ pub use transcript::*;
 pub(crate) use turn_card::*;
 
 /// Draws the transcript; returns a file link the user clicked.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     vm: &mut SessionVm,
@@ -50,6 +51,7 @@ pub fn show(
     team_handles: &[String],
     workspace_last_edit: Option<LastEdit>,
     app_started_at: time::OffsetDateTime,
+    checks_loading: bool,
 ) -> Option<ChatLink> {
     let t = &crate::i18n::t().chat;
     let mark_target = match vm.session.multi_session_id {
@@ -351,6 +353,7 @@ pub fn show(
                             checks_enabled,
                             busy,
                             running_checks,
+                            checks_loading,
                             workspace_last_edit,
                             app_started_at,
                         };

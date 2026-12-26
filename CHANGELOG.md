@@ -7,6 +7,7 @@
 
 ### Improvements 🙌
 - **Nonstop crystal check vessels**: check vessels now flow continuously while a result card is open and visible on screen (pausing automatically when collapsed or scrolled off-screen), with a ~90% filled rippling surface, rebounding waves, micro-splashes, and two-speed pipe bubbles that liven further on hover.
+- **Loading checks on startup**: after a restart, result cards show **Loading checks…** while Xade compares your working tree instead of briefly flashing passing checks as out of date.
 
 ## 0.62.0 - 2026-12-26
 

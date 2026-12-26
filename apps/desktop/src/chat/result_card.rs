@@ -508,6 +508,8 @@ pub struct CardView<'a> {
     pub busy: bool,
     /// Check names triggered from the current card; their rows spin and the Run buttons hide.
     pub running_checks: &'a [String],
+    /// Restored printed passes are waiting on the first tree print.
+    pub checks_loading: bool,
 }
 
 /// What the card asked for.
@@ -658,17 +660,28 @@ fn closed_state_status(state: ClosedState) -> CheckStatus {
 /// The checks in one state on the closed row: its mark and how many. The tooltip names them.
 struct ClosedItem {
     status: CheckStatus,
+    loading: bool,
     label: String,
     tooltip: String,
 }
 
-fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> {
+fn closed_items(
+    rows: &[CheckRow],
+    statuses: &[CheckStatus],
+    checks_loading: bool,
+    app_started_at: OffsetDateTime,
+) -> Vec<ClosedItem> {
     let t = &crate::i18n::t().chat;
     let mut groups = std::collections::BTreeMap::<ClosedState, Vec<&CheckRow>>::new();
+    let mut loading_rows: Vec<&CheckRow> = Vec::new();
     for (row, status) in rows.iter().zip(statuses) {
+        if checks::check_loading(row, checks_loading, app_started_at) {
+            loading_rows.push(row);
+            continue;
+        }
         groups.entry(closed_state(*status)).or_default().push(row);
     }
-    groups
+    let mut items: Vec<ClosedItem> = groups
         .into_iter()
         .map(|(state, group)| {
             let word = match state {
@@ -690,16 +703,34 @@ fn closed_items(rows: &[CheckRow], statuses: &[CheckStatus]) -> Vec<ClosedItem> 
                 .join("\n");
             ClosedItem {
                 status: closed_state_status(state),
+                loading: false,
                 label: word(group.len()),
                 tooltip,
             }
         })
-        .collect()
+        .collect();
+    if !loading_rows.is_empty() {
+        let tooltip = loading_rows
+            .iter()
+            .map(|row| match checks::duration_tooltip(row) {
+                Some(duration) => format!("{}\n{duration}", row.name),
+                None => row.name.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        items.push(ClosedItem {
+            status: CheckStatus::NotRun,
+            loading: true,
+            label: t.checks_loading.to_string(),
+            tooltip,
+        });
+    }
+    items
 }
 
 /// A count's width: its mark, or the loading ring while running, and its text.
 fn closed_item_width(ui: &egui::Ui, item: &ClosedItem) -> f32 {
-    let mark = if item.status == CheckStatus::Running {
+    let mark = if item.loading || item.status == CheckStatus::Running {
         CHECK_RING
     } else {
         CHECK_DOT
@@ -764,7 +795,17 @@ fn paint_closed_item(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, item: &C
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
     response.on_hover_text(item.tooltip.clone());
 
-    let mark = if item.status == CheckStatus::Running {
+    let mark = if item.loading {
+        let box_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - CHECK_RING / 2.0),
+            egui::Vec2::splat(CHECK_RING),
+        );
+        crate::ui::paint_spinner(
+            ui.painter(),
+            egui::Rect::from_center_size(box_rect.center(), egui::Vec2::splat(12.0)),
+        );
+        CHECK_RING
+    } else if item.status == CheckStatus::Running {
         let ring = egui::Rect::from_min_size(
             egui::pos2(rect.left(), rect.center().y - CHECK_RING / 2.0),
             egui::Vec2::splat(CHECK_RING),
@@ -775,13 +816,18 @@ fn paint_closed_item(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, item: &C
         paint_check_mark(ui, rect, look.dot, look.hollow);
         CHECK_DOT
     };
+    let color = if item.loading {
+        theme::text_muted()
+    } else {
+        theme::text()
+    };
     let painter = ui.painter().with_clip_rect(rect);
-    let galley = painter.layout_no_wrap(label, body_font(ui), theme::text());
+    let galley = painter.layout_no_wrap(label, body_font(ui), color);
     let pos = egui::pos2(
         rect.left() + mark + CHECK_DOT_GAP,
         rect.center().y - galley.size().y / 2.0,
     );
-    painter.galley(pos, galley, theme::text());
+    painter.galley(pos, galley, color);
 }
 
 /// The closed row's counts, each in full, scrolling sideways in `rect` when they do not fit. A
@@ -1276,7 +1322,13 @@ fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
         &(crate::i18n::t().chat.result_files)(view.files.len()),
         changes_summary::review_icon_width(ui, view.review, view.reviewers),
     );
-    (closed_items_width(ui, &closed_items(&view.data.checks, &statuses))
+    let items = closed_items(
+        &view.data.checks,
+        &statuses,
+        view.checks_loading,
+        view.app_started_at,
+    );
+    (closed_items_width(ui, &items)
         + changes_summary::CARD_GAP
         + (wide.right() - right.left_edge)
         + 2.0 * changes_summary::CARD_ROW_PAD)
@@ -1365,7 +1417,12 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             );
         }
     } else {
-        let items = closed_items(&view.data.checks, &statuses);
+        let items = closed_items(
+            &view.data.checks,
+            &statuses,
+            view.checks_loading,
+            view.app_started_at,
+        );
         scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items);
     }
 
@@ -1475,6 +1532,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.app_started_at,
                     view.current,
                     view.busy,
+                    view.checks_loading,
                     view.running_checks,
                     egui::Id::unique(("result_checks", view.id)),
                 ) {
@@ -2150,6 +2208,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -2240,6 +2299,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -2330,6 +2390,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -2454,6 +2515,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -2580,6 +2642,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -2767,6 +2830,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: false,
                                 busy: false,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -2876,7 +2940,7 @@ mod tests {
                 tree: None,
             })
             .collect();
-        let items = closed_items(&rows, &statuses);
+        let items = closed_items(&rows, &statuses, false, OffsetDateTime::UNIX_EPOCH);
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -2917,11 +2981,11 @@ mod tests {
                 output_call: None,
                 tree: None,
             };
-            let one = closed_items(&[row(0)], &[status]);
+            let one = closed_items(&[row(0)], &[status], false, OffsetDateTime::UNIX_EPOCH);
             assert!(one[0].label.starts_with("1 "), "{}", one[0].label);
             assert_eq!(one[0].tooltip, "check 0", "the names stay in the tip");
             let rows: Vec<CheckRow> = (0..5).map(row).collect();
-            let group = closed_items(&rows, &[status; 5]);
+            let group = closed_items(&rows, &[status; 5], false, OffsetDateTime::UNIX_EPOCH);
             assert_eq!(group.len(), 1);
             assert!(group[0].label.starts_with("5 "), "{}", group[0].label);
             assert_eq!(group[0].status, status);
@@ -2949,6 +3013,7 @@ mod tests {
                         } else {
                             CheckStatus::NotRun
                         },
+                        loading: false,
                         label: "lint".into(),
                         tooltip: "lint".into(),
                     };
@@ -3334,6 +3399,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: true,
                                 busy: false,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -3741,6 +3807,7 @@ mod tests {
                                         checks_enabled: state.checks_enabled,
                                         current: state.current,
                                         busy: false,
+                                        checks_loading: false,
                                         running_checks: &[],
                                     },
                                 );
@@ -3764,6 +3831,7 @@ mod tests {
                                         checks_enabled: true,
                                         current: false,
                                         busy: false,
+                                        checks_loading: false,
                                         running_checks: &[],
                                     },
                                 );
@@ -3889,6 +3957,7 @@ mod tests {
                             checks_enabled: state.checks_enabled,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -4017,6 +4086,7 @@ mod tests {
                                 checks_enabled: false,
                                 current: state.current,
                                 busy: state.busy,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -4127,6 +4197,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -4236,6 +4307,7 @@ mod tests {
                                 checks_enabled: true,
                                 current: state.current,
                                 busy: state.busy,
+                                checks_loading: false,
                                 running_checks: &[],
                             },
                         );
@@ -4326,6 +4398,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -4360,7 +4433,12 @@ mod tests {
             output_call: None,
             tree: None,
         };
-        let items = closed_items(&[row], &[CheckStatus::Passed]);
+        let items = closed_items(
+            &[row],
+            &[CheckStatus::Passed],
+            false,
+            OffsetDateTime::UNIX_EPOCH,
+        );
         assert_eq!(
             items[0].tooltip,
             "tests\nCommand took 2m 05s, including any approval wait"
@@ -4450,6 +4528,7 @@ mod tests {
                                     checks_enabled: state.checks_enabled,
                                     current: state.current,
                                     busy: false,
+                                    checks_loading: false,
                                     running_checks: &[],
                                 },
                             );
@@ -4535,6 +4614,7 @@ mod tests {
                             checks_enabled: true,
                             current: true,
                             busy: false,
+                            checks_loading: false,
                             running_checks: &[],
                         },
                     );
@@ -4625,6 +4705,9 @@ mod tests {
         current: bool,
         busy: bool,
         running_checks: Vec<String>,
+        checks_loading: bool,
+        workspace_last_edit: Option<LastEdit>,
+        app_started_at: OffsetDateTime,
         action: Option<ResultCardAction>,
     }
 
@@ -4642,12 +4725,36 @@ mod tests {
         busy: bool,
         running_checks: Vec<String>,
     ) -> egui_kittest::Harness<'static, RunCardState> {
+        run_card_harness_state(
+            data,
+            current,
+            busy,
+            running_checks,
+            false,
+            None,
+            OffsetDateTime::UNIX_EPOCH,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_card_harness_state(
+        data: TurnResultData,
+        current: bool,
+        busy: bool,
+        running_checks: Vec<String>,
+        checks_loading: bool,
+        workspace_last_edit: Option<LastEdit>,
+        app_started_at: OffsetDateTime,
+    ) -> egui_kittest::Harness<'static, RunCardState> {
         let state = RunCardState {
             data,
             media: MediaCache::default(),
             current,
             busy,
             running_checks,
+            checks_loading,
+            workspace_last_edit,
+            app_started_at,
             action: None,
         };
         let mut h = egui_kittest::Harness::builder()
@@ -4662,8 +4769,8 @@ mod tests {
                             id: Uuid::nil(),
                             data: &state.data,
                             cwd: Path::new("/tmp"),
-                            workspace_last_edit: None,
-                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            workspace_last_edit: state.workspace_last_edit,
+                            app_started_at: state.app_started_at,
                             files: &[],
                             source: Source::Edits,
                             reviewers: &[],
@@ -4673,6 +4780,7 @@ mod tests {
                             checks_enabled: true,
                             current: state.current,
                             busy: state.busy,
+                            checks_loading: state.checks_loading,
                             running_checks: if state.current {
                                 &state.running_checks
                             } else {
@@ -4704,6 +4812,147 @@ mod tests {
             output_call: None,
             tree: None,
         }
+    }
+
+    fn loading_fixture() -> (OffsetDateTime, xade_proof::TreePrint, CheckRow) {
+        let app_started_at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let started_at = app_started_at - Duration::seconds(100);
+        let print = xade_proof::TreePrint {
+            files: [1; 16],
+            locks: [2; 16],
+        };
+        let row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: Some(started_at),
+            ended_at: Some(started_at + Duration::seconds(1)),
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: Some(print),
+        };
+        (app_started_at, print, row)
+    }
+
+    #[test]
+    fn restored_printed_passes_show_loading_until_the_tree_print_arrives() {
+        use egui_kittest::kittest::Queryable;
+        let t = crate::i18n::EN.chat;
+        let (app_started_at, print, row) = loading_fixture();
+
+        let mut loading = run_card_harness_state(
+            TurnResultData {
+                checks: vec![row.clone()],
+                ..Default::default()
+            },
+            true,
+            false,
+            Vec::new(),
+            true,
+            None,
+            app_started_at,
+        );
+        assert!(loading.query_by_label(t.checks_loading).is_some());
+        assert!(loading.query_by_label("1 out of date").is_none());
+        loading.get_by_label(t.result_show_checks_files).click();
+        loading.run_steps(2);
+        assert!(
+            loading.query_by_label_contains("Loading  tests").is_some(),
+            "the expanded loading row says Loading"
+        );
+        assert!(loading.query_by_label("Run tests").is_none());
+        assert!(loading.query_by_label_contains("Out of date").is_none());
+        assert!(
+            spinner_shapes(&loading) >= 2,
+            "loading item and expanded row both spin"
+        );
+
+        let mut failed_and_loading = run_card_harness_state(
+            TurnResultData {
+                checks: vec![
+                    run_row(CheckStatus::Failed, "build", "cargo build"),
+                    row.clone(),
+                ],
+                ..Default::default()
+            },
+            true,
+            false,
+            Vec::new(),
+            true,
+            None,
+            app_started_at,
+        );
+        failed_and_loading
+            .get_by_label(t.result_show_checks_files)
+            .click();
+        failed_and_loading.run_steps(2);
+        assert!(failed_and_loading.query_by_label("1 failed").is_some());
+        assert!(failed_and_loading
+            .query_by_label(t.checks_loading)
+            .is_some());
+
+        let mut no_print = row.clone();
+        no_print.tree = None;
+        let h = run_card_harness_state(
+            TurnResultData {
+                checks: vec![no_print],
+                ..Default::default()
+            },
+            true,
+            false,
+            Vec::new(),
+            true,
+            None,
+            app_started_at,
+        );
+        assert!(h.query_by_label("1 out of date").is_some());
+        assert!(h.query_by_label(t.checks_loading).is_none());
+
+        let matched = Some(LastEdit {
+            files: None,
+            locks: None,
+            tree: Some((print, app_started_at)),
+        });
+        let h = run_card_harness_state(
+            TurnResultData {
+                checks: vec![row.clone()],
+                ..Default::default()
+            },
+            true,
+            false,
+            Vec::new(),
+            false,
+            matched,
+            app_started_at,
+        );
+        assert!(h.query_by_label("1 passed").is_some());
+        assert!(h.query_by_label(t.checks_loading).is_none());
+
+        let other = xade_proof::TreePrint {
+            files: [3; 16],
+            locks: [4; 16],
+        };
+        let h = run_card_harness_state(
+            TurnResultData {
+                checks: vec![row],
+                ..Default::default()
+            },
+            true,
+            false,
+            Vec::new(),
+            false,
+            Some(LastEdit {
+                files: None,
+                locks: None,
+                tree: Some((other, app_started_at)),
+            }),
+            app_started_at,
+        );
+        assert!(h.query_by_label("1 out of date").is_some());
+        assert!(h.query_by_label(t.checks_loading).is_none());
     }
 
     #[test]

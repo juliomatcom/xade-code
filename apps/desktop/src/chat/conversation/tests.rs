@@ -230,6 +230,7 @@ fn render_at(vm: &mut SessionVm, cards: Cards, width: f32) -> Vec<probe::Row> {
                         &[],
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        false,
                     )
                 });
         });
@@ -273,6 +274,7 @@ fn render_loaded_at(
                         &[],
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        false,
                     )
                 });
         });
@@ -461,6 +463,7 @@ fn a_long_user_message_shows_a_head_until_expanded() {
                         &[],
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        false,
                     )
                 });
         })
@@ -637,6 +640,7 @@ fn y_of(
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         found = out.shapes.iter().find_map(|c| find(&c.shape, needle));
@@ -842,6 +846,7 @@ fn current_match_tops(ctx: &egui::Context, vm: &mut SessionVm, frames: usize) ->
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         found.clear();
@@ -928,6 +933,7 @@ fn streaming_right_after_send_keeps_sticking_to_bottom() {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         let found = out.shapes.iter().find_map(|c| find(&c.shape, needle));
@@ -1034,6 +1040,7 @@ fn user_and_assistant_messages_show_their_time_on_a_line_above_at_the_right() {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         shapes.clear();
@@ -1107,6 +1114,7 @@ fn card_harness_at(
                     &[],
                     workspace_last_edit,
                     app_started_at,
+                    false,
                 );
             },
             state,
@@ -1352,6 +1360,7 @@ fn bench_chat_500_messages() {
             &[],
             None,
             OffsetDateTime::UNIX_EPOCH,
+            false,
         );
     });
     // Scrolling up through the history, after the warm-up frames settle at the bottom.
@@ -1368,6 +1377,7 @@ fn bench_chat_500_messages() {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         },
     );
@@ -1431,6 +1441,7 @@ fn multiline_error_starts_collapsed_in_conversation() {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         texts.clear();
@@ -1499,6 +1510,7 @@ fn drawn_texts(v: &mut SessionVm) -> Vec<(String, egui::Rect)> {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         shapes.clear();
@@ -3977,6 +3989,7 @@ fn a_result_card_without_a_picture_has_no_picture_gap() {
                         &[],
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        false,
                     );
                 },
                 state,
@@ -4063,6 +4076,7 @@ fn erased_messages_stay_as_copies_while_they_fade_and_then_go() {
                 &[],
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                false,
             );
         });
         fn walk(s: &egui::Shape, out: &mut Vec<String>) {

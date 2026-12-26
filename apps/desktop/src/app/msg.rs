@@ -137,6 +137,11 @@ pub enum UiMsg {
         root: PathBuf,
         at: xade_proof::LastEdit,
     },
+    /// A tree print attempt for `root` finished (the first result ends loading).
+    TreePrintDone {
+        root: PathBuf,
+        at: xade_proof::LastEdit,
+    },
     /// The repo around `dir`, if any, found off the UI thread. `workspace_id` is the workspace
     /// the folder is in; `session` follows the repo when an agent's edit started the lookup.
     RepoResolved {

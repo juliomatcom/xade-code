@@ -20,6 +20,7 @@ fn type_lines(width: f32, lines: &[String]) -> Vec<Seen> {
         presnap: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],

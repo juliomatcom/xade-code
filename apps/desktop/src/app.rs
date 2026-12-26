@@ -217,6 +217,8 @@ pub struct App {
     tree_print_inflight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// Workspace roots whose tree print timed out in this run.
     tree_print_timeouts: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// Workspace roots whose first tree print has finished, with any result (UI thread only).
+    tree_print_tried: HashSet<PathBuf>,
     /// An initial `xade <path>` session waiting for providers still running their preflight,
     /// recording the target workspace in case `home.scope` changes while waiting.
     deferred_new_session: Option<WorkspaceId>,
@@ -619,6 +621,23 @@ impl App {
         self.workspace_last_edit.get(&root).copied()
     }
 
+    /// Whether `root`'s first tree print has not finished yet, so restored printed passes show
+    /// as loading instead of out of date.
+    fn tree_print_loading(&self, root: &Path) -> bool {
+        !self
+            .workspace_last_edit
+            .get(root)
+            .is_some_and(|edit| edit.tree.is_some())
+            && !self.tree_print_tried.contains(root)
+            && !self.tree_print_timed_out(root)
+    }
+
+    /// Whether a session's restored printed checks are still waiting on the first tree print.
+    pub(crate) fn checks_loading_for(&self, workspace_id: WorkspaceId, cwd: &Path) -> bool {
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, cwd);
+        self.tree_print_loading(&root)
+    }
+
     /// Points shader views at the binary re-run as the sandbox child (tests).
     pub fn set_sandbox_exe(&self, exe: PathBuf) {
         self.media.shaders.set_sandbox_exe(exe);
@@ -721,6 +740,7 @@ impl App {
             workspace_last_edit: HashMap::new(),
             tree_print_inflight: Default::default(),
             tree_print_timeouts: Default::default(),
+            tree_print_tried: HashSet::new(),
             deferred_new_session: None,
             last_provider_loaded: false,
             editors: Editors::default(),
@@ -920,6 +940,7 @@ impl App {
             workspace_last_edit: HashMap::new(),
             tree_print_inflight: Default::default(),
             tree_print_timeouts: Default::default(),
+            tree_print_tried: HashSet::new(),
             deferred_new_session: None,
             last_provider_loaded: true,
             editors: Editors::default(),
@@ -1372,7 +1393,18 @@ impl App {
                 if (at.files.is_some() || at.locks.is_some())
                     && self.shown_tree_print_root().as_deref() == Some(root.as_path())
                 {
-                    self.refresh_tree_print(root);
+                    let first = !self.tree_print_tried.contains(&root);
+                    self.refresh_tree_print(root, first);
+                }
+            }
+            UiMsg::TreePrintDone { root, at } => {
+                self.tree_print_inflight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&root);
+                self.tree_print_tried.insert(root.clone());
+                if at != LastEdit::default() {
+                    self.merge_workspace_edit(root, at);
                 }
             }
             UiMsg::CheckPrint {
