@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.62.0 - 2026-12-26
+
+### New ✨
+- **Check vessels**: in an opened result card, every check row has a crystal tube under it that fills green when the check passed and red when it failed, and stays empty otherwise (skipped, out of date, or not confirmed). The liquid moves while the pointer is over the rows. On by default; turn it off with **Check vessels** in **Settings > Chat**.
+
+### Improvements 🙌
+- **Xade signs checked results**: the result card with checks is now signed by the Xade icon, outlined like the agent icons, instead of the shield. It fades while checks are off. The composer's shield switch is unchanged.
+
 ## 0.61.0 - 2026-12-25
 
 ### New ✨
