@@ -1,7 +1,7 @@
-//! The crystal vessel under a result card's check row: a faceted tube of glass that fills ~90%
-//! with green liquid when the check passed and red when it failed, and stays empty otherwise.
-//! While the card is open and visible the liquid keeps flowing; empty or hidden vessels cost no
-//! frames.
+//! The crystal vessel at the bottom of a result card's first row: a faceted tube of glass that
+//! fills with green liquid when the card's checks passed and red when one failed, stays half full
+//! while a check is in progress, and stays empty otherwise. It flows continuously while the card is
+//! visible, open or closed; empty or hidden vessels cost no frames.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -11,11 +11,11 @@ use xade_proof::CheckStatus;
 
 use crate::settings::theme;
 
-/// While filling or hovered: a brisk frame rate.
+/// While filling, draining, mixing or hovered: a brisk frame rate.
 const FRAME_FAST: Duration = Duration::from_millis(16);
 /// Steady nonstop flow at rest.
 const FRAME_REST: Duration = Duration::from_millis(33);
-/// The height a vessel takes under its row, the gap around it included.
+/// The height the card's vessel takes under its first row, the gap around it included.
 const SPACE: f32 = 14.0;
 const HALF: f32 = 5.0;
 /// The length of each pointed end.
@@ -30,20 +30,27 @@ const WALL_SPEED: f32 = 115.0;
 /// Fixed spacing and period of the surface micro-splashes.
 const SPLASH_SPACING: f32 = 64.0;
 const SPLASH_PERIOD: f64 = 0.95;
-/// Seconds before the first vessel starts to fill, between one and the next, and to fill one.
+/// Seconds before the first fill starts, and the full fill duration.
 const DELAY: f64 = 0.12;
-const STAGGER: f64 = 0.09;
 const FILL: f64 = 0.85;
+/// Shortest transition between fill levels.
+const MIN_FILL: f64 = 0.35;
+/// Seconds for one color to mix across the tube to another.
+const MIX: f64 = 0.75;
+/// Half-width of the feathered color mix front.
+const MIX_HALF: f32 = 28.0;
 const TAU: f64 = std::f64::consts::TAU;
 /// The three wave components sum to at most this much.
 const WAVE_SUM: f32 = 2.35;
+/// A fixed wave phase seed (the single card vessel has no row index).
+const WAVE_SEED: f32 = 0.0;
 
 thread_local! {
     /// Per thread, which is the UI's: row height estimates have no context to read it from.
     static ENABLED: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Sets whether check rows have their vessels (`checks_vessels`, on by default).
+/// Sets whether result cards have their crystal vessel (`checks_vessels`, on by default).
 pub(crate) fn set_enabled(enabled: bool) {
     ENABLED.set(enabled);
 }
@@ -52,7 +59,7 @@ pub(crate) fn enabled() -> bool {
     ENABLED.get()
 }
 
-/// The height the vessel under each row takes; none while they are off.
+/// The height the card's vessel takes; none while it is off.
 pub(crate) fn space() -> f32 {
     if enabled() {
         SPACE
@@ -61,14 +68,36 @@ pub(crate) fn space() -> f32 {
     }
 }
 
-/// What the vessels of one card share in a frame.
+/// The stored animation of one card's vessel.
+#[derive(Clone, Copy)]
+struct FillState {
+    /// The status whose color is currently on screen.
+    status: CheckStatus,
+    /// The previous color while a color mix is still sweeping across the tube.
+    prev_status: Option<CheckStatus>,
+    from: f32,
+    target: f32,
+    started_at: f64,
+    duration: f64,
+    delay: f64,
+    /// When the current color first started filling, so waves stay alive through level changes.
+    colored_since: f64,
+    /// When the current color mix started.
+    mix_since: f64,
+}
+
+/// What the card's vessel carries in a frame.
 #[derive(Clone, Copy)]
 pub(crate) struct Motion {
-    /// Seconds since the card opened.
-    open_for: f64,
-    /// How much the pointer is over the rows, 0 to 1.
+    /// On-screen status/color.
+    status: CheckStatus,
+    prev_status: Option<CheckStatus>,
+    level: f32,
+    target: f32,
+    moving: bool,
+    flow_in: f32,
+    mix_t: f32,
     hover: f32,
-    /// Whether the pointer is over the rows this frame.
     hovered: bool,
 }
 
@@ -77,37 +106,225 @@ impl Motion {
     fn lively(self) -> f32 {
         0.6 + 0.4 * self.hover
     }
+
+    fn color_at(&self, x: f32, rect: Rect, front: f32) -> Color32 {
+        match (color_for(self.status), self.prev_status.and_then(color_for)) {
+            (Some(new), Some(old)) => {
+                let sweep = (front - rect.left()).max(0.0) + 2.0 * MIX_HALF;
+                let mix_x = (rect.left() - MIX_HALF) + sweep * self.mix_t;
+                let mut u = (((mix_x - x) / (2.0 * MIX_HALF)) + 0.5).clamp(0.0, 1.0);
+                u = u * u * (3.0 - 2.0 * u);
+                old.lerp_to_gamma(new, u)
+            }
+            (Some(new), None) => new,
+            (None, Some(old)) => old,
+            (None, None) => Color32::TRANSPARENT,
+        }
+    }
+
+    fn top_color(&self) -> Color32 {
+        match (color_for(self.status), self.prev_status.and_then(color_for)) {
+            (Some(new), Some(old)) => old.lerp_to_gamma(new, self.mix_t),
+            (Some(new), None) => new,
+            (None, Some(old)) => old,
+            (None, None) => Color32::TRANSPARENT,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        color_for(self.status).is_none()
+            && color_for(self.prev_status.unwrap_or(CheckStatus::NotRun)).is_none()
+    }
 }
 
-fn opened_id(card: egui::Id) -> egui::Id {
-    card.with("vessels_opened")
+fn color_for(status: CheckStatus) -> Option<Color32> {
+    match status {
+        CheckStatus::Passed => Some(theme::indicator_ok()),
+        // Blood is deeper than the warning red of the text.
+        CheckStatus::Failed => Some(shaded(theme::indicator_danger(), -0.25)),
+        _ => None,
+    }
 }
 
-/// Forgets that `card` was open, so its vessels fill again the next time.
-pub(crate) fn close(ctx: &egui::Context, card: egui::Id) {
-    ctx.data_mut(|d| d.remove_temp::<f64>(opened_id(card)));
+fn target_for(status: CheckStatus, half: bool) -> f32 {
+    if color_for(status).is_some() {
+        if half {
+            0.5
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
 }
 
-/// The motion of `card`'s vessels, drawn over `rows`; painting asks for frames.
-pub(crate) fn motion(ui: &egui::Ui, card: egui::Id, rows: Rect) -> Motion {
-    let now = ui.input(|i| i.time);
-    let opened = ui.data_mut(|d| *d.get_temp_mut_or(opened_id(card), now));
-    let open_for = now - opened;
-    let hovered = ui.rect_contains_pointer(rows);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(card.with("vessels"), hovered, 0.25);
+fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn fill_duration(from: f32, target: f32) -> f64 {
+    (FILL * f64::from((target - from).abs())).max(MIN_FILL)
+}
+
+fn current_level(state: &FillState, now: f64) -> f32 {
+    let t =
+        ((now - state.started_at - state.delay) / state.duration.max(0.001)).clamp(0.0, 1.0) as f32;
+    state.from + (state.target - state.from) * ease(t)
+}
+
+fn mix_progress(state: &FillState, now: f64) -> f32 {
+    if state.prev_status.is_some() {
+        ((now - state.mix_since) / MIX).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn advance(prev: Option<FillState>, wanted: CheckStatus, half: bool, now: f64) -> FillState {
+    let wanted_color = color_for(wanted).is_some();
+    let target = target_for(wanted, half);
+    let Some(mut state) = prev else {
+        return FillState {
+            status: if wanted_color {
+                wanted
+            } else {
+                CheckStatus::NotRun
+            },
+            prev_status: None,
+            from: 0.0,
+            target,
+            started_at: now,
+            duration: fill_duration(0.0, target),
+            delay: if wanted_color { DELAY } else { 0.0 },
+            colored_since: now,
+            mix_since: now,
+        };
+    };
+    let current = current_level(&state, now);
+    if state.prev_status.is_some() && mix_progress(&state, now) >= 1.0 {
+        state.prev_status = None;
+    }
+    // Fully drained: nobody draws the old color or continues a mix.
+    if current <= 0.001 && state.target <= 0.001 {
+        let needs_reset = state.status != CheckStatus::NotRun || state.prev_status.is_some();
+        if needs_reset {
+            state.status = CheckStatus::NotRun;
+            state.prev_status = None;
+            state.from = 0.0;
+            state.target = 0.0;
+            state.started_at = now;
+            state.duration = MIN_FILL;
+            state.delay = 0.0;
+        }
+        if !wanted_color {
+            return state;
+        }
+    }
+    // A color mix sweeps to the front while any target/level move starts at once.
+    if state.prev_status.is_some() {
+        if (state.target - target).abs() > 0.001 {
+            state.from = current;
+            state.target = target;
+            state.started_at = now;
+            state.delay = 0.0;
+            state.duration = fill_duration(state.from, target);
+        }
+        return state;
+    }
+    if wanted_color {
+        if state.status == wanted {
+            if (state.target - target).abs() > 0.001 {
+                state.from = current;
+                state.target = target;
+                state.started_at = now;
+                state.delay = 0.0;
+                state.duration = fill_duration(state.from, target);
+            }
+            return state;
+        }
+        if current > 0.001 && color_for(state.status).is_some() {
+            // Color-to-color change: keep flowing from the current level while the new color
+            // sweeps in from the left.
+            state.prev_status = Some(state.status);
+            state.status = wanted;
+            state.mix_since = now;
+            state.from = current;
+            state.target = target;
+            state.started_at = now;
+            state.delay = 0.0;
+            state.duration = fill_duration(state.from, target);
+        } else {
+            // Starting from empty: a plain fill without a mix.
+            state.status = wanted;
+            state.prev_status = None;
+            state.from = 0.0;
+            state.target = target;
+            state.started_at = now;
+            state.delay = 0.0;
+            state.duration = fill_duration(0.0, target);
+            state.colored_since = now;
+            state.mix_since = now;
+        }
+        return state;
+    }
+    // Wanted empty.
+    if state.status == CheckStatus::NotRun {
+        state.prev_status = None;
+        state.from = 0.0;
+        state.target = 0.0;
+        return state;
+    }
+    if state.target.abs() > 0.001 {
+        state.from = current;
+        state.target = 0.0;
+        state.started_at = now;
+        state.delay = 0.0;
+        state.duration = fill_duration(state.from, 0.0);
+    }
+    state
+}
+
+fn snapshot(state: FillState, now: f64, hover: f32, hovered: bool) -> Motion {
+    let level = current_level(&state, now);
+    let moving = (level - state.target).abs() > 0.001;
+    let mix_t = mix_progress(&state, now);
+    let colored =
+        color_for(state.status).is_some() || state.prev_status.and_then(color_for).is_some();
+    let flow_in = if colored {
+        ((now - state.colored_since - DELAY - FILL) / 0.4).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     Motion {
-        open_for,
+        status: state.status,
+        prev_status: state.prev_status,
+        level,
+        target: state.target,
+        moving,
+        flow_in,
+        mix_t,
         hover,
         hovered,
     }
 }
 
-/// How full the `index`th vessel is, 0 to 1: it rushes in and settles.
-fn level(open_for: f64, index: usize) -> f32 {
-    let t = ((open_for - DELAY - STAGGER * index as f64) / FILL).clamp(0.0, 1.0) as f32;
-    1.0 - (1.0 - t).powi(3)
+/// The motion of `card`'s vessel, drawn over `rows`; painting asks for frames.
+pub(crate) fn motion(
+    ui: &egui::Ui,
+    card: egui::Id,
+    rows: Rect,
+    status: CheckStatus,
+    half: bool,
+) -> Motion {
+    let now = ui.input(|i| i.time);
+    let stored = ui.data(|d| d.get_temp::<FillState>(card.with("vessel_fill")));
+    let state = advance(stored, status, half, now);
+    ui.data_mut(|d| d.insert_temp(card.with("vessel_fill"), state));
+    let hovered = ui.rect_contains_pointer(rows);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(card.with("vessel"), hovered, 0.25);
+    snapshot(state, now, hover, hovered)
 }
 
 /// A repeating phase in 0..1 for `time` in seconds; raw time never wraps at 1000 s.
@@ -192,13 +409,13 @@ struct Wave {
     value: f32,
 }
 
-fn waves(x: f32, rect: Rect, now: f64, seed: f32) -> Wave {
+fn waves(x: f32, rect: Rect, now: f64) -> Wave {
     let dx = x - rect.left();
     let right_zone = (dx / rect.width().max(1.0) - 0.35).clamp(0.0, 0.65) / 0.65;
-    let fwd1 = (dx * 0.052 - cycle(now, 0.75) * TAU as f32 + seed).sin();
-    let fwd2 = 0.42 * (dx * 0.098 - cycle(now, 0.52) * TAU as f32 + seed * 1.7).sin();
+    let fwd1 = (dx * 0.052 - cycle(now, 0.75) * TAU as f32 + WAVE_SEED).sin();
+    let fwd2 = 0.42 * (dx * 0.098 - cycle(now, 0.52) * TAU as f32 + WAVE_SEED * 1.7).sin();
     let reb = (0.38 + 0.55 * right_zone)
-        * (dx * 0.074 + cycle(now, 0.92) * TAU as f32 - seed * 2.3).sin();
+        * (dx * 0.074 + cycle(now, 0.92) * TAU as f32 - WAVE_SEED * 2.3).sin();
     Wave {
         fwd1,
         reb,
@@ -209,16 +426,9 @@ fn waves(x: f32, rect: Rect, now: f64, seed: f32) -> Wave {
 
 /// The liquid surface (`y` relative to the rect's center), the inner half-height and the waves at
 /// `x`. Waves stay inside the inner crystal height and strictly inside `slot`.
-fn surface(
-    rect: Rect,
-    x: f32,
-    now: f64,
-    motion: Motion,
-    seed: f32,
-    flow_in: f32,
-) -> (f32, f32, Wave) {
+fn surface(rect: Rect, x: f32, now: f64, motion: Motion, flow_in: f32) -> (f32, f32, Wave) {
     let ih = inner(rect, x);
-    let wave = waves(x, rect, now, seed);
+    let wave = waves(x, rect, now);
     let amp = (0.18 + 0.07 * motion.hover) * ih * tip_taper(rect, x) * flow_in;
     let surf_base = -ih * 0.74;
     let surf = (surf_base + wave.value * amp).clamp(-ih, ih * 0.5);
@@ -248,16 +458,9 @@ fn liquid_columns(rect: Rect, front: f32) -> Vec<f32> {
     xs
 }
 
-/// The liquid from the left end up to `front`, as one multi-column mesh with a waving surface.
-fn liquid(
-    rect: Rect,
-    color: Color32,
-    front: f32,
-    now: f64,
-    motion: Motion,
-    seed: f32,
-    flow_in: f32,
-) -> epaint::Mesh {
+/// The liquid from the left end up to the mesh front, as one multi-column mesh with a waving
+/// surface and the color mix sweeping across `mix_front`.
+fn liquid(rect: Rect, motion: Motion, front: f32, mix_front: f32, now: f64) -> epaint::Mesh {
     let mut mesh = epaint::Mesh::default();
     let xs = liquid_columns(rect, front);
     if xs.len() < 2 {
@@ -267,12 +470,13 @@ fn liquid(
     const STOPS: [f32; 10] = [0.0, 0.07, 0.20, 0.38, 0.56, 0.74, 0.88, 0.92, 0.96, 1.0];
     let lively = motion.lively();
     for &x in &xs {
-        let (surf, ih, wave) = surface(rect, x, now, motion, seed, flow_in);
+        let (surf, ih, wave) = surface(rect, x, now, motion, motion.flow_in);
+        let base_color = motion.color_at(x, rect, mix_front);
         let top = rect.center().y + surf;
         let bottom = rect.center().y + ih;
         let crest = (0.5 - 0.5 * wave.value * WAVE_SUM).clamp(0.0, 1.0);
         for &t in &STOPS {
-            let current = (t * 7.0 + wave.fwd1 * 1.1 + wave.reb * 0.8 + seed).sin();
+            let current = (t * 7.0 + wave.fwd1 * 1.1 + wave.reb * 0.8 + WAVE_SEED).sin();
             let core = (1.0 - ((t - 0.32) / 0.26).abs()).max(0.0);
             let mut shade = 0.30 - 0.95 * t
                 + core * (0.16 + 0.10 * current * lively)
@@ -286,7 +490,7 @@ fn liquid(
                 shade += 0.20 * (0.65 + 0.35 * lively);
             }
             let y = top + (bottom - top) * t;
-            let face = shaded(color, shade.clamp(-0.86, 0.72));
+            let face = shaded(base_color, shade.clamp(-0.86, 0.72));
             mesh.colored_vertex(pos2(x, y), face);
         }
     }
@@ -301,10 +505,11 @@ fn liquid(
     mesh
 }
 
-/// The rounded, glowing head of liquid still on its way, with drops thrown ahead of it.
-fn head(painter: &egui::Painter, rect: Rect, color: Color32, front: f32, now: f64, rush: f32) {
+/// The rounded, glowing head of a forward fill, with drops thrown ahead of it.
+fn head(painter: &egui::Painter, rect: Rect, motion: Motion, front: f32, now: f64, rush: f32) {
     let at = pos2(front, rect.center().y);
     let half = inner(rect, front);
+    let color = motion.color_at(front, rect, front);
     for (radius, alpha) in [(2.6, 0.12), (1.7, 0.2)] {
         painter.circle_filled(at, half * radius, color.gamma_multiply(alpha * rush));
     }
@@ -322,9 +527,23 @@ fn head(painter: &egui::Painter, rect: Rect, color: Color32, front: f32, now: f6
             .max(rect.left() + 0.5);
         let y = (at.y + (n * 2.1 + (now * 9.0) as f32).sin() * half * 0.6)
             .clamp(rect.top() + 0.5, rect.bottom() - 0.5);
-        let drop = color.gamma_multiply((1.0 - ahead) * rush);
+        let drop = motion
+            .color_at(x, rect, front)
+            .gamma_multiply((1.0 - ahead) * rush);
         painter.circle_filled(pos2(x, y), 1.3 - n * 0.25, drop);
     }
+}
+
+/// A small rounded cap closing the liquid's front while settled at half or receding.
+fn front_cap(painter: &egui::Painter, rect: Rect, motion: Motion, front: f32) {
+    let ih = inner(rect, front);
+    let rx = (ih * 0.35).max(0.3);
+    let color = motion.color_at(front, rect, front);
+    painter.add(Shape::ellipse_filled(
+        pos2(front - rx, rect.center().y),
+        egui::vec2(rx, ih),
+        color,
+    ));
 }
 
 /// A stable pseudo-random value in 0..1 for a bubble id, so size and height do not jitter.
@@ -338,10 +557,10 @@ fn noise(id: i64) -> f32 {
     (x & 0xffff) as f32 / 65_535.0
 }
 
-/// The straight body between the two crystal tips; `None` when the tips overlap (very narrow).
-fn body(rect: Rect) -> Option<Rect> {
+/// The straight body between the left crystal tip and the liquid front; `None` when too narrow.
+fn body(rect: Rect, front: f32) -> Option<Rect> {
     let left = rect.left() + TIP;
-    let right = rect.right() - TIP;
+    let right = (rect.right() - TIP).min(front);
     (right > left + 1.0)
         .then(|| Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())))
 }
@@ -374,23 +593,15 @@ fn edge_fade(body: Rect, x: f32) -> f32 {
     (edge / 20.0).clamp(0.0, 1.0)
 }
 
-/// Two-speed pipe bubbles and micro-splashes, clipped to the crystal body.
-fn flow(
-    painter: &egui::Painter,
-    rect: Rect,
-    color: Color32,
-    now: f64,
-    motion: Motion,
-    seed: f32,
-    flow_in: f32,
-) {
-    if flow_in <= 0.0 {
+/// Two-speed pipe bubbles and micro-splashes, clipped to the crystal body up to the liquid front.
+fn flow(painter: &egui::Painter, rect: Rect, motion: Motion, front: f32, now: f64) {
+    if motion.flow_in <= 0.0 {
         return;
     }
-    let Some(body) = body(rect) else {
+    let Some(body) = body(rect, front) else {
         return;
     };
-    let clip = rect.intersect(painter.clip_rect());
+    let clip = body.intersect(painter.clip_rect());
     if clip.width() <= 0.0 || clip.height() <= 0.0 {
         return;
     }
@@ -400,26 +611,25 @@ fn flow(
     let ymax = rect.bottom() - 1.0;
 
     // Center fast bubble stream, about 190 px/s, with sizes and heights from stable ids.
-    let fast_tint = shaded(color, 0.62);
     for (id, x) in bubbles(body, now, CENTER_SPACING, CENTER_SPEED) {
         let size = 0.8 + 0.35 * noise(id);
         let lane = (noise(id.wrapping_mul(3).wrapping_add(11)) - 0.5) * 1.1;
-        let (_, _, wave) = surface(rect, x, now, motion, seed, flow_in);
+        let (_, _, wave) = surface(rect, x, now, motion, motion.flow_in);
         let y = (centre.y + wave.value * 0.35 * WAVE_SUM + lane).clamp(ymin, ymax);
         let fade = edge_fade(body, x);
-        let alpha = (0.55 + 0.35 * motion.hover) * flow_in * fade;
+        let alpha = (0.55 + 0.35 * motion.hover) * motion.flow_in * fade;
+        let tint = shaded(motion.color_at(x, rect, front), 0.62);
         painter.add(Shape::ellipse_filled(
             pos2(x, y),
             egui::vec2(1.4 * size, 0.8 * size),
-            fast_tint.gamma_multiply(alpha),
+            tint.gamma_multiply(alpha),
         ));
     }
 
     // Slower wall-layer micro-bubbles, about 115 px/s, on the upper or lower inner wall.
-    let wall_tint = shaded(color, 0.38);
     for (id, x) in bubbles(body, now, WALL_SPACING, WALL_SPEED) {
         let radius = 0.6 + 0.3 * noise(id.wrapping_mul(7).wrapping_add(5));
-        let (_, ih, _) = surface(rect, x, now, motion, seed, flow_in);
+        let (_, ih, _) = surface(rect, x, now, motion, motion.flow_in);
         let lane = noise(id.wrapping_mul(5).wrapping_add(17));
         let upper = id.rem_euclid(2) == 0;
         let y = if upper {
@@ -429,8 +639,9 @@ fn flow(
         }
         .clamp(ymin, ymax);
         let fade = edge_fade(body, x);
-        let alpha = (0.34 + 0.16 * motion.hover) * flow_in * fade;
-        painter.circle_filled(pos2(x, y), radius, wall_tint.gamma_multiply(alpha));
+        let alpha = (0.34 + 0.16 * motion.hover) * motion.flow_in * fade;
+        let tint = shaded(motion.color_at(x, rect, front), 0.38);
+        painter.circle_filled(pos2(x, y), radius, tint.gamma_multiply(alpha));
     }
 
     // Micro-splashes in the thin air sliver above the surface, on fixed spacing and period.
@@ -444,91 +655,79 @@ fn flow(
         let fade = (p * std::f32::consts::PI).sin().max(0.0);
         if fade > 0.0 {
             let x = (anchor + p * 4.0).clamp(body.left() + 0.5, body.right() - 0.5);
-            let (surf, ih, _) = surface(rect, x, now, motion, seed, flow_in);
+            let (surf, ih, _) = surface(rect, x, now, motion, motion.flow_in);
             let base = centre.y + surf;
             let rise = 4.0 * p * (1.0 - p) * (ih * 0.65).min(1.8);
             let y = (base - rise).clamp(ymin, ymax);
+            let tint = shaded(motion.color_at(x, rect, front), 0.58);
             painter.circle_filled(
                 pos2(x, y),
                 0.55,
-                shaded(color, 0.58).gamma_multiply(fade * flow_in * 0.8),
+                tint.gamma_multiply(fade * motion.flow_in * 0.8),
             );
         }
         k += 1;
     }
 
-    // A droplet rebounds off the right crystal tip and kicks back.
+    // A droplet rebounds off the right liquid end and kicks back.
     let p = cycle(now + 0.37, 0.7);
     let fade = (p * std::f32::consts::PI).sin().max(0.0);
     let x = (body.right() - p * 5.0).clamp(body.left() + 0.5, body.right() - 0.5);
-    let (surf, ih, _) = surface(rect, x, now, motion, seed, flow_in);
+    let (surf, ih, _) = surface(rect, x, now, motion, motion.flow_in);
     let rise = 4.0 * p * (1.0 - p) * (ih * 0.6).min(1.6) + p * 0.5;
     let y = (centre.y + surf - rise).clamp(ymin, ymax);
+    let tint = shaded(motion.color_at(x, rect, front), 0.52);
     painter.circle_filled(
         pos2(x, y),
         0.65,
-        shaded(color, 0.52).gamma_multiply(fade * flow_in * 0.85),
+        tint.gamma_multiply(fade * motion.flow_in * 0.85),
     );
 }
 
-/// Draws the vessel of the `index`th check in `slot`.
-pub(crate) fn paint(ui: &egui::Ui, slot: Rect, status: CheckStatus, motion: Motion, index: usize) {
-    let color = match status {
-        CheckStatus::Passed => Some(theme::indicator_ok()),
-        // Blood is deeper than the warning red of the text.
-        CheckStatus::Failed => Some(shaded(theme::indicator_danger(), -0.25)),
-        _ => None,
-    };
+/// Draws the card's vessel in `slot`.
+pub(crate) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
     let rect = Rect::from_center_size(slot.center(), egui::vec2(slot.width(), 2.0 * HALF));
     let painter = ui.painter();
     painter.add(Shape::mesh(glass(rect, theme::indicator_idle())));
     if rect.width() <= 2.0 * TIP {
         return;
     }
-    let Some(color) = color else {
+    if motion.is_empty() {
         return;
-    };
-    let level = level(motion.open_for, index);
+    }
     if ui.is_rect_visible(slot) {
-        let frame = if level < 1.0 || motion.hovered {
+        let frame = if motion.moving || motion.prev_status.is_some() || motion.hovered {
             FRAME_FAST
         } else {
             FRAME_REST
         };
         ui.ctx().request_repaint_after(frame);
     }
-    if level <= 0.0 {
+    if motion.level <= 0.001 {
         return;
     }
     let now = ui.input(|i| i.time);
-    let flow_in =
-        ((motion.open_for - DELAY - STAGGER * index as f64 - FILL) / 0.4).clamp(0.0, 1.0) as f32;
-    let front = rect.left() + rect.width() * level;
-    painter.add(Shape::mesh(liquid(
-        rect,
-        color,
-        front,
-        now,
-        motion,
-        index as f32,
-        flow_in,
-    )));
-    if level < 1.0 {
-        // The head fades out as the liquid settles.
-        let rush = ((1.0 - level) * 4.0).min(1.0);
-        head(
-            painter,
-            rect,
-            color,
-            front.min(rect.right() - TIP),
-            now,
-            rush,
-        );
-    } else if flow_in > 0.0 {
-        flow(painter, rect, color, now, motion, index as f32, flow_in);
+    let front = rect.left() + rect.width() * motion.level;
+    let forward = motion.moving && motion.target > motion.level;
+    let cap = !forward && motion.level < 1.0 - 0.001;
+    let cap_rx = if cap {
+        (inner(rect, front) * 0.35).max(0.3)
+    } else {
+        0.0
+    };
+    let mesh_front = (front - cap_rx).max(rect.left());
+    painter.add(Shape::mesh(liquid(rect, motion, mesh_front, front, now)));
+    if forward {
+        let rush = ((motion.target - motion.level) * 4.0).clamp(0.0, 1.0);
+        head(painter, rect, motion, front, now, rush);
+    } else if cap {
+        front_cap(painter, rect, motion, front);
     }
-    // The glass shines over what it holds, tinted with the liquid.
-    let specular = shaded(color, 0.5).gamma_multiply(0.14);
+    if motion.flow_in > 0.0 {
+        flow(painter, rect, motion, front, now);
+    }
+    // The glass shines over what it holds, tinted with the top color.
+    let specular = shaded(motion.top_color(), 0.5).gamma_multiply(0.14);
     painter.hline(
         rect.shrink(TIP).x_range(),
         rect.top() + HALF * 0.38,
@@ -540,14 +739,29 @@ pub(crate) fn paint(ui: &egui::Ui, slot: Rect, status: CheckStatus, motion: Moti
 mod tests {
     use super::*;
 
+    fn test_motion(status: CheckStatus, level: f32, hover: f32, hovered: bool) -> Motion {
+        Motion {
+            status,
+            prev_status: None,
+            level,
+            target: level,
+            moving: false,
+            flow_in: 1.0,
+            mix_t: 0.0,
+            hover,
+            hovered,
+        }
+    }
+
     fn frame(
         ctx: &egui::Context,
         card: egui::Id,
         time: f64,
         pointer: Option<egui::Pos2>,
         status: CheckStatus,
+        half: bool,
         slot: Rect,
-    ) -> (f64, Duration) {
+    ) -> (f32, Duration) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -557,24 +771,26 @@ mod tests {
             events: pointer.map_or_else(Vec::new, |pos| vec![egui::Event::PointerMoved(pos)]),
             ..Default::default()
         };
-        let mut open_for = 0.0;
+        let mut level = 0.0;
         let mut output = ctx.run_ui(input, |ui| {
-            let motion = motion(ui, card, slot);
-            open_for = motion.open_for;
-            paint(ui, slot, status, motion, 0);
+            let motion = motion(ui, card, slot, status, half);
+            level = motion.level;
+            paint(ui, slot, motion);
         });
         output.textures_delta.clear();
         let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        (open_for, delay)
+        (level, delay)
+    }
+
+    fn steady(wanted: CheckStatus, half: bool, at: f64) -> FillState {
+        let state = advance(None, wanted, half, 0.0);
+        let settle = at.max(DELAY + FILL * 2.0);
+        advance(Some(state), wanted, half, settle)
     }
 
     #[test]
     fn a_vessel_stays_inside_its_slot() {
-        let motion = Motion {
-            open_for: 10.0,
-            hover: 1.0,
-            hovered: true,
-        };
+        let motion = test_motion(CheckStatus::Passed, 1.0, 1.0, true);
         for time in [0.0, 0.7, 1.3, 4.7, 1_000.2, 12_345.6] {
             for width in [300.0, 12.0] {
                 let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(width, SPACE));
@@ -588,17 +804,14 @@ mod tests {
                     );
                 };
                 check(glass(rect, Color32::GRAY), "glass");
-                let full = liquid(rect, Color32::GREEN, rect.right(), time, motion, 0.0, 1.0);
+                let full = liquid(rect, motion, rect.right(), rect.right(), time);
                 assert!(full.vertices.len() > 20, "full mesh at width={width}");
                 check(full, "full liquid");
-                let partial = liquid(
-                    rect,
-                    Color32::GREEN,
-                    rect.left() + width * 0.4,
-                    time,
-                    motion,
-                    1.0,
-                    0.5,
+                let front = rect.left() + width * 0.4;
+                let partial = liquid(rect, motion, front, front, time);
+                assert!(
+                    partial.vertices.iter().all(|v| v.pos.x <= front + 0.01),
+                    "partial liquid passes the front"
                 );
                 check(partial, "partial liquid");
             }
@@ -614,99 +827,339 @@ mod tests {
     }
 
     #[test]
-    fn a_vessel_fills_from_empty_one_after_another() {
-        assert_eq!(level(0.0, 0), 0.0);
-        assert!(level(0.5, 0) > level(0.5, 1));
-        assert_eq!(level(5.0, 3), 1.0);
+    fn a_vessel_fills_from_empty_to_full() {
+        let state = advance(None, CheckStatus::Passed, false, 0.0);
+        assert_eq!(state.status, CheckStatus::Passed);
+        assert_eq!(current_level(&state, 0.0), 0.0);
+        let mid_at = DELAY + FILL * 0.5;
+        let mid = advance(Some(state), CheckStatus::Passed, false, mid_at);
+        let mid_level = current_level(&mid, mid_at);
+        assert!(mid_level > 0.0 && mid_level < 1.0);
+        let full = advance(Some(mid), CheckStatus::Passed, false, 2.0);
+        assert!((current_level(&full, 2.0) - 1.0).abs() < 1e-4);
     }
 
     #[test]
-    fn visible_vessels_ask_for_frames_at_rest_and_fast_when_hovered() {
-        let ctx = egui::Context::default();
-        let card = egui::Id::unique("vessel_card");
-        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
-        for time in [1.0, 2.0, 4.0, 5.0] {
-            frame(&ctx, card, time, None, CheckStatus::Passed, slot);
+    fn a_same_color_level_move_never_jumps_and_keeps_flowing() {
+        let full = steady(CheckStatus::Passed, false, 3.0);
+        let t0 = 10.0;
+        assert!((current_level(&full, t0) - 1.0).abs() < 1e-4);
+        let to_half = advance(Some(full), CheckStatus::Passed, true, t0);
+        assert!((current_level(&to_half, t0) - 1.0).abs() < 1e-4);
+        let mut last = 1.0;
+        for step in 1..=12 {
+            let at = t0 + f64::from(step) * 0.05;
+            let level = current_level(&to_half, at);
+            assert!(
+                level <= last + 1e-5 && level >= 0.5 - 1e-4,
+                "{level} at {at}"
+            );
+            last = level;
+            let motion = snapshot(to_half, at, 0.0, false);
+            assert!(
+                (motion.flow_in - 1.0).abs() < 1e-4,
+                "flow stays alive during a same-color level change"
+            );
         }
-        let (open_for, delay) = frame(&ctx, card, 6.0, None, CheckStatus::Passed, slot);
-        assert!(open_for > DELAY + FILL + 0.4);
+        let settled_half = advance(Some(to_half), CheckStatus::Passed, true, t0 + 1.0);
+        assert!((current_level(&settled_half, t0 + 1.0) - 0.5).abs() < 1e-4);
+        let reverse_at = t0 + 1.0;
+        let to_full = advance(Some(settled_half), CheckStatus::Passed, false, reverse_at);
+        assert_eq!(current_level(&to_full, reverse_at), 0.5);
+        let mid_at = reverse_at + 0.15;
+        let reversed = advance(Some(to_full), CheckStatus::Passed, true, mid_at);
+        let before = current_level(&to_full, mid_at);
+        let after = current_level(&reversed, mid_at);
+        assert!((before - after).abs() < 1e-4, "midway reversal jumps");
+        assert!(after > 0.5);
+        let end = advance(Some(reversed), CheckStatus::Passed, true, mid_at + 1.0);
+        assert!((current_level(&end, mid_at + 1.0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn visible_vessels_ask_for_frames_at_rest_fast_when_hovered_and_none_when_empty() {
+        let ctx = egui::Context::default();
+        let card = egui::Id::unique("vessel_frames");
+        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
+        for time in [1.0, 2.0, 3.0, 4.0] {
+            frame(&ctx, card, time, None, CheckStatus::Passed, false, slot);
+        }
+        let (level, delay) = frame(&ctx, card, 5.0, None, CheckStatus::Passed, false, slot);
+        assert!(level > 0.99);
         assert_eq!(delay, FRAME_REST, "filled visible vessel rests at 33 ms");
 
         frame(
             &ctx,
             card,
-            6.5,
+            5.5,
             Some(slot.center()),
             CheckStatus::Passed,
+            false,
             slot,
         );
         let (_, hover_delay) = frame(
             &ctx,
             card,
-            7.0,
+            6.0,
             Some(slot.center()),
             CheckStatus::Passed,
+            false,
             slot,
         );
         assert!(
             hover_delay <= FRAME_FAST,
             "hovered vessel asks for fast frames: {hover_delay:?}"
         );
-    }
 
-    #[test]
-    fn empty_hidden_and_waiting_vessels_request_the_right_frames() {
-        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
+        let half_ctx = egui::Context::default();
+        let half_card = egui::Id::unique("vessel_half_frames");
+        for time in [1.0, 3.0, 5.0] {
+            frame(
+                &half_ctx,
+                half_card,
+                time,
+                None,
+                CheckStatus::Passed,
+                true,
+                slot,
+            );
+        }
+        let (half_level, half_delay) = frame(
+            &half_ctx,
+            half_card,
+            6.0,
+            None,
+            CheckStatus::Passed,
+            true,
+            slot,
+        );
+        assert!((half_level - 0.5).abs() < 1e-3);
+        assert_eq!(half_delay, FRAME_REST, "a settled half tube rests at 33 ms");
 
-        // Empty (NotRun) vessels cost no frames.
-        let ctx = egui::Context::default();
-        let card = egui::Id::unique("vessel_empty");
+        let empty_ctx = egui::Context::default();
+        let empty_card = egui::Id::unique("vessel_empty");
         for time in [1.0, 5.0] {
-            frame(&ctx, card, time, None, CheckStatus::NotRun, slot);
+            frame(
+                &empty_ctx,
+                empty_card,
+                time,
+                None,
+                CheckStatus::NotRun,
+                false,
+                slot,
+            );
         }
         assert_eq!(
-            frame(&ctx, card, 6.0, None, CheckStatus::NotRun, slot).1,
+            frame(
+                &empty_ctx,
+                empty_card,
+                6.0,
+                None,
+                CheckStatus::NotRun,
+                false,
+                slot
+            )
+            .1,
             Duration::MAX
         );
 
-        // Clipped-out vessels cost no frames.
-        let ctx = egui::Context::default();
-        let card = egui::Id::unique("vessel_hidden");
+        let hidden_ctx = egui::Context::default();
+        let hidden_card = egui::Id::unique("vessel_hidden");
         let hidden = Rect::from_min_size(pos2(10.0, 500.0), egui::vec2(300.0, SPACE));
         for time in [1.0, 5.0] {
-            frame(&ctx, card, time, None, CheckStatus::Passed, hidden);
+            frame(
+                &hidden_ctx,
+                hidden_card,
+                time,
+                None,
+                CheckStatus::Passed,
+                false,
+                hidden,
+            );
         }
         assert_eq!(
-            frame(&ctx, card, 6.0, None, CheckStatus::Passed, hidden).1,
+            frame(
+                &hidden_ctx,
+                hidden_card,
+                6.0,
+                None,
+                CheckStatus::Passed,
+                false,
+                hidden
+            )
+            .1,
             Duration::MAX
         );
 
-        // A staggered vessel still waiting to start filling wakes up.
-        let ctx = egui::Context::default();
-        let card = egui::Id::unique("vessel_waiting");
-        let (open_for, delay) = frame(&ctx, card, 1.0, None, CheckStatus::Passed, slot);
-        assert_eq!(level(open_for, 0), 0.0);
+        let fresh_ctx = egui::Context::default();
+        let fresh_card = egui::Id::unique("vessel_waiting");
+        let (fresh_level, fresh_delay) = frame(
+            &fresh_ctx,
+            fresh_card,
+            1.0,
+            None,
+            CheckStatus::Passed,
+            false,
+            slot,
+        );
+        assert_eq!(fresh_level, 0.0);
         assert!(
-            delay <= FRAME_FAST,
-            "a waiting vessel asks for a frame: {delay:?}"
+            fresh_delay <= FRAME_FAST,
+            "a fresh vessel asks for a frame: {fresh_delay:?}"
         );
     }
 
     #[test]
-    fn closing_resets_the_open_time_so_vessels_refill() {
-        let ctx = egui::Context::default();
-        let card = egui::Id::unique("vessel_close");
-        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
-        for time in [1.0, 4.0, 5.0] {
-            frame(&ctx, card, time, None, CheckStatus::Passed, slot);
-        }
-        let (open_for, _) = frame(&ctx, card, 6.0, None, CheckStatus::Passed, slot);
-        assert_eq!(open_for, 5.0);
-        close(&ctx, card);
-        assert_eq!(
-            frame(&ctx, card, 7.0, None, CheckStatus::Passed, slot).0,
-            0.0
+    fn a_color_mix_sweeps_new_over_old_from_left_to_right() {
+        let red_full = steady(CheckStatus::Failed, false, 3.0);
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, 2.0 * HALF));
+        let t0 = 3.0;
+        let mixing = advance(Some(red_full), CheckStatus::Passed, false, t0);
+        assert_eq!(mixing.status, CheckStatus::Passed);
+        assert_eq!(mixing.prev_status, Some(CheckStatus::Failed));
+        assert!((current_level(&mixing, t0) - 1.0).abs() < 1e-4);
+        let mid_time = t0 + MIX * 0.5;
+        let motion = snapshot(mixing, mid_time, 0.0, false);
+        assert!((motion.mix_t - 0.5).abs() < 1e-3);
+        assert!(
+            motion.level >= 1.0 - 1e-3,
+            "a color change never drops the level below its start"
         );
+        let front = rect.left() + rect.width() * motion.level;
+        let green = color_for(CheckStatus::Passed).unwrap();
+        let red = color_for(CheckStatus::Failed).unwrap();
+        assert_eq!(motion.color_at(rect.left() + 2.0, rect, front), green);
+        assert_eq!(motion.color_at(rect.right() - 2.0, rect, front), red);
+        let middle = motion.color_at(rect.center().x, rect, front);
+        assert!(middle != green && middle != red, "the middle is mixed");
+        let done = advance(Some(mixing), CheckStatus::Passed, false, t0 + MIX + 0.01);
+        assert_eq!(done.prev_status, None);
+        assert_eq!(done.status, CheckStatus::Passed);
+        let settled = snapshot(done, t0 + MIX + 0.01, 0.0, false);
+        assert_eq!(settled.color_at(rect.right() - 2.0, rect, front), green);
+    }
+
+    #[test]
+    fn red_full_to_green_half_changes_level_and_color_without_a_jump() {
+        let red_full = steady(CheckStatus::Failed, false, 3.0);
+        let t0 = 4.0;
+        let before = current_level(&red_full, t0);
+        let mixing = advance(Some(red_full), CheckStatus::Passed, true, t0);
+        assert!((current_level(&mixing, t0) - before).abs() < 1e-4);
+        let motion0 = snapshot(mixing, t0, 0.0, false);
+        assert_eq!(motion0.status, CheckStatus::Passed);
+        assert_eq!(motion0.prev_status, Some(CheckStatus::Failed));
+        let end_at = t0 + 1.0;
+        let end = advance(Some(mixing), CheckStatus::Passed, true, end_at);
+        assert!((current_level(&end, end_at) - 0.5).abs() < 1e-4);
+        let motion1 = snapshot(end, end_at, 0.0, false);
+        assert_eq!(motion1.prev_status, None);
+    }
+
+    #[test]
+    fn a_flip_back_during_a_mix_stays_continuous_and_ends_in_the_last_color() {
+        let red_full = steady(CheckStatus::Failed, false, 3.0);
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, 2.0 * HALF));
+        let t0 = 3.0;
+        let first = advance(Some(red_full), CheckStatus::Passed, false, t0);
+        let flip_at = t0 + MIX * 0.4;
+        let held = advance(Some(first), CheckStatus::Failed, false, flip_at);
+        assert_eq!(held.status, CheckStatus::Passed);
+        assert_eq!(held.prev_status, Some(CheckStatus::Failed));
+        let before_end = snapshot(held, t0 + MIX - 1e-4, 0.0, false);
+        let end = advance(Some(held), CheckStatus::Failed, false, t0 + MIX);
+        assert_eq!(end.status, CheckStatus::Failed);
+        assert_eq!(end.prev_status, Some(CheckStatus::Passed));
+        let after = snapshot(end, t0 + MIX, 0.0, false);
+        let front = rect.left() + rect.width() * before_end.level;
+        for x in [rect.left() + 4.0, rect.center().x, rect.right() - 4.0] {
+            let a = before_end.color_at(x, rect, front);
+            let b = after.color_at(x, rect, front);
+            assert!(
+                (i16::from(a.r()) - i16::from(b.r())).abs() < 12
+                    && (i16::from(a.g()) - i16::from(b.g())).abs() < 12
+                    && (i16::from(a.b()) - i16::from(b.b())).abs() < 12,
+                "color jumped at the flip at x={x}: {a:?} -> {b:?}"
+            );
+        }
+        let finished = advance(Some(end), CheckStatus::Failed, false, t0 + MIX * 2.0 + 0.01);
+        assert_eq!(finished.status, CheckStatus::Failed);
+        assert_eq!(finished.prev_status, None);
+        let motion = snapshot(finished, t0 + MIX * 2.0 + 0.01, 0.0, false);
+        let front = rect.left() + rect.width() * motion.level;
+        let red = color_for(CheckStatus::Failed).unwrap();
+        assert_eq!(motion.color_at(rect.left() + 2.0, rect, front), red);
+        assert_eq!(motion.color_at(rect.right() - 2.0, rect, front), red);
+    }
+
+    #[test]
+    fn red_to_empty_during_a_mix_drains_then_requests_no_frames() {
+        let ctx = egui::Context::default();
+        let card = egui::Id::unique("vessel_drain");
+        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
+        for time in [0.0, 2.0] {
+            frame(&ctx, card, time, None, CheckStatus::Failed, false, slot);
+        }
+        // Start a red -> green mix.
+        let (level, delay) = frame(&ctx, card, 2.1, None, CheckStatus::Passed, false, slot);
+        assert!(level > 0.99);
+        assert!(delay <= FRAME_FAST);
+        // Wanted empty during the mix: starts draining immediately.
+        let (level, delay) = frame(&ctx, card, 2.2, None, CheckStatus::NotRun, false, slot);
+        assert!(level > 0.9);
+        assert!(delay <= FRAME_FAST);
+        // Drain completely; once empty no frames are requested.
+        let mut empty = false;
+        for time in [2.3, 2.5, 2.8, 3.0, 3.2, 3.5, 4.0, 5.0] {
+            let (level, delay) = frame(&ctx, card, time, None, CheckStatus::NotRun, false, slot);
+            if level <= 0.001 {
+                assert_eq!(
+                    delay,
+                    Duration::MAX,
+                    "an empty tube requests no frames at {time}"
+                );
+                empty = true;
+            }
+        }
+        assert!(empty, "the draining tube never became empty");
+    }
+
+    #[test]
+    fn color_mixing_asks_for_fast_frames_then_rests() {
+        let ctx = egui::Context::default();
+        let card = egui::Id::unique("vessel_mix_frames");
+        let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
+        for time in [0.0, 2.0, 3.0] {
+            frame(&ctx, card, time, None, CheckStatus::Failed, false, slot);
+        }
+        let (_, delay) = frame(&ctx, card, 3.1, None, CheckStatus::Passed, false, slot);
+        assert!(
+            delay <= FRAME_FAST,
+            "starting a mix asks for fast frames: {delay:?}"
+        );
+        let (_, delay) = frame(
+            &ctx,
+            card,
+            3.1 + MIX * 0.5,
+            None,
+            CheckStatus::Passed,
+            false,
+            slot,
+        );
+        assert!(
+            delay <= FRAME_FAST,
+            "mid-mix asks for fast frames: {delay:?}"
+        );
+        let (_, delay) = frame(
+            &ctx,
+            card,
+            3.1 + MIX + 0.2,
+            None,
+            CheckStatus::Passed,
+            false,
+            slot,
+        );
+        assert_eq!(delay, FRAME_REST, "after the mix the tube rests at 33 ms");
     }
 
     #[test]
@@ -723,13 +1176,10 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| {
                 let slot = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(width, SPACE));
-                let motion = Motion {
-                    open_for: 10.0,
-                    hover: 1.0,
-                    hovered: true,
-                };
-                paint(ui, slot, CheckStatus::Failed, motion, 0);
-                paint(ui, slot, CheckStatus::Passed, motion, 0);
+                for status in [CheckStatus::Failed, CheckStatus::Passed] {
+                    let motion = snapshot(advance(None, status, false, 0.0), 10.0, 1.0, true);
+                    paint(ui, slot, motion);
+                }
             });
             output.textures_delta.clear();
         }
@@ -761,17 +1211,33 @@ mod tests {
     }
 
     #[test]
+    fn liquid_and_bubbles_stop_at_the_front() {
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, 2.0 * HALF));
+        let half_state = steady(CheckStatus::Passed, true, 10.0);
+        let motion = snapshot(half_state, 12.0, 0.0, false);
+        assert!((motion.level - 0.5).abs() < 1e-3);
+        let front = rect.left() + rect.width() * motion.level;
+        let b = body(rect, front).expect("half tube has a body");
+        assert!(b.right() <= front + 1e-4);
+        for (_, x) in bubbles(b, 12.0, CENTER_SPACING, CENTER_SPEED) {
+            assert!(x <= front + 1e-4, "bubble passed the front: {x} > {front}");
+        }
+        let mesh = liquid(rect, motion, front, front, 12.0);
+        assert!(mesh.vertices.iter().all(|v| v.pos.x <= front + 1e-4));
+        assert!(
+            body(rect, rect.left() + TIP + 0.5).is_none(),
+            "too narrow a liquid body has no flow"
+        );
+    }
+
+    #[test]
     fn the_summed_wave_never_reaches_the_clamp_at_full_hover() {
-        let motion = Motion {
-            open_for: 10.0,
-            hover: 1.0,
-            hovered: true,
-        };
+        let motion = test_motion(CheckStatus::Passed, 1.0, 1.0, true);
         let rect = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, 2.0 * HALF));
         for time in [0.0, 0.13, 0.52, 1.0, 7.3, 1_000.2, 12_345.6] {
             let mut x = rect.left();
             while x <= rect.right() {
-                let (surf, ih, wave) = surface(rect, x, time, motion, 0.0, 1.0);
+                let (surf, ih, wave) = surface(rect, x, time, motion, 1.0);
                 assert!(
                     wave.value.abs() <= 1.0 + 1e-4,
                     "summed wave > 1: {}",

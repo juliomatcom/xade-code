@@ -4,7 +4,6 @@ use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
 use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit};
 
-use crate::chat::vessel;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
 
@@ -456,7 +455,6 @@ pub fn show_rows_with_cut(
         rows,
         cut,
         open,
-        None,
         workspace_last_edit,
         app_started_at,
         false,
@@ -481,7 +479,6 @@ pub(crate) enum ExpandedClick {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_expanded_rows(
     ui: &mut egui::Ui,
-    card: egui::Id,
     rows: &[CheckRow],
     cut: usize,
     workspace_last_edit: Option<LastEdit>,
@@ -492,28 +489,12 @@ pub(crate) fn show_expanded_rows(
     running_checks: &[String],
     id: egui::Id,
 ) -> Option<ExpandedClick> {
-    // The pointer anywhere over the rows sets every vessel moving. What `show_cut_and_rows` puts
-    // above them comes first: the line for cut rows, then a gap.
-    let above = if cut > 0 {
-        2.0 + ui.text_style_height(&TextStyle::Small) + 4.0
-    } else {
-        4.0
-    };
-    let area = egui::Rect::from_min_size(
-        ui.cursor().min + egui::vec2(0.0, above),
-        egui::vec2(
-            ui.available_width(),
-            rows.len() as f32 * (EXPANDED_ROW_HEIGHT + vessel::space()),
-        ),
-    );
-    let motion = vessel::enabled().then(|| vessel::motion(ui, card, area));
     let allow_run = current && !busy && running_checks.is_empty();
     let clicked = show_cut_and_rows(
         ui,
         rows,
         cut,
         true,
-        motion,
         workspace_last_edit,
         app_started_at,
         checks_loading,
@@ -663,8 +644,6 @@ fn show_cut_and_rows(
     rows: &[CheckRow],
     cut: usize,
     open: bool,
-    // How the rows' vessels move; `None` draws no vessels.
-    vessels: Option<vessel::Motion>,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
     checks_loading: bool,
@@ -703,16 +682,6 @@ fn show_cut_and_rows(
                 id,
                 index,
             );
-            if let Some(motion) = vessels {
-                let size = egui::vec2(ui.available_width(), vessel::space());
-                let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
-                let status = if check_loading(row, checks_loading, app_started_at) {
-                    CheckStatus::OutOfDate
-                } else {
-                    row.shown_status(workspace_last_edit, app_started_at)
-                };
-                vessel::paint(ui, slot, status, motion, index);
-            }
             if clicked.is_some() {
                 return clicked;
             }
@@ -724,6 +693,17 @@ fn show_cut_and_rows(
 /// Whether a row gets the per-check Run button: not green and not already running.
 fn run_button_eligible(status: CheckStatus) -> bool {
     tone(status) != CheckTone::Passed && status != CheckStatus::Running
+}
+
+/// Whether a check row is still running or waiting on a triggered rerun.
+pub(crate) fn check_in_progress(
+    row: &CheckRow,
+    status: CheckStatus,
+    running_checks: &[String],
+) -> bool {
+    status == CheckStatus::Running
+        || (running_checks.iter().any(|name| name == &row.name)
+            && tone(status) != CheckTone::Passed)
 }
 
 /// Whether a restored printed pass is waiting on the first tree print.
@@ -1314,9 +1294,8 @@ fn expanded_row(
     }
     let mut clicked = clicked_output.map(ExpandedClick::OpenOutput);
     let spinning = !loading
-        && running_checks.iter().any(|name| name == &row.name)
-        && status != CheckStatus::Running
-        && tone(status) != CheckTone::Passed;
+        && check_in_progress(row, status, running_checks)
+        && status != CheckStatus::Running;
     if run_slot && spinning {
         let button_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),

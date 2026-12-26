@@ -362,6 +362,7 @@ pub fn row_estimate(
     if data.picture_ready(media, mode) {
         height += PICTURE_MAX_HEIGHT;
     }
+    height += card_vessel_height(data, mode);
     if open && row_present {
         height += drawer_height(data, files, show_all, mode);
     }
@@ -372,6 +373,71 @@ pub fn row_estimate(
 const CHECKS_FILES_DIVIDER: f32 = 13.0;
 /// The space and "Fix failed" button under the expanded checks of a current card.
 const FIX_BUTTON_HEIGHT: f32 = 24.0;
+/// The fixed room under the single card vessel, open or closed.
+const VESSEL_BOTTOM_MARGIN: f32 = 6.0;
+
+/// The height of the card's single bottom vessel, carried open or closed by a Full card with
+/// checks (nothing for picture-only or checks-only rows without checks).
+fn card_vessel_height(data: &TurnResultData, mode: CardMode) -> f32 {
+    if mode == CardMode::Full && vessel::enabled() && !data.checks.is_empty() {
+        vessel::space() + VESSEL_BOTTOM_MARGIN
+    } else {
+        0.0
+    }
+}
+
+/// The aggregate vessel state `(status, half)`: color from finished rows only, red on any
+/// confirmed failure, green only when every finished row is confirmed passed (or not run) with
+/// at least one passed, half full while any check is in progress; empty otherwise.
+fn card_vessel_state(
+    rows: &[CheckRow],
+    workspace_last_edit: Option<LastEdit>,
+    app_started_at: OffsetDateTime,
+    checks_loading: bool,
+    running_checks: &[String],
+) -> (CheckStatus, bool) {
+    let shown = |row: &CheckRow| row.shown_status(workspace_last_edit, app_started_at);
+    let loading: Vec<bool> = rows
+        .iter()
+        .map(|row| checks::check_loading(row, checks_loading, app_started_at))
+        .collect();
+    let statuses: Vec<CheckStatus> = rows.iter().map(shown).collect();
+    let in_progress: Vec<bool> = rows
+        .iter()
+        .zip(&statuses)
+        .enumerate()
+        .map(|(i, (row, status))| {
+            !loading[i] && checks::check_in_progress(row, *status, running_checks)
+        })
+        .collect();
+    let half = in_progress.iter().any(|running| *running);
+    if statuses
+        .iter()
+        .enumerate()
+        .any(|(i, status)| !loading[i] && *status == CheckStatus::Failed)
+    {
+        return (CheckStatus::Failed, half);
+    }
+    let mut any_passed = false;
+    for (i, status) in statuses.iter().enumerate() {
+        if in_progress[i] {
+            continue;
+        }
+        if loading[i] {
+            return (CheckStatus::NotRun, half);
+        }
+        match status {
+            CheckStatus::Passed => any_passed = true,
+            CheckStatus::NotRun => {}
+            _ => return (CheckStatus::NotRun, half),
+        }
+    }
+    if any_passed {
+        (CheckStatus::Passed, half)
+    } else {
+        (CheckStatus::NotRun, half)
+    }
+}
 
 /// The hairline under the open card's closed row and between its checks and files.
 fn divider_color() -> egui::Color32 {
@@ -380,7 +446,7 @@ fn divider_color() -> egui::Color32 {
 }
 
 fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
-    let mut height = 4.0 + rows as f32 * (22.0 + vessel::space());
+    let mut height = 4.0 + rows as f32 * 22.0;
     if cut > 0 {
         height += 2.0 + 16.0;
     }
@@ -1351,6 +1417,22 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         egui::vec2(row_width, changes_summary::CARD_ROW_HEIGHT),
         egui::Sense::hover(),
     );
+    let vessel_height = card_vessel_height(view.data, view.mode);
+    let vessel = (vessel_height > 0.0).then(|| {
+        let (area, resp) =
+            ui.allocate_exact_size(egui::vec2(row_width, vessel_height), egui::Sense::hover());
+        let slot = egui::Rect::from_min_size(
+            egui::pos2(area.left() + changes_summary::CARD_ROW_PAD, area.top()),
+            egui::vec2(
+                (area.width() - 2.0 * changes_summary::CARD_ROW_PAD).max(1.0),
+                vessel::space(),
+            ),
+        );
+        (area, slot, resp)
+    });
+    let vessel_bottom = vessel
+        .as_ref()
+        .map_or(row_rect.bottom(), |(area, _, _)| area.bottom());
     let inner = egui::Rect::from_min_max(
         egui::pos2(
             row_rect.left() + changes_summary::CARD_ROW_PAD,
@@ -1495,22 +1577,40 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             || layout.arrow.contains(pos)
             || scroll_bar_rect.is_some_and(|r| r.contains(pos))
     });
-    if row_resp.contains_pointer() && !over_other {
+    let hit_hovered = row_resp.contains_pointer()
+        || vessel
+            .as_ref()
+            .is_some_and(|(_, _, resp)| resp.contains_pointer());
+    if hit_hovered && !over_other {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let row_clicked = row_resp.contains_pointer() && primary_clicked && !over_other;
+    let row_clicked = hit_hovered && primary_clicked && !over_other;
     if arrow_clicked || row_clicked {
         *open = !*open;
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
-    let progress = changes_summary::expand_progress(ui, view.id, *open);
-    if !*open {
-        vessel::close(ui.ctx(), egui::Id::unique(("result_vessels", view.id)));
+    if let Some((area, slot, _)) = vessel {
+        let (status, half) = card_vessel_state(
+            &view.data.checks,
+            view.workspace_last_edit,
+            view.app_started_at,
+            view.checks_loading,
+            view.running_checks,
+        );
+        let motion = vessel::motion(
+            ui,
+            egui::Id::unique(("result_vessel", view.id)),
+            row_rect.union(area),
+            status,
+            half,
+        );
+        vessel::paint(ui, slot, motion);
     }
+    let progress = changes_summary::expand_progress(ui, view.id, *open);
     if progress > 0.0 {
         ui.painter().hline(
             row_rect.x_range(),
-            row_rect.bottom(),
+            vessel_bottom,
             egui::Stroke::new(1.0, divider_color().linear_multiply(progress)),
         );
     }
@@ -1525,7 +1625,6 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             if has_checks {
                 match checks::show_expanded_rows(
                     ui,
-                    egui::Id::unique(("result_vessels", view.id)),
                     rows,
                     view.data.checks_cut,
                     view.workspace_last_edit,
@@ -4812,6 +4911,328 @@ mod tests {
             output_call: None,
             tree: None,
         }
+    }
+
+    #[test]
+    fn card_vessel_state_colors_finished_rows_and_halves_for_running_checks() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+        let print = xade_proof::TreePrint {
+            files: [1; 16],
+            locks: [2; 16],
+        };
+        let passed = || checks_row(CheckStatus::Passed, None);
+        let stale = || checks_row(CheckStatus::Passed, Some(OffsetDateTime::UNIX_EPOCH));
+        let loading_row = || {
+            let mut row = checks_row(CheckStatus::Passed, Some(OffsetDateTime::UNIX_EPOCH));
+            row.tree = Some(print);
+            row
+        };
+        let failed = || checks_row(CheckStatus::Failed, None);
+        let named = |name: &str, status: CheckStatus| CheckRow {
+            name: name.into(),
+            ..checks_row(status, None)
+        };
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>()
+        };
+        let state = |rows: &[CheckRow], loading: bool, running: &[&str]| {
+            card_vessel_state(rows, None, base, loading, &names(running))
+        };
+
+        assert_eq!(
+            state(&[passed(), passed()], false, &[]),
+            (CheckStatus::Passed, false)
+        );
+        assert_eq!(
+            state(
+                &[passed(), checks_row(CheckStatus::NotRun, None)],
+                false,
+                &[]
+            ),
+            (CheckStatus::Passed, false),
+            "passed plus not run is green"
+        );
+        assert_eq!(
+            state(&[passed(), failed()], false, &[]),
+            (CheckStatus::Failed, false)
+        );
+        assert_eq!(
+            state(&[failed(), stale(), loading_row()], true, &[]),
+            (CheckStatus::Failed, false),
+            "a failure stays red even beside stale or loading rows"
+        );
+        assert_eq!(
+            state(&[passed(), stale()], false, &[]),
+            (CheckStatus::NotRun, false),
+            "an out-of-date row keeps the vessel empty"
+        );
+        assert_eq!(
+            state(&[passed(), loading_row()], true, &[]),
+            (CheckStatus::NotRun, false),
+            "a loading row keeps the vessel empty"
+        );
+        for other in [CheckStatus::PassedReported, CheckStatus::NotConfirmed] {
+            assert_eq!(
+                state(&[passed(), checks_row(other, None)], false, &[]),
+                (CheckStatus::NotRun, false),
+                "{other:?} is not a confirmed pass"
+            );
+        }
+        assert_eq!(
+            state(&[checks_row(CheckStatus::NotRun, None)], false, &[]),
+            (CheckStatus::NotRun, false)
+        );
+
+        assert_eq!(
+            state(
+                &[passed(), checks_row(CheckStatus::Running, None)],
+                false,
+                &[]
+            ),
+            (CheckStatus::Passed, true),
+            "a finished pass with a running check is green half"
+        );
+        assert_eq!(
+            state(
+                &[failed(), checks_row(CheckStatus::Running, None)],
+                false,
+                &[]
+            ),
+            (CheckStatus::Failed, true),
+            "a finished failure with a running check is red half"
+        );
+        assert_eq!(
+            state(&[checks_row(CheckStatus::Running, None)], false, &[]),
+            (CheckStatus::NotRun, true),
+            "only a running check is empty"
+        );
+        assert_eq!(
+            state(&[named("e2e", CheckStatus::Failed)], false, &["e2e"]),
+            (CheckStatus::Failed, true),
+            "rerunning the only failed check holds red at half instead of draining"
+        );
+        assert_eq!(
+            state(
+                &[passed(), named("e2e", CheckStatus::Failed)],
+                false,
+                &["e2e"]
+            ),
+            (CheckStatus::Failed, true),
+            "rerunning a failed check holds red at half until it passes"
+        );
+        assert_eq!(
+            state(
+                &[passed(), named("e2e", CheckStatus::Passed)],
+                false,
+                &["e2e"]
+            ),
+            (CheckStatus::Passed, false),
+            "a row that passed is finished even while its name stays listed"
+        );
+        assert_eq!(
+            state(
+                &[passed(), checks_row(CheckStatus::Running, None), stale()],
+                false,
+                &[]
+            ),
+            (CheckStatus::NotRun, true),
+            "running plus an out-of-date row leaves the vessel empty"
+        );
+    }
+
+    #[test]
+    fn single_vessel_height_matches_estimate_open_closed_and_modes() {
+        use egui_kittest::kittest::Queryable;
+        let data = TurnResultData {
+            checks: vec![checks_row(CheckStatus::Passed, None)],
+            ..Default::default()
+        };
+        let files = vec![FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        }];
+        let make = |data: TurnResultData, files: Vec<FileChange>, mode: CardMode| {
+            let state = FitState {
+                data,
+                files,
+                media: MediaCache::default(),
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([700.0, 800.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    move |ui, state: &mut FitState| {
+                        let _ = show(
+                            ui,
+                            &state.media,
+                            CardView {
+                                id: Uuid::nil(),
+                                data: &state.data,
+                                cwd: Path::new("/tmp"),
+                                workspace_last_edit: None,
+                                app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                files: &state.files,
+                                source: Source::Edits,
+                                reviewers: &[],
+                                review: ReviewState::Idle,
+                                owner: ShaderOwner::None,
+                                mode,
+                                checks_enabled: true,
+                                current: mode == CardMode::Full,
+                                busy: false,
+                                checks_loading: false,
+                                running_checks: &[],
+                            },
+                        );
+                    },
+                    state,
+                );
+            h.run_steps(2);
+            h
+        };
+        let drawn = |h: &egui_kittest::Harness<'static, FitState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        let no_media = MediaCache::default();
+        let check = |h: &mut egui_kittest::Harness<'static, FitState>,
+                     data: &TurnResultData,
+                     files: &[FileChange],
+                     mode: CardMode| {
+            let closed = drawn(h);
+            let est = row_estimate(data, files.len(), false, false, mode, &no_media);
+            assert!(
+                (closed - est).abs() < 0.5,
+                "{mode:?} closed drawn {closed} vs estimate {est}"
+            );
+            let expand = if mode == CardMode::PictureOnly {
+                crate::i18n::EN.chat.result_show_files
+            } else {
+                crate::i18n::EN.chat.result_show_checks_files
+            };
+            h.get_by_label(expand).click();
+            h.run_steps(2);
+            let open = drawn(h);
+            let est = row_estimate(data, files.len(), true, false, mode, &no_media);
+            assert!(
+                (open - est).abs() < 0.5,
+                "{mode:?} open drawn {open} vs estimate {est}"
+            );
+        };
+
+        let mut h = make(data.clone(), files.clone(), CardMode::Full);
+        check(&mut h, &data, &files, CardMode::Full);
+        vessel::set_enabled(false);
+        let mut h = make(data.clone(), files.clone(), CardMode::Full);
+        check(&mut h, &data, &files, CardMode::Full);
+        vessel::set_enabled(true);
+
+        let empty = TurnResultData::default();
+        let mut h = make(empty.clone(), files.clone(), CardMode::Full);
+        check(&mut h, &empty, &files, CardMode::Full);
+
+        let mut h = make(data.clone(), files.clone(), CardMode::Row);
+        check(&mut h, &data, &files, CardMode::Row);
+        let mut h = make(data.clone(), files.clone(), CardMode::PictureOnly);
+        check(&mut h, &data, &files, CardMode::PictureOnly);
+    }
+
+    #[test]
+    fn clicking_the_vessel_toggles_the_card() {
+        let data = TurnResultData {
+            checks: vec![checks_row(CheckStatus::Passed, None)],
+            ..Default::default()
+        };
+        let files = vec![FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        }];
+        let state = FitState {
+            data,
+            files,
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([700.0, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut FitState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(2);
+        assert!(!changes_summary::is_expanded(&h.ctx, Uuid::nil()));
+        let card = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => Some(rect.rect),
+                _ => None,
+            })
+            .max_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("card frame");
+        let pos = egui::pos2(
+            card.center().x,
+            card.top() + changes_summary::CARD_ROW_HEIGHT + vessel::space() * 0.5,
+        );
+        h.hover_at(pos);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert!(
+            changes_summary::is_expanded(&h.ctx, Uuid::nil()),
+            "clicking the vessel toggles the card"
+        );
     }
 
     fn loading_fixture() -> (OffsetDateTime, xade_proof::TreePrint, CheckRow) {

@@ -207,6 +207,12 @@ pub const XADE_CHECK_REPLIED: &str = "Checked the Markdown file.";
 pub const REPORTED_CHECK_PROMPT: &str = "REPORT_XADE_CHECK";
 /// The reply `REPORTED_CHECK_PROMPT` ends with.
 pub const REPORTED_CHECK_REPLIED: &str = "Reported a check without calling it.";
+/// Edits `note.md`, passes `xade_check`, and fails `cargo fmt --check`.
+pub const MIXED_CHECKS_PROMPT: &str = "RUN_MIXED_CHECKS";
+/// The reply `MIXED_CHECKS_PROMPT` ends with.
+pub const MIXED_CHECKS_REPLIED: &str = "Ran the checks; lint failed.";
+/// The reply when `cargo fmt --check` is rerun through the per-check Run button.
+pub const RERUN_PASSED_REPLIED: &str = "Reran lint and it passed.";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
@@ -426,6 +432,88 @@ impl AgentProvider for FakeProvider {
                             let _ = ev_tx.send(ProviderEvent::AssistantText {
                                 text: format!(
                                     "{XADE_CHECK_REPLIED}\n\n```checks\npass | markdown | Markdown is valid | xade check note.md\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
+                        if text.contains(MIXED_CHECKS_PROMPT) {
+                            let path = cwd.join("main.rs");
+                            let code = "fn main() {}\n";
+                            let _ = std::fs::write(&path, code);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-mixed".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": code,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-mixed".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-mixed-pass".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({"command": "cargo check"})
+                                    .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-mixed-pass".into(),
+                                output: "Finished dev profile".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-mixed-fail".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({"command": "cargo fmt --check"})
+                                    .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-mixed-fail".into(),
+                                output: "Diff in main.rs".into(),
+                                is_error: true,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{MIXED_CHECKS_REPLIED}\n\n```checks\npass | build | Code compiles | cargo check\nfail | lint | Style clean | cargo fmt --check\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
+                        if text.contains("Run this check:") && text.contains("cargo fmt --check") {
+                            gate.notified().await;
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-rerun-pass".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({"command": "cargo fmt --check"})
+                                    .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-rerun-pass".into(),
+                                output: String::new(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{RERUN_PASSED_REPLIED}\n\n```checks\npass | lint | Style clean | cargo fmt --check\n```"
                                 ),
                             });
                             let _ = ev_tx.send(ProviderEvent::TurnComplete {

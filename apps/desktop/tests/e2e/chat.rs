@@ -246,6 +246,63 @@ fn checks_show_passed_out_of_date_and_not_confirmed() {
     });
 }
 
+/// Clicking a non-green check's Run button shows its spinner while running, updates the
+/// existing result card in place to green on a no-file pass, and goes out of date after an edit.
+#[test]
+fn per_check_run_button_spins_and_updates_card_in_place() {
+    use crate::fake_provider::{
+        EDIT_PROMPT, MIXED_CHECKS_PROMPT, MIXED_CHECKS_REPLIED, RERUN_PASSED_REPLIED,
+    };
+    let t = &xade::i18n::EN.chat;
+    let failed = (t.checks_count_failed)(1);
+    let one_passed = (t.checks_count_passed)(1);
+    let two_passed = (t.checks_count_passed)(2);
+    let two_old = (t.checks_count_out_of_date)(2);
+    let run_lint = (t.checks_run_single_tip)("lint");
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+
+    x.write(MIXED_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the mixed checks card", |ui| {
+        ui.query_by_label(&failed).is_some()
+            && ui.query_by_label(&one_passed).is_some()
+            && ui.query_by_label_contains(MIXED_CHECKS_REPLIED).is_some()
+    });
+    x.ui.get_by_label(t.result_show_checks_files).click();
+    x.wait_for("the Run button on the failed check", |ui| {
+        ui.query_by_label(&run_lint).is_some()
+    });
+
+    // Clicking Run holds at the provider gate: spinner replaces Run and Fix failed hides.
+    x.ui.get_by_label(&run_lint).click();
+    x.wait_for("the check spinner while rerunning", |ui| {
+        ui.query_by_label(t.checks_running).is_some()
+            && ui.query_by_label(&run_lint).is_none()
+            && ui.query_by_label(t.checks_fix_failed).is_none()
+    });
+
+    // Release the gate: the no-file rerun updates the existing card in place to 2 passed.
+    x.advance();
+    x.wait_for("the card updated in place to two passes", |ui| {
+        ui.query_by_label(&two_passed).is_some()
+            && ui.query_by_label(&failed).is_none()
+            && ui.query_by_label_contains(RERUN_PASSED_REPLIED).is_some()
+    });
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_hide_checks_files).count(),
+        1,
+        "a no-file rerun updates the existing card without adding a second one"
+    );
+    assert!(x.ui.query_by_label(&run_lint).is_none());
+
+    // A later file edit makes both passes out of date (draining the vessel to empty).
+    x.write(EDIT_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("both passes out of date after an edit", |ui| {
+        ui.query_by_label(&two_old).is_some()
+    });
+}
+
 /// A session whose process exits while checks run shows them stopped, never spinning.
 #[test]
 fn background_checks_stop_with_their_session() {

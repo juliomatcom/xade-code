@@ -6,7 +6,7 @@
 - **Run any non-green check in one click**: when the agent is idle, the latest result card shows a quiet play button on every check that has not passed (failed, out of date, not run, or unconfirmed). Clicking it asks the agent that produced the card to run just that check, swaps the play button for a spinner while it runs, and updates the row in place with the new result without touching your draft. **Fix failed** now uses the same muted style at rest and turns green on hover.
 
 ### Improvements 🙌
-- **Nonstop crystal check vessels**: check vessels now flow continuously while a result card is open and visible on screen (pausing automatically when collapsed or scrolled off-screen), with a ~90% filled rippling surface, rebounding waves, micro-splashes, and two-speed pipe bubbles that liven further on hover.
+- **Single nonstop crystal check vessel**: the latest result card now displays one crystal check vessel at the bottom of its first row (visible whether open or closed, instead of one per check row) so expanded check lists stay compact. It flows continuously while visible with ~90% filled rippling waves, turns green when all finished checks pass, red when any fails, empty when out of date or loading, holds smoothly at half-full while a check runs, and mixes smoothly left-to-right on color changes.
 - **Loading checks on startup**: after a restart, result cards show **Loading checks…** while Xade compares your working tree instead of briefly flashing passing checks as out of date.
 
 ## 0.62.0 - 2026-12-26
