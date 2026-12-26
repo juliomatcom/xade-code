@@ -504,7 +504,7 @@ pub(crate) fn show_expanded_rows(
             rows.len() as f32 * (EXPANDED_ROW_HEIGHT + vessel::space()),
         ),
     );
-    let motion = vessel::enabled().then(|| vessel::motion(ui, card, area, rows.len()));
+    let motion = vessel::enabled().then(|| vessel::motion(ui, card, area));
     let allow_run = current && !busy && running_checks.is_empty();
     let clicked = show_cut_and_rows(
         ui,

@@ -5,6 +5,9 @@
 ### New ✨
 - **Run any non-green check in one click**: when the agent is idle, the latest result card shows a quiet play button on every check that has not passed (failed, out of date, not run, or unconfirmed). Clicking it asks the agent that produced the card to run just that check, swaps the play button for a spinner while it runs, and updates the row in place with the new result without touching your draft. **Fix failed** now uses the same muted style at rest and turns green on hover.
 
+### Improvements 🙌
+- **Nonstop crystal check vessels**: check vessels now flow continuously while a result card is open and visible on screen (pausing automatically when collapsed or scrolled off-screen), with a ~90% filled rippling surface, rebounding waves, micro-splashes, and two-speed pipe bubbles that liven further on hover.
+
 ## 0.62.0 - 2026-12-26
 
 ### New ✨
