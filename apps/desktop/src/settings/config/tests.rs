@@ -1053,6 +1053,7 @@ fn changed_config() -> Config {
         terminal_transparency: 15,
         shared_memory: false,
         checks_by_default: false,
+        checks_vessels: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),

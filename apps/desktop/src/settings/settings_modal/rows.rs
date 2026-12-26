@@ -286,6 +286,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::ChecksByDefault => {
                 controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
             }
+            Setting::ChecksVessels => {
+                controls::checkbox(ui, &mut draft.cfg.checks_vessels, t.sm_enabled);
+            }
             Setting::WordWrap => {
                 controls::checkbox(ui, &mut draft.cfg.word_wrap, t.sm_enabled);
             }

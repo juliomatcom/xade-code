@@ -87,6 +87,7 @@ pub enum Setting {
     InputBreakAll,
     SharedMemory,
     ChecksByDefault,
+    ChecksVessels,
     MaxBroadcastHops,
     WordWrap,
     ShowWhitespace,
@@ -106,7 +107,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 30] = [
+    pub const ALL: [Setting; 31] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -121,6 +122,7 @@ impl Setting {
         Setting::InputBreakAll,
         Setting::SharedMemory,
         Setting::ChecksByDefault,
+        Setting::ChecksVessels,
         Setting::MaxBroadcastHops,
         Setting::WordWrap,
         Setting::ShowWhitespace,
@@ -157,6 +159,7 @@ impl Setting {
             Setting::InputBreakAll => "input_break_all",
             Setting::SharedMemory => "shared_memory",
             Setting::ChecksByDefault => "checks_by_default",
+            Setting::ChecksVessels => "checks_vessels",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
             Setting::ShowWhitespace => "show_whitespace",
@@ -192,6 +195,7 @@ impl Setting {
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
+            | Setting::ChecksVessels
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
             | Setting::ShowWhitespace
@@ -231,6 +235,7 @@ impl Setting {
             Setting::ChecksByDefault => {
                 (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
             }
+            Setting::ChecksVessels => (|t| t.sm_checks_vessels, |t| t.sm_checks_vessels_desc),
             Setting::MaxBroadcastHops => (
                 |t| t.sm_max_broadcast_hops,
                 |t| t.sm_max_broadcast_hops_desc,

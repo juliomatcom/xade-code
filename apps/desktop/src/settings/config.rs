@@ -148,6 +148,8 @@ pub struct Config {
     pub shared_memory: bool,
     /// Whether new sessions and teams have checks (tests, builds, linters) on.
     pub checks_by_default: bool,
+    /// Whether a result card's check rows have their crystal vessels.
+    pub checks_vessels: bool,
     /// `local_ai.disabled_tools`: tools new Local AI sessions deny so the agent's prompt stays
     /// small (OpenCode permission actions, `*` allowed). Absent or `null` is
     /// `xade_local::DEFAULT_DISABLED_TOOLS`; `[]` denies nothing. Never reaches the OpenCode
@@ -241,6 +243,7 @@ impl Default for Config {
             terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
             checks_by_default: true,
+            checks_vessels: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
                 .map(|t| t.to_string())
@@ -390,6 +393,11 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.checks_by_default = *b,
             Some(_) => return Err("checks_by_default must be true or false".into()),
+        }
+        match obj.get("checks_vessels") {
+            None => {}
+            Some(Value::Bool(b)) => cfg.checks_vessels = *b,
+            Some(_) => return Err("checks_vessels must be true or false".into()),
         }
         match obj.get("local_ai") {
             None | Some(Value::Null) => {}

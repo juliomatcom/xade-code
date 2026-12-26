@@ -12,10 +12,11 @@ use xade_proof::{parse_checks, starts_with_ci, CheckRow, CheckStatus, ChecksBloc
 
 use crate::chat::changes_summary::{self, FileChange, ReviewState, Source};
 use crate::chat::checks;
-use crate::chat::conversation::{mark_column, AVATAR};
+use crate::chat::conversation::{mark_column, xade_symbol, AVATAR};
 use crate::chat::media::{MediaCache, MediaKey, MediaState, Zoom};
 use crate::chat::rich::blocks::{RichBlock, RichBlocksCache};
 use crate::chat::shader::ShaderOwner;
+use crate::chat::vessel;
 use crate::settings::theme;
 use crate::ui::controls;
 use crate::ui::icons;
@@ -341,7 +342,7 @@ fn divider_color() -> egui::Color32 {
 }
 
 fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
-    let mut height = 4.0 + rows as f32 * 22.0;
+    let mut height = 4.0 + rows as f32 * (22.0 + vessel::space());
     if cut > 0 {
         height += 2.0 + 16.0;
     }
@@ -484,8 +485,6 @@ const PICTURE_MIN_HEIGHT: f32 = 120.0;
 const PICTURE_CONTROL_INSET: f32 = 12.0;
 const PICTURE_CONTROL: f32 = 30.0;
 const PICTURE_TOGGLE_HEIGHT: f32 = 28.0;
-/// The checker's shield, drawn as wide as a CLI's mark once outlined.
-const CHECKER_GLYPH: f32 = 18.0;
 const CHECK_DOT: f32 = 7.0;
 const CHECK_DOT_GAP: f32 = 7.0;
 const CHECK_ITEM_GAP: f32 = 14.0;
@@ -1408,6 +1407,9 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
     let progress = changes_summary::expand_progress(ui, view.id, *open);
+    if !*open {
+        vessel::close(ui.ctx(), egui::Id::unique(("result_vessels", view.id)));
+    }
     if progress > 0.0 {
         ui.painter().hline(
             row_rect.x_range(),
@@ -1426,6 +1428,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             if has_checks {
                 match checks::show_expanded_rows(
                     ui,
+                    egui::Id::unique(("result_vessels", view.id)),
                     rows,
                     view.data.checks_cut,
                     view.workspace_last_edit,
@@ -1508,7 +1511,12 @@ fn checker_avatar(ui: &mut egui::Ui, view: &CardView<'_>) {
     let slot = mark_column(ui, changes_summary::CARD_ROW_HEIGHT);
     let rect = egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(AVATAR));
     let on = view.checks_enabled || !view.current;
-    checks::paint_shield(ui, rect, CHECKER_GLYPH, on);
+    // Outlined and sized like a CLI's mark; faded while checks are off.
+    if let Some(tex) = xade_symbol(ui.ctx()) {
+        egui::Image::new(&tex)
+            .tint(egui::Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.35 }))
+            .paint_at(ui, rect);
+    }
 }
 
 fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardOut {

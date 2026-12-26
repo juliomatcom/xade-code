@@ -16,4 +16,5 @@ pub mod rich;
 pub mod session_picker;
 pub mod shader;
 pub mod turn_files;
+pub mod vessel;
 pub mod welcome;

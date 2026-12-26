@@ -1148,6 +1148,7 @@ impl App {
         theme::set_font_size(ctx, next.font_size);
         theme::set_palette(next.theme_mode, next.palette().clone());
         theme::refresh(ctx);
+        crate::chat::vessel::set_enabled(next.checks_vessels);
         keymap::set_current(next.shortcuts.clone());
         self.memory.lock().set_enabled(next.shared_memory);
         let _ = self

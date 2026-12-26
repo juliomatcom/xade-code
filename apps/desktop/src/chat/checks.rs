@@ -4,6 +4,7 @@ use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
 use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit};
 
+use crate::chat::vessel;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
 
@@ -445,7 +446,15 @@ pub fn show_rows_with_cut(
         open = !open;
         set_expanded(ui.ctx(), id, open);
     }
-    let _ = show_cut_and_rows(ui, rows, cut, open, workspace_last_edit, app_started_at);
+    let _ = show_cut_and_rows(
+        ui,
+        rows,
+        cut,
+        open,
+        None,
+        workspace_last_edit,
+        app_started_at,
+    );
 }
 
 /// What a click in the expanded checks asked for.
@@ -461,6 +470,7 @@ pub(crate) enum ExpandedClick {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_expanded_rows(
     ui: &mut egui::Ui,
+    card: egui::Id,
     rows: &[CheckRow],
     cut: usize,
     workspace_last_edit: Option<LastEdit>,
@@ -468,7 +478,30 @@ pub(crate) fn show_expanded_rows(
     current: bool,
     busy: bool,
 ) -> Option<ExpandedClick> {
-    let clicked = show_cut_and_rows(ui, rows, cut, true, workspace_last_edit, app_started_at);
+    // The pointer anywhere over the rows sets every vessel moving. What `show_cut_and_rows` puts
+    // above them comes first: the line for cut rows, then a gap.
+    let above = if cut > 0 {
+        2.0 + ui.text_style_height(&TextStyle::Small) + 4.0
+    } else {
+        4.0
+    };
+    let area = egui::Rect::from_min_size(
+        ui.cursor().min + egui::vec2(0.0, above),
+        egui::vec2(
+            ui.available_width(),
+            rows.len() as f32 * (EXPANDED_ROW_HEIGHT + vessel::space()),
+        ),
+    );
+    let motion = vessel::enabled().then(|| vessel::motion(ui, card, area, rows.len()));
+    let clicked = show_cut_and_rows(
+        ui,
+        rows,
+        cut,
+        true,
+        motion,
+        workspace_last_edit,
+        app_started_at,
+    );
     if clicked.is_some() {
         return clicked;
     }
@@ -530,6 +563,8 @@ fn show_cut_and_rows(
     rows: &[CheckRow],
     cut: usize,
     open: bool,
+    // How the rows' vessels move; `None` draws no vessels.
+    vessels: Option<vessel::Motion>,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
 ) -> Option<ExpandedClick> {
@@ -543,9 +578,16 @@ fn show_cut_and_rows(
     }
     if open {
         ui.add_space(4.0);
-        for row in rows {
-            if let Some(clicked) = expanded_row(ui, row, workspace_last_edit, app_started_at) {
-                return Some(clicked);
+        for (index, row) in rows.iter().enumerate() {
+            let clicked = expanded_row(ui, row, workspace_last_edit, app_started_at);
+            if let Some(motion) = vessels {
+                let size = egui::vec2(ui.available_width(), vessel::space());
+                let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
+                let status = row.shown_status(workspace_last_edit, app_started_at);
+                vessel::paint(ui, slot, status, motion, index);
+            }
+            if clicked.is_some() {
+                return clicked;
             }
         }
     }
