@@ -6,11 +6,11 @@
       "ogTitle": "Xade Code | 與多模型 AI 團隊一起寫程式。內建評估與實證。",
       "ogDescription": "不受廠商綁定的 AI 軟體工廠。內建評估與實證。使用你原有的訂閱，並可從手機接續掌控。"
     },
-    "t3": {
-      "title": "T3 Code 替代方案：Xade Code，原生且小 10 倍以上",
-      "description": "試試 Xade Code，原生的 T3 Code 替代方案：同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。macOS 與 Linux 免費。",
-      "ogTitle": "T3 Code 替代方案：Xade Code",
-      "ogDescription": "同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。免費且原始碼可用（MITNC-1.0）。"
+    "compare": {
+      "title": "T3 Code 替代方案：Xade vs T3 Code vs Orca 效能比較",
+      "description": "T3 Code 與 Orca 替代方案效能實測：Xade Code 啟動快 2.4 倍、閒置記憶體少用 2.2 倍，安裝檔比 T3 Code 小 9.2 倍。",
+      "ogTitle": "Xade Code vs T3 Code vs Orca：效能比較",
+      "ogDescription": "三款程式開發代理應用程式的啟動速度、記憶體、CPU 與大小，於同一台 Mac 上實測。"
     },
     "memory": {
       "title": "Xade Code 共享記憶：供你的代理共用的記憶",
@@ -79,6 +79,8 @@
     },
     "header": {
       "teams": "代理團隊",
+      "rewind": "Rewind",
+      "schedules": "Schedules",
       "localAi": "本機 AI",
       "why": "為何選擇 Xade Code",
       "install": "安裝",
@@ -87,8 +89,6 @@
       "downloadTitle": "下載 Xade Code",
       "closeMenu": "關閉選單",
       "openMenu": "開啟選單",
-      "rewind": "Rewind",
-      "schedules": "Schedules",
       "features": "亮點功能",
       "remote": "遠端",
       "proof": "評估與實證"
@@ -97,12 +97,14 @@
       "tagline": "多模型 AI 團隊。在同一個視窗中統籌多個程式代理。原生 Rust、開放、免費且獨立。",
       "viewOnGithub": "在 GitHub 上查看",
       "teams": "團隊",
+      "rewind": "Rewind",
+      "schedules": "排程任務",
       "localAi": "本機 AI",
       "sharedMemory": "共享記憶",
       "why": "為何選擇 Xade Code",
       "install": "安裝",
       "faq": "常見問題",
-      "t3": "T3 Code 替代方案",
+      "t3": "Xade vs T3 Code vs Orca",
       "github": "GitHub",
       "releases": "發行版",
       "reportIssue": "回報議題",
@@ -112,8 +114,6 @@
       "rights": "© {{year}} {{owner}}。保留所有權利。",
       "licenseNote": "Xade Code 原始碼以 <license>MITNC-1.0 授權</license> 釋出。Xade Code 與 Xade Code 標誌為 {{owner}} 的商標；本授權不授予名稱或標誌的使用權。",
       "x": "X",
-      "rewind": "Rewind",
-      "schedules": "排程任務",
       "proof": "評估與實證"
     },
     "featuresMenu": {
@@ -147,8 +147,13 @@
       "choose": "選擇投影片",
       "play": "播放",
       "pause": "暫停",
+      "intro": {
+        "label": "介紹",
+        "alt": "Xade Code 介紹影片。水晶吉祥物抓出模型聲稱「All tests pass」背後的失敗檢查並讓它修好，接著比較 Xade、T3 Code 與 Orca 的熱啟動、閒置記憶體、串流時的 CPU 用量和下載大小",
+        "link": "查看完整基準測試"
+      },
       "multi": {
-        "label": "Multi-Session",
+        "label": "Demo",
         "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段執行即時水波著色器。最後呈現即時結帳預覽，以及四項檢查全部通過的卡片"
       },
       "terminals": {
@@ -179,24 +184,18 @@
       "rendered": "算繪"
     },
     "charts": {
-      "region": "Xade Code 與 T3 Code 比較",
+      "region": "Xade Code、T3 Code 與 Orca 比較",
       "choose": "選擇圖表",
       "lowerIsBetter": "數值越低越好",
-      "sourceXade": "Xade Code 發行版",
-      "sourceT3": "T3 Code 發行版",
       "memory": {
         "tab": "記憶體與 CPU",
-        "title": "閒置時記憶體少 2.6 倍",
-        "idleMemory": "閒置記憶體",
-        "idleMemoryDetail": "範圍：Xade Code 136–311，T3 Code 622–809",
-        "idleCpu": "閒置 CPU，佔一個核心的比例",
-        "idleCpuDetail": "範圍：Xade Code 0.48–0.77，T3 Code 0.71–2.47",
-        "footnote": "由 Xade Code 作者於 {{measured}} 測量：Xade Code 0.10.0 與 T3 Code（Beta）0.1.13，於 Apple M5 Pro（18 核心 CPU）、48 GB RAM、macOS 27.2 上執行。取 3 次執行的中位數。記憶體為啟動後 60 秒所有應用程式行程的實體佔用量；CPU 則計算之後 60 秒。其他應用程式保持開啟。Xade Code 保留了較多歷史紀錄（10,408 則訊息，對比 2,319 則），且視窗大小略有不同。未測量啟動時間。"
+        "title": "閒置時記憶體比 T3 Code 少 {{times}} 倍",
+        "footnote": "由 Xade Code 作者於 {{measured}} 測得：Xade Code 0.61.0、T3 Code 0.1.18 與 Orca 1.4.323，搭配 Apple M5 Pro、48 GB RAM、macOS 27.2，歷史紀錄為空。記憶體為所有應用程式行程的實體佔用量，不含代理 CLI。"
       },
       "size": {
-        "tab": "下載大小",
-        "title": "下載檔案小 10 倍以上",
-        "footnote": "桌面應用程式下載檔：Xade Code 0.10.0，以及各平台最小的 T3 Code 0.1.13 桌面套件（macOS 為 .zip，Linux 為 .deb）。1 MB 為 1,000,000 位元組。檢查日期：{{measured}}。"
+        "tab": "大小",
+        "title": "下載檔比 T3 Code 小 {{times}} 倍",
+        "footnote": "相同版本的 macOS arm64 發行版下載檔與安裝後的應用程式，於 {{measured}} 檢查。下載大小以 MB（1,000,000 位元組）計，安裝大小以 MiB 計。"
       }
     },
     "why": {
@@ -330,11 +329,15 @@
     },
     "faq": {
       "title": "常見問題",
-      "t3": "從 T3 Code 轉換而來？<t3>看看 Xade Code 作為 T3 Code 替代方案的比較</t3>。",
+      "t3": "從 T3 Code 或 Orca 轉過來？<t3>查看完整基準測試</t3>。",
       "items": {
         "what": {
           "q": "什麼是 Xade Code？",
           "a": "Xade Code 是以 Rust 撰寫的快速原生桌面應用程式，讓一組 AI 程式代理在同一個視窗中協作：它們彼此溝通，共同規劃、建置與審查，而你負責主導。你也可以並排執行多個工作階段。名稱唸作「zade」。"
+        },
+        "remote": {
+          "q": "我可以用手機控制 Xade Code 嗎？",
+          "a": "可以。Remote Relay 讓手機或任何瀏覽器列出你的工作階段、即時讀取串流內容、送出提示、停止當前回合並核准權限。開啟 xadecode.com/remote，掃描 Xade Code 顯示的 QR 碼，並在兩個畫面上確認相同的 4 位數代碼。透過 Wi-Fi 或行動數據配對，無需複製任何內容。工作階段會經過直接的加密點對點連線；只有加密的連線設定會經過 Xade Code 的中繼。"
         },
         "free": {
           "q": "Xade Code 免費嗎？需要訂閱嗎？",
@@ -342,7 +345,7 @@
         },
         "t3": {
           "q": "Xade Code 與 T3 Code（t3.codes）相比如何？",
-          "a": "Xade Code 將來自 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 的模型團隊，放在同一個聊天室與同一個資料夾中。它是原生 Rust 應用程式，沒有 Electron，也沒有 Node 執行環境，其 macOS 下載檔為 {{xade}} MB，比 T3 Code 的 {{t3}} MB 小 10 倍以上。Xade Code 不傳送任何遙測資料，而 T3 Code 的使用遙測預設為開啟（截至 2026 年 11 月）。"
+          "a": "Xade Code 在同一個聊天視窗與資料夾中，整合 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 的模型團隊。它是原生 Rust 應用程式，不使用 Electron 或 Node 執行環境；macOS 下載檔為 {{xade}} MB，T3 Code 則為 {{t3}} MB，小 {{times}} 倍。"
         },
         "multiVsT3": {
           "q": "Multi-Session 與 T3 Code 有何不同？",
@@ -387,10 +390,6 @@
         "review": {
           "q": "我可以審查代理所做的變更嗎？",
           "a": "可以。每項變更在套用前都會先以並排差異比對顯示。你可以依工作階段開啟或關閉自動核准，並隨時請另一位可用的代理進行隔離的唯讀差異審查，無需建立永久團隊。"
-        },
-        "remote": {
-          "q": "我可以用手機控制 Xade Code 嗎？",
-          "a": "可以。Remote Relay 讓手機或任何瀏覽器列出你的工作階段、即時讀取串流內容、送出提示、停止當前回合並核准權限。開啟 xadecode.com/remote，掃描 Xade Code 顯示的 QR 碼，並在兩個畫面上確認相同的 4 位數代碼。透過 Wi-Fi 或行動數據配對，無需複製任何內容。工作階段會經過直接的加密點對點連線；只有加密的連線設定會經過 Xade Code 的中繼。"
         }
       }
     },
@@ -421,114 +420,6 @@
         "desc": "版本發布、公告與使用技巧。",
         "cta": "在 X 追蹤"
       }
-    }
-  },
-  "t3": {
-    "headingStart": "Xade Code：T3 Code 替代方案",
-    "headingEnd": "為模型團隊而生",
-    "intro": "T3 Code 讓每個代理各自擁有一個討論串，而 Xade Code 則將多個模型放在同一個聊天室與同一個資料夾中，讓它們彼此交接工作。它是原生 Rust 應用程式，沒有 Electron、沒有 Node 執行環境，也沒有遙測。",
-    "switchCta": "從 T3 Code 切換",
-    "viewGithub": "在 GitHub 上查看",
-    "stats": {
-      "download": "Xade Code macOS 下載檔，比 T3 Code 小 10 倍以上",
-      "electron": "Xade Code 中的 Electron",
-      "telemetry": "Xade Code 中的遙測"
-    },
-    "reasonsTitle": "為何試用 Xade Code",
-    "reasons": {
-      "team": {
-        "title": "打造模型團隊",
-        "text": "Claude、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 在同一個對話與同一個資料夾中工作。可一次訊息給全部，或以 @代號 將任務交給其中一位。它們會把計畫、程式碼與測試結果互相交接，可交給整個團隊，也可直接交給某個 @代號，而同一個動態會顯示每一則回覆。"
-      },
-      "small": {
-        "title": "小巧的原生應用程式",
-        "text": "Xade Code 是以 Rust 撰寫的原生程式，在 GPU 上算繪。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器。macOS 下載檔為 {{mac}}，Linux x86_64 下載檔為 {{linux}}。"
-      },
-      "telemetry": {
-        "title": "無遙測",
-        "text": "Xade Code 不傳送任何遙測資料。工作階段紀錄保存在你電腦上的本機 SQLite 檔案中。"
-      },
-      "screen": {
-        "title": "畫面上的一切",
-        "text": "每個開啟的工作階段都會自動平鋪成格狀，讓你一次看到全部。"
-      },
-      "diff": {
-        "title": "落地前審查差異",
-        "text": "關閉自動模式時，每個程式碼變更都會以並排差異顯示。開啟自動模式時，可事後檢視，也可請任何其他代理對你的工作樹進行一鍵唯讀審查，或將對話回溯到較早的訊息，並只還原那些回合所變更的檔案。"
-      },
-      "switch": {
-        "title": "遇到限制時切換供應商",
-        "text": "遇到限制？將工作階段分支到另一個供應商。完成工作的代理會撰寫狀態摘要，新的代理則從該摘要接續。"
-      }
-    },
-    "appAlt": "Xade Code 在同一視窗中執行多模型團隊，旁邊是單一程式代理工作階段",
-    "compareTitle": "Xade Code 與 T3 Code 比較",
-    "table": {
-      "xade": "Xade Code",
-      "t3": "T3 Code"
-    },
-    "rows": {
-      "models": {
-        "topic": "同時使用多個模型",
-        "xade": "同一個聊天室、同一個資料夾。可同時對所有模型發訊息，或以 @handle 指定單一模型",
-        "t3": "每個代理在各自的討論串中運作"
-      },
-      "size": {
-        "topic": "下載大小",
-        "xade": "macOS {{mac}}（Apple Silicon），Linux {{linux}}（x86_64）",
-        "t3": "macOS {{mac}}（Apple Silicon）.zip，Linux {{linux}}（x86_64）.deb"
-      },
-      "memory": {
-        "topic": "閒置記憶體",
-        "xade": "macOS 上 {{mem}}，取 3 次執行的中位數",
-        "t3": "同一測試中為 {{mem}}"
-      },
-      "telemetry": {
-        "topic": "遙測",
-        "xade": "無。工作階段紀錄保存在本機 SQLite 檔案中",
-        "t3": "預設開啟。可透過環境變數或受管理原則選擇退出"
-      },
-      "app": {
-        "topic": "應用程式",
-        "xade": "原生 Rust，在 GPU 上算繪。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器",
-        "t3": "Electron，內含捆綁的 Node.js 伺服器"
-      }
-    },
-    "switchTitle": "幾分鐘內即可試用",
-    "switching": "切換只需幾分鐘。Xade Code 會執行你已有的 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot，沿用你現有的登入、訂閱、API 金鑰、MCP 伺服器、技能與子代理。它也會匯入你既有的 Claude Code 與 Codex 工作階段，因此無需重新建置任何東西。",
-    "switchTo": "切換到 Xade Code",
-    "free": "免費 · macOS（Apple Silicon 與 Intel）、Linux 與 Windows",
-    "questionsTitle": "常見問題",
-    "questions": {
-      "best": {
-        "q": "最好的 T3 Code 替代方案是什麼？",
-        "a": "Xade Code。它在同一個聊天室與同一個資料夾中執行來自不同供應商的模型團隊，採用原生 Rust 應用程式，沒有遙測。適用於 macOS、Linux 與 Windows，免費且原始碼可用（MITNC-1.0）。"
-      },
-      "electron": {
-        "q": "有沒有不使用 Electron 的 T3 Code 替代方案？",
-        "a": "有。Xade Code 是在 GPU 上算繪的原生 Rust 應用程式。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器，其 macOS 下載檔為 {{mac}}。"
-      },
-      "telemetry": {
-        "q": "有沒有不含遙測的 T3 Code 替代方案？",
-        "a": "有。Xade Code 不傳送任何遙測資料。工作階段紀錄保存在你電腦上的本機 SQLite 檔案中。你所執行的代理仍會把提示詞與程式碼傳送給其模型供應商。"
-      },
-      "setup": {
-        "q": "我能保留現有的 Claude Code、Codex、OpenCode、Grok 或 GitHub Copilot 設定嗎？",
-        "a": "可以。Xade Code 執行你已有的 CLI，沿用你現有的登入、訂閱、API 金鑰、MCP 伺服器、技能與子代理。它也會匯入既有的 Claude Code 與 Codex 工作階段。"
-      }
-    },
-    "sourcesLabel": "資料來源",
-    "sourcesNote": "下載大小與測量數據已於 {{measured}} 查核，其他 T3 Code 細節則於 {{checked}} 查核。之後可能已有變動。Xade Code 與 T3 Code 或 T3 Tools, Inc. 並無隸屬關係，亦未獲其認可；其名稱與標誌屬於他們。",
-    "sources": {
-      "t3Releases": "T3 Code 發行版",
-      "xadeReleases": "Xade Code 發行版",
-      "architecture": "T3 Code 架構文件",
-      "telemetry": "T3 Code 遙測文件",
-      "subagents": "T3 Code 子代理與討論串文件"
-    },
-    "rewindLink": {
-      "text": "走錯方向了？Rewind 會刪除一則訊息及其之後的所有內容，並只還原那些回合所變更的檔案。",
-      "link": "Rewind 運作方式"
     }
   },
   "privacy": {
@@ -1151,12 +1042,10 @@
       "questions": "常見問題",
       "cta": "試用"
     },
-    "t3": {
-      "hero": "總覽",
-      "reasons": "選擇理由",
-      "compare": "比較",
-      "switch": "立即試用",
-      "questions": "常見問題"
+    "compare": {
+      "video": "影片",
+      "table": "完整結果",
+      "method": "測試方法"
     },
     "privacy": {
       "guarantees": "保護機制",
@@ -1687,6 +1576,90 @@
           "a": "不需要。評估與實證直接內建於 Xade Code，100% 在你的本機運作，無須任何額外設定。"
         }
       }
+    }
+  },
+  "compare": {
+    "intro": "在同一台 Mac 上並排實測的 T3 Code 與 Orca 替代方案：啟動、記憶體、CPU 與大小。",
+    "videoAlt": "基準測試影片：液體槽比較 Xade Code、T3 Code 與 Orca 的暖啟動、記憶體、CPU 與下載大小",
+    "lowerIsBetter": "越低越好",
+    "install": "安裝 Xade Code",
+    "github": "在 GitHub 上查看",
+    "disclaimer": "由 Xade Code 作者於 {{measured}} 測得；之後結果可能已有變動。Xade Code 與 T3 Code 或 Orca 無關，也未獲其認可；其名稱與商標屬於各自的擁有者。",
+    "verdict": {
+      "start": "暖啟動比 T3 Code 快",
+      "memory": "閒置記憶體比 T3 Code 少",
+      "download": "下載檔比 T3 Code 小"
+    },
+    "groups": {
+      "speed": "速度",
+      "memory": "記憶體用量",
+      "cpu": "CPU 用量",
+      "size": "應用程式大小"
+    },
+    "metrics": {
+      "warmStart": "暖啟動到可以輸入",
+      "typingEmpty": "輸入延遲，空白聊天",
+      "typingLong": "30 回合後的輸入延遲",
+      "scrollLong": "30 回合後的捲動延遲",
+      "idleMemory": "閒置記憶體",
+      "streamMemory": "回覆串流時的記憶體",
+      "turns12Memory": "12 回合聊天後的記憶體",
+      "turns30Memory": "30 回合聊天後的記憶體",
+      "sessions1Memory": "開啟 1 個工作階段時的記憶體",
+      "sessions3Memory": "開啟 3 個工作階段時的記憶體",
+      "sessions5Memory": "開啟 5 個工作階段時的記憶體",
+      "cliMemory": "代理 CLI 記憶體，5 個工作階段",
+      "idleCpu": "閒置 CPU，佔一個核心的比例",
+      "streamCpu": "回覆串流時的 CPU，佔一個核心的比例",
+      "download": "下載大小",
+      "installed": "安裝後大小"
+    },
+    "table": {
+      "title": "完整效能比較結果",
+      "metric": "指標",
+      "note": "每列的最佳值會標示出來，無論是哪個應用程式。應用程式數值不含三者共同使用的代理 CLI。"
+    },
+    "method": {
+      "title": "測試方法",
+      "machine": "Apple M5 Pro、48 GiB、macOS 27.2、接電源、Claude CLI 2.1.358、視窗 1280×832 點。Claude Sonnet 5.6，低強度。",
+      "isolation": "每個應用程式各自使用空白的家目錄與資料夾，以及相同的空白 git 專案。",
+      "memory": "記憶體為 macOS 實體佔用量，加總該應用程式的所有行程，包括輔助程式與背景服務。CPU 為 CPU 時間除以實際經過的時間。",
+      "startup": "啟動時間是從開啟應用程式到提示輸入框讀到輸入標記之間的時間。暖啟動是在退出後幾秒重新開啟；每個應用程式執行 10 次，並輪替順序。",
+      "runs": "閒置：啟動後 60 秒，接著取樣 30 秒，共 5 次。串流：200 行清單，3 次。長聊天：30 個固定提示，1 次。並行工作階段：1 次。",
+      "lag": "延遲是從模擬按鍵或捲動事件到第一個變化畫格的時間，共 40 次試驗。請在應用程式之間互相比較：絕對值包含擷取的額外負擔。"
+    },
+    "limits": {
+      "title": "限制",
+      "behind": "Xade 在捲動延遲（35 ms 對 32 ms）與代理 CLI 記憶體（248 MB 對 219 MB）上並未領先，閒置 CPU 則與 T3 Code 持平，兩者都低於 1%。",
+      "history": "這是針對空白歷史紀錄的比較。未測量 Xade 搭配大量真實歷史紀錄的情況，也未測量冷啟動。",
+      "screens": "閒置與啟動時的畫面不同：Xade 與 Orca 會還原只有一則訊息的聊天，T3 Code 則開啟新對話串。Xade 的啟動輪詢步驟較粗，因此請將其啟動時間視為「最多」。",
+      "daemon": "Orca 退出後會保留背景常駐程式，就像一般使用者會遇到的情況。Orca 未測量超過 12 回合的聊天。",
+      "single": "一台機器、一天的測試。小幅差距沒有意義，回應時間也不列入排名，因為它取決於模型。"
+    },
+    "charts": {
+      "realSpeed": "依實測速度重播",
+      "typing": "輸入延遲",
+      "empty": "空白對話",
+      "after30": "30 輪後",
+      "coin": "1 枚硬幣 = 100 MB",
+      "growth": "對話增長時的記憶體",
+      "turns": "{{turns}} 輪",
+      "sessions": "開啟更多工作階段時的記憶體",
+      "cell": "1 格 = 單一核心的 1%",
+      "sameSpeed": "三者皆在相同的網路連線速度下"
+    },
+    "faq": {
+      "title": "常見問題",
+      "altQ": "Xade Code 是 T3 Code 和 Orca 的替代方案嗎？",
+      "altA": "是的。Xade Code 是免費的桌面應用程式，支援 macOS、Linux 和 Windows，可驅動你已在使用的代理 CLI：Claude Code、Codex、Antigravity、OpenCode、Grok 和 GitHub Copilot。",
+      "memoryQ": "Xade Code、T3 Code 和 Orca 哪個用的記憶體最少？",
+      "memoryA": "Xade Code。閒置時用了 {{xade}}，T3 Code 為 {{t3}}，Orca 為 {{orca}}。回覆串流時：{{xadeStream}}、{{t3Stream}} 和 {{orcaStream}}。",
+      "startQ": "哪個啟動最快？",
+      "startA": "Xade Code。熱啟動後，{{xade}} 即可開始輸入，T3 Code 為 {{t3}}，Orca 為 {{orca}}。",
+      "behindQ": "Xade Code 在哪些方面不領先？",
+      "behindA": "連續 30 輪對話後的捲動延遲（35 ms，T3 Code 為 32 ms），以及代理 CLI 記憶體（248 MB，T3 Code 為 219 MB）。閒置 CPU 與 T3 Code 持平，兩者都低於 1%。",
+      "howQ": "三款應用程式如何測試？",
+      "howA": "在一台 Apple M5 Pro Mac 上，於 {{measured}} 進行，測試版本為 Xade Code {{xadeVersion}}、T3 Code {{t3Version}} 和 Orca {{orcaVersion}}，每款都使用各自的空白資料夾。"
     }
   }
 }

@@ -7,7 +7,7 @@ import Privacy from "./Privacy";
 import Rewind from "./Rewind";
 import Schedules from "./Schedules";
 import SharedMemory from "./SharedMemory";
-import T3Alternative from "./T3Alternative";
+import Comparison from "./Comparison";
 import LocalAI from "./LocalAI";
 import Teams from "./Teams";
 import Terms from "./Terms";
@@ -19,7 +19,7 @@ export { LOCALES, LOCALE_TAGS, localePath } from "./i18n";
 // Keyed by the HTML file in dist/ that each render is injected into, with its `meta.*` key.
 const PAGES: Record<string, [keyof Messages["meta"], () => ReactNode]> = {
   "index.html": ["home", () => <App />],
-  "t3-code-alternative/index.html": ["t3", () => <T3Alternative />],
+  "xade-vs-t3-vs-orca/index.html": ["compare", () => <Comparison />],
   "shared-memory/index.html": ["memory", () => <SharedMemory />],
   "rewind/index.html": ["rewind", () => <Rewind />],
   "schedules/index.html": ["schedules", () => <Schedules />],

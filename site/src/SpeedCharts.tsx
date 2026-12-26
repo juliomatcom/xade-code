@@ -1,39 +1,37 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getCharts, type Metric } from "./benchmarks";
+import { APPS, bench, format, getCharts, type Chart } from "./benchmarks";
+import { href } from "./i18n";
 
-function Bars({ metrics }: { metrics: Metric[] }) {
-  const max = (unit: string) => Math.max(...metrics.filter((m) => m.unit === unit).flatMap((m) => [m.xade, m.t3]));
+function Bars({ metrics }: { metrics: Chart["metrics"] }) {
   return (
     <dl className="mt-5 space-y-4">
-      {metrics.map(({ label, unit, digits, xade, t3, detail }) => (
-        <div key={label}>
-          <dt className="text-sm text-slate-300">{label}</dt>
-          {(
-            [
-              ["Xade Code", xade, "bg-jade"],
-              ["T3 Code", t3, "bg-slate-500"],
-            ] as const
-          ).map(([name, value, color]) => (
-            <dd key={name} className="mt-1.5 grid grid-cols-[3.75rem_1fr_4.5rem] items-center gap-2 font-mono text-xs text-slate-300">
-              <span>{name}</span>
-              <span aria-hidden="true">
-                <span className={`block h-2.5 rounded-r ${color}`} style={{ width: `${(value / max(unit)) * 100}%` }} />
-              </span>
-              <span className="text-right tabular-nums">
-                {value.toFixed(digits)}
-                {unit === "%" ? unit : ` ${unit}`}
-              </span>
-            </dd>
-          ))}
-          {detail && <dd className="mt-1.5 text-xs text-slate-400">{detail}</dd>}
-        </div>
-      ))}
+      {metrics.map(([label, key]) => {
+        const m = bench[key];
+        const max = Math.max(...m.values.map((v) => v ?? 0));
+        return (
+          <div key={key}>
+            <dt className="text-sm text-slate-300">{label}</dt>
+            {APPS.map((app, n) => {
+              const value = m.values[n] ?? 0;
+              return (
+                <dd key={app.name} className="mt-1.5 grid grid-cols-[4.75rem_1fr_4.5rem] items-center gap-2 font-mono text-xs text-slate-300">
+                  <span>{app.name}</span>
+                  <span aria-hidden="true">
+                    <span className="block h-2.5 rounded-r" style={{ width: `${(value / max) * 100}%`, background: app.color }} />
+                  </span>
+                  <span className="text-right tabular-nums">{format(m, value)}</span>
+                </dd>
+              );
+            })}
+          </div>
+        );
+      })}
     </dl>
   );
 }
 
-/** Xade Code against T3 Code, one chart per slide. Every slide stays in the DOM for crawlers. */
+/** Xade Code against T3 Code and Orca, one chart per slide. Every slide stays in the DOM for crawlers. */
 export default function SpeedCharts() {
   const { t } = useTranslation();
   const charts = getCharts(t);
@@ -52,29 +50,25 @@ export default function SpeedCharts() {
             <Bars metrics={c.metrics} />
             <figcaption className="mt-5 text-xs leading-relaxed text-slate-400">
               <span className="text-jade">*</span> {c.footnote}{" "}
-              {c.sources.map(([label, url]) => (
-                <a key={url} href={url} rel="noopener" className="mr-3 underline hover:text-white">{label}</a>
-              ))}
+              <a href={href("/xade-vs-t3-vs-orca/")} className="underline hover:text-white">{t("home.carousel.intro.link")}</a>
             </figcaption>
           </figure>
         ))}
       </div>
-      {charts.length > 1 && (
-        <div className="mt-5 flex flex-wrap justify-center gap-2" role="tablist" aria-label={t("home.charts.choose")}>
-          {charts.map((c, n) => (
-            <button
-              key={c.tab}
-              type="button"
-              role="tab"
-              aria-selected={n === i}
-              onClick={() => setI(n)}
-              className={`rounded-full border px-4 py-1.5 text-sm transition ${n === i ? "border-jade bg-jade/15 text-white" : "border-edge text-slate-400 hover:text-white"}`}
-            >
-              {c.tab}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="mt-5 flex flex-wrap justify-center gap-2" role="tablist" aria-label={t("home.charts.choose")}>
+        {charts.map((c, n) => (
+          <button
+            key={c.tab}
+            type="button"
+            role="tab"
+            aria-selected={n === i}
+            onClick={() => setI(n)}
+            className={`rounded-full border px-4 py-1.5 text-sm transition ${n === i ? "border-jade bg-jade/15 text-white" : "border-edge text-slate-400 hover:text-white"}`}
+          >
+            {c.tab}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

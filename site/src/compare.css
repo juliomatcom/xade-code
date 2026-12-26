@@ -1,0 +1,148 @@
+/* One look per chart. A chart plays when its card turns `data-on`. */
+.chart .runner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: 2rem;
+  height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--c) 30%, #020806);
+  box-shadow: -1.5rem 0 1.5rem -0.75rem var(--c);
+}
+.chart[data-on="true"] .runner {
+  left: calc(100% - 2.25rem);
+  transition: left var(--t) linear;
+}
+.chart .dot {
+  position: absolute;
+  top: -0.375rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-left: -0.375rem;
+  border-radius: 9999px;
+  background: var(--c);
+  box-shadow: 0 0 0.75rem var(--c);
+}
+.chart .dot.ring {
+  border: 2px solid var(--c);
+  background: #020806;
+}
+.chart .link {
+  position: absolute;
+  top: -1px;
+  height: 3px;
+  background: var(--c);
+}
+.chart[data-on="false"] :is(.dot, .link) {
+  opacity: 0;
+}
+.chart :is(.dot, .link) {
+  transition: opacity 0.6s 0.2s;
+}
+.chart .needle {
+  transform: rotate(-90deg);
+  transform-origin: 100px 100px;
+}
+.chart[data-on="true"] .needle {
+  transform: rotate(var(--a));
+  transition: transform 1.1s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.chart .bubble {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--c) 70%, #fff);
+  border-radius: 9999px;
+  background: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--c) 40%, #fff), var(--c) 35%, color-mix(in srgb, var(--c) 25%, #000));
+  box-shadow: 0 0 2rem -0.5rem var(--c);
+}
+.chart[data-on="false"] .bubble {
+  transform: scale(0);
+}
+.chart .bubble {
+  transition: transform 0.8s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.chart .coin {
+  width: 3.5rem;
+  border: 1px solid color-mix(in srgb, var(--c) 55%, #000);
+  border-radius: 50% / 45%;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 45%, #000), color-mix(in srgb, var(--c) 70%, #fff) 30%, var(--c) 55%, color-mix(in srgb, var(--c) 45%, #000));
+  transition:
+    transform 0.45s ease-in,
+    opacity 0.3s;
+}
+.chart[data-on="false"] .coin {
+  transform: translateY(-4rem);
+  opacity: 0;
+}
+.chart .trace {
+  stroke-dasharray: 1;
+}
+.chart[data-on="false"] .trace {
+  stroke-dashoffset: 1;
+}
+.chart[data-on="true"] .trace {
+  transition: stroke-dashoffset 1.6s ease-out;
+}
+.chart .arc {
+  stroke-dasharray: var(--v) 100;
+}
+.chart[data-on="false"] .arc {
+  stroke-dasharray: 0 100;
+}
+.chart[data-on="true"] .arc {
+  transition: stroke-dasharray 1.3s ease-out;
+}
+.chart .cell {
+  aspect-ratio: 1;
+  background: rgb(148 163 184 / 0.12);
+  transition: background-color 0.2s;
+}
+.chart[data-on="true"] .cell.lit {
+  background: var(--c);
+}
+.chart .bar {
+  width: 100%;
+  height: 0;
+  border-radius: 0.375rem 0.375rem 0 0;
+  background: linear-gradient(180deg, var(--c), color-mix(in srgb, var(--c) 35%, #000));
+}
+.chart[data-on="true"] .bar {
+  height: var(--h);
+  transition: height 0.9s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.chart .progress {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--c);
+  box-shadow: 0 0 0.75rem var(--c);
+}
+.chart[data-on="true"] .progress {
+  width: var(--w);
+  transition: width var(--t) linear;
+}
+.chart .square {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  border: 2px solid var(--c);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--c) 22%, #020806);
+  transform-origin: bottom left;
+}
+.chart .square {
+  transition: transform 0.9s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.chart[data-on="false"] .square {
+  transform: scale(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart * {
+    transition: none !important;
+  }
+}

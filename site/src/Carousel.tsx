@@ -1,17 +1,18 @@
 import type { TFunction } from "i18next";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { activeLocale } from "./i18n";
+import { activeLocale, href } from "./i18n";
 import Phone from "./Phone";
 import RemoteSlide from "./RemoteSlide";
 
 // A video slide shows `src` until it plays: keep that still small, it is the largest paint of the page.
-type SlideIcon = "multi" | "terminals" | "sessions" | "usage" | "anywhere";
+type SlideIcon = "intro" | "multi" | "terminals" | "sessions" | "usage" | "anywhere";
 // A slide without `src` is drawn in HTML (RemoteSlide). A video with `phone` plays in front of that
-// capture of the same session on a phone.
-type Slide = { label: string; src?: string; alt: string; icon: SlideIcon; video?: string; phone?: string };
+// capture of the same session on a phone. A `full` video fills the frame by itself: MP4 only, no captions.
+type Slide = { label: string; src?: string; alt: string; icon: SlideIcon; video?: string; phone?: string; full?: boolean };
 
 const getSlides = (t: TFunction): Slide[] => [
+  { label: t("home.carousel.intro.label"), src: "/intro-poster.webp", icon: "intro", video: "/intro", full: true, alt: t("home.carousel.intro.alt") },
   { label: t("home.carousel.multi.label"), src: "/app-poster.webp", icon: "multi", video: "/multi-session", phone: "/app-team-phone.webp", alt: t("home.carousel.multi.alt") },
   { label: t("home.carousel.anywhere.label"), icon: "anywhere", alt: t("home.carousel.anywhere.alt") },
   { label: t("home.carousel.terminals.label"), src: "/app-terminals.webp", icon: "terminals", alt: t("home.carousel.terminals.alt") },
@@ -31,6 +32,14 @@ export function ChartIcon() {
 
 function TabIcon({ kind }: { kind: SlideIcon }) {
   const props = { className: "size-4 shrink-0", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true as const };
+  if (kind === "intro") {
+    return (
+      <svg {...props}>
+        <circle cx="12" cy="12" r="9" />
+        <path d="m10 8.5 5.5 3.5-5.5 3.5z" />
+      </svg>
+    );
+  }
   if (kind === "multi") {
     return (
       <svg {...props}>
@@ -233,11 +242,12 @@ export default function Carousel() {
                   onPlay={() => n === i && setPlaying(true)}
                   onPause={() => n === i && setPlaying(false)}
                   onEnded={() => ended(n)}
-                  className="absolute right-[1.5%] top-1/2 w-[86%] -translate-y-1/2 rounded-lg border border-white/15 shadow-2xl"
+                  onClick={toggle}
+                  className={s.full ? "size-full cursor-pointer bg-black object-contain" : "absolute cursor-pointer right-[1.5%] top-1/2 w-[86%] -translate-y-1/2 rounded-lg border border-white/15 shadow-2xl"}
                 >
-                  <source src={`${s.video}.webm`} type="video/webm" />
+                  {!s.full && <source src={`${s.video}.webm`} type="video/webm" />}
                   <source src={`${s.video}.mp4`} type="video/mp4" />
-                  <track kind="captions" src={`/captions${s.video}.${vttLang}.vtt`} srcLang={locale} label={s.label} default />
+                  {!s.full && <track kind="captions" src={`/captions${s.video}.${vttLang}.vtt`} srcLang={locale} label={s.label} default />}
                   <img src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} />
                 </video>
               </div>
@@ -266,6 +276,9 @@ export default function Carousel() {
       <div aria-hidden="true" className="mt-4 h-1 overflow-hidden rounded-full bg-edge">
         <span ref={bar} className="block h-full origin-left scale-x-0 bg-gradient-to-r from-jade-deep to-jade" />
       </div>
+      <a href={href("/xade-vs-t3-vs-orca/")} className={`mt-3 inline-block text-sm font-medium text-jade underline decoration-jade/40 underline-offset-4 hover:text-emerald-300 ${slides[i].full ? "" : "invisible"}`}>
+        {t("home.carousel.intro.link")} →
+      </a>
     </div>
   );
 }

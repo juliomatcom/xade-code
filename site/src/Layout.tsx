@@ -376,7 +376,7 @@ function FeaturesMenu({ className }: { className: string }) {
           <div className="my-1 border-t border-edge/80" />
           <a
             role="menuitem"
-            href={href("/t3-code-alternative/")}
+            href={href("/xade-vs-t3-vs-orca/")}
             onClick={() => setOpen(false)}
             className="flex items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-slab hover:text-white"
           >
@@ -535,7 +535,7 @@ export function Footer() {
               <li><a href={href("/#why")} className="hover:text-white">{t("layout.footer.why")}</a></li>
               <li><a href={href("/#install")} className="hover:text-white">{t("layout.footer.install")}</a></li>
               <li><a href={href("/#faq")} className="hover:text-white">{t("layout.footer.faq")}</a></li>
-              <li><a href={href("/t3-code-alternative/")} className="hover:text-white">{t("layout.footer.t3")}</a></li>
+              <li><a href={href("/xade-vs-t3-vs-orca/")} className="hover:text-white">{t("layout.footer.t3")}</a></li>
             </ul>
           </nav>
           <nav aria-label={t("layout.nav.project")}>

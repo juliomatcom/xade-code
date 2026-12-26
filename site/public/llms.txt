@@ -4,7 +4,7 @@
 
 ## Links
 - [Website](https://xadecode.com/)
-- [Xade Code vs T3 Code: a T3 Code alternative](https://xadecode.com/t3-code-alternative/)
+- [T3 Code and Orca alternative: Xade Code vs T3 Code vs Orca benchmark](https://xadecode.com/xade-vs-t3-vs-orca/): warm start 0.47 s vs 1.15 s vs 1.45 s, idle memory 253 MB vs 548 MB vs 676 MB, download 27 MB vs 248 MB vs 339 MB (one Mac, December 26, 2026)
 - [Shared Memory](https://xadecode.com/shared-memory/)
 - [Rewind](https://xadecode.com/rewind/)
 - [Scheduled Tasks](https://xadecode.com/schedules/)

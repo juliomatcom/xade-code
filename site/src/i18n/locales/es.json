@@ -6,11 +6,11 @@
       "ogTitle": "Xade Code | Programa con Equipos de IA Multimodelo. Evaluación y Prueba integradas.",
       "ogDescription": "Tu fábrica de software con IA, libre de proveedores. Evaluación y Prueba integradas. Trae tus suscripciones y sigue desde tu teléfono."
     },
-    "t3": {
-      "title": "Alternativa a T3 Code: Xade Code, nativo y 10x más pequeño",
-      "description": "Prueba Xade Code, la alternativa nativa a T3 Code: un equipo de modelos en un mismo chat, una descarga 10x más pequeña, sin Electron y sin telemetría. Gratis para macOS y Linux.",
-      "ogTitle": "Alternativa a T3 Code: Xade Code",
-      "ogDescription": "Un equipo de modelos en un mismo chat, una descarga 10x más pequeña, sin Electron y sin telemetría. Gratis y con código fuente disponible (MITNC-1.0)."
+    "compare": {
+      "title": "Alternativa a T3 Code: benchmark de Xade vs T3 Code vs Orca",
+      "description": "Alternativa a T3 Code y Orca, con benchmark: Xade Code arranca 2.4× más rápido, usa 2.2× menos memoria en reposo y pesa 9.2× menos que T3 Code.",
+      "ogTitle": "Xade Code vs T3 Code vs Orca: benchmark",
+      "ogDescription": "Velocidad, memoria, CPU y tamaño de tres apps de agentes de código, medidos en el mismo Mac."
     },
     "memory": {
       "title": "Memoria compartida de Xade Code: memoria compartida para tus agentes",
@@ -79,6 +79,8 @@
     },
     "header": {
       "teams": "Equipos de agentes",
+      "rewind": "Rewind",
+      "schedules": "Schedules",
       "localAi": "IA local",
       "why": "Por qué Xade Code",
       "install": "Instalar",
@@ -87,8 +89,6 @@
       "downloadTitle": "Descargar Xade Code",
       "closeMenu": "Cerrar menú",
       "openMenu": "Abrir menú",
-      "rewind": "Rewind",
-      "schedules": "Schedules",
       "features": "Destacados",
       "remote": "Remoto",
       "proof": "Evaluación y Prueba"
@@ -97,12 +97,14 @@
       "tagline": "Equipos de IA multimodelo. Un equipo de agentes de programación en una sola ventana. Nativo en Rust, abierto, gratuito e independiente.",
       "viewOnGithub": "Ver en GitHub",
       "teams": "Equipos",
+      "rewind": "Rewind",
+      "schedules": "Tareas programadas",
       "localAi": "IA local",
       "sharedMemory": "Memoria compartida",
       "why": "Por qué Xade Code",
       "install": "Instalar",
       "faq": "Preguntas frecuentes",
-      "t3": "Alternativa a T3 Code",
+      "t3": "Xade frente a T3 Code y Orca",
       "github": "GitHub",
       "releases": "Versiones",
       "reportIssue": "Reportar un problema",
@@ -112,8 +114,6 @@
       "rights": "© {{year}} {{owner}}. Todos los derechos reservados.",
       "licenseNote": "El código fuente de Xade Code se publica bajo la <license>licencia MITNC-1.0</license>. Xade Code y el logotipo de Xade Code son marcas de {{owner}}; la licencia no concede derechos sobre el nombre ni el logotipo.",
       "x": "X",
-      "rewind": "Rewind",
-      "schedules": "Tareas programadas",
       "proof": "Evaluación y Prueba"
     },
     "featuresMenu": {
@@ -147,8 +147,13 @@
       "choose": "Elegir diapositiva",
       "play": "Reproducir",
       "pause": "Pausar",
+      "intro": {
+        "label": "Intro",
+        "alt": "Vídeo de presentación de Xade Code. Una mascota de cristal descubre una comprobación fallida tras el «All tests pass» de un modelo y hace que se corrija; después se compara Xade con T3 Code y Orca en arranque en caliente, memoria en reposo, CPU al transmitir y tamaño de descarga",
+        "link": "Ver el benchmark completo"
+      },
       "multi": {
-        "label": "Multisesión",
+        "label": "Demo",
         "alt": "Demo de Xade Code: una Multisesión de @neon-1 en Antigravity, @opus-1 en Claude Code y @v4-flash-1 en OpenCode planifica, programa y prueba una función en una sola ventana, junto a una sesión individual con un shader de agua en vivo. Termina con una vista previa interactiva del pago y una tarjeta con cuatro comprobaciones superadas"
       },
       "terminals": {
@@ -179,24 +184,18 @@
       "rendered": "renderizado"
     },
     "charts": {
-      "region": "Xade Code y T3 Code comparados",
+      "region": "Xade Code, T3 Code y Orca comparados",
       "choose": "Elegir gráfico",
       "lowerIsBetter": "Menos es mejor",
-      "sourceXade": "Versiones de Xade Code",
-      "sourceT3": "Versiones de T3 Code",
       "memory": {
         "tab": "Memoria y CPU",
-        "title": "2.6x menos memoria en reposo",
-        "idleMemory": "Memoria en reposo",
-        "idleMemoryDetail": "Rango: Xade Code 136–311, T3 Code 622–809",
-        "idleCpu": "CPU en reposo, fracción de un núcleo",
-        "idleCpuDetail": "Rango: Xade Code 0.48–0.77, T3 Code 0.71–2.47",
-        "footnote": "Medido por el autor de Xade Code el {{measured}}: Xade Code 0.10.0 y T3 Code (Beta) 0.1.13 en un Apple M5 Pro (CPU de 18 núcleos), 48 GB de RAM, macOS 27.2. Mediana de 3 ejecuciones. La memoria es la huella física de todos los procesos de la app 60 s después de iniciar; la CPU cubre los 60 s siguientes. Otras apps permanecieron abiertas. Xade Code conservó más historial (10,408 mensajes frente a 2,319), y los tamaños de ventana difirieron ligeramente. No se midió el tiempo de inicio."
+        "title": "{{times}}x menos memoria en reposo que T3 Code",
+        "footnote": "Medido por el autor de Xade Code el {{measured}}: Xade Code 0.61.0, T3 Code 0.1.18 y Orca 1.4.323 en un Apple M5 Pro, 48 GB de RAM, macOS 27.2, con un historial vacío. La memoria es la huella física de todos los procesos de la app, sin la CLI del agente."
       },
       "size": {
-        "tab": "Tamaño de descarga",
-        "title": "Más de 10x más pequeño para descargar",
-        "footnote": "Descargas de la app de escritorio: Xade Code 0.10.0 y el paquete de escritorio más pequeño de T3 Code 0.1.13 por plataforma (.zip en macOS, .deb en Linux). 1 MB equivale a 1,000,000 bytes. Verificado el {{measured}}."
+        "tab": "Tamaño",
+        "title": "{{times}}x más pequeño para descargar que T3 Code",
+        "footnote": "Descargas de versión para macOS arm64 y apps instaladas de las mismas versiones, comprobadas el {{measured}}. Descarga en MB (1.000.000 bytes), instalada en MiB."
       }
     },
     "why": {
@@ -330,11 +329,15 @@
     },
     "faq": {
       "title": "Preguntas frecuentes",
-      "t3": "¿Vienes de T3 Code? <t3>Mira cómo se compara Xade Code como alternativa a T3 Code</t3>.",
+      "t3": "¿Vienes de T3 Code u Orca? <t3>Ver el benchmark completo</t3>.",
       "items": {
         "what": {
           "q": "¿Qué es Xade Code?",
           "a": "Xade Code es una app de escritorio nativa, rápida y escrita en Rust, donde un equipo de agentes de programación con IA comparte una sola ventana: se comunican entre sí y planifican, construyen y revisan juntos mientras tú diriges. También puedes ejecutar sesiones lado a lado. El nombre se pronuncia «zade»."
+        },
+        "remote": {
+          "q": "¿Puedo controlar Xade Code desde mi teléfono?",
+          "a": "Sí. Remote Relay permite que un teléfono o cualquier navegador vea tus sesiones, lea las respuestas mientras se transmiten, envíe prompts, detenga un turno y apruebe permisos. Abre xadecode.com/remote, escanea el código QR que muestra Xade Code y confirma el mismo código de 4 dígitos en ambas pantallas. Empareja por Wi-Fi o datos móviles sin copiar nada. Tus sesiones viajan por un enlace directo y cifrado punto a punto; solo la configuración cifrada de la conexión pasa por el Cloudflare Worker (que puede desactivarse o autoalojarse en settings.json) para que el emparejamiento y la reconexión entre redes móviles o pestañas cerradas funcionen automáticamente."
         },
         "free": {
           "q": "¿Xade Code es gratis? ¿Necesito una suscripción?",
@@ -342,7 +345,7 @@
         },
         "t3": {
           "q": "¿En qué se diferencia Xade Code de T3 Code (t3.codes)?",
-          "a": "Xade Code pone un equipo de modelos de Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en un mismo chat y una misma carpeta. Es una app nativa en Rust sin Electron ni runtime de Node, y su descarga para macOS pesa {{xade}} MB, más de 10x menos que los {{t3}} MB de T3 Code. Xade Code no envía telemetría, mientras que la telemetría de uso de T3 Code está activada por defecto (a noviembre de 2026)."
+          "a": "Xade Code reúne en un solo chat y una carpeta un equipo de modelos de Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot. Es una app nativa en Rust, sin Electron ni runtime de Node, y su descarga para macOS pesa {{xade}} MB frente a {{t3}} MB de T3 Code, {{times}}x más pequeña."
         },
         "multiVsT3": {
           "q": "¿En qué se diferencia una Multisesión de T3 Code?",
@@ -387,10 +390,6 @@
         "review": {
           "q": "¿Puedo revisar los cambios que hace un agente?",
           "a": "Sí. Cada cambio aparece en un diff lado a lado antes de aplicarse. Puedes activar o desactivar la aprobación automática por sesión, y en cualquier momento puedes traer a otro agente disponible para una revisión de diff aislada y de solo lectura sin crear un equipo permanente."
-        },
-        "remote": {
-          "q": "¿Puedo controlar Xade Code desde mi teléfono?",
-          "a": "Sí. Remote Relay permite que un teléfono o cualquier navegador vea tus sesiones, lea las respuestas mientras se transmiten, envíe prompts, detenga un turno y apruebe permisos. Abre xadecode.com/remote, escanea el código QR que muestra Xade Code y confirma el mismo código de 4 dígitos en ambas pantallas. Empareja por Wi-Fi o datos móviles sin copiar nada. Tus sesiones viajan por un enlace directo y cifrado punto a punto; solo la configuración cifrada de la conexión pasa por el Cloudflare Worker (que puede desactivarse o autoalojarse en settings.json) para que el emparejamiento y la reconexión entre redes móviles o pestañas cerradas funcionen automáticamente."
         }
       }
     },
@@ -421,114 +420,6 @@
         "desc": "Versiones, anuncios y consejos.",
         "cta": "Seguir en X"
       }
-    }
-  },
-  "t3": {
-    "headingStart": "Xade Code: la alternativa a T3 Code",
-    "headingEnd": "para equipos de modelos",
-    "intro": "Donde T3 Code da a cada agente su propio hilo, Xade Code pone varios modelos en un mismo chat y una misma carpeta, para que se pasen el trabajo entre sí. Es una app nativa en Rust sin Electron, sin runtime de Node y sin telemetría.",
-    "switchCta": "Cambia desde T3 Code",
-    "viewGithub": "Ver en GitHub",
-    "stats": {
-      "download": "Descarga de Xade Code para macOS, 10x más pequeña que la de T3 Code",
-      "electron": "Electron en Xade Code",
-      "telemetry": "Telemetría en Xade Code"
-    },
-    "reasonsTitle": "Por qué probar Xade Code",
-    "reasons": {
-      "team": {
-        "title": "Crea un equipo de modelos",
-        "text": "Claude, Codex, Antigravity, OpenCode, Grok y GitHub Copilot trabajan en un mismo chat y una misma carpeta. Envíales mensajes a todos a la vez, o envía una tarea a uno por su @handle. Se pasan planes, código y resultados de pruebas entre sí, al equipo completo o directamente a un @handle, y un solo feed muestra cada respuesta."
-      },
-      "small": {
-        "title": "Una app nativa y pequeña",
-        "text": "Xade Code es Rust nativo, renderizado en la GPU. Sin Electron, sin runtime de Node y sin servidor propio. La descarga para macOS pesa {{mac}} y la descarga para Linux x86_64 pesa {{linux}}."
-      },
-      "telemetry": {
-        "title": "Sin telemetría",
-        "text": "Xade Code no envía telemetría. El historial de sesiones se guarda en un archivo SQLite local en tu computadora."
-      },
-      "screen": {
-        "title": "Todo a la vista",
-        "text": "Cada sesión abierta se acomoda automáticamente en una cuadrícula, así que las ves todas a la vez."
-      },
-      "diff": {
-        "title": "Revisa el diff antes de que se aplique",
-        "text": "Con Auto desactivado, cada cambio de código aparece como un diff lado a lado. Con Auto activado, revísalo después, suma a cualquier otro agente para una revisión de solo lectura de tu árbol de trabajo con un clic, o rebobina un chat a un mensaje anterior y restaura solo los archivos que cambió."
-      },
-      "switch": {
-        "title": "Cambia de proveedor al llegar a un límite",
-        "text": "¿Llegaste a un límite? Bifurca la sesión hacia otro proveedor. El agente que hizo el trabajo escribe un resumen del estado, y el nuevo continúa desde ahí."
-      }
-    },
-    "appAlt": "Xade Code ejecutando un equipo multimodelo en una ventana, junto a una sesión de agente de programación individual",
-    "compareTitle": "Xade Code frente a T3 Code",
-    "table": {
-      "xade": "Xade Code",
-      "t3": "T3 Code"
-    },
-    "rows": {
-      "models": {
-        "topic": "Trabajar con varios modelos",
-        "xade": "Un chat, una carpeta. Envía mensajes a todos los modelos a la vez, o a uno por @handle",
-        "t3": "Cada agente trabaja en su propio hilo"
-      },
-      "size": {
-        "topic": "Tamaño de descarga",
-        "xade": "{{mac}} en macOS (Apple Silicon), {{linux}} en Linux (x86_64)",
-        "t3": "{{mac}} en macOS (Apple Silicon) .zip, {{linux}} en Linux (x86_64) .deb"
-      },
-      "memory": {
-        "topic": "Memoria en reposo",
-        "xade": "{{mem}} en macOS, mediana de 3 ejecuciones",
-        "t3": "{{mem}} en la misma prueba"
-      },
-      "telemetry": {
-        "topic": "Telemetría",
-        "xade": "Ninguna. El historial de sesiones se guarda en un archivo SQLite local",
-        "t3": "Activada por defecto. Se desactiva con una variable de entorno o una política administrada"
-      },
-      "app": {
-        "topic": "App",
-        "xade": "Rust nativo, renderizado en la GPU. Sin Electron, sin runtime de Node y sin servidor propio",
-        "t3": "Electron, con un servidor Node.js incluido"
-      }
-    },
-    "switchTitle": "Pruébalo en minutos",
-    "switching": "Cambiar toma minutos. Xade Code ejecuta el Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot que ya tienes, con tus inicios de sesión, suscripciones, claves de API, servidores MCP, skills y subagentes existentes. También importa tus sesiones existentes de Claude Code y Codex, así que no hay que reconstruir nada.",
-    "switchTo": "Cambiar a Xade Code",
-    "free": "Gratis · macOS (Apple Silicon e Intel), Linux y Windows",
-    "questionsTitle": "Preguntas comunes",
-    "questions": {
-      "best": {
-        "q": "¿Cuál es la mejor alternativa a T3 Code?",
-        "a": "Xade Code. Ejecuta un equipo de modelos de distintos proveedores en un mismo chat y una misma carpeta, en una app nativa en Rust sin telemetría. Es gratuita y tiene código fuente disponible (MITNC-1.0) para macOS, Linux y Windows."
-      },
-      "electron": {
-        "q": "¿Existe una alternativa a T3 Code sin Electron?",
-        "a": "Sí. Xade Code es una app nativa en Rust renderizada en la GPU. No tiene Electron, ni runtime de Node, ni servidor propio, y su descarga para macOS pesa {{mac}}."
-      },
-      "telemetry": {
-        "q": "¿Existe una alternativa a T3 Code sin telemetría?",
-        "a": "Sí. Xade Code no envía telemetría. El historial de sesiones se guarda en un archivo SQLite local en tu computadora. Los agentes que ejecutas siguen enviando prompts y código a sus proveedores de modelos."
-      },
-      "setup": {
-        "q": "¿Puedo mantener mi configuración de Claude Code, Codex, OpenCode, Grok o GitHub Copilot?",
-        "a": "Sí. Xade Code ejecuta las CLI que ya tienes, con tus inicios de sesión, suscripciones, claves de API, servidores MCP, skills y subagentes existentes. También importa tus sesiones existentes de Claude Code y Codex."
-      }
-    },
-    "sourcesLabel": "Fuentes",
-    "sourcesNote": "Los tamaños de descarga y las mediciones se verificaron el {{measured}}, y los demás datos de T3 Code el {{checked}}. Todo puede haber cambiado desde entonces. Xade Code no está afiliado ni respaldado por T3 Code ni por T3 Tools, Inc.; sus nombres y marcas les pertenecen.",
-    "sources": {
-      "t3Releases": "Versiones de T3 Code",
-      "xadeReleases": "Versiones de Xade Code",
-      "architecture": "Documentación de arquitectura de T3 Code",
-      "telemetry": "Documentación de telemetría de T3 Code",
-      "subagents": "Documentación de subagentes e hilos de T3 Code"
-    },
-    "rewindLink": {
-      "text": "¿Fuiste por el camino equivocado? Rewind borra un mensaje y todo lo que vino después, y restaura solo los archivos que esos turnos cambiaron.",
-      "link": "Cómo funciona Rewind"
     }
   },
   "privacy": {
@@ -1151,12 +1042,10 @@
       "questions": "Preguntas",
       "cta": "Pruébalo"
     },
-    "t3": {
-      "hero": "Resumen",
-      "reasons": "Ventajas",
-      "compare": "Comparativa",
-      "switch": "Pruébalo",
-      "questions": "Preguntas"
+    "compare": {
+      "video": "Vídeo",
+      "table": "Resultados completos",
+      "method": "Método"
     },
     "privacy": {
       "guarantees": "Protecciones",
@@ -1687,6 +1576,90 @@
           "a": "No. Evaluación y Prueba viene integrada en Xade Code y se ejecuta 100% en local en tu máquina sin configuración adicional."
         }
       }
+    }
+  },
+  "compare": {
+    "intro": "Una alternativa a T3 Code y Orca, medida lado a lado en el mismo Mac: arranque, memoria, CPU y tamaño.",
+    "videoAlt": "Vídeo del benchmark: tanques de líquido comparan Xade Code, T3 Code y Orca en arranque en caliente, memoria, CPU y tamaño de descarga",
+    "lowerIsBetter": "Menos es mejor",
+    "install": "Instalar Xade Code",
+    "github": "Ver en GitHub",
+    "disclaimer": "Medido por el autor de Xade Code el {{measured}}; los resultados pueden haber cambiado desde entonces. Xade Code no está afiliado a T3 Code ni a Orca, ni cuenta con su respaldo; sus nombres y marcas pertenecen a sus propietarios.",
+    "verdict": {
+      "start": "arranque en caliente más rápido que T3 Code",
+      "memory": "menos memoria en reposo que T3 Code",
+      "download": "descarga más pequeña que T3 Code"
+    },
+    "groups": {
+      "speed": "Velocidad",
+      "memory": "Uso de memoria",
+      "cpu": "Uso de CPU",
+      "size": "Tamaño de la app"
+    },
+    "metrics": {
+      "warmStart": "Arranque en caliente hasta poder escribir",
+      "typingEmpty": "Retardo al escribir, chat vacío",
+      "typingLong": "Retardo al escribir tras 30 turnos",
+      "scrollLong": "Retardo al desplazarse tras 30 turnos",
+      "idleMemory": "Memoria en reposo",
+      "streamMemory": "Memoria mientras se transmite una respuesta",
+      "turns12Memory": "Memoria tras 12 turnos de chat",
+      "turns30Memory": "Memoria tras 30 turnos de chat",
+      "sessions1Memory": "Memoria con 1 sesión abierta",
+      "sessions3Memory": "Memoria con 3 sesiones abiertas",
+      "sessions5Memory": "Memoria con 5 sesiones abiertas",
+      "cliMemory": "Memoria de la CLI del agente, 5 sesiones",
+      "idleCpu": "CPU en reposo, fracción de un núcleo",
+      "streamCpu": "CPU mientras se transmite una respuesta, fracción de un núcleo",
+      "download": "Tamaño de descarga",
+      "installed": "Tamaño instalado"
+    },
+    "table": {
+      "title": "Resultados completos del benchmark",
+      "metric": "Métrica",
+      "note": "El mejor valor de cada fila está resaltado, sea cual sea la app. Los valores de las apps excluyen la CLI del agente, que las tres ejecutan."
+    },
+    "method": {
+      "title": "Método",
+      "machine": "Apple M5 Pro, 48 GiB, macOS 27.2, con corriente alterna, Claude CLI 2.1.358, ventanas de 1280×832 puntos. Claude Sonnet 5.6, esfuerzo bajo.",
+      "isolation": "Cada app tuvo su propia carpeta de inicio y de datos vacía, y el mismo proyecto git vacío.",
+      "memory": "La memoria es la huella física de macOS sumada a todos los procesos de la app, incluidos los auxiliares y los daemons en segundo plano. La CPU es el tiempo de CPU sobre el tiempo real.",
+      "startup": "El arranque es el tiempo desde abrir la app hasta que se lee un marcador escrito en el cuadro de prompt. En caliente significa reabrirla unos segundos después de cerrarla; 10 ejecuciones por app, con orden rotatorio.",
+      "runs": "En reposo: 60 s tras abrir, después 30 s muestreados, 5 ejecuciones. Transmisión: una lista de 200 líneas, 3 ejecuciones. Chat largo: 30 prompts fijos, 1 ejecución. Sesiones en paralelo: 1 ejecución.",
+      "lag": "El retardo es el tiempo desde un evento sintético de tecla o desplazamiento hasta el primer fotograma cambiado, en 40 pruebas. Compara las apps entre sí: los valores absolutos incluyen la sobrecarga de captura."
+    },
+    "limits": {
+      "title": "Límites",
+      "behind": "Xade no lideró en retardo al desplazarse (35 ms frente a 32 ms) ni en memoria de la CLI del agente (248 MB frente a 219 MB), y la CPU en reposo empata con T3 Code, ambas por debajo del 1%.",
+      "history": "Esto compara un historial vacío. No se midió Xade con un historial real y grande, ni el arranque en frío.",
+      "screens": "Las pantallas difieren en reposo y al arrancar: Xade y Orca restauran un chat de un solo mensaje, y T3 Code abre un hilo nuevo. El paso de sondeo del arranque de Xade fue más grueso, así que lee su tiempo de inicio como «como máximo».",
+      "daemon": "Orca mantiene un daemon en segundo plano tras cerrarse, como lo haría para un usuario. Orca no se midió más allá de 12 turnos de chat.",
+      "single": "Una máquina, un día. Las diferencias pequeñas no son significativas, y el tiempo de respuesta no se clasifica porque depende del modelo."
+    },
+    "charts": {
+      "realSpeed": "Reproducido a la velocidad medida",
+      "typing": "Retraso al escribir",
+      "empty": "chat vacío",
+      "after30": "tras 30 turnos",
+      "coin": "1 moneda = 100 MB",
+      "growth": "Memoria a medida que crece un chat",
+      "turns": "{{turns}} turnos",
+      "sessions": "Memoria con más sesiones abiertas",
+      "cell": "1 cuadrado = 1 % de un núcleo",
+      "sameSpeed": "Los tres con la misma velocidad de conexión"
+    },
+    "faq": {
+      "title": "Preguntas frecuentes",
+      "altQ": "¿Es Xade Code una alternativa a T3 Code y Orca?",
+      "altA": "Sí. Xade Code es una app de escritorio gratuita para macOS, Linux y Windows que funciona con las CLI de agentes que ya usas: Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot.",
+      "memoryQ": "¿Cuál usa menos memoria: Xade Code, T3 Code u Orca?",
+      "memoryA": "Xade Code. En reposo usó {{xade}}, T3 Code {{t3}} y Orca {{orca}}. Mientras se transmitía una respuesta: {{xadeStream}}, {{t3Stream}} y {{orcaStream}}.",
+      "startQ": "¿Cuál arranca más rápido?",
+      "startA": "Xade Code. En un arranque en caliente puedes escribir tras {{xade}}, frente a {{t3}} de T3 Code y {{orca}} de Orca.",
+      "behindQ": "¿En qué no lidera Xade Code?",
+      "behindA": "En el retraso al desplazarse tras 30 turnos (35 ms frente a 32 ms de T3 Code) y en la memoria de la CLI del agente (248 MB frente a 219 MB). El uso de CPU en reposo empata con T3 Code, ambos por debajo del 1%.",
+      "howQ": "¿Cómo se midieron las tres apps?",
+      "howA": "En un Mac con Apple M5 Pro, el {{measured}}, con Xade Code {{xadeVersion}}, T3 Code {{t3Version}} y Orca {{orcaVersion}}, cada una con su propia carpeta de datos vacía."
     }
   }
 }
