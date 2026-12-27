@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.63.3 - 2026-12-27
+
+### Fixes 🐞
+- **Faster diffs for files with very long lines**: opening a file diff with very long lines (such as prose Markdown or minified files) no longer freezes the app, while still highlighting changed words.
+
 ## 0.63.2 - 2026-12-27
 
 ### Improvements 🙌
