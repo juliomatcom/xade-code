@@ -21,6 +21,8 @@ fn type_lines(width: f32, lines: &[String]) -> Vec<Seen> {
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],

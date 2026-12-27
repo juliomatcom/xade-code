@@ -213,19 +213,35 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
-    /// Send a visible message asking the model to fix the failed checks or to run one check,
-    /// with the check names that spin while the turn runs.
+    /// Send a visible message asking the model to fix the failed checks, with the check names
+    /// that spin while the turn runs.
     FixFailed { prompt: String, names: Vec<String> },
+    /// Run one check command locally in the session folder.
+    RunLocal {
+        name: String,
+        command: String,
+        was_failed: bool,
+    },
+    /// Cancel the session's running local check.
+    CancelLocalCheck,
     /// Open the output of a check's tool call.
     OpenOutput(String),
 }
 
+type MergedKey = (
+    Uuid,
+    usize,
+    Option<(Uuid, usize)>,
+    usize,
+    Option<(String, time::OffsetDateTime)>,
+);
+
 /// Per-turn result data, keyed by `(last message id, turn len)`, plus the current Full card's
-/// data after later turns' checks rerun the same checks.
+/// data after later turns' checks or local runs rerun the same checks.
 #[derive(Default)]
 pub struct ResultCardCache {
     cards: HashMap<(Uuid, usize), TurnResultData>,
-    latest_merged: Option<((Uuid, usize, Uuid, usize), TurnResultData)>,
+    latest_merged: Option<(MergedKey, TurnResultData)>,
 }
 
 static EMPTY: TurnResultData = TurnResultData {
@@ -260,30 +276,44 @@ impl ResultCardCache {
             .or_insert_with(|| extract(turn, cwd, provider, running))
     }
 
-    /// Like [`get`](Self::get), then applies check runs and reports from `later` turns, so a
-    /// rerun of the same check changes the current Full card's rows in place.
+    /// Like [`get`](Self::get), then applies check runs and reports from `later` turns and
+    /// `local_runs`, so a rerun of the same check changes the current Full card's rows in place.
     pub fn get_with_later(
         &mut self,
         turn: &[Message],
         later: &[Message],
+        local_runs: &[xade_core::LocalCheckRun],
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
     ) -> &TurnResultData {
-        if later.is_empty() {
+        if later.is_empty() && local_runs.is_empty() {
             return self.get(turn, cwd, provider, running);
         }
-        let (Some(turn_last), Some(later_last)) = (turn.last(), later.last()) else {
+        let Some(turn_last) = turn.last() else {
             return self.get(turn, cwd, provider, running);
         };
-        let key = (turn_last.id, turn.len(), later_last.id, later.len());
+        let key = (
+            turn_last.id,
+            turn.len(),
+            later.last().map(|m| (m.id, later.len())),
+            local_runs.len(),
+            local_runs.last().map(|r| (r.id.clone(), r.ended_at)),
+        );
         let cached = self
             .latest_merged
             .as_ref()
             .is_some_and(|(at, _)| *at == key);
         if !cached {
             let mut merged = self.get(turn, cwd, provider, running).clone();
-            xade_proof::apply_later_turns(&mut merged.checks, later, provider, running);
+            xade_proof::apply_later_turns(
+                &mut merged.checks,
+                turn.last().map(|m| m.created_at),
+                later,
+                local_runs,
+                provider,
+                running,
+            );
             merged.saw_failure = merged
                 .checks
                 .iter()
@@ -574,6 +604,8 @@ pub struct CardView<'a> {
     pub busy: bool,
     /// Check names triggered from the current card; their rows spin and the Run buttons hide.
     pub running_checks: &'a [String],
+    /// The local check currently running on this card's row, if any.
+    pub local_check_name: Option<&'a str>,
     /// Restored printed passes are waiting on the first tree print.
     pub checks_loading: bool,
 }
@@ -1633,6 +1665,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.busy,
                     view.checks_loading,
                     view.running_checks,
+                    view.local_check_name,
                     egui::Id::unique(("result_checks", view.id)),
                 ) {
                     Some(checks::ExpandedClick::FixFailed) => {
@@ -1649,8 +1682,19 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                             names,
                         });
                     }
-                    Some(checks::ExpandedClick::RunCheck { prompt, names }) => {
-                        out.action = Some(ResultCardAction::FixFailed { prompt, names });
+                    Some(checks::ExpandedClick::RunLocal {
+                        name,
+                        command,
+                        was_failed,
+                    }) => {
+                        out.action = Some(ResultCardAction::RunLocal {
+                            name,
+                            command,
+                            was_failed,
+                        });
+                    }
+                    Some(checks::ExpandedClick::CancelLocalCheck) => {
+                        out.action = Some(ResultCardAction::CancelLocalCheck);
                     }
                     Some(checks::ExpandedClick::OpenOutput(call_id)) => {
                         out.action = Some(ResultCardAction::OpenOutput(call_id));
@@ -2309,6 +2353,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -2400,6 +2445,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -2491,6 +2537,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -2616,6 +2663,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -2743,6 +2791,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -2931,6 +2980,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -3500,6 +3550,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -3908,6 +3959,7 @@ mod tests {
                                         busy: false,
                                         checks_loading: false,
                                         running_checks: &[],
+                                        local_check_name: None,
                                     },
                                 );
                             }
@@ -3932,6 +3984,7 @@ mod tests {
                                         busy: false,
                                         checks_loading: false,
                                         running_checks: &[],
+                                        local_check_name: None,
                                     },
                                 );
                             }
@@ -4058,6 +4111,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                     if let Some(action) = out.action {
@@ -4187,6 +4241,7 @@ mod tests {
                                 busy: state.busy,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                         state.card_open = changes_summary::is_expanded(ui.ctx(), Uuid::nil());
@@ -4298,6 +4353,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -4408,6 +4464,7 @@ mod tests {
                                 busy: state.busy,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                         if let Some(action) = out.action {
@@ -4499,6 +4556,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -4629,6 +4687,7 @@ mod tests {
                                     busy: false,
                                     checks_loading: false,
                                     running_checks: &[],
+                                    local_check_name: None,
                                 },
                             );
                         },
@@ -4715,6 +4774,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -4885,6 +4945,7 @@ mod tests {
                             } else {
                                 &[]
                             },
+                            local_check_name: None,
                         },
                     );
                     if let Some(action) = out.action {
@@ -5087,6 +5148,7 @@ mod tests {
                                 busy: false,
                                 checks_loading: false,
                                 running_checks: &[],
+                                local_check_name: None,
                             },
                         );
                     },
@@ -5193,6 +5255,7 @@ mod tests {
                             busy: false,
                             checks_loading: false,
                             running_checks: &[],
+                            local_check_name: None,
                         },
                     );
                 },
@@ -5391,7 +5454,7 @@ mod tests {
         ];
         let mut h = run_card_harness(
             TurnResultData {
-                checks: rows.clone(),
+                checks: rows,
                 ..Default::default()
             },
             true,
@@ -5399,20 +5462,30 @@ mod tests {
         );
         h.get_by_label(t.result_show_checks_files).click();
         h.run_steps(2);
-        assert!(h.query_by_label("Run tests").is_some());
+        let run_tests = (t.checks_run_local_tip)("tests", "cargo test");
+        assert!(h.query_by_label(&run_tests).is_some());
         assert!(
-            h.query_by_label("Run suite").is_some(),
-            "a not-run row gets a Run button"
+            h.query_by_label("Run suite").is_none(),
+            "a commandless not-run row has no Play button"
         );
-        assert!(h.query_by_label("Run build").is_none(), "green row");
-        assert!(h.query_by_label("Run lint").is_none(), "running row");
-        h.get_by_label("Run tests").click();
+        assert!(
+            h.query_by_label(&(t.checks_run_local_tip)("build", "cargo build"))
+                .is_none(),
+            "green row"
+        );
+        assert!(
+            h.query_by_label(&(t.checks_run_local_tip)("lint", "cargo clippy"))
+                .is_none(),
+            "running row"
+        );
+        h.get_by_label(&run_tests).click();
         h.run_steps(2);
         assert_eq!(
             h.state().action,
-            Some(ResultCardAction::FixFailed {
-                prompt: checks::run_check_prompt(&rows[0]),
-                names: vec!["tests".to_string()],
+            Some(ResultCardAction::RunLocal {
+                name: "tests".to_string(),
+                command: "cargo test".to_string(),
+                was_failed: true,
             })
         );
 
@@ -5517,10 +5590,11 @@ mod tests {
                 .x
         };
 
+        let run_tests = (t.checks_run_local_tip)("tests", "cargo test -p xade");
         let mut idle = run_card_harness(data.clone(), true, false);
         idle.get_by_label(t.result_show_checks_files).click();
         idle.run_steps(2);
-        assert!(idle.query_by_label("Run tests").is_some());
+        assert!(idle.query_by_label(&run_tests).is_some());
         assert_eq!(
             spinner_shapes(&idle),
             2,
@@ -5537,7 +5611,7 @@ mod tests {
         running.get_by_label(t.result_show_checks_files).click();
         running.run_steps(2);
         assert!(
-            running.query_by_label("Run tests").is_none(),
+            running.query_by_label(&run_tests).is_none(),
             "the triggered row's Run button becomes a spinner"
         );
         assert!(
@@ -5572,7 +5646,7 @@ mod tests {
             "a Running row named in the list keeps its one left spinner and add no right one"
         );
         assert!(only_running.query_by_label("Running").is_none());
-        assert!(only_running.query_by_label("Run tests").is_none());
+        assert!(only_running.query_by_label(&run_tests).is_none());
 
         let passed = TurnResultData {
             checks: vec![run_row(
@@ -5649,7 +5723,12 @@ mod tests {
             rights.iter().all(|right| (right - first).abs() < 1.0),
             "commands with and without a Run button share a right edge: {rights:?}"
         );
-        let run = h.get_by_label("Run tests").rect();
+        let run = h
+            .get_by_label(&(crate::i18n::EN.chat.checks_run_local_tip)(
+                "tests",
+                "cargo test -p xade",
+            ))
+            .rect();
         assert!(
             run.left() >= first,
             "the Run button sits after the command: {run:?} {first}"
@@ -5684,6 +5763,7 @@ mod tests {
             .get_with_later(
                 &failed,
                 &passed,
+                &[],
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
@@ -5710,6 +5790,7 @@ mod tests {
             .get_with_later(
                 &passed,
                 &failed,
+                &[],
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
@@ -5722,7 +5803,8 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_by_label_contains("Failed  tests").is_some());
         assert!(
-            h.query_by_label("Run tests").is_some(),
+            h.query_by_label(&(t.checks_run_local_tip)("tests", "cargo test"))
+                .is_some(),
             "a red row keeps its Run button"
         );
 
@@ -5737,6 +5819,7 @@ mod tests {
             cache
                 .get_with_later(
                     &passed,
+                    &[],
                     &[],
                     Path::new("/tmp"),
                     ProviderId::Claude,

@@ -71,6 +71,33 @@ fn shell_turn(calls: &[(&str, &str, bool)], report: Option<&str>) -> Vec<Message
     turn
 }
 
+fn local_run(
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+    started_at: OffsetDateTime,
+) -> xade_core::LocalCheckRun {
+    xade_core::LocalCheckRun {
+        id: id.into(),
+        session_id: xade_core::SessionId::new(),
+        command: command.into(),
+        exit_code,
+        output: output.into(),
+        started_at,
+        ended_at: started_at + Duration::seconds(1),
+        tree_print: None,
+        output_cut: false,
+    }
+}
+
+fn shifted_turn(mut turn: Vec<Message>, by: Duration) -> Vec<Message> {
+    for message in &mut turn {
+        message.created_at += by;
+    }
+    turn
+}
+
 /// A turn with one `xade_check` MCP tool call and an optional checks report.
 fn mcp_check_turn(
     tool: &str,
@@ -3744,7 +3771,9 @@ fn later_turns_update_rows_in_place() {
     );
     apply_later_turns(
         &mut summary.checks,
+        None,
         &passed,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3780,7 +3809,14 @@ fn later_turns_update_rows_in_place() {
     for m in &mut later {
         m.created_at += Duration::seconds(300);
     }
-    apply_later_turns(&mut old.checks, &later, ProviderId::Claude, &HashSet::new());
+    apply_later_turns(
+        &mut old.checks,
+        None,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
     assert_eq!(
         row_named(&old, "tests").shown_status(workspace_edit, base),
         CheckStatus::Passed,
@@ -3801,7 +3837,9 @@ fn later_turns_update_rows_in_place() {
     );
     apply_later_turns(
         &mut broken.checks,
+        None,
         &failed_again,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3833,7 +3871,9 @@ fn a_not_run_row_takes_a_later_reported_check_with_the_same_name() {
     );
     apply_later_turns(
         &mut summary.checks,
+        None,
         &later,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3850,10 +3890,12 @@ fn a_not_run_row_takes_a_later_reported_check_with_the_same_name() {
     );
     apply_later_turns(
         &mut unreported.checks,
+        None,
         &shell_turn(
             &[],
             Some("fail | Suite | Full suite | cargo test --workspace"),
         ),
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3886,7 +3928,9 @@ fn later_results_that_prove_nothing_leave_a_failed_row_unchanged() {
     );
     apply_later_turns(
         &mut chained.checks,
+        None,
         &later,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3896,7 +3940,14 @@ fn later_results_that_prove_nothing_leave_a_failed_row_unchanged() {
     // trusted from a bare error flag, so output without a success marker stays unknown.
     let (mut ran, before) = failed_turn();
     let later = shell_turn(&[("cargo test", "done", false)], None);
-    apply_later_turns(&mut ran.checks, &later, ProviderId::Grok, &HashSet::new());
+    apply_later_turns(
+        &mut ran.checks,
+        None,
+        &later,
+        &[],
+        ProviderId::Grok,
+        &HashSet::new(),
+    );
     assert_eq!(row_named(&ran, "tests"), &before);
 
     // A later zero-test pass proves nothing either.
@@ -3908,7 +3959,9 @@ fn later_results_that_prove_nothing_leave_a_failed_row_unchanged() {
     );
     apply_later_turns(
         &mut zero.checks,
+        None,
         &later,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3918,7 +3971,9 @@ fn later_results_that_prove_nothing_leave_a_failed_row_unchanged() {
     let later = shell_turn(&[("cargo test", zero_output, false)], None);
     apply_later_turns(
         &mut zero_plain.checks,
+        None,
         &later,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3939,7 +3994,9 @@ fn a_later_chained_failure_marks_a_passed_row_not_confirmed() {
     );
     apply_later_turns(
         &mut summary.checks,
+        None,
         &later,
+        &[],
         ProviderId::Claude,
         &HashSet::new(),
     );
@@ -3965,7 +4022,9 @@ fn a_later_ran_with_a_matching_reported_pass_is_passed_reported() {
     );
     apply_later_turns(
         &mut summary.checks,
+        None,
         &later,
+        &[],
         ProviderId::Grok,
         &HashSet::new(),
     );
@@ -3973,4 +4032,494 @@ fn a_later_ran_with_a_matching_reported_pass_is_passed_reported() {
     assert_eq!(row.status, CheckStatus::PassedReported);
     assert_eq!(row.output_call.as_deref(), Some("c0"));
     assert!(row.started_at.is_some());
+}
+
+#[test]
+fn a_later_local_run_updates_a_finished_turns_rows_in_place() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let ended = turn.last().map(|m| m.created_at);
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let pass_at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(200);
+    let mut passed = local_run("pass1", "cargo test", Some(0), "done", pass_at);
+    passed.tree_print = Some(print.to_text());
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[passed],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert!(
+        row.was_failing,
+        "a local pass after a failure says was failing"
+    );
+    assert_eq!(row.output_call.as_deref(), Some("local:pass1"));
+    assert_eq!(row.tree, Some(print));
+    assert_eq!(row.started_at, Some(pass_at));
+    assert_eq!(row.ended_at, Some(pass_at + Duration::seconds(1)));
+
+    let fail_at = pass_at + Duration::seconds(100);
+    let failed = local_run(
+        "fail1",
+        "cargo test",
+        Some(1),
+        "test result: FAILED. 1 failed",
+        fail_at,
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[failed],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert!(!row.was_failing);
+    assert_eq!(row.output_call.as_deref(), Some("local:fail1"));
+    assert!(row.tree.is_none());
+    assert_eq!(row.started_at, Some(fail_at));
+}
+
+#[test]
+fn the_newest_of_a_later_model_run_and_a_local_run_wins() {
+    let original = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let ended = original.last().map(|m| m.created_at);
+    let later_model = |report: &str, output: &str, is_error: bool| {
+        shifted_turn(
+            shell_turn(&[("cargo test", output, is_error)], Some(report)),
+            Duration::seconds(200),
+        )
+    };
+
+    // The later model run started after the local failure, so the model pass wins.
+    let mut summary = evaluate(&original, ProviderId::Claude, &HashSet::new());
+    let local_fail = local_run(
+        "lf",
+        "cargo test",
+        Some(1),
+        "test result: FAILED. 1 failed",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    let newer_model_pass = later_model(
+        "pass | tests | Tests | cargo test",
+        "test result: ok. 2 passed; 0 failed",
+        false,
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &newer_model_pass,
+        &[local_fail],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(
+        row.output_call.as_deref(),
+        Some("c0"),
+        "the later model run beats an older local run"
+    );
+
+    // The local pass started after the model failure, so the local pass wins.
+    let mut summary = evaluate(&original, ProviderId::Claude, &HashSet::new());
+    let older_model_fail = later_model(
+        "fail | tests | Tests | cargo test",
+        "test result: FAILED. 1 failed",
+        true,
+    );
+    let newer_local_pass = local_run(
+        "lp2",
+        "cargo test",
+        Some(0),
+        "done",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(400),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &older_model_fail,
+        &[newer_local_pass],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(
+        row.output_call.as_deref(),
+        Some("local:lp2"),
+        "a local run beats an older model run"
+    );
+}
+
+#[test]
+fn a_local_run_before_the_turn_ended_is_ignored() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let ended = turn.last().map(|m| m.created_at).unwrap();
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    let before = row_named(&summary, "tests").clone();
+    let older_fail = local_run(
+        "old",
+        "cargo test",
+        Some(1),
+        "test result: FAILED. 1 failed",
+        ended - Duration::seconds(1),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        Some(ended),
+        &[],
+        &[older_fail],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(row_named(&summary, "tests"), &before);
+}
+
+#[test]
+fn a_masked_local_run_does_not_pass_by_exit_code_alone() {
+    let failed_turn = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let ended = failed_turn.last().map(|m| m.created_at);
+    let mut failed = evaluate(&failed_turn, ProviderId::Claude, &HashSet::new());
+    let before = row_named(&failed, "tests").clone();
+    let masked = local_run(
+        "masked",
+        "cargo test | tail",
+        Some(0),
+        "done",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut failed.checks,
+        ended,
+        &[],
+        std::slice::from_ref(&masked),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&failed, "tests"),
+        &before,
+        "a masked exit 0 leaves a failed row red"
+    );
+
+    let passed_turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let ended = passed_turn.last().map(|m| m.created_at);
+    let mut passed = evaluate(&passed_turn, ProviderId::Claude, &HashSet::new());
+    apply_later_turns(
+        &mut passed.checks,
+        ended,
+        &[],
+        &[masked],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&passed, "tests").status,
+        CheckStatus::Ran,
+        "a masked exit 0 is not a confirmed pass"
+    );
+}
+
+#[test]
+fn a_zero_test_local_run_keeps_a_failed_row_red_and_marks_other_rows_grey() {
+    let zero_output = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let zero_run = local_run(
+        "zero",
+        "cargo test",
+        Some(0),
+        zero_output,
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+
+    let failed_turn = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let ended = failed_turn.last().map(|m| m.created_at);
+    let mut failed = evaluate(&failed_turn, ProviderId::Claude, &HashSet::new());
+    let before = row_named(&failed, "tests").clone();
+    apply_later_turns(
+        &mut failed.checks,
+        ended,
+        &[],
+        std::slice::from_ref(&zero_run),
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(row_named(&failed, "tests"), &before);
+    assert_eq!(row_named(&failed, "tests").status, CheckStatus::Failed);
+
+    let passed_turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let ended = passed_turn.last().map(|m| m.created_at);
+    let mut passed = evaluate(&passed_turn, ProviderId::Claude, &HashSet::new());
+    apply_later_turns(
+        &mut passed.checks,
+        ended,
+        &[],
+        &[zero_run],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&passed, "tests");
+    assert_eq!(row.status, CheckStatus::Ran);
+    assert!(row.no_tests);
+    assert_eq!(tone(row.status), CheckTone::Grey);
+}
+
+#[test]
+fn xade_check_local_runs_use_the_final_sentinel_line_and_keep_the_tree_print() {
+    let turn = mcp_check_turn(
+        "mcp__xade_tools__xade_check",
+        r#"{"paths":["clean.md"]}"#,
+        "Report as: xade check clean.md\nxade-check: failed files=1 issues=1\n",
+        false,
+        Some("fail | markdown | Docs | xade check clean.md"),
+    );
+    let ended = turn.last().map(|m| m.created_at);
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "markdown").status, CheckStatus::Failed);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let pass_at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(3_000);
+    let mut passed = local_run(
+        "x1",
+        "xade check clean.md",
+        Some(0),
+        "Report as: xade check clean.md\nxade-check: ok files=1\n",
+        pass_at,
+    );
+    passed.tree_print = Some(print.to_text());
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[passed],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "markdown");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert!(row.was_failing);
+    assert_eq!(row.output_call.as_deref(), Some("local:x1"));
+    assert_eq!(row.tree, Some(print));
+
+    let failed = local_run(
+        "x2",
+        "xade check clean.md",
+        Some(1),
+        "Report as: xade check clean.md\nxade-check: failed files=1 issues=1\n",
+        pass_at + Duration::seconds(100),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[failed],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "markdown");
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert!(row.tree.is_none());
+    assert_eq!(row.output_call.as_deref(), Some("local:x2"));
+
+    let missing_sentinel = local_run(
+        "x3",
+        "xade check clean.md",
+        Some(0),
+        "Report as: xade check clean.md\nlater output\n",
+        pass_at + Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[missing_sentinel],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&summary, "markdown").status,
+        CheckStatus::Failed,
+        "a missing final sentinel does not confirm a pass"
+    );
+
+    let wrapped = local_run(
+        "x4",
+        "bash -lc 'xade check clean.md'",
+        Some(0),
+        "Report as: xade check clean.md\nxade-check: ok files=1\n",
+        pass_at + Duration::seconds(300),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[wrapped],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "markdown");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.output_call.as_deref(), Some("local:x4"));
+}
+
+#[test]
+fn a_local_run_without_an_exit_code_is_failed_not_green() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let ended = turn.last().map(|m| m.created_at);
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Passed);
+    let no_exit = local_run(
+        "none",
+        "cargo test",
+        None,
+        "test result: ok. 2 passed; 0 failed",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[no_exit],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&summary, "tests").status,
+        CheckStatus::Failed,
+        "a missing exit code with a success marker is a failure, not green"
+    );
+}
+
+#[test]
+fn a_wrapped_local_command_matches_an_unwrapped_row() {
+    let turn = shell_turn(
+        &[(
+            "bash -lc 'cargo test'",
+            "test result: FAILED. 1 failed",
+            true,
+        )],
+        Some("fail | tests | Tests | bash -lc 'cargo test'"),
+    );
+    let ended = turn.last().map(|m| m.created_at);
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Failed);
+    let wrapped = local_run(
+        "wrapped",
+        "bash -lc 'cargo test'",
+        Some(0),
+        "done",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[wrapped],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.output_call.as_deref(), Some("local:wrapped"));
+}
+
+#[test]
+fn cut_local_output_never_confirms_a_masked_pass_but_unmasked_exit_zero_still_passes() {
+    let success = "test result: ok. 2 passed; 0 failed";
+    let passed_turn = shell_turn(
+        &[("cargo test --no-fail-fast", success, false)],
+        Some("pass | tests | Tests | cargo test --no-fail-fast"),
+    );
+    let ended = passed_turn.last().map(|m| m.created_at);
+    let mut passed = evaluate(&passed_turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&passed, "tests").status, CheckStatus::Passed);
+    let mut masked_cut = local_run(
+        "cut-masked",
+        "cargo test --no-fail-fast | tee log",
+        Some(0),
+        success,
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    masked_cut.output_cut = true;
+    apply_later_turns(
+        &mut passed.checks,
+        ended,
+        &[],
+        &[masked_cut],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&passed, "tests").status,
+        CheckStatus::Ran,
+        "a masked, cut run with a success marker only ran"
+    );
+
+    let failed_turn = shell_turn(
+        &[(
+            "cargo test --no-fail-fast",
+            "test result: FAILED. 1 failed",
+            true,
+        )],
+        Some("fail | tests | Tests | cargo test --no-fail-fast"),
+    );
+    let ended = failed_turn.last().map(|m| m.created_at);
+    let mut failed = evaluate(&failed_turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&failed, "tests").status, CheckStatus::Failed);
+    let mut unmasked_cut = local_run(
+        "cut-unmasked",
+        "cargo test --no-fail-fast",
+        Some(0),
+        success,
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(300),
+    );
+    unmasked_cut.output_cut = true;
+    apply_later_turns(
+        &mut failed.checks,
+        ended,
+        &[],
+        &[unmasked_cut],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&failed, "tests").status,
+        CheckStatus::Passed,
+        "an unmasked, cut run with exit 0 still passes"
+    );
 }

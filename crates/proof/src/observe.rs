@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use time::OffsetDateTime;
-use xade_core::{Message, ProviderId, Role, TaskEnd};
+use xade_core::{LocalCheckRun, Message, ProviderId, Role, TaskEnd};
 
 use crate::detect::{
     classify_check, classify_check_structured, detect_command, ends_in_its_only_check,
@@ -13,7 +13,7 @@ use crate::detect::{
 use crate::resolve::is_neutral_step;
 use crate::shell::{
     call_command, check_command, command_tokens, is_command_segment, is_shell_tool,
-    matching_tokens, normalize_command, shell_words, split_segments, unwrap_shell,
+    matching_tokens, normalize_command, program_name, shell_words, split_segments, unwrap_shell,
 };
 use crate::tree_print::TreePrint;
 
@@ -154,6 +154,79 @@ pub(crate) fn observed_shell_checks(
         ));
     }
     observed
+}
+
+/// Whether a local run finished without proving a clear pass or fail for its command.
+pub(crate) fn local_run_inconclusive(run: &LocalCheckRun) -> bool {
+    let obs = observe_local_run(run);
+    obs.zero_tests || obs.outcome == CheckOutcome::Ran
+}
+
+/// Local check reruns started after the turn ended, as observations beside the later turns'.
+pub(crate) fn observed_local_checks(
+    runs: &[LocalCheckRun],
+    turn_ended_at: Option<OffsetDateTime>,
+) -> Vec<ObservedCheck> {
+    runs.iter()
+        .filter(|run| turn_ended_at.is_none_or(|end| run.started_at > end))
+        .map(observe_local_run)
+        .collect()
+}
+
+fn is_plain_xade_check(command: &str) -> bool {
+    let command = unwrap_shell(command);
+    let text = command.as_ref();
+    if split_segments(text).len() != 1 || !unmasked(text) {
+        return false;
+    }
+    let tokens = matching_tokens(text);
+    tokens
+        .first()
+        .is_some_and(|word| program_name(word).eq_ignore_ascii_case("xade"))
+        && tokens.get(1).is_some_and(|word| word == "check")
+}
+
+fn observe_local_run(run: &LocalCheckRun) -> ObservedCheck {
+    let call_id = format!("local:{}", run.id);
+    let tree = run.tree_print.as_deref().and_then(TreePrint::parse);
+    let command = unwrap_shell(&run.command).into_owned();
+    if is_plain_xade_check(&command) {
+        let outcome = xade_check_outcome(&run.output, false).unwrap_or(CheckOutcome::Ran);
+        let mut obs = observe_xade_check(
+            command,
+            outcome,
+            run.started_at,
+            run.ended_at,
+            &call_id,
+            None,
+        );
+        obs.tree = tree;
+        return obs;
+    }
+    let payload = serde_json::json!({"command": run.command}).to_string();
+    let structured = run
+        .exit_code
+        .map(|code| serde_json::json!({ xade_core::SHELL_EXIT_CODE_KEY: code }).to_string());
+    // A local run has no provider: OpenCode's rule trusts only an explicit exit code 0, and
+    // `unmasked` still gates that trust, so a masked pipe never passes by exit code alone.
+    let mut obs = observe_command(
+        ProviderId::OpenCode,
+        "Bash",
+        &payload,
+        command,
+        false,
+        &run.output,
+        run.exit_code.is_none(),
+        structured.as_deref(),
+        run.started_at,
+        Some(run.ended_at),
+        &call_id,
+        false,
+        run.output_cut,
+        Some(call_id.clone()),
+    );
+    obs.tree = tree;
+    obs
 }
 
 /// The checked result of a `xade_check` MCP call, decided by its last non-empty sentinel line.

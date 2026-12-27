@@ -246,20 +246,47 @@ fn checks_show_passed_out_of_date_and_not_confirmed() {
     });
 }
 
-/// Clicking a non-green check's Run button shows its spinner while running, updates the
-/// existing result card in place to green on a no-file pass, and goes out of date after an edit.
+/// Clicking a non-green check's Play button runs its real command locally: it fails first, then
+/// turns green once the file exists, creates no extra model turn, and persists across a restart.
+#[cfg(unix)]
 #[test]
-fn per_check_run_button_spins_and_updates_card_in_place() {
-    use crate::fake_provider::{
-        EDIT_PROMPT, MIXED_CHECKS_PROMPT, MIXED_CHECKS_REPLIED, RERUN_PASSED_REPLIED,
-    };
+fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
+    use crate::fake_provider::{MIXED_CHECKS_PROMPT, MIXED_CHECKS_REPLIED};
+    use std::os::unix::fs::PermissionsExt;
     let t = &xade::i18n::EN.chat;
     let failed = (t.checks_count_failed)(1);
     let one_passed = (t.checks_count_passed)(1);
     let two_passed = (t.checks_count_passed)(2);
-    let two_old = (t.checks_count_out_of_date)(2);
-    let run_lint = (t.checks_run_single_tip)("lint");
-    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    let play_lint = (t.checks_run_local_tip)("lint", "./check.sh");
+    let cancel_lint = (t.checks_cancel_local_tip)("lint");
+    let marker = std::cell::RefCell::new(std::path::PathBuf::new());
+    let mut x = Xade::start_prepared(&[("README.md", "hi\n")], [1280.0, 800.0], |ws| {
+        let marker_path = ws.parent().unwrap().join("marker.txt");
+        *marker.borrow_mut() = marker_path.clone();
+        let script = format!(
+            "#!/bin/sh\nsleep 0.3\ntest -f '{}'\n",
+            marker_path.display()
+        );
+        std::fs::write(ws.join("check.sh"), script).unwrap();
+        std::fs::set_permissions(ws.join("check.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "t"][..],
+            &["config", "user.email", "t@t"][..],
+            &["add", "."][..],
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "init"][..],
+        ] {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(ws)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+    });
+    let marker = marker.into_inner();
 
     x.write(MIXED_CHECKS_PROMPT);
     x.send(Modifiers::COMMAND, Key::Enter);
@@ -269,37 +296,43 @@ fn per_check_run_button_spins_and_updates_card_in_place() {
             && ui.query_by_label_contains(MIXED_CHECKS_REPLIED).is_some()
     });
     x.ui.get_by_label(t.result_show_checks_files).click();
-    x.wait_for("the Run button on the failed check", |ui| {
-        ui.query_by_label(&run_lint).is_some()
+    x.wait_for("the Play button on the failed check", |ui| {
+        ui.query_by_label(&play_lint).is_some() && ui.query_by_label(t.checks_fix_failed).is_some()
     });
 
-    // Clicking Run holds at the provider gate: spinner replaces Run and Fix failed hides.
-    x.ui.get_by_label(&run_lint).click();
-    x.wait_for("the check spinner while rerunning", |ui| {
-        ui.query_by_label(t.checks_running).is_some()
-            && ui.query_by_label(&run_lint).is_none()
-            && ui.query_by_label(t.checks_fix_failed).is_none()
+    // The real command fails while marker.txt is missing.
+    x.ui.get_by_label(&play_lint).click();
+    x.wait_for("the local check spinner", |ui| {
+        ui.query_by_label(&cancel_lint).is_some() && ui.query_by_label(&play_lint).is_none()
     });
+    x.wait_for("the failed local run to finish", |ui| {
+        ui.query_by_label(&play_lint).is_some() && ui.query_by_label(&cancel_lint).is_none()
+    });
+    assert!(x.ui.query_by_label(&failed).is_some());
+    assert_eq!(x.prompts().len(), 1, "no model turn for the local run");
 
-    // Release the gate: the no-file rerun updates the existing card in place to 2 passed.
-    x.advance();
-    x.wait_for("the card updated in place to two passes", |ui| {
-        ui.query_by_label(&two_passed).is_some()
-            && ui.query_by_label(&failed).is_none()
-            && ui.query_by_label_contains(RERUN_PASSED_REPLIED).is_some()
+    // Creating the marker outside the workspace makes the next Play click pass in place.
+    std::fs::write(&marker, b"ok").unwrap();
+    x.ui.get_by_label(&play_lint).click();
+    x.wait_for("the local rerun to turn the row green", |ui| {
+        ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none()
     });
+    assert_eq!(x.prompts().len(), 1, "no extra model turn was created");
+    assert!(x.ui.query_by_label(&play_lint).is_none());
     assert_eq!(
         x.ui.query_all_by_label(t.result_hide_checks_files).count(),
         1,
-        "a no-file rerun updates the existing card without adding a second one"
+        "the local run updated the existing card without adding a second one"
     );
-    assert!(x.ui.query_by_label(&run_lint).is_none());
 
-    // A later file edit makes both passes out of date (draining the vessel to empty).
-    x.write(EDIT_PROMPT);
-    x.send(Modifiers::COMMAND, Key::Enter);
-    x.wait_for("both passes out of date after an edit", |ui| {
-        ui.query_by_label(&two_old).is_some()
+    // The local result persists across a restart.
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(MIXED_CHECKS_REPLIED).is_some()
+    });
+    x.ui.get_by_label_contains(MIXED_CHECKS_REPLIED).click();
+    x.wait_for("the saved local pass after restart", |ui| {
+        ui.query_by_label(&two_passed).is_some()
     });
 }
 

@@ -67,6 +67,12 @@ pub struct SessionVm {
     pub fix_failed: Option<(String, Vec<String>)>,
     /// Check names triggered from the result card, spinning until the turn ends or errors.
     pub running_checks: Vec<String>,
+    /// The local check this session is running, separate from triggered model checks.
+    pub local_check: Option<crate::app::local_check::RunningLocalCheck>,
+    /// The card asked to run this check locally.
+    pub run_local_check: Option<crate::app::local_check::LocalCheckRequest>,
+    /// Stored local check reruns of this session, oldest first.
+    pub local_check_runs: Vec<xade_core::LocalCheckRun>,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.

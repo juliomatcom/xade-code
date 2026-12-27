@@ -460,6 +460,7 @@ pub fn show_rows_with_cut(
         false,
         false,
         &[],
+        None,
         id,
     );
 }
@@ -470,8 +471,14 @@ pub(crate) enum ExpandedClick {
     FixFailed,
     /// The left label of a row with observed output.
     OpenOutput(String),
-    /// The per-check Run button, holding its prompt and the check name to spin.
-    RunCheck { prompt: String, names: Vec<String> },
+    /// The per-check Play button: run the command locally.
+    RunLocal {
+        name: String,
+        command: String,
+        was_failed: bool,
+    },
+    /// Clicking the spinner of the local check's row cancels it.
+    CancelLocalCheck,
 }
 
 /// Expanded checks of a card: the cut count (when reported rows were cut) and one row per
@@ -487,9 +494,10 @@ pub(crate) fn show_expanded_rows(
     busy: bool,
     checks_loading: bool,
     running_checks: &[String],
+    local_check_name: Option<&str>,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
-    let allow_run = current && !busy && running_checks.is_empty();
+    let allow_run = current && !busy && running_checks.is_empty() && local_check_name.is_none();
     let clicked = show_cut_and_rows(
         ui,
         rows,
@@ -500,6 +508,7 @@ pub(crate) fn show_expanded_rows(
         checks_loading,
         allow_run,
         running_checks,
+        local_check_name,
         id,
     );
     if clicked.is_some() {
@@ -605,39 +614,6 @@ pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
     out
 }
 
-/// The visible message a check's Run button sends: run only this check, change no files, report.
-pub(crate) fn run_check_prompt(row: &CheckRow) -> String {
-    let t = &crate::i18n::t().chat;
-    let mut out = String::from(t.checks_run_single_header);
-    out.push_str("\n- ");
-    out.push_str(&row.name);
-    if row.status == CheckStatus::NotRun || !row.detail_is_command {
-        let description = row.description.trim();
-        if !description.is_empty() {
-            out.push_str(" \u{2014} ");
-            out.push_str(description);
-        }
-        let reason = row.detail.trim();
-        if !reason.is_empty() {
-            out.push_str(": ");
-            out.push_str(reason);
-        }
-    } else if let Some(command) = safe_single_line_command(row) {
-        out.push_str(": `");
-        out.push_str(command);
-        out.push('`');
-    } else {
-        let description = row.description.trim();
-        if !description.is_empty() {
-            out.push_str(" \u{2014} ");
-            out.push_str(description);
-        }
-    }
-    out.push_str("\n\n");
-    out.push_str(t.checks_run_single_tail);
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 fn show_cut_and_rows(
     ui: &mut egui::Ui,
@@ -649,6 +625,7 @@ fn show_cut_and_rows(
     checks_loading: bool,
     allow_run: bool,
     running_checks: &[String],
+    local_check_name: Option<&str>,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
     if cut > 0 {
@@ -662,12 +639,14 @@ fn show_cut_and_rows(
     if open {
         ui.add_space(4.0);
         let run_slot = !running_checks.is_empty()
+            || local_check_name.is_some()
             || (allow_run
                 && rows.iter().any(|row| {
                     !check_loading(row, checks_loading, app_started_at)
                         && run_button_eligible(
                             row.shown_status(workspace_last_edit, app_started_at),
                         )
+                        && safe_single_line_command(row).is_some()
                 }));
         for (index, row) in rows.iter().enumerate() {
             let clicked = expanded_row(
@@ -679,6 +658,7 @@ fn show_cut_and_rows(
                 allow_run,
                 run_slot,
                 running_checks,
+                local_check_name,
                 id,
                 index,
             );
@@ -1019,6 +999,7 @@ fn expanded_row(
     allow_run: bool,
     run_slot: bool,
     running_checks: &[String],
+    local_check_name: Option<&str>,
     id: egui::Id,
     index: usize,
 ) -> Option<ExpandedClick> {
@@ -1307,35 +1288,64 @@ fn expanded_row(
                 egui::Rect::from_center_size(button_rect.center(), egui::Vec2::splat(RUN_SPINNER)),
             );
         }
-        let tip = crate::i18n::t().chat.checks_running;
-        let response = ui
-            .interact(button_rect, id.with(("check_spin", index)), Sense::hover())
-            .on_hover_text(tip);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
-    } else if run_slot && allow_run && !loading && run_button_eligible(status) {
-        let button_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
-            egui::Vec2::splat(RUN_BUTTON_SIZE),
-        );
-        let hovered = ui.rect_contains_pointer(button_rect);
-        let color = if hovered {
-            theme::ok()
+        let local = local_check_name.is_some_and(|name| name == row.name);
+        let tip = if local {
+            (crate::i18n::t().chat.checks_cancel_local_tip)(&row.name)
         } else {
-            theme::text_muted()
+            crate::i18n::t().chat.checks_running.to_string()
         };
-        let tip = (crate::i18n::t().chat.checks_run_single_tip)(&row.name);
-        if controls::card_icon_button(
-            ui,
-            button_rect,
-            id.with(("check_run", index)),
-            icons::PLAY,
-            &tip,
-            color,
-        ) {
-            clicked = Some(ExpandedClick::RunCheck {
-                prompt: run_check_prompt(row),
-                names: vec![row.name.clone()],
-            });
+        let sense = if local {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let response = ui
+            .interact(button_rect, id.with(("check_spin", index)), sense)
+            .on_hover_text(&tip);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                if local {
+                    egui::Role::Button
+                } else {
+                    egui::Role::Label
+                },
+                true,
+                &tip,
+            )
+        });
+        if local {
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                clicked = Some(ExpandedClick::CancelLocalCheck);
+            }
+        }
+    } else if run_slot && allow_run && !loading && run_button_eligible(status) {
+        if let Some(command) = safe_single_line_command(row) {
+            let button_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
+                egui::Vec2::splat(RUN_BUTTON_SIZE),
+            );
+            let hovered = ui.rect_contains_pointer(button_rect);
+            let color = if hovered {
+                theme::ok()
+            } else {
+                theme::text_muted()
+            };
+            let tip = (crate::i18n::t().chat.checks_run_local_tip)(&row.name, command);
+            if controls::card_icon_button(
+                ui,
+                button_rect,
+                id.with(("check_run", index)),
+                icons::PLAY,
+                &tip,
+                color,
+            ) {
+                clicked = Some(ExpandedClick::RunLocal {
+                    name: row.name.clone(),
+                    command: command.to_string(),
+                    was_failed: status == CheckStatus::Failed,
+                });
+            }
         }
     }
     clicked
@@ -1730,6 +1740,7 @@ mod tests {
                 false,
                 false,
                 &[],
+                None,
                 egui::Id::unique("row_test"),
                 0,
             );
@@ -1742,6 +1753,7 @@ mod tests {
                 false,
                 false,
                 &[],
+                None,
                 egui::Id::unique("row_test"),
                 1,
             );
@@ -1903,60 +1915,6 @@ mod tests {
         }
         assert!(!prompt.contains("check 5") && !prompt.contains("check 6"));
         assert!(prompt.contains("- and 2 more"));
-    }
-
-    #[test]
-    fn run_check_prompt_quotes_safe_commands_and_falls_back_otherwise() {
-        let t = crate::i18n::EN.chat;
-        let safe = CheckRow {
-            status: CheckStatus::Failed,
-            name: "tests".into(),
-            description: "Runs tests".into(),
-            detail: "cargo test -p xade".into(),
-            detail_is_command: true,
-            ..failed_row("tests", "cargo test -p xade", true)
-        };
-        assert_eq!(
-            run_check_prompt(&safe),
-            format!(
-                "{}\n- tests: `cargo test -p xade`\n\n{}",
-                t.checks_run_single_header, t.checks_run_single_tail
-            )
-        );
-        let mut multiline = failed_row("script", "echo one\necho two", true);
-        multiline.description = "Runs the echo script".into();
-        let mut long = failed_row("long", &format!("cargo test {}", "x".repeat(190)), true);
-        long.description = "Long test run".into();
-        let backtick = failed_row("ticks", "cargo test `x`", true);
-        for row in [&multiline, &long, &backtick] {
-            let prompt = run_check_prompt(row);
-            assert!(
-                prompt.starts_with(&format!("{}\n- {}", t.checks_run_single_header, row.name)),
-                "{prompt}"
-            );
-            assert!(!prompt.contains(&format!("\n- {}: ", row.name)), "{prompt}");
-            assert!(!prompt.contains(row.detail.as_str()), "{prompt}");
-            if !row.description.is_empty() {
-                assert!(prompt.contains(&row.description), "{prompt}");
-            }
-        }
-        let skip = CheckRow {
-            status: CheckStatus::NotRun,
-            name: "suite".into(),
-            description: "Full suite".into(),
-            detail: "before release".into(),
-            detail_is_command: false,
-            ..failed_row("suite", "before release", false)
-        };
-        let prompt = run_check_prompt(&skip);
-        assert!(
-            prompt.starts_with(&format!(
-                "{}\n- suite \u{2014} Full suite: before release\n\n",
-                t.checks_run_single_header
-            )),
-            "{prompt}"
-        );
-        assert!(prompt.ends_with(t.checks_run_single_tail), "{prompt}");
     }
 
     #[test]

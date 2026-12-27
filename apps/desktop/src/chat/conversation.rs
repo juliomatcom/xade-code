@@ -101,6 +101,8 @@ pub fn show(
         turn_files,
         background_checks,
         running_checks,
+        local_check,
+        local_check_runs,
         live_text,
         thinking_tokens,
         status_text,
@@ -126,6 +128,12 @@ pub fn show(
         status,
         SessionStatus::Streaming | SessionStatus::NeedsApproval
     );
+    let local_check_name = local_check.as_ref().map(|running| running.name.clone());
+    let active_checks: Vec<String> = running_checks
+        .iter()
+        .cloned()
+        .chain(local_check_name.iter().cloned())
+        .collect();
     let plan_busy = busy && !*pending_turn_start;
     let plans = TurnPlans::new(
         messages,
@@ -352,7 +360,9 @@ pub fn show(
                             owner: shader_owner,
                             checks_enabled,
                             busy,
-                            running_checks,
+                            running_checks: &active_checks,
+                            local_check_name: local_check_name.as_deref(),
+                            local_runs: local_check_runs,
                             checks_loading,
                             workspace_last_edit,
                             app_started_at,

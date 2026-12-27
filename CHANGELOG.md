@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.63.1 - 2026-12-27
+
+### Improvements 🙌
+- **Play runs checks directly without spending a turn**: clicking the Play button on a check row now runs the command directly in Xade (using the session's folder and Xade's built-in validator for plain `xade check` commands) instead of sending a message to the agent. Results persist across restarts, clicking the spinner cancels a running check, clicking the row opens the fresh output, and skipped checks without a command no longer show a Play button.
+
 ## 0.63.0 - 2026-12-26
 
 ### New ✨

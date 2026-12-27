@@ -110,6 +110,21 @@ impl UsageTotals {
     }
 }
 
+/// The latest run of a check command that Xade ran itself, kept outside the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCheckRun {
+    pub id: String,
+    pub session_id: SessionId,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub started_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
+    pub tree_print: Option<String>,
+    /// Whether the command output was cut, keeping only the tail.
+    pub output_cut: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,

@@ -251,6 +251,12 @@ fn program_for(kind: ShellKind) -> Result<PathBuf, ToolsError> {
     Ok(PathBuf::from(kind.name()))
 }
 
+/// Git Bash on Windows (never WSL's `bash.exe`), when installed.
+#[cfg(windows)]
+pub(crate) fn bash_program() -> Option<PathBuf> {
+    program_for(ShellKind::Bash).ok()
+}
+
 #[cfg(windows)]
 fn program_for(kind: ShellKind) -> Result<PathBuf, ToolsError> {
     let exe = match kind {

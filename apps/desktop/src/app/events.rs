@@ -548,6 +548,7 @@ impl App {
                 self.unstored.remove(&id);
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
+                self.load_local_check_runs(id);
                 self.media.refresh_files();
                 self.refresh_workspaces();
             }
@@ -574,6 +575,7 @@ impl App {
                             vm.background = 0;
                             vm.stop_background();
                             vm.running_checks.clear();
+                            vm.cancel_local_check();
                             vm.computer_on = false;
                             vm.turn_base = None;
                         }
@@ -852,6 +854,7 @@ impl App {
                 self.insert_multi_vm(multi, members, team_messages);
                 for sid in member_ids {
                     self.load_rewind_log(sid);
+                    self.load_local_check_runs(sid);
                 }
                 self.media.refresh_files();
                 self.refresh_workspaces();

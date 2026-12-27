@@ -330,6 +330,14 @@ pub struct Strings {
     pub warn_not_in_workspace: &'static str,
     /// Warning: files must be dropped on a session window.
     pub warn_drop_files: &'static str,
+    /// Local check: the session's working folder is missing (path).
+    pub local_check_bad_cwd: fn(&str) -> String,
+    /// Local check: the process could not start (the reason).
+    pub local_check_start_failed: fn(&str) -> String,
+    /// Local check: the shell could not run the command (exit code 126 or 127).
+    pub local_check_exit_cannot_run: fn(i32) -> String,
+    /// Local check: a failed row's rerun ended without a clear pass or fail (check name).
+    pub local_check_no_verdict: fn(&str) -> String,
     /// Warning: Local AI is still checking.
     pub warn_local_checking: &'static str,
     /// Warning: a Local chat needs a folder.
@@ -574,6 +582,12 @@ pub const EN: Strings = Strings {
     warn_save_before_reveal: "Save this file before revealing it in the sidebar.",
     warn_not_in_workspace: "This file is not inside an open workspace.",
     warn_drop_files: "Drop files on a session window to mention them.",
+    local_check_bad_cwd: |path| format!("Working folder not found: {path}"),
+    local_check_start_failed: |error| format!("Could not start check: {error}"),
+    local_check_exit_cannot_run: |code| format!("Could not run check (exit code {code})"),
+    local_check_no_verdict: |name| {
+        format!("{name} finished without a clear pass or fail result")
+    },
     warn_local_checking: "Local is still checking; try again in a moment.",
     warn_local_needs_folder: "Open a folder first to start a Local chat.",
     provider_fallback: "Provider",

@@ -118,6 +118,17 @@ pub enum UiMsg {
         /// The tree as the turn ended: where the next turn starts.
         next_base: Option<crate::chat::turn_files::Snapshot>,
     },
+    /// Local check reruns stored for a session.
+    LocalCheckRuns {
+        session: SessionId,
+        runs: Vec<xade_core::LocalCheckRun>,
+    },
+    /// A local check run finished, was cancelled or could not run.
+    LocalCheckDone {
+        session: SessionId,
+        id: String,
+        report: crate::app::local_check::LocalCheckReport,
+    },
     /// A recognized check's two tree prints finished; the pass stores `after` when unchanged.
     CheckPrint {
         session: SessionId,
@@ -378,6 +389,15 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        Self {
+            tx,
+            ctx: egui::Context::default(),
+        }
+    }
+
     pub fn send(&self, msg: UiMsg) {
         let _ = self.tx.send(msg);
         self.ctx.request_repaint();

@@ -651,6 +651,9 @@ impl App {
         self.restoring.remove(&Saved::MultiSession(id));
         if let Some(vm) = self.multi_sessions.remove(&id) {
             for sid in vm.member_ids {
+                if let Some(member) = self.sessions.get_mut(&sid) {
+                    member.cancel_local_check();
+                }
                 self.sessions.remove(&sid);
             }
         }
@@ -831,6 +834,9 @@ impl App {
             checks_changed: None,
             run_checks: false,
             fix_failed: None,
+            local_check: None,
+            run_local_check: None,
+            local_check_runs: Vec::new(),
             computer_on: false,
             computer_waits: false,
             background_checks: Default::default(),

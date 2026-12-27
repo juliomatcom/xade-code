@@ -705,6 +705,9 @@ impl App {
             .live
             .stop_owner(ShaderOwner::Session(id));
         self.close_previews_for_owner(ShaderOwner::Session(id));
+        if let Some(vm) = self.sessions.get_mut(&id) {
+            vm.cancel_local_check();
+        }
         self.sessions.remove(&id);
         self.computer.forget(id);
         self.drop_window(WindowKind::Session(id));
@@ -965,6 +968,7 @@ impl App {
         let quit_turns = self.take_quit_turns();
         let store = self.rewind_store.clone();
         xade_core::proc::signal_shutdown();
+        self.cancel_local_checks();
         self.terminals.close_all();
         self.shutdown_voice();
         let (tx, rx) = tokio::sync::oneshot::channel();

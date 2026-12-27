@@ -142,8 +142,29 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             session_id: vm.session.id,
         });
     }
+    if let Some(request) = vm.run_local_check.take() {
+        let busy = matches!(
+            vm.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        );
+        if !busy && vm.running_checks.is_empty() && vm.local_check.is_none() {
+            vm.error = None;
+            vm.attach_note = None;
+            let running = crate::app::local_check::start(
+                env.bridge.clone(),
+                vm.session.id,
+                vm.cwd.clone(),
+                env.take_local_prints,
+                request,
+            );
+            vm.local_check = Some(running);
+        }
+    }
     if let Some((text, names)) = vm.fix_failed.take() {
-        if vm.status != SessionStatus::Idle || !vm.running_checks.is_empty() {
+        if vm.status != SessionStatus::Idle
+            || !vm.running_checks.is_empty()
+            || vm.local_check.is_some()
+        {
             return;
         }
         if let Some(multi_id) = vm.session.multi_session_id {
@@ -861,11 +882,15 @@ mod tests {
         tx: &'a tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
         media: &'a MediaCache,
     ) -> Env<'a> {
+        let bridge: &'static crate::app::Bridge =
+            Box::leak(Box::new(crate::app::Bridge::for_test()));
         Env {
             presnap: None,
             workspace_last_edit: None,
             app_started_at: OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,
+            bridge,
+            take_local_prints: false,
             cmd_tx: tx,
             providers: &[],
             fork_targets: &[],
@@ -875,6 +900,29 @@ mod tests {
             ide_context: Some("ctx"),
             focused: false,
             media,
+        }
+    }
+
+    #[test]
+    fn a_local_check_starts_while_the_session_is_starting_or_error() {
+        for status in [SessionStatus::Starting, SessionStatus::Error("boom".into())] {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let media = MediaCache::default();
+            let env = env(&tx, &media);
+            let mut vm = test_support::vm(String::new());
+            vm.status = status.clone();
+            vm.run_local_check = Some(crate::app::local_check::LocalCheckRequest {
+                name: "tests".into(),
+                command: "echo hi".into(),
+                was_failed: false,
+            });
+            flush_checks_actions(&mut vm, &env);
+            assert!(
+                vm.local_check.is_some(),
+                "a local check starts in {status:?}"
+            );
+            vm.cancel_local_check();
+            assert!(vm.local_check.is_none());
         }
     }
 

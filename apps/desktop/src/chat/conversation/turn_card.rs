@@ -242,6 +242,10 @@ pub(crate) struct TurnView<'a> {
     pub busy: bool,
     /// Check names triggered from the current card; they spin in place of their Run button.
     pub running_checks: &'a [String],
+    /// The local check currently running on this card's row, if any.
+    pub local_check_name: Option<&'a str>,
+    /// Stored local check reruns applied to the current card.
+    pub local_runs: &'a [xade_core::LocalCheckRun],
     /// Restored printed passes are waiting on the first tree print.
     pub checks_loading: bool,
     pub workspace_last_edit: Option<LastEdit>,
@@ -275,7 +279,32 @@ impl CardClick {
             Some(ResultCardAction::FixFailed { prompt, names }) => {
                 vm.fix_failed = Some((prompt, names));
             }
+            Some(ResultCardAction::RunLocal {
+                name,
+                command,
+                was_failed,
+            }) => {
+                vm.run_local_check = Some(crate::app::local_check::LocalCheckRequest {
+                    name,
+                    command,
+                    was_failed,
+                });
+            }
+            Some(ResultCardAction::CancelLocalCheck) => vm.cancel_local_check(),
             Some(ResultCardAction::OpenOutput(call_id)) => {
+                if let Some(local_id) = call_id.strip_prefix("local:") {
+                    let Some(run) = vm
+                        .local_check_runs
+                        .iter()
+                        .find(|run| run.id == local_id)
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    let text = format!("$ {}\n\n{}", run.command, run.output);
+                    crate::chat::checks::request_open_script(ctx, "output.txt".to_string(), text);
+                    return;
+                }
                 let Some(result) = vm.messages.iter().find(|m| {
                     m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(call_id.as_str())
                 }) else {
@@ -383,6 +412,7 @@ impl TurnView<'_> {
                 result_cards.get_with_later(
                     turn,
                     &self.messages[self.plan.end + 1..],
+                    self.local_runs,
                     self.cwd,
                     self.provider,
                     running,
@@ -455,6 +485,11 @@ impl TurnView<'_> {
                                 current,
                                 busy: self.busy,
                                 running_checks: if current { self.running_checks } else { &[] },
+                                local_check_name: if current {
+                                    self.local_check_name
+                                } else {
+                                    None
+                                },
                                 checks_loading: self.checks_loading,
                             },
                         );

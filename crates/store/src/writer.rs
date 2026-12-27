@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 use xade_core::{
-    panic_message, Delivery, Effort, Message, MultiSession, MultiSessionId, QuotaWindow, Role,
-    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId, TeamMessage,
-    TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY, TREE_PRINT_KEY,
+    panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
+    QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId,
+    TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
+    TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -63,10 +64,13 @@ pub enum WriteOp {
         tool_use_id: String,
         print: String,
     },
+    /// Upserts a local check rerun by `(session_id, command)`.
+    SaveCheckRun(LocalCheckRun),
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
-    /// remaining history. With nothing left, the model and effort sent are reset too.
+    /// remaining history. With nothing left, the model and effort sent are reset too. Local check
+    /// runs are cleared with them.
     TruncateSessionMessages {
         session_id: SessionId,
         from_seq: i64,
@@ -179,6 +183,7 @@ impl WriteOp {
                 | WriteOp::UpdateSession { .. }
                 | WriteOp::SetBackgroundEnd { .. }
                 | WriteOp::SetTreePrint { .. }
+                | WriteOp::SaveCheckRun(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
@@ -504,6 +509,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2",
                 params![id, from_seq],
             )?;
+            tx.execute("DELETE FROM check_runs WHERE session_id = ?1", [&id])?;
             // No delete trigger on messages: rebuild their search rows from what is left.
             tx.execute(
                 "DELETE FROM search_index WHERE session_id = ?1 AND source = 'msg'",
@@ -615,6 +621,32 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 tool_use_id,
                 format!("$.{TREE_PRINT_KEY}"),
                 print
+            ])?;
+        }
+        WriteOp::SaveCheckRun(run) => {
+            tx.prepare_cached(
+                "INSERT INTO check_runs (session_id, command, id, exit_code, output,
+                    started_at, ended_at, tree_print, output_cut)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(session_id, command) DO UPDATE SET
+                    id = excluded.id,
+                    exit_code = excluded.exit_code,
+                    output = excluded.output,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    tree_print = excluded.tree_print,
+                    output_cut = excluded.output_cut",
+            )?
+            .execute(params![
+                run.session_id.0.to_string(),
+                run.command,
+                run.id,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
             ])?;
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {

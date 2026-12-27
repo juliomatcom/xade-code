@@ -267,6 +267,13 @@ impl FeedCards {
             m.status,
             SessionStatus::Streaming | SessionStatus::NeedsApproval
         );
+        let local_check_name = m.local_check.as_ref().map(|r| r.name.clone());
+        let active_checks: Vec<String> = m
+            .running_checks
+            .iter()
+            .cloned()
+            .chain(local_check_name.iter().cloned())
+            .collect();
         let turn = conversation::TurnView {
             messages: &m.messages,
             plan: self.plans.get(&id)?.ending_at(end)?,
@@ -278,7 +285,9 @@ impl FeedCards {
             owner,
             checks_enabled: m.session.checks_enabled,
             busy,
-            running_checks: &m.running_checks,
+            running_checks: &active_checks,
+            local_check_name: local_check_name.as_deref(),
+            local_runs: &m.local_check_runs,
             checks_loading: env.checks_loading,
             workspace_last_edit: env.workspace_last_edit,
             app_started_at: env.app_started_at,

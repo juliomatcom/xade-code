@@ -207,12 +207,10 @@ pub const XADE_CHECK_REPLIED: &str = "Checked the Markdown file.";
 pub const REPORTED_CHECK_PROMPT: &str = "REPORT_XADE_CHECK";
 /// The reply `REPORTED_CHECK_PROMPT` ends with.
 pub const REPORTED_CHECK_REPLIED: &str = "Reported a check without calling it.";
-/// Edits `note.md`, passes `xade_check`, and fails `cargo fmt --check`.
+/// Edits `main.rs`, passes `cargo check`, and fails the local `./check.sh`.
 pub const MIXED_CHECKS_PROMPT: &str = "RUN_MIXED_CHECKS";
 /// The reply `MIXED_CHECKS_PROMPT` ends with.
 pub const MIXED_CHECKS_REPLIED: &str = "Ran the checks; lint failed.";
-/// The reply when `cargo fmt --check` is rerun through the per-check Run button.
-pub const RERUN_PASSED_REPLIED: &str = "Reran lint and it passed.";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
@@ -476,44 +474,18 @@ impl AgentProvider for FakeProvider {
                             let _ = ev_tx.send(ProviderEvent::ToolUse {
                                 tool_use_id: "check-mixed-fail".into(),
                                 name: "Bash".into(),
-                                input_json: serde_json::json!({"command": "cargo fmt --check"})
+                                input_json: serde_json::json!({"command": "./check.sh"})
                                     .to_string(),
                             });
                             let _ = ev_tx.send(ProviderEvent::ToolResult {
                                 tool_use_id: "check-mixed-fail".into(),
-                                output: "Diff in main.rs".into(),
+                                output: "missing marker".into(),
                                 is_error: true,
                                 structured_json: None,
                             });
                             let _ = ev_tx.send(ProviderEvent::AssistantText {
                                 text: format!(
-                                    "{MIXED_CHECKS_REPLIED}\n\n```checks\npass | build | Code compiles | cargo check\nfail | lint | Style clean | cargo fmt --check\n```"
-                                ),
-                            });
-                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
-                                usage: UsageTotals::default(),
-                                is_error: false,
-                                interrupted: false,
-                            });
-                            continue;
-                        }
-                        if text.contains("Run this check:") && text.contains("cargo fmt --check") {
-                            gate.notified().await;
-                            let _ = ev_tx.send(ProviderEvent::ToolUse {
-                                tool_use_id: "check-rerun-pass".into(),
-                                name: "Bash".into(),
-                                input_json: serde_json::json!({"command": "cargo fmt --check"})
-                                    .to_string(),
-                            });
-                            let _ = ev_tx.send(ProviderEvent::ToolResult {
-                                tool_use_id: "check-rerun-pass".into(),
-                                output: String::new(),
-                                is_error: false,
-                                structured_json: None,
-                            });
-                            let _ = ev_tx.send(ProviderEvent::AssistantText {
-                                text: format!(
-                                    "{RERUN_PASSED_REPLIED}\n\n```checks\npass | lint | Style clean | cargo fmt --check\n```"
+                                    "{MIXED_CHECKS_REPLIED}\n\n```checks\npass | build | Code compiles | cargo check\nfail | lint | Marker exists | ./check.sh\n```"
                                 ),
                             });
                             let _ = ev_tx.send(ProviderEvent::TurnComplete {

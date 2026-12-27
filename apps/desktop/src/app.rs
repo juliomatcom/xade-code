@@ -11,6 +11,7 @@ mod events;
 mod files;
 mod frame;
 mod git;
+pub(crate) mod local_check;
 mod marks;
 mod msg;
 mod preview;
@@ -1407,6 +1408,12 @@ impl App {
                     self.merge_workspace_edit(root, at);
                 }
             }
+            UiMsg::LocalCheckRuns { session, runs } => self.on_local_check_runs(session, runs),
+            UiMsg::LocalCheckDone {
+                session,
+                id,
+                report,
+            } => self.on_local_check_done(session, id, report),
             UiMsg::CheckPrint {
                 session,
                 tool_use_id,

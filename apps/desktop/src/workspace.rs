@@ -25,7 +25,7 @@ use xade_core::{AgentProvider, MultiSessionId, ProviderId, SessionId, SessionSta
 use xade_runtime::ManagerCmd;
 
 use crate::agents::teams::modal::Tab;
-use crate::app::{App, SessionVm};
+use crate::app::{App, Bridge, SessionVm};
 use crate::chat::media::MediaCache;
 use crate::settings::config::SendMode;
 use crate::settings::{background, theme};
@@ -128,6 +128,10 @@ enum Taken {
 /// What session views need from `App` while their `SessionVm` is borrowed out of it.
 pub struct Env<'a> {
     pub cmd_tx: &'a UnboundedSender<ManagerCmd>,
+    /// For background tasks the window starts itself, such as a local check.
+    pub bridge: &'a Bridge,
+    /// Whether a local check in this window should take working-tree prints.
+    pub take_local_prints: bool,
     pub providers: &'a [Arc<dyn AgentProvider>],
     /// Providers a session can be forked to: every available one.
     pub fork_targets: &'a [ProviderId],
@@ -155,9 +159,11 @@ pub struct Env<'a> {
 /// Builds the `Env` of a window from `App`'s fields, so the borrow stays on those fields and
 /// leaves the others (`md_cache`, the layout) free.
 macro_rules! env {
-    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr) => {
+    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr, $take_local_prints:expr) => {
         Env {
             cmd_tx: &$app.cmd_tx,
+            bridge: &$app.bridge,
+            take_local_prints: $take_local_prints,
             providers: &$app.providers,
             fork_targets: $fork_targets,
             send_mode: $app.config.send_while_running,
@@ -617,6 +623,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .is_some_and(|vm| app.checks_loading_for(vm.multi.workspace_id, &vm.cwd)),
             _ => false,
         };
+        let take_local_prints = match kind {
+            WindowKind::Session(id) => app.sessions.get(&id).is_some_and(|vm| {
+                let root = crate::app::workspace_root_for(
+                    &app.home.workspaces,
+                    vm.session.workspace_id,
+                    &vm.cwd,
+                );
+                vm.cwd == root && !app.tree_print_timed_out(&root)
+            }),
+            WindowKind::MultiSession(id) => app.multi_sessions.get(&id).is_some_and(|vm| {
+                let root = crate::app::workspace_root_for(
+                    &app.home.workspaces,
+                    vm.multi.workspace_id,
+                    &vm.cwd,
+                );
+                vm.cwd == root && !app.tree_print_timed_out(&root)
+            }),
+            _ => false,
+        };
         let taken = if collapsed {
             None
         } else {
@@ -675,7 +700,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             focused,
             &presnap,
             pane_edit,
-            checks_loading
+            checks_loading,
+            take_local_prints
         );
         let is_maximized = app.layout.maximized_pane == Some(pane_id);
         let wid = pane_win_id(pane_id);
@@ -1019,7 +1045,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             focused,
                             &presnap,
                             pane_edit,
-                            checks_loading
+                            checks_loading,
+                            take_local_prints
                         );
                         opens.extend(diff_modal_for(&ctx, id, vm, &env));
                     }
@@ -1041,7 +1068,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     focused,
                                     &presnap,
                                     pane_edit,
-                                    checks_loading
+                                    checks_loading,
+                                    take_local_prints
                                 );
                                 opens.extend(diff_modal_for(&ctx, sid, m, &env));
                             }

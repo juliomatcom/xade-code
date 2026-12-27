@@ -2744,6 +2744,184 @@ fn proof_session(app: &mut App, ws: WorkspaceId, sid: SessionId, cwd: &std::path
     app.sessions.insert(sid, vm);
 }
 
+fn local_run_fixture(
+    session_id: SessionId,
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    at: OffsetDateTime,
+) -> xade_core::LocalCheckRun {
+    xade_core::LocalCheckRun {
+        id: id.into(),
+        session_id,
+        command: command.into(),
+        exit_code,
+        output: "out".into(),
+        started_at: at,
+        ended_at: at + time::Duration::seconds(1),
+        tree_print: None,
+        output_cut: false,
+    }
+}
+
+fn local_done(session_id: SessionId, id: &str, run: xade_core::LocalCheckRun) -> UiMsg {
+    UiMsg::LocalCheckDone {
+        session: session_id,
+        id: id.into(),
+        report: crate::app::local_check::LocalCheckReport {
+            take_prints: true,
+            started_at: Some(run.started_at),
+            before: Err(xade_proof::PrintError::Unsupported),
+            after: Err(xade_proof::PrintError::Unsupported),
+            after_at: run.ended_at,
+            outcome: Ok(run),
+        },
+    }
+}
+
+fn running_local(
+    id: &str,
+    name: &str,
+    command: &str,
+) -> crate::app::local_check::RunningLocalCheck {
+    crate::app::local_check::RunningLocalCheck {
+        id: id.into(),
+        name: name.into(),
+        command: command.into(),
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        pid: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        was_failed: true,
+    }
+}
+
+#[test]
+fn a_local_run_in_a_subfolder_leaves_the_roots_tree_print_unchanged() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let root = dir.join("root");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let ws = WorkspaceId::new();
+    let ws_row = Workspace {
+        id: ws,
+        root_path: root.clone(),
+        display_name: "root".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    session.workspace_id = ws;
+    app.home.workspaces = vec![ws_row.clone()];
+    app.writer.send(WriteOp::UpsertWorkspace(ws_row)).unwrap();
+    app.writer
+        .send(WriteOp::InsertSession(session.clone()))
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let initial_time = now - time::Duration::seconds(20);
+    let old_print = xade_proof::TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let new_print = xade_proof::TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    app.workspace_last_edit.insert(
+        root.clone(),
+        LastEdit {
+            tree: Some((old_print, initial_time)),
+            ..Default::default()
+        },
+    );
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session = session;
+    vm.cwd = sub;
+    vm.local_check = Some(running_local("run-1", "tests", "cargo test"));
+    app.sessions.insert(sid, vm);
+
+    let run = local_run_fixture(sid, "run-1", "cargo test", Some(0), now);
+    app.on_msg(UiMsg::LocalCheckDone {
+        session: sid,
+        id: "run-1".into(),
+        report: crate::app::local_check::LocalCheckReport {
+            take_prints: false,
+            started_at: Some(now),
+            before: Ok(old_print),
+            after: Ok(new_print),
+            after_at: now + time::Duration::seconds(1),
+            outcome: Ok(run),
+        },
+    });
+    app.writer.flush().unwrap();
+    assert_eq!(
+        app.workspace_last_edit
+            .get(&root)
+            .and_then(|edit| edit.tree),
+        Some((old_print, initial_time)),
+        "a subfolder run must not merge its print under the root key"
+    );
+    let saved = &app.sessions[&sid].local_check_runs[0];
+    assert!(saved.tree_print.is_none());
+    assert!(!app.sessions[&sid].has_tree_print);
+    let stored = rt.block_on(app.reader.check_runs(sid)).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].tree_print.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_local_check_done_after_cancel_or_rewind_stores_nothing() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let now = OffsetDateTime::now_utc();
+    let old = local_run_fixture(
+        sid,
+        "old",
+        "cargo test",
+        Some(1),
+        now - time::Duration::seconds(10),
+    );
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.local_check_runs = vec![old.clone()];
+    vm.local_check = Some(running_local("run-1", "tests", "cargo test"));
+    app.sessions.insert(sid, vm);
+
+    // Cancelled: the late completion must not overwrite the old result or reach the store.
+    let cancel = app.sessions[&sid]
+        .local_check
+        .as_ref()
+        .unwrap()
+        .cancel
+        .clone();
+    app.sessions.get_mut(&sid).unwrap().cancel_local_check();
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    let newer = local_run_fixture(sid, "run-1", "cargo test", Some(0), now);
+    app.on_msg(local_done(sid, "run-1", newer));
+    app.writer.flush().unwrap();
+    assert_eq!(app.sessions[&sid].local_check_runs, vec![old.clone()]);
+    assert!(rt.block_on(app.reader.check_runs(sid)).unwrap().is_empty());
+
+    // Rewound: a late completion with the old id is dropped and the runs stay cleared.
+    app.sessions.get_mut(&sid).unwrap().local_check =
+        Some(running_local("run-2", "tests", "cargo test"));
+    app.on_session_rewound(sid, Vec::new());
+    assert!(app.sessions[&sid].local_check_runs.is_empty());
+    let late = local_run_fixture(sid, "run-2", "cargo test", Some(0), now);
+    app.on_msg(local_done(sid, "run-2", late));
+    app.writer.flush().unwrap();
+    assert!(app.sessions[&sid].local_check_runs.is_empty());
+    assert!(
+        rt.block_on(app.reader.check_runs(sid)).unwrap().is_empty(),
+        "no stale completion was persisted"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn send_check_tool_use(app: &mut App, sid: SessionId, id: &str, input: &str) {
     app.on_provider_event_at(
         sid,

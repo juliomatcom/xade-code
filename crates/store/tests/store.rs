@@ -8,9 +8,9 @@ use tempfile::TempDir;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xade_core::{
-    Delivery, Effort, Message, ProviderId, QuotaKind, QuotaWindow, Role, ScheduleStatus, Session,
-    SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
-    TREE_PRINT_KEY,
+    Delivery, Effort, LocalCheckRun, Message, ProviderId, QuotaKind, QuotaWindow, Role,
+    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace,
+    WorkspaceId, BACKGROUND_END_KEY, TREE_PRINT_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -597,6 +597,211 @@ fn checks_enabled_round_trips_updates_and_survives_import_refresh() {
         !row.checks_enabled,
         "refresh preserves the stored checks toggle"
     );
+}
+
+fn local_run(
+    session_id: SessionId,
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+    started_at: OffsetDateTime,
+    tree_print: Option<&str>,
+) -> LocalCheckRun {
+    LocalCheckRun {
+        id: id.into(),
+        session_id,
+        command: command.into(),
+        exit_code,
+        output: output.into(),
+        started_at,
+        ended_at: started_at + Duration::seconds(1),
+        tree_print: tree_print.map(str::to_string),
+        output_cut: false,
+    }
+}
+
+#[test]
+fn check_runs_migration_adds_the_table_to_an_older_database() {
+    let f = Fixture::new();
+    let sid = f.add_session("older", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute_batch("DROP TABLE check_runs; PRAGMA user_version = 16;")
+        .unwrap();
+    drop(conn);
+
+    let writer = StoreWriter::spawn(&f.path).unwrap();
+    let reader = StoreReader::open(&f.path).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(user_version(&f.path), SCHEMA_VERSION);
+    let (session, _) = block_on(reader.load_session(sid)).unwrap();
+    assert_eq!(session.title, "older");
+    assert!(block_on(reader.check_runs(sid)).unwrap().is_empty());
+    writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(block_on(reader.check_runs(sid)).unwrap().len(), 1);
+}
+
+#[test]
+fn check_runs_upsert_by_command_and_load_oldest_first() {
+    let f = Fixture::new();
+    let sid = f.add_session("runs", 0);
+    let other = f.add_session("other", 0);
+    let t = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let mut build = local_run(
+        sid,
+        "r2",
+        "cargo build",
+        None,
+        "built",
+        t + Duration::seconds(5),
+        None,
+    );
+    build.output_cut = true;
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            t,
+            Some("a:b"),
+        )))
+        .unwrap();
+    f.writer.send(WriteOp::SaveCheckRun(build.clone())).unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            other,
+            "o1",
+            "cargo test",
+            Some(1),
+            "fail",
+            t + Duration::seconds(1),
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let got = block_on(f.reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].id, "r1");
+    assert_eq!(got[0].tree_print.as_deref(), Some("a:b"));
+    assert!(!got[0].output_cut);
+    assert_eq!(got[1], build);
+    assert!(got[1].output_cut);
+
+    let replaced = local_run(
+        sid,
+        "r3",
+        "cargo test",
+        Some(1),
+        "failed again",
+        t + Duration::seconds(10),
+        Some("c:d"),
+    );
+    f.writer
+        .send(WriteOp::SaveCheckRun(replaced.clone()))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let got = block_on(f.reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 2, "a second run of a command replaces the first");
+    assert_eq!(got[0], build, "ordered by started_at ascending");
+    assert_eq!(got[1], replaced);
+    assert_eq!(block_on(f.reader.check_runs(other)).unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_a_session_cascades_its_check_runs() {
+    let f = Fixture::new();
+    let sid = f.add_session("delete me", 0);
+    let keep = f.add_session("keep", 0);
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            keep,
+            "r2",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    f.writer.send(WriteOp::DeleteSession(sid)).unwrap();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.check_runs(sid)).unwrap().is_empty());
+    assert_eq!(block_on(f.reader.check_runs(keep)).unwrap().len(), 1);
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM check_runs WHERE session_id = ?1",
+            [sid.0.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn truncating_messages_clears_the_sessions_check_runs() {
+    let f = Fixture::new();
+    let sid = f.add_session("rewind", 0);
+    let keep = f.add_session("keep", 0);
+    f.add_message(sid, 1, Role::User, "first");
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            keep,
+            "r2",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    f.writer
+        .send(WriteOp::TruncateSessionMessages {
+            session_id: sid,
+            from_seq: 1,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.check_runs(sid)).unwrap().is_empty());
+    assert_eq!(block_on(f.reader.check_runs(keep)).unwrap().len(), 1);
 }
 
 #[test]

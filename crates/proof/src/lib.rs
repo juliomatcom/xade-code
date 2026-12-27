@@ -19,9 +19,10 @@ pub use tree_print::{tree_print, PrintError, TreePrint};
 
 use std::collections::HashSet;
 
-use xade_core::{Message, ProviderId, Role};
+use time::OffsetDateTime;
+use xade_core::{LocalCheckRun, Message, ProviderId, Role};
 
-use crate::observe::observed_shell_checks;
+use crate::observe::{observed_local_checks, observed_shell_checks};
 use crate::resolve::{has_background_row, resolve_checks};
 
 /// What a finished turn's checks prove.
@@ -81,15 +82,24 @@ pub fn evaluate_block(
     }
 }
 
-/// Updates a finished turn's check rows from shell runs and checks reports in later turns, so a
-/// rerun of the same check changes its row in place.
+/// Whether a local check run finished without proving a clear pass or fail for its command.
+pub fn local_run_inconclusive(run: &LocalCheckRun) -> bool {
+    crate::observe::local_run_inconclusive(run)
+}
+
+/// Updates a finished turn's check rows from shell runs and checks reports in later turns and
+/// local check reruns started after the turn ended, so a rerun of the same check changes its row
+/// in place.
 pub fn apply_later_turns(
     rows: &mut [CheckRow],
+    turn_ended_at: Option<OffsetDateTime>,
     later_messages: &[Message],
+    local_runs: &[LocalCheckRun],
     provider: ProviderId,
     running: &HashSet<String>,
 ) {
-    let observed = observed_shell_checks(later_messages, provider, running);
+    let mut observed = observed_shell_checks(later_messages, provider, running);
+    observed.extend(observed_local_checks(local_runs, turn_ended_at));
     let report = later_messages
         .iter()
         .filter(|m| m.role == Role::Assistant)

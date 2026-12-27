@@ -208,6 +208,19 @@ pub fn check_paths(root: &Path, paths: &[PathBuf]) -> CheckRun {
     check_entries_with_deadline(&root, &entries, None)
 }
 
+/// The bash usable for local commands on Windows, never WSL's `bash.exe`; `None` elsewhere or
+/// when Git Bash is not installed.
+pub fn local_bash() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        shell::bash_program()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Checks already-resolved absolute files. `deadline` bounds the whole batch (used by MCP calls).
 pub(crate) fn check_entries_with_deadline(
     root: &Path,

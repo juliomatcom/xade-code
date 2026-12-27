@@ -594,6 +594,9 @@ impl App {
             return;
         }
         self.rewinding.insert(id);
+        if let Some(vm) = self.sessions.get_mut(&id) {
+            vm.cancel_local_check();
+        }
         let _ = self.cmd_tx.send(ManagerCmd::RewindSession {
             session_id: id,
             from_message_id: message_id,
@@ -646,6 +649,9 @@ impl App {
         if messages.is_empty() {
             vm.sent_model.clear();
         }
+        vm.cancel_local_check();
+        vm.local_check_runs.clear();
+        vm.result_cards = Default::default();
         vm.session.provider_session_id = None;
         vm.has_tree_print = messages.iter().any(|m| {
             m.role == Role::ToolResult
