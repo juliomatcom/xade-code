@@ -1,6 +1,6 @@
 [package]
 name = "xade"
-version = "0.63.1"
+version = "0.63.3"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -70,6 +70,9 @@ vt100 = "=0.18.1"
 trash = "=5.4.0"
 # The Configure with AI panel's private empty temp dir for read-only turns.
 tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_System_Console", "Win32_System_Power"] }

@@ -1,5 +1,7 @@
 //! Resolving observed shell runs and the model's report into check rows.
 
+use std::path::Path;
+
 use time::OffsetDateTime;
 use xade_core::checks::{ReportedCheck, ReportedStatus};
 
@@ -301,10 +303,11 @@ pub(crate) fn resolve_checks(
                 .into_iter()
                 .filter(|o| o.outcome == CheckOutcome::Failed || o.background_call.is_some())
             {
-                let covered_by_fail = entries.iter().any(|(status, tokens, _)| {
+                let covered_by_fail = entries.iter().any(|(status, tokens, detail)| {
                     *status == ReportedStatus::Fail
                         && (tokens_contain(&obs.tokens, tokens)
-                            || tokens_contain(tokens, &obs.tokens))
+                            || tokens_contain(tokens, &obs.tokens)
+                            || latest_matching(std::slice::from_ref(obs), detail).is_some())
                 });
                 let covered_by_pass = entries.iter().any(|(status, _, detail)| {
                     *status == ReportedStatus::Pass
@@ -618,6 +621,7 @@ pub(crate) fn fixes(
     }
     later.started_at > failed.started_at
         && later.kind == failed.kind
+        && !other_dir(cd_dir(&failed.segments), cd_dir(&later.segments))
         && later_passes(later, observed, report)
         && {
             let passed = check_segments(later);
@@ -654,6 +658,27 @@ pub(crate) fn is_neutral_step(segment: &[String]) -> bool {
     )
 }
 
+/// The folder of the last plain `cd <dir>` in `steps`; `None` when there is none or it can't be
+/// compared (`..`, `-`, `~`, variables).
+fn cd_dir(steps: &[Vec<String>]) -> Option<&Path> {
+    let step = steps
+        .iter()
+        .rev()
+        .find(|step| step.first().is_some_and(|word| word == "cd"))?;
+    let [_, dir] = step.as_slice() else {
+        return None;
+    };
+    let dir = dir.trim_start_matches("./");
+    let plain =
+        !matches!(dir, "" | "." | "-") && !dir.contains("..") && !dir.contains(['~', '$', '`']);
+    plain.then(|| Path::new(dir))
+}
+
+/// Whether both folders are known and neither can be the other seen from a different start.
+fn other_dir(a: Option<&Path>, b: Option<&Path>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if !a.ends_with(b) && !b.ends_with(a))
+}
+
 /// The latest command holding every step of `reported`, in order and next to each other, neutral
 /// steps aside. Green needs each of those steps proven.
 pub(crate) fn latest_matching<'a>(
@@ -666,6 +691,8 @@ pub(crate) fn latest_matching<'a>(
         .map(matching_tokens)
         .filter(|segment| !segment.is_empty())
         .collect();
+    let all_steps = steps.clone();
+    let reported_dir = cd_dir(&all_steps);
     let only_neutral = steps.iter().all(|step| is_neutral_step(step));
     if !only_neutral {
         steps.retain(|step| !is_neutral_step(step));
@@ -685,6 +712,9 @@ pub(crate) fn latest_matching<'a>(
                     .zip(&steps)
                     .all(|(&i, step)| obs.segments[i] == *step)
             })?;
+            if other_dir(reported_dir, cd_dir(&obs.segments[..found[0]])) {
+                return None;
+            }
             let outcomes = || found.iter().filter_map(|&i| obs.segment_outcomes.get(i));
             let outcome = if outcomes().any(|o| *o == CheckOutcome::Failed) {
                 CheckOutcome::Failed

@@ -333,9 +333,11 @@ pub struct Strings {
     /// Local check: the session's working folder is missing (path).
     pub local_check_bad_cwd: fn(&str) -> String,
     /// Local check: the process could not start (the reason).
-    pub local_check_start_failed: fn(&str) -> String,
+    pub local_check_start_failed: fn(&str, &str) -> String,
     /// Local check: the shell could not run the command (exit code 126 or 127).
-    pub local_check_exit_cannot_run: fn(i32) -> String,
+    pub local_check_exit_cannot_run: fn(&str, i32) -> String,
+    /// Local check failed with a detail line.
+    pub local_check_exit_detail: fn(&str, &str) -> String,
     /// Local check: a failed row's rerun ended without a clear pass or fail (check name).
     pub local_check_no_verdict: fn(&str) -> String,
     /// Warning: Local AI is still checking.
@@ -583,8 +585,9 @@ pub const EN: Strings = Strings {
     warn_not_in_workspace: "This file is not inside an open workspace.",
     warn_drop_files: "Drop files on a session window to mention them.",
     local_check_bad_cwd: |path| format!("Working folder not found: {path}"),
-    local_check_start_failed: |error| format!("Could not start check: {error}"),
-    local_check_exit_cannot_run: |code| format!("Could not run check (exit code {code})"),
+    local_check_start_failed: |name, error| format!("Could not start {name}: {error}"),
+    local_check_exit_cannot_run: |name, code| format!("Could not run {name} (exit code {code})"),
+    local_check_exit_detail: |name, detail| format!("Could not run {name}: {detail}"),
     local_check_no_verdict: |name| {
         format!("{name} finished without a clear pass or fail result")
     },

@@ -4426,6 +4426,133 @@ fn a_local_run_without_an_exit_code_is_failed_not_green() {
 }
 
 #[test]
+fn a_reported_cd_command_matches_a_bare_run_and_a_local_rerun_confirms_it() {
+    let report = "pass | types | Typecheck | cd site && npx --no-install tsc --noEmit -p .";
+    let turn = shell_turn(
+        &[("npx --no-install tsc --noEmit -p .", "", false)],
+        Some(report),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Passed);
+
+    // A local Play rerun of the reported cd command confirms a report with no observed run.
+    let turn = shell_turn(&[], Some(report));
+    let ended = turn.last().map(|m| m.created_at);
+    let mut summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(
+        row_named(&summary, "types").status,
+        CheckStatus::NotConfirmed
+    );
+    let local = local_run(
+        "play1",
+        "cd site && npx --no-install tsc --noEmit -p .",
+        Some(0),
+        "",
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        &[local],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    let row = row_named(&summary, "types");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.output_call.as_deref(), Some("local:play1"));
+}
+
+#[test]
+fn a_reported_cd_failure_covered_by_an_equivalent_observed_failure_is_one_row() {
+    let report =
+        "fail | typecheck | Typecheck fails | cd site && npx --no-install tsc --noEmit -p .";
+    for command in [
+        "cd /w/site && npx --no-install tsc --noEmit -p .",
+        "npx --no-install tsc --noEmit -p . 2>&1 | tail -20",
+    ] {
+        let turn = shell_turn(&[(command, "error TS2322", true)], Some(report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{command}: {:?}", data.checks);
+        assert_eq!(data.checks[0].name, "typecheck");
+        assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    }
+}
+
+#[test]
+fn a_reported_cd_check_only_matches_the_same_folder() {
+    let command = "npx --no-install tsc --noEmit -p .";
+    let report =
+        "pass | typecheck | Typecheck passes | cd site && npx --no-install tsc --noEmit -p .";
+    let failed = shell_turn(
+        &[(
+            "cd site && npx --no-install tsc --noEmit -p .",
+            "error TS2322",
+            true,
+        )],
+        Some(report),
+    );
+    let ended = failed.last().map(|m| m.created_at);
+    let mut summary = evaluate(&failed, ProviderId::Claude, &HashSet::new());
+    assert_eq!(row_named(&summary, "typecheck").status, CheckStatus::Failed);
+
+    let later = shifted_turn(
+        shell_turn(
+            &[("cd worker && npx --no-install tsc --noEmit -p .", "", false)],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+    );
+    assert_eq!(
+        row_named(&summary, "typecheck").status,
+        CheckStatus::Failed,
+        "a different folder does not fix it"
+    );
+
+    for observed in [format!("cd /repo/site && {command}"), command.to_string()] {
+        let turn = shell_turn(&[(&observed, "", false)], Some(report));
+        let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+        assert_eq!(data.checks.len(), 1, "{observed}: {:?}", data.checks);
+        assert_eq!(data.checks[0].status, CheckStatus::Passed, "{observed}");
+    }
+}
+
+#[test]
+fn a_passing_check_in_another_folder_does_not_hide_an_omitted_failure() {
+    let report =
+        "pass | worker | Worker types clean | cd worker && npx --no-install tsc --noEmit -p .";
+    let turn = shell_turn(
+        &[
+            (
+                "cd site && npx --no-install tsc --noEmit -p .",
+                "error TS2322",
+                true,
+            ),
+            ("cd worker && npx --no-install tsc --noEmit -p .", "", false),
+        ],
+        Some(report),
+    );
+    let data = extract(&turn, Path::new("/w"), ProviderId::Claude, &HashSet::new());
+    assert_eq!(data.checks.len(), 2, "{:?}", data.checks);
+    assert_eq!(data.checks[0].status, CheckStatus::Failed);
+    assert_eq!(
+        data.checks[0].detail,
+        "cd site && npx --no-install tsc --noEmit -p ."
+    );
+    assert_eq!(data.checks[1].name, "worker");
+    assert_eq!(data.checks[1].status, CheckStatus::Passed);
+}
+
+#[test]
 fn a_wrapped_local_command_matches_an_unwrapped_row() {
     let turn = shell_turn(
         &[(

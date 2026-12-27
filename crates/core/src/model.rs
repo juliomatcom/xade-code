@@ -110,6 +110,14 @@ impl UsageTotals {
     }
 }
 
+/// The model that produced one completed turn, as stored in `turn_usage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnModel {
+    pub provider_id: ProviderId,
+    pub model_id: String,
+    pub created_at: OffsetDateTime,
+}
+
 /// The latest run of a check command that Xade ran itself, kept outside the transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCheckRun {

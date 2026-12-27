@@ -5,6 +5,23 @@
 ### New ✨
 - **Mid-turn team corrections**: turn on **Team sending while running → Steer** in **Settings > Chat** (off by default) and a teammate can send `<broadcast to="@handle" steer="true">` to correct a working teammate mid-turn instead of waiting for its turn to end. Steered messages, and queued prompts, show a clear padded **Steering** / **Queued** badge in the Team feed and member tabs; ordinary team broadcasts still wait.
 
+## 0.63.3 - 2026-12-27
+
+### Fixes 🐞
+- **Faster diffs for files with very long lines**: opening a file diff with very long lines (such as prose Markdown or minified files) no longer freezes the app, while still highlighting changed words.
+
+## 0.63.2 - 2026-12-27
+
+### Improvements 🙌
+- **Expanded check cards show who ran the checks and when**: when a turn ran checks, the bottom row of its expanded card shows the CLI icon, exact model, completion date and time, and when you last reran one with Play.
+- **Fix failed drafts into the message box**: clicking **Fix failed** now places its prompt in the composer so you can edit it before sending, instead of sending immediately.
+- **Realistic GPU crystal check vessel**: the card vessel now renders as a full-width 3D glass tube with flowing liquid, swirling color transitions when a result changes, and 60 fps motion while focused (30 fps unfocused); if the graphics driver cannot draw it, the vessel is hidden and its setting is disabled.
+
+### Fixes 🐞
+- **Play finds your shell tools on macOS and Linux**: local check reruns now pick up tools installed through your shell setup (such as `cargo`, Homebrew, `nvm`, or `mise`) when Xade is opened as a desktop app, and show the failing command's error directly under the check with an **Ask agent to run it** fallback button when a check cannot be started locally.
+- **Replaying checks from subfolders works reliably**: check instructions now ask agents to report commands that run from the workspace root (with `cd <dir> &&` when run in a subfolder), so clicking Play no longer fails when a check belongs to a subpackage. Check matching also avoids duplicate failed rows and prevents a passing check in one subfolder from marking another subfolder green.
+- **Rewind button text alignment**: centered the **Rewind** button label beside message timestamps.
+
 ## 0.63.1 - 2026-12-27
 
 ### Improvements 🙌

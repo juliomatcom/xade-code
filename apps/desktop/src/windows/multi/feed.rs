@@ -225,6 +225,7 @@ impl FeedCards {
                 busy && !m.pending_turn_start,
                 &m.cwd,
                 m.session.provider_id,
+                &m.turn_models,
                 media,
                 &mut conversation::TurnCaches {
                     changes: &mut m.changes,
@@ -272,6 +273,9 @@ impl FeedCards {
             SessionStatus::Streaming | SessionStatus::NeedsApproval
         );
         let local_check_name = m.local_check.as_ref().map(|r| r.name.clone());
+        let can_ask_agent = m.status == SessionStatus::Idle
+            && m.running_checks.is_empty()
+            && m.local_check.is_none();
         let active_checks: Vec<String> = m
             .running_checks
             .iter()
@@ -291,6 +295,8 @@ impl FeedCards {
             busy,
             running_checks: &active_checks,
             local_check_name: local_check_name.as_deref(),
+            local_check_error: m.local_check_error.as_ref(),
+            can_ask_agent,
             local_runs: &m.local_check_runs,
             checks_loading: env.checks_loading,
             workspace_last_edit: env.workspace_last_edit,
@@ -332,6 +338,7 @@ pub(super) fn team_feed(
     members: &mut HashMap<SessionId, SessionVm>,
     md_cache: &mut CommonMarkCache,
     env: &Env,
+    handles: &[String],
 ) -> Option<ChatLink> {
     let media = env.media;
     let tw = &crate::i18n::t().windows;
@@ -545,6 +552,10 @@ pub(super) fn team_feed(
             }
             click.apply(m, ui.ctx());
             session::flush_checks_actions(m, env);
+            if let Some(prompt) = session::take_fix_failed_draft(m) {
+                let handle = m.session.agent_handle.clone();
+                draft_fix_failed_for_member(vm, handles, handle.as_deref(), &prompt);
+            }
         }
     }
     open_file

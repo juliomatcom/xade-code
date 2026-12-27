@@ -3199,3 +3199,51 @@ fn a_background_end_is_stored_on_its_tool_result() {
         "the call is left alone"
     );
 }
+
+#[test]
+fn turn_models_lists_non_estimated_turns_oldest_first() {
+    let f = Fixture::new();
+    let sid = f.add_session("models", 0);
+    let other = f.add_session("other", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let ts = |at: OffsetDateTime| {
+        at.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    };
+    let insert = |session: SessionId, provider: &str, model: &str, estimated: i64, at| {
+        conn.execute(
+            "INSERT INTO turn_usage (session_id, workspace_id, provider_id, model_id,
+                input_tokens, output_tokens, cache_read_tokens, estimated, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 2, 3, ?5, ?6)",
+            rusqlite::params![
+                session.0.to_string(),
+                f.ws.0.to_string(),
+                provider,
+                model,
+                estimated,
+                ts(at),
+            ],
+        )
+        .unwrap();
+    };
+    insert(sid, "claude", "opus-4", 0, at + Duration::seconds(20));
+    insert(sid, "claude", "sonnet-4", 0, at + Duration::seconds(10));
+    insert(
+        sid,
+        "claude",
+        "estimated-model",
+        1,
+        at + Duration::seconds(15),
+    );
+    insert(other, "codex", "gpt-5", 0, at);
+    drop(conn);
+    let models = block_on(f.reader.turn_models(sid)).unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].model_id, "sonnet-4");
+    assert_eq!(models[1].model_id, "opus-4");
+    assert_eq!(models[0].provider_id, ProviderId::Claude);
+    assert_eq!(models[0].created_at, at + Duration::seconds(10));
+    assert_eq!(models[1].created_at, at + Duration::seconds(20));
+}

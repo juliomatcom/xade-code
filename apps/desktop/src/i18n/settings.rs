@@ -267,6 +267,8 @@ pub struct Strings {
     pub sm_checks_vessels: &'static str,
     /// Explanation of `checks_vessels`.
     pub sm_checks_vessels_desc: &'static str,
+    /// Why `checks_vessels` cannot be toggled on this computer.
+    pub sm_checks_vessels_unavailable: &'static str,
     pub sm_team_send_while_running: &'static str,
     pub sm_team_send_while_running_desc: &'static str,
     pub sm_max_broadcast_hops: &'static str,
@@ -450,6 +452,7 @@ pub const EN: Strings = Strings {
     sm_checks_by_default_desc: "New sessions and teams run the smallest relevant tests, builds and linters after code changes and report them on the result card. Each chat can toggle this in its composer. On by default.",
     sm_checks_vessels: "Check vessels",
     sm_checks_vessels_desc: "One crystal vessel under a result card with checks fills half while a check runs and completes green when every check passed or red when one failed. Off shows the plain card. On by default.",
+    sm_checks_vessels_unavailable: "Not supported by this graphics driver",
     sm_team_send_while_running: "Team sending while running",
     sm_team_send_while_running_desc: "Steer lets agents correct a working teammate mid-turn; ordinary messages still wait.",
     sm_max_broadcast_hops: "Max broadcast hops",

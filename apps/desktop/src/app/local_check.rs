@@ -1,14 +1,20 @@
 //! Local check reruns: run a check command in the session folder on a dedicated thread, keep the
 //! last 256 KB of output, and store the result only on the UI thread after its run is still ours.
 
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use time::OffsetDateTime;
 use xade_core::proc::LeadGroup;
@@ -26,8 +32,16 @@ pub enum LocalCheckFailure {
     Cancelled,
     BadCwd(PathBuf),
     Spawn(String),
-    ExitCode(i32),
+    ExitCode { code: i32, detail: Option<String> },
     Wait(String),
+}
+
+/// A local check that could not be started or run, shown on its card while the app is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCheckError {
+    pub name: String,
+    pub message: String,
+    pub prompt: Option<String>,
 }
 
 /// What the runner thread sends back to the UI thread.
@@ -151,6 +165,21 @@ pub(crate) fn execute(
     cancel: &AtomicBool,
     pid: &AtomicU32,
 ) -> LocalCheckReport {
+    execute_impl(session_id, id, cwd, command, take_prints, cancel, pid, None)
+}
+
+/// Runs one local check; `path_override` skips the Unix PATH probe for unit tests.
+#[allow(clippy::too_many_arguments)]
+fn execute_impl(
+    session_id: SessionId,
+    id: &str,
+    cwd: &Path,
+    command: &str,
+    take_prints: bool,
+    cancel: &AtomicBool,
+    pid: &AtomicU32,
+    path_override: Option<&OsStr>,
+) -> LocalCheckReport {
     let now = OffsetDateTime::now_utc();
     if !cwd.is_dir() {
         return LocalCheckReport {
@@ -175,6 +204,30 @@ pub(crate) fn execute(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
+    let in_process = in_process_xade_check(command);
+    #[cfg(unix)]
+    let path: Option<OsString> = if in_process.is_none() && path_override.is_none() {
+        match resolve_path(cancel, pid) {
+            Some(path) => Some(path),
+            None => {
+                return LocalCheckReport {
+                    take_prints,
+                    started_at: None,
+                    before: Err(PrintError::Unsupported),
+                    after: Err(PrintError::Unsupported),
+                    after_at: OffsetDateTime::now_utc(),
+                    outcome: Err(LocalCheckFailure::Cancelled),
+                };
+            }
+        }
+    } else {
+        path_override.map(OsString::from)
+    };
+    #[cfg(not(unix))]
+    let path: Option<OsString> = {
+        let _ = path_override;
+        None
+    };
     let before = if take_prints {
         match &runtime {
             Ok(runtime) => runtime.block_on(xade_proof::tree_print(cwd)),
@@ -194,7 +247,7 @@ pub(crate) fn execute(
         };
     }
     let started_at = OffsetDateTime::now_utc();
-    let outcome = if let Some(tokens) = in_process_xade_check(command) {
+    let outcome = if let Some(tokens) = in_process {
         let args: Vec<OsString> = tokens[2..].iter().map(OsString::from).collect();
         let result = match &runtime {
             Ok(runtime) => {
@@ -220,7 +273,10 @@ pub(crate) fn execute(
                     }
                     let (output, output_cut) = capped_output(output);
                     if matches!(result.code, 126 | 127) {
-                        Err(LocalCheckFailure::ExitCode(result.code))
+                        Err(LocalCheckFailure::ExitCode {
+                            code: result.code,
+                            detail: last_line_detail(&output),
+                        })
                     } else {
                         Ok(LocalCheckRun {
                             id: id.to_string(),
@@ -239,24 +295,18 @@ pub(crate) fn execute(
             }
         }
     } else {
-        match run_shell(cwd, command, cancel, pid) {
-            Ok((exit_code, output, output_cut)) => {
-                if matches!(exit_code, Some(126 | 127)) {
-                    Err(LocalCheckFailure::ExitCode(exit_code.unwrap_or_default()))
-                } else {
-                    Ok(LocalCheckRun {
-                        id: id.to_string(),
-                        session_id,
-                        command: command.to_string(),
-                        exit_code,
-                        output,
-                        started_at,
-                        ended_at: OffsetDateTime::now_utc(),
-                        tree_print: None,
-                        output_cut,
-                    })
-                }
-            }
+        match run_shell(cwd, command, cancel, pid, path.as_deref()) {
+            Ok((exit_code, output, output_cut)) => Ok(LocalCheckRun {
+                id: id.to_string(),
+                session_id,
+                command: command.to_string(),
+                exit_code,
+                output,
+                started_at,
+                ended_at: OffsetDateTime::now_utc(),
+                tree_print: None,
+                output_cut,
+            }),
             Err(failure) => Err(failure),
         }
     };
@@ -362,18 +412,324 @@ fn split_words(line: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn shell_command(command: &str) -> Command {
+fn last_line_detail(output: &str) -> Option<String> {
+    let line = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
+#[cfg(unix)]
+const PROBE_BUDGET: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const PATH_BEGIN: &str = "__XADE_PATH_BEGIN__";
+#[cfg(unix)]
+const PATH_END: &str = "__XADE_PATH_END__";
+#[cfg(unix)]
+const PROBE_SCRIPT: &str =
+    "printf '\\n__XADE_PATH_BEGIN__\\n'; printenv PATH; printf '\\n__XADE_PATH_END__\\n'";
+#[cfg(unix)]
+static PROBED_PATH: OnceLock<Option<OsString>> = OnceLock::new();
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Found(OsString),
+    Failed,
+    Cancelled,
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeAttempt {
+    Found(OsString),
+    NoMarkers,
+    SpawnFailed,
+    TimedOut,
+    Cancelled,
+}
+
+/// Resolves the PATH local checks use, probing the login shell once per process. `None` means
+/// the probe was cancelled and nothing is cached.
+#[cfg(unix)]
+fn resolve_path(cancel: &AtomicBool, pid: &AtomicU32) -> Option<OsString> {
+    let existing = std::env::var_os("PATH");
+    let probed = if let Some(cached) = PROBED_PATH.get() {
+        cached.clone()
+    } else {
+        let chosen = match probe_path(cancel, pid) {
+            ProbeOutcome::Cancelled => return None,
+            ProbeOutcome::Found(path) => Some(path),
+            ProbeOutcome::Failed => None,
+        };
+        let _ = PROBED_PATH.set(chosen.clone());
+        PROBED_PATH.get().cloned().unwrap_or(chosen)
+    };
+    Some(merge_paths(existing.as_deref(), probed.as_deref()))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(unix)]
+fn probe_shell() -> PathBuf {
+    if let Some(shell) = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()) {
+        let path = PathBuf::from(shell);
+        if is_executable(&path) {
+            return path;
+        }
+    }
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/bin/zsh")
+    } else {
+        PathBuf::from("/bin/sh")
+    }
+}
+
+#[cfg(unix)]
+fn probe_path(cancel: &AtomicBool, pid: &AtomicU32) -> ProbeOutcome {
+    probe_with_shell(&probe_shell(), cancel, pid, PROBE_BUDGET)
+}
+
+#[cfg(unix)]
+fn probe_with_shell(
+    shell: &Path,
+    cancel: &AtomicBool,
+    pid: &AtomicU32,
+    budget: Duration,
+) -> ProbeOutcome {
+    let deadline = Instant::now() + budget;
+    let attempts: [&[&str]; 2] = [
+        &["-i", "-l", "-c", PROBE_SCRIPT],
+        &["-l", "-c", PROBE_SCRIPT],
+    ];
+    for args in attempts {
+        if cancel.load(Ordering::Relaxed) {
+            return ProbeOutcome::Cancelled;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        match run_probe_attempt(shell, args, cancel, pid, deadline) {
+            ProbeAttempt::Found(path) => return ProbeOutcome::Found(path),
+            ProbeAttempt::Cancelled => return ProbeOutcome::Cancelled,
+            ProbeAttempt::NoMarkers | ProbeAttempt::SpawnFailed | ProbeAttempt::TimedOut => {}
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        ProbeOutcome::Cancelled
+    } else {
+        ProbeOutcome::Failed
+    }
+}
+
+#[cfg(unix)]
+fn run_probe_attempt(
+    shell: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    pid: &AtomicU32,
+    deadline: Instant,
+) -> ProbeAttempt {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let mut cmd = Command::new(shell);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("TERM", "dumb")
+        .die_with_parent();
+    // A session of its own has no terminal, so a profile asking on `/dev/tty` gets no answer
+    // instead of stopping, and it leads the group `kill_group` hits.
+    // SAFETY: the closure runs between fork and exec and only calls `setsid`.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = {
+        let _guard = xade_core::proc::spawn_guard();
+        match cmd.spawn() {
+            Ok(child) => child,
+            Err(_) => return ProbeAttempt::SpawnFailed,
+        }
+    };
+    let child_pid = child.id();
+    pid.store(child_pid, Ordering::SeqCst);
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.wait();
+        pid.store(0, Ordering::SeqCst);
+        return ProbeAttempt::SpawnFailed;
+    };
+    let fd = stdout.as_raw_fd();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    let outcome = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break ProbeAttempt::Cancelled;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break ProbeAttempt::TimedOut;
+        }
+        let wait = (deadline - now).min(Duration::from_millis(20));
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid pollfd for this call and the timeout is a small integer.
+        let ready = unsafe { libc::poll(&mut pfd, 1, wait.as_millis().max(1) as i32) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break ProbeAttempt::NoMarkers;
+        }
+        if ready == 0 {
+            continue;
+        }
+        if pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            match stdout.read(&mut buf) {
+                Ok(0) => break ProbeAttempt::NoMarkers,
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    if let Some(path) = extract_probe_path(&out) {
+                        break ProbeAttempt::Found(path);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break ProbeAttempt::NoMarkers,
+            }
+        }
+    };
+    xade_core::proc::kill_group(child_pid, true);
+    let _ = child.kill();
+    let _ = child.wait();
+    pid.store(0, Ordering::SeqCst);
+    outcome
+}
+
+#[cfg(unix)]
+fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+}
+
+/// The PATH between the last BEGIN and END markers; `None` when either marker is missing.
+#[cfg(unix)]
+fn extract_probe_path(output: &[u8]) -> Option<OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let begin = rfind_bytes(output, PATH_BEGIN.as_bytes())? + PATH_BEGIN.len();
+    let rest = &output[begin..];
+    let end = rfind_bytes(rest, PATH_END.as_bytes())?;
+    let mut value = &rest[..end];
+    while value.first().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[1..];
+    }
+    while value.last().is_some_and(u8::is_ascii_whitespace) {
+        value = &value[..value.len() - 1];
+    }
+    Some(OsString::from_vec(value.to_vec()))
+}
+
+#[cfg(unix)]
+fn fallback_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = xade_core::proc::home_dir() {
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".local/share/mise/shims"));
+    }
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/sbin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
+    dirs
+}
+
+/// Merges the app's PATH with the login shell's. A launcher start whose existing PATH entries
+/// are all in the probed PATH takes the probed order; a terminal start keeps its own entries
+/// first; standard fallback folders come last. Empty and relative probed entries are dropped.
+#[cfg(unix)]
+fn merge_paths(existing: Option<&OsStr>, probed: Option<&OsStr>) -> OsString {
+    let existing_entries: Vec<PathBuf> = existing
+        .map(|path| {
+            std::env::split_paths(path)
+                .filter(|entry| !entry.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let probed_entries: Vec<PathBuf> = probed
+        .map(|path| {
+            std::env::split_paths(path)
+                .filter(|entry| !entry.as_os_str().is_empty() && entry.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    let probed_set: HashSet<&PathBuf> = probed_entries.iter().collect();
+    let bare = existing_entries
+        .iter()
+        .all(|entry| probed_set.contains(entry));
+    let mut merged = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |entry: PathBuf| {
+        if seen.insert(entry.clone()) {
+            merged.push(entry);
+        }
+    };
+    if bare {
+        for entry in &probed_entries {
+            push(entry.clone());
+        }
+        for entry in &existing_entries {
+            push(entry.clone());
+        }
+    } else {
+        for entry in &existing_entries {
+            push(entry.clone());
+        }
+        for entry in &probed_entries {
+            push(entry.clone());
+        }
+    }
+    for entry in fallback_dirs() {
+        push(entry);
+    }
+    std::env::join_paths(merged).unwrap_or_default()
+}
+
+fn shell_command(command: &str, path: Option<&OsStr>) -> Command {
     #[cfg(unix)]
     {
-        let bash = std::env::var_os("PATH")
-            .and_then(|path| xade_core::proc::find_program(std::env::split_paths(&path), "bash"))
-            .unwrap_or_else(|| PathBuf::from("sh"));
-        let mut cmd = Command::new(bash);
+        let env_path = std::env::var_os("PATH");
+        let search_path = path.or(env_path.as_deref());
+        let shell = search_path
+            .and_then(|value| xade_core::proc::find_program(std::env::split_paths(value), "bash"))
+            .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+        let mut cmd = Command::new(shell);
         cmd.arg("-c").arg(command);
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
         cmd
     }
     #[cfg(windows)]
     {
+        let _ = path;
         if let Some(bash) = xade_tools::local_bash() {
             let mut cmd = Command::new(bash);
             cmd.arg("-c").arg(command);
@@ -392,8 +748,9 @@ fn run_shell(
     command: &str,
     cancel: &AtomicBool,
     pid: &AtomicU32,
+    path: Option<&OsStr>,
 ) -> Result<(Option<i32>, String, bool), LocalCheckFailure> {
-    let mut cmd = shell_command(command);
+    let mut cmd = shell_command(command, path);
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -458,13 +815,16 @@ fn run_shell(
         ));
     };
     let exit_code = exit_code_of(status);
-    if let Some(code @ (126 | 127)) = exit_code {
-        return Err(LocalCheckFailure::ExitCode(code));
-    }
     let (output, cut) = {
         let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
         tail.take()
     };
+    if let Some(code @ (126 | 127)) = exit_code {
+        return Err(LocalCheckFailure::ExitCode {
+            code,
+            detail: last_line_detail(&output),
+        });
+    }
     Ok((exit_code, output, cut))
 }
 
@@ -711,15 +1071,37 @@ impl App {
                     return;
                 };
                 let t = &crate::i18n::t().app;
-                vm.error = Some(match failure {
+                let message_and_prompt = match failure {
                     LocalCheckFailure::BadCwd(path) => {
-                        (t.local_check_bad_cwd)(&path.display().to_string())
+                        ((t.local_check_bad_cwd)(&path.display().to_string()), None)
                     }
-                    LocalCheckFailure::Spawn(error) | LocalCheckFailure::Wait(error) => {
-                        (t.local_check_start_failed)(&error)
+                    LocalCheckFailure::Spawn(error) | LocalCheckFailure::Wait(error) => (
+                        (t.local_check_start_failed)(&running.name, &error),
+                        Some(crate::chat::checks::run_check_prompt(
+                            &running.name,
+                            &running.command,
+                        )),
+                    ),
+                    LocalCheckFailure::ExitCode { code, detail } => {
+                        let message = match detail {
+                            Some(detail) => (t.local_check_exit_detail)(&running.name, &detail),
+                            None => (t.local_check_exit_cannot_run)(&running.name, code),
+                        };
+                        (
+                            message,
+                            Some(crate::chat::checks::run_check_prompt(
+                                &running.name,
+                                &running.command,
+                            )),
+                        )
                     }
-                    LocalCheckFailure::ExitCode(code) => (t.local_check_exit_cannot_run)(code),
                     LocalCheckFailure::Cancelled => return,
+                };
+                let (message, prompt) = message_and_prompt;
+                vm.local_check_error = Some(LocalCheckError {
+                    name: running.name.clone(),
+                    message,
+                    prompt,
                 });
             }
         }
@@ -743,8 +1125,19 @@ fn upsert_local_run(runs: &mut Vec<LocalCheckRun>, run: LocalCheckRun) {
 mod tests {
     use super::*;
 
+    fn test_path() -> Option<&'static OsStr> {
+        #[cfg(unix)]
+        {
+            Some(OsStr::new("/usr/bin:/bin"))
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
     fn run(dir: &Path, command: &str) -> LocalCheckReport {
-        execute(
+        execute_impl(
             SessionId::new(),
             "run-1",
             dir,
@@ -752,6 +1145,7 @@ mod tests {
             true,
             &AtomicBool::new(false),
             &AtomicU32::new(0),
+            test_path(),
         )
     }
 
@@ -812,9 +1206,21 @@ mod tests {
     fn exit_126_and_127_fail_the_run_instead_of_storing_it() {
         let dir = tempfile::tempdir().unwrap();
         let missing = run(dir.path(), "exit 127");
-        assert_eq!(missing.outcome, Err(LocalCheckFailure::ExitCode(127)));
+        assert_eq!(
+            missing.outcome,
+            Err(LocalCheckFailure::ExitCode {
+                code: 127,
+                detail: None
+            })
+        );
         let denied = run(dir.path(), "exit 126");
-        assert_eq!(denied.outcome, Err(LocalCheckFailure::ExitCode(126)));
+        assert_eq!(
+            denied.outcome,
+            Err(LocalCheckFailure::ExitCode {
+                code: 126,
+                detail: None
+            })
+        );
     }
 
     #[cfg(unix)]
@@ -872,7 +1278,7 @@ mod tests {
         let cwd = dir.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let report = execute(
+            let report = execute_impl(
                 SessionId::new(),
                 "cancel-1",
                 &cwd,
@@ -880,6 +1286,7 @@ mod tests {
                 true,
                 &cancel_thread,
                 &pid_thread,
+                test_path(),
             );
             let _ = tx.send(report);
         });
@@ -975,7 +1382,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
         let cancel = AtomicBool::new(true);
-        let report = execute(
+        let report = execute_impl(
             SessionId::new(),
             "skip-after",
             dir.path(),
@@ -983,6 +1390,7 @@ mod tests {
             true,
             &cancel,
             &AtomicU32::new(0),
+            test_path(),
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(report.outcome, Err(LocalCheckFailure::Cancelled));
@@ -992,7 +1400,7 @@ mod tests {
     #[test]
     fn no_prints_are_taken_when_disabled() {
         let dir = tempfile::tempdir().unwrap();
-        let report = execute(
+        let report = execute_impl(
             SessionId::new(),
             "no-prints",
             dir.path(),
@@ -1000,9 +1408,255 @@ mod tests {
             false,
             &AtomicBool::new(false),
             &AtomicU32::new(0),
+            test_path(),
         );
         assert!(!report.take_prints);
         assert!(report.before.is_err() && report.after.is_err());
         assert_eq!(report.outcome.unwrap().exit_code, Some(0));
+    }
+
+    #[cfg(unix)]
+    fn split(value: &OsStr) -> Vec<PathBuf> {
+        std::env::split_paths(value).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_paths_prefers_probed_order_for_bare_launch_and_existing_for_terminal_launch() {
+        let existing = OsStr::new("/usr/bin:/bin");
+        let probed = OsStr::new("/opt/bin:/usr/bin:/bin");
+        let bare = merge_paths(Some(existing), Some(probed));
+        let entries = split(&bare);
+        assert_eq!(
+            &entries[..3],
+            &[
+                PathBuf::from("/opt/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin")
+            ],
+            "bare launch takes the probed order"
+        );
+
+        let existing = OsStr::new("/venv/bin:/usr/bin");
+        let probed = OsStr::new("/usr/bin:/opt/bin");
+        let terminal = merge_paths(Some(existing), Some(probed));
+        let entries = split(&terminal);
+        assert_eq!(
+            &entries[..3],
+            &[
+                PathBuf::from("/venv/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/bin")
+            ],
+            "terminal launch keeps extra existing entries first"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merge_paths_dedups_drops_bad_entries_and_puts_fallbacks_last() {
+        let existing = OsStr::new("/usr/bin");
+        let probed = OsStr::new(":rel:/usr/bin:/usr/bin:/opt/bin");
+        let merged = merge_paths(Some(existing), Some(probed));
+        let entries = split(&merged);
+        assert_eq!(entries.first(), Some(&PathBuf::from("/usr/bin")));
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| *entry == Path::new("/usr/bin"))
+                .count(),
+            1
+        );
+        assert!(entries.iter().any(|entry| entry == Path::new("/opt/bin")));
+        assert!(!entries.iter().any(|entry| entry == Path::new("rel")));
+        assert!(!entries.iter().any(|entry| entry.as_os_str().is_empty()));
+        let fallbacks = fallback_dirs();
+        assert_eq!(&entries[entries.len() - fallbacks.len()..], &fallbacks[..]);
+
+        // A failed probe keeps the existing PATH and the fallbacks.
+        let failed = merge_paths(Some(existing), None);
+        let entries = split(&failed);
+        assert_eq!(entries.first(), Some(&PathBuf::from("/usr/bin")));
+        assert_eq!(&entries[entries.len() - fallbacks.len()..], &fallbacks[..]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_output_keeps_the_last_markers_and_drops_noise() {
+        let output = b"rc says hello\n\
+            __XADE_PATH_BEGIN__\n/old\n__XADE_PATH_END__\n\
+            noise\n\
+            __XADE_PATH_BEGIN__\n/new/a:/new/b\n\n__XADE_PATH_END__\ntail";
+        assert_eq!(
+            extract_probe_path(output),
+            Some(OsString::from("/new/a:/new/b"))
+        );
+        assert_eq!(
+            extract_probe_path(b"__XADE_PATH_BEGIN__\n/no/end\n"),
+            None,
+            "missing END marker"
+        );
+        assert_eq!(extract_probe_path(b"no markers"), None);
+    }
+
+    #[cfg(unix)]
+    fn fake_shell(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_shell_probe_reads_path_and_falls_back_when_i_has_no_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            dir.path(),
+            "shell",
+            r#"if [ "$1" = "-i" ]; then echo bad >&2; exit 1; fi
+printf '\n__XADE_PATH_BEGIN__\n/opt/tool/bin:/usr/bin\n\n__XADE_PATH_END__\n'"#,
+        );
+        let cancel = AtomicBool::new(false);
+        let pid = AtomicU32::new(0);
+        assert_eq!(
+            probe_with_shell(&shell, &cancel, &pid, Duration::from_secs(2)),
+            ProbeOutcome::Found(OsString::from("/opt/tool/bin:/usr/bin"))
+        );
+        assert_eq!(pid.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_shell_probe_times_out_a_hang_within_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "shell", "sleep 30");
+        let cancel = AtomicBool::new(false);
+        let pid = AtomicU32::new(0);
+        let started = Instant::now();
+        assert_eq!(
+            probe_with_shell(&shell, &cancel, &pid, Duration::from_millis(150)),
+            ProbeOutcome::Failed
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(pid.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_shell_probe_cancels_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "shell", "sleep 30");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pid = Arc::new(AtomicU32::new(0));
+        let cancel_thread = Arc::clone(&cancel);
+        let pid_thread = Arc::clone(&pid);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let outcome =
+                probe_with_shell(&shell, &cancel_thread, &pid_thread, Duration::from_secs(5));
+            let _ = tx.send(outcome);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the probe never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        cancel.store(true, Ordering::Relaxed);
+        let outcome = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the cancelled probe returned");
+        let _ = handle.join();
+        assert_eq!(outcome, ProbeOutcome::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(pid.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_shell_probe_does_not_wait_for_a_background_child_holding_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let body = format!(
+            "sleep 30 & echo $! > '{}'; printf '\n__XADE_PATH_BEGIN__\n/from/shell\n\n__XADE_PATH_END__\n'; exit 0",
+            pid_file.display()
+        );
+        let shell = fake_shell(dir.path(), "shell", &body);
+        let cancel = AtomicBool::new(false);
+        let pid = AtomicU32::new(0);
+        let started = Instant::now();
+        assert_eq!(
+            probe_with_shell(&shell, &cancel, &pid, Duration::from_secs(5)),
+            ProbeOutcome::Found(OsString::from("/from/shell"))
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let child: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while xade_core::proc::pid_alive(child) {
+            assert!(Instant::now() < deadline, "the background child survived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_shell_uses_the_passed_path_and_reports_the_last_line_on_127() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("faketool");
+        std::fs::write(&tool, "#!/bin/sh\necho fake-ran\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = bin.as_os_str();
+        let (code, output, _) = run_shell(
+            dir.path(),
+            "faketool",
+            &AtomicBool::new(false),
+            &AtomicU32::new(0),
+            Some(path),
+        )
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(output.contains("fake-ran"), "{output:?}");
+
+        let failure = run_shell(
+            dir.path(),
+            "printf 'first\\n\\n   last error   \\n'; exit 127",
+            &AtomicBool::new(false),
+            &AtomicU32::new(0),
+            Some(path),
+        )
+        .unwrap_err();
+        assert_eq!(
+            failure,
+            LocalCheckFailure::ExitCode {
+                code: 127,
+                detail: Some("last error".into())
+            }
+        );
+
+        let failure = run_shell(
+            dir.path(),
+            "printf '%0200d\\n' 0; exit 127",
+            &AtomicBool::new(false),
+            &AtomicU32::new(0),
+            Some(path),
+        )
+        .unwrap_err();
+        let LocalCheckFailure::ExitCode {
+            code: 127,
+            detail: Some(detail),
+        } = failure
+        else {
+            panic!("not exit 127: {failure:?}");
+        };
+        assert_eq!(detail.chars().count(), 200);
     }
 }

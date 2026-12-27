@@ -549,6 +549,7 @@ impl App {
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
                 self.load_local_check_runs(id);
+                self.load_turn_models(id);
                 self.media.refresh_files();
                 self.refresh_workspaces();
             }
@@ -615,6 +616,9 @@ impl App {
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
                     );
+                    if status == SessionStatus::Streaming && !was_busy {
+                        vm.local_check_error = None;
+                    }
                     if vm.status == SessionStatus::Idle
                         && status == SessionStatus::Streaming
                         && !matches!(vm.ttft, Some(TtftState::Waiting(_)))
@@ -745,6 +749,7 @@ impl App {
                         }
                         flush_live_before_steer(vm);
                         mark_sent(vm);
+                        vm.local_check_error = None;
                     }
                     vm.messages.push(msg);
                     vm.error = None;
@@ -786,6 +791,9 @@ impl App {
                     vm.scroll_to_end = true;
                     flush_live_before_steer(vm);
                     mark_sent(vm);
+                    if message.role == Role::User {
+                        vm.local_check_error = None;
+                    }
                     vm.messages.push(message);
                     vm.error = None;
                 }
@@ -855,6 +863,7 @@ impl App {
                 for sid in member_ids {
                     self.load_rewind_log(sid);
                     self.load_local_check_runs(sid);
+                    self.load_turn_models(sid);
                 }
                 self.media.refresh_files();
                 self.refresh_workspaces();
@@ -1293,6 +1302,13 @@ impl App {
                 vm.thinking_tokens = None;
                 vm.hold_metrics_at_turn_end();
                 vm.status_text = None;
+                if !vm.sent_model.is_empty() {
+                    vm.turn_models.push(xade_core::TurnModel {
+                        provider_id: vm.session.provider_id,
+                        model_id: vm.sent_model.clone(),
+                        created_at: at,
+                    });
+                }
                 vm.session.usage.accumulate(&usage);
                 refresh_git = true;
                 refresh_cards = true;
@@ -1351,6 +1367,37 @@ impl App {
         if quota_stale {
             // The turn used some: ask again at the next frame, unless an ask is out.
             self.quota_checked.remove(&provider);
+        }
+    }
+}
+
+impl App {
+    /// Reads a session's completed-turn models off the UI thread.
+    pub(crate) fn load_turn_models(&self, id: SessionId) {
+        let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
+        self.rt.spawn(async move {
+            match reader.turn_models(id).await {
+                Ok(models) => bridge.send(UiMsg::TurnModels {
+                    session: id,
+                    models,
+                }),
+                Err(error) => tracing::warn!(error = %error, "could not read turn models"),
+            }
+        });
+    }
+
+    pub(super) fn on_turn_models(&mut self, session: SessionId, models: Vec<xade_core::TurnModel>) {
+        let multi = {
+            let Some(vm) = self.sessions.get_mut(&session) else {
+                return;
+            };
+            vm.turn_models = models;
+            vm.session.multi_session_id
+        };
+        if let Some(mid) = multi {
+            if let Some(mvm) = self.multi_sessions.get_mut(&mid) {
+                mvm.feed.invalidate();
+            }
         }
     }
 }

@@ -596,6 +596,7 @@ impl App {
         self.rewinding.insert(id);
         if let Some(vm) = self.sessions.get_mut(&id) {
             vm.cancel_local_check();
+            vm.local_check_error = None;
         }
         let _ = self.cmd_tx.send(ManagerCmd::RewindSession {
             session_id: id,
@@ -613,6 +614,8 @@ impl App {
             return;
         };
         let kept: HashSet<uuid::Uuid> = messages.iter().map(|m| m.id).collect();
+        let retained_models =
+            crate::chat::conversation::retained_turn_models(&vm.messages, &kept, &vm.turn_models);
         // The last few user and assistant messages fade out; the view lands on the end after.
         let erased: Vec<&Message> = vm
             .messages
@@ -651,6 +654,8 @@ impl App {
         }
         vm.cancel_local_check();
         vm.local_check_runs.clear();
+        vm.local_check_error = None;
+        vm.turn_models = retained_models;
         vm.result_cards = Default::default();
         vm.session.provider_session_id = None;
         vm.has_tree_print = messages.iter().any(|m| {

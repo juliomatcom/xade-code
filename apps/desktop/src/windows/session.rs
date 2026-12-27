@@ -116,6 +116,7 @@ pub fn show(
         out.review = Some(reviewer);
     }
     flush_checks_actions(vm, env);
+    flush_fix_failed_draft(vm);
     subagent_window(
         ui.ctx(),
         vm,
@@ -126,6 +127,7 @@ pub fn show(
         env.checks_loading,
     );
     flush_checks_actions(vm, env);
+    flush_fix_failed_draft(vm);
     out
 }
 
@@ -148,7 +150,7 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             SessionStatus::Streaming | SessionStatus::NeedsApproval
         );
         if !busy && vm.running_checks.is_empty() && vm.local_check.is_none() {
-            vm.error = None;
+            vm.local_check_error = None;
             vm.attach_note = None;
             let running = crate::app::local_check::start(
                 env.bridge.clone(),
@@ -160,7 +162,7 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             vm.local_check = Some(running);
         }
     }
-    if let Some((text, names)) = vm.fix_failed.take() {
+    if let Some((text, names)) = vm.ask_agent.take() {
         if vm.status != SessionStatus::Idle
             || !vm.running_checks.is_empty()
             || vm.local_check.is_some()
@@ -187,6 +189,38 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             vm.scroll_to_end = true;
         }
     }
+}
+
+/// Appends a drafted prompt to a composer on its own paragraph and focuses it; an already
+/// present prompt only takes focus.
+pub(crate) fn draft_fix_failed(input: &mut String, focus_input: &mut bool, prompt: &str) {
+    if !input.contains(prompt) {
+        crate::ui::selection_menu::start_paragraph(input);
+        input.push_str(prompt);
+    }
+    *focus_input = true;
+}
+
+/// Applies the card's pending Fix failed draft to its own single-session composer; dropped
+/// while a rewind is changing the transcript.
+pub(crate) fn flush_fix_failed_draft(vm: &mut SessionVm) {
+    let Some(prompt) = vm.fix_failed.take() else {
+        return;
+    };
+    if vm.rewind.sending || vm.rewind.busy {
+        return;
+    }
+    draft_fix_failed(&mut vm.input, &mut vm.focus_input, &prompt);
+}
+
+/// Takes a team member card's pending Fix failed draft; dropped while a rewind is changing the
+/// member's transcript.
+pub(crate) fn take_fix_failed_draft(vm: &mut SessionVm) -> Option<String> {
+    let prompt = vm.fix_failed.take()?;
+    if vm.rewind.sending || vm.rewind.busy {
+        return None;
+    }
+    Some(prompt)
 }
 
 /// Width kept free after the model name for the multi button and its gap.
@@ -927,14 +961,53 @@ mod tests {
     }
 
     #[test]
-    fn fix_failed_sends_one_visible_message_and_keeps_the_draft() {
+    fn starting_a_local_check_clears_the_card_error_and_keeps_vm_error() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm(String::new());
+        vm.error = Some("api error".into());
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        });
+        vm.run_local_check = Some(crate::app::local_check::LocalCheckRequest {
+            name: "tests".into(),
+            command: "echo hi".into(),
+            was_failed: false,
+        });
+        flush_checks_actions(&mut vm, &env);
+        assert!(vm.local_check_error.is_none());
+        assert_eq!(vm.error.as_deref(), Some("api error"));
+        assert!(vm.local_check.is_some());
+        vm.cancel_local_check();
+    }
+
+    #[test]
+    fn sending_a_prompt_clears_the_card_error() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm(String::new());
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        });
+        crate::chat::composer::send_now(&mut vm, &env, "run it again".into(), None);
+        assert!(vm.local_check_error.is_none());
+    }
+
+    #[test]
+    fn ask_agent_sends_one_visible_message_and_keeps_the_draft() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let media = MediaCache::default();
         let env = env(&tx, &media);
         let mut vm = test_support::vm("my draft".into());
-        let text = "Fix these failed checks:\n- tests: `cargo test`";
+        let text = "Run this check:\n- tests: `cargo test`";
         let names = vec!["tests".to_string()];
-        vm.fix_failed = Some((text.into(), names.clone()));
+        vm.ask_agent = Some((text.into(), names.clone()));
         flush_checks_actions(&mut vm, &env);
         assert_eq!(vm.running_checks, names);
         assert_eq!(vm.input, "my draft");
@@ -965,16 +1038,16 @@ mod tests {
         }
         assert!(rx.try_recv().is_err(), "only one command");
 
-        // Another Run or Fix failed while the triggered checks run is dropped.
-        vm.fix_failed = Some(("fix".into(), vec!["build".into()]));
+        // Another Run or Ask agent while the triggered checks run is dropped.
+        vm.ask_agent = Some(("run".into(), vec!["build".into()]));
         flush_checks_actions(&mut vm, &env);
-        assert!(vm.fix_failed.is_none(), "a second request is dropped");
+        assert!(vm.ask_agent.is_none(), "a second request is dropped");
         assert_eq!(vm.running_checks, names, "the first names stay");
         assert!(rx.try_recv().is_err(), "a second request sends nothing");
     }
 
     #[test]
-    fn fix_failed_targets_one_member_with_send_multi_and_keeps_at_names_in_the_body() {
+    fn ask_agent_targets_one_member_with_send_multi_and_keeps_at_names_in_the_body() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let media = MediaCache::default();
         let env = env(&tx, &media);
@@ -982,9 +1055,9 @@ mod tests {
         let multi_id = MultiSessionId::new();
         vm.session.multi_session_id = Some(multi_id);
         vm.session.agent_handle = Some("opus-1".into());
-        let text = "Fix these failed checks:\n- tests: `cargo test @name`";
+        let text = "Run this check:\n- tests: `cargo test @name`";
         let names = vec!["tests".to_string()];
-        vm.fix_failed = Some((text.into(), names.clone()));
+        vm.ask_agent = Some((text.into(), names.clone()));
         flush_checks_actions(&mut vm, &env);
         assert_eq!(vm.input, "draft");
         assert_eq!(vm.running_checks, names);
@@ -1011,22 +1084,22 @@ mod tests {
     }
 
     #[test]
-    fn fix_failed_sends_nothing_while_busy_or_without_a_member_handle() {
+    fn ask_agent_sends_nothing_while_busy_or_without_a_member_handle() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let media = MediaCache::default();
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.status = SessionStatus::Streaming;
-        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert_eq!(vm.input, "draft");
-        assert!(vm.fix_failed.is_none(), "the request is dropped");
+        assert!(vm.ask_agent.is_none(), "the request is dropped");
         assert!(vm.running_checks.is_empty(), "a skipped send sets no names");
         assert!(rx.try_recv().is_err(), "busy sends nothing");
 
         vm.status = SessionStatus::Idle;
         vm.session.multi_session_id = Some(MultiSessionId::new());
-        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "no handle sends nothing");
         assert!(vm.running_checks.is_empty(), "no handle sets no names");
@@ -1034,34 +1107,102 @@ mod tests {
     }
 
     #[test]
-    fn fix_failed_sends_nothing_while_rewind_is_sending() {
+    fn ask_agent_sends_nothing_while_rewind_is_sending() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let media = MediaCache::default();
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.rewind.sending = true;
-        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "rewind sending sends nothing");
         assert_eq!(vm.input, "draft");
         assert!(vm.messages.is_empty());
-        assert!(vm.fix_failed.is_none());
+        assert!(vm.ask_agent.is_none());
         assert!(vm.running_checks.is_empty());
     }
 
     #[test]
-    fn fix_failed_sends_nothing_while_rewind_is_busy() {
+    fn ask_agent_sends_nothing_while_rewind_is_busy() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let media = MediaCache::default();
         let env = env(&tx, &media);
         let mut vm = test_support::vm("draft".into());
         vm.rewind.busy = true;
-        vm.fix_failed = Some(("fix".into(), vec!["tests".into()]));
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
         flush_checks_actions(&mut vm, &env);
         assert!(rx.try_recv().is_err(), "rewind busy sends nothing");
         assert_eq!(vm.input, "draft");
         assert!(vm.messages.is_empty());
-        assert!(vm.fix_failed.is_none());
+        assert!(vm.ask_agent.is_none());
         assert!(vm.running_checks.is_empty());
+    }
+
+    #[test]
+    fn fix_failed_drafts_into_an_empty_composer_without_sending() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ManagerCmd>();
+        let mut vm = test_support::vm(String::new());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some(prompt.into()),
+        });
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, prompt);
+        assert!(vm.focus_input, "the composer takes focus");
+        assert!(vm.running_checks.is_empty(), "nothing was sent to spin");
+        assert!(vm.messages.is_empty());
+        assert!(rx.try_recv().is_err(), "no command was sent");
+        assert!(
+            vm.local_check_error.is_some(),
+            "the local check error stays"
+        );
+    }
+
+    #[test]
+    fn fix_failed_keeps_the_existing_draft_above_the_prompt() {
+        let mut vm = test_support::vm("my draft".into());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests".into(),
+            prompt: Some(prompt.into()),
+        });
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, format!("my draft\n\n{prompt}"));
+        assert!(vm.focus_input);
+        assert!(vm.local_check_error.is_some());
+    }
+
+    #[test]
+    fn fix_failed_double_click_focuses_without_duplicating_the_prompt() {
+        let mut vm = test_support::vm("my draft".into());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        let once = vm.input.clone();
+        vm.focus_input = false;
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, once);
+        assert_eq!(vm.input.matches(prompt).count(), 1);
+        assert!(vm.focus_input);
+    }
+
+    #[test]
+    fn fix_failed_drops_the_draft_while_rewind_is_sending_or_busy() {
+        for (sending, busy) in [(true, false), (false, true)] {
+            let mut vm = test_support::vm("draft".into());
+            vm.rewind.sending = sending;
+            vm.rewind.busy = busy;
+            vm.fix_failed = Some("fix".into());
+            flush_fix_failed_draft(&mut vm);
+            assert_eq!(vm.input, "draft");
+            assert!(!vm.focus_input);
+            assert!(vm.fix_failed.is_none());
+        }
     }
 }

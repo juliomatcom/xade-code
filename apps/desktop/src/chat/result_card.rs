@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use egui::RichText;
+use egui::{RichText, TextStyle};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xade_core::{Message, ProviderId, Role};
@@ -78,6 +78,19 @@ impl TurnResultData {
             CheckStatus::NotConfirmed => row.output_call.is_some(),
             _ => true,
         })
+    }
+
+    /// The latest end time of a local rerun shown on this card.
+    pub(crate) fn last_updated(&self) -> Option<OffsetDateTime> {
+        self.checks
+            .iter()
+            .filter(|row| {
+                row.output_call
+                    .as_deref()
+                    .is_some_and(|call| call.starts_with("local:"))
+            })
+            .filter_map(|row| row.ended_at)
+            .max()
     }
 
     /// The Before/After pair when both are real image files, never SVG drawings.
@@ -222,9 +235,10 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
-    /// Send a visible message asking the model to fix the failed checks, with the check names
-    /// that spin while the turn runs.
-    FixFailed { prompt: String, names: Vec<String> },
+    /// Draft a prompt asking the model to fix the failed checks into the composer.
+    FixFailed { prompt: String },
+    /// Send a visible message asking the agent to run one check that could not run locally.
+    AskAgent { prompt: String, name: String },
     /// Run one check command locally in the session folder.
     RunLocal {
         name: String,
@@ -350,7 +364,16 @@ impl CardMode {
     }
 }
 
-fn drawer_height(data: &TurnResultData, files: usize, show_all: bool, mode: CardMode) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn drawer_height(
+    data: &TurnResultData,
+    files: usize,
+    show_all: bool,
+    mode: CardMode,
+    can_ask_agent: bool,
+    error_height: f32,
+    has_triggered_by: bool,
+) -> f32 {
     let (checks_rows, checks_cut) = if mode.has_checks() {
         (data.checks.len(), data.checks_cut)
     } else {
@@ -358,32 +381,50 @@ fn drawer_height(data: &TurnResultData, files: usize, show_all: bool, mode: Card
     };
     let has_checks = checks_rows > 0 || checks_cut > 0;
     let has_files = files > 0;
-    if !has_checks && !has_files {
+    let has_error = error_height > 0.0;
+    let show_triggered = has_triggered_by && mode.has_checks();
+    let show_updated = mode.has_checks() && data.last_updated().is_some();
+    let has_footer = show_triggered || show_updated;
+    if !has_checks && !has_files && !has_error && !has_footer {
         return 0.0;
     }
     let mut height = changes_summary::CARD_EXPANDED_TOP + changes_summary::CARD_EXPANDED_BOTTOM;
-    if has_checks {
+    if has_checks || has_error {
         height += checks_expanded_height(checks_rows, checks_cut);
-        if mode == CardMode::Full
-            && data
-                .checks
-                .iter()
-                .any(|row| row.status == CheckStatus::Failed)
+    }
+    if !has_error && mode == CardMode::Full && can_ask_agent {
+        if let Some(last_failed) = data
+            .checks
+            .iter()
+            .rposition(|row| row.status == CheckStatus::Failed)
         {
-            height += FIX_BUTTON_HEIGHT;
+            height += checks::action_row_block_height(last_failed + 1 < data.checks.len());
         }
     }
+    height += error_height;
     if has_checks && has_files {
         height += CHECKS_FILES_DIVIDER;
     }
     if has_files {
         height += changes_summary::files_expanded_height(files, show_all);
     }
+    if has_footer {
+        if has_checks || has_files || has_error {
+            height += CHECKS_FILES_DIVIDER;
+        }
+        if show_triggered {
+            height += TRIGGERED_BY_HEIGHT;
+        }
+        if show_updated {
+            height += LAST_UPDATED_HEIGHT;
+        }
+    }
     height
 }
 
 /// Row estimate for the virtualized transcript: the new 42 px row, the picture cap and
 /// expanded checks/files under the same arrow. Closed by default; matches the drawn heights.
+#[cfg(test)]
 pub fn row_estimate(
     data: &TurnResultData,
     files: usize,
@@ -391,6 +432,26 @@ pub fn row_estimate(
     show_all: bool,
     mode: CardMode,
     media: &MediaCache,
+) -> f32 {
+    row_estimate_with_error(
+        None, data, files, open, show_all, mode, media, None, true, false, 0.0,
+    )
+}
+
+/// Like [`row_estimate`], also counting the current card's local check error and its button.
+#[allow(clippy::too_many_arguments)]
+pub fn row_estimate_with_error(
+    ctx: Option<&egui::Context>,
+    data: &TurnResultData,
+    files: usize,
+    open: bool,
+    show_all: bool,
+    mode: CardMode,
+    media: &MediaCache,
+    local_check_error: Option<&crate::app::local_check::LocalCheckError>,
+    can_ask_agent: bool,
+    has_triggered_by: bool,
+    width: f32,
 ) -> f32 {
     let row_present = mode.has_checks() || files > 0;
     let mut height = if row_present {
@@ -403,15 +464,57 @@ pub fn row_estimate(
     }
     height += card_vessel_height(data, mode);
     if open && row_present {
-        height += drawer_height(data, files, show_all, mode);
+        let content_width = drawer_content_width(width);
+        let can_fix_failed = can_ask_agent
+            && mode == CardMode::Full
+            && data
+                .checks
+                .iter()
+                .any(|row| row.status == CheckStatus::Failed);
+        let error_followed_by_row = local_check_error.is_some_and(|error| {
+            data.checks
+                .iter()
+                .position(|row| row.name == error.name)
+                .is_some_and(|index| index + 1 < data.checks.len())
+        });
+        let error_height = match (ctx, local_check_error) {
+            (Some(ctx), Some(error)) => crate::chat::checks::local_check_error_block_height(
+                ctx,
+                error,
+                can_ask_agent && mode == CardMode::Full,
+                can_fix_failed,
+                error_followed_by_row,
+                content_width,
+            ),
+            _ => 0.0,
+        };
+        height += drawer_height(
+            data,
+            files,
+            show_all,
+            mode,
+            can_ask_agent,
+            error_height,
+            has_triggered_by,
+        );
     }
     height
 }
 
+/// The text width inside a card's expanded drawer for a transcript `available_width`.
+fn drawer_content_width(available_width: f32) -> f32 {
+    (available_width.min(changes_summary::CARD_MAX_WIDTH)
+        - AVATAR
+        - 9.0
+        - 2.0 * changes_summary::CARD_ROW_PAD)
+        .max(1.0)
+}
+
 /// The room between the expanded checks and files, with the line in its middle.
 const CHECKS_FILES_DIVIDER: f32 = 13.0;
-/// The space and "Fix failed" button under the expanded checks of a current card.
-const FIX_BUTTON_HEIGHT: f32 = 24.0;
+/// The fixed row heights of the "Triggered by" and "Last updated" footer lines.
+const TRIGGERED_BY_HEIGHT: f32 = 18.0;
+const LAST_UPDATED_HEIGHT: f32 = 16.0;
 /// The fixed room under the single card vessel, open or closed.
 const VESSEL_BOTTOM_MARGIN: f32 = 6.0;
 
@@ -615,6 +718,12 @@ pub struct CardView<'a> {
     pub running_checks: &'a [String],
     /// The local check currently running on this card's row, if any.
     pub local_check_name: Option<&'a str>,
+    /// The current card's local check failure, shown under its expanded rows.
+    pub local_check_error: Option<&'a crate::app::local_check::LocalCheckError>,
+    /// Whether the session is idle and can send a visible agent prompt now.
+    pub can_ask_agent: bool,
+    /// The CLI provider and model whose turn ran these checks, shown as the drawer's footer.
+    pub triggered_by: Option<(ProviderId, &'a str, OffsetDateTime)>,
     /// Restored printed passes are waiting on the first tree print.
     pub checks_loading: bool,
 }
@@ -1691,11 +1800,48 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let rows = &view.data.checks;
     let has_checks = !rows.is_empty() || view.data.checks_cut > 0;
     let has_files = !view.files.is_empty();
-    if progress > 0.0 && (has_checks || has_files) {
+    let local_check_error = view.local_check_error.filter(|_| view.current);
+    let can_ask_agent = view.current && view.can_ask_agent;
+    let has_error = local_check_error.is_some();
+    let triggered_by = view.triggered_by.filter(|_| view.mode.has_checks());
+    let last_updated = view
+        .mode
+        .has_checks()
+        .then(|| view.data.last_updated())
+        .flatten();
+    let has_footer = triggered_by.is_some() || last_updated.is_some();
+    if progress > 0.0 && (has_checks || has_files || has_error || has_footer) {
         let show_all = changes_summary::shows_all(ui.ctx(), view.id);
-        let fallback_h = drawer_height(view.data, view.files.len(), show_all, view.mode);
+        let content_width = (ui.available_width() - 2.0 * changes_summary::CARD_ROW_PAD).max(1.0);
+        let can_fix_failed = can_ask_agent
+            && view.mode == CardMode::Full
+            && rows.iter().any(|row| row.status == CheckStatus::Failed);
+        let error_followed_by_row = local_check_error.is_some_and(|error| {
+            rows.iter()
+                .position(|row| row.name == error.name)
+                .is_some_and(|index| index + 1 < rows.len())
+        });
+        let error_height = local_check_error.map_or(0.0, |error| {
+            checks::local_check_error_block_height(
+                ui.ctx(),
+                error,
+                can_ask_agent && view.mode == CardMode::Full,
+                can_fix_failed,
+                error_followed_by_row,
+                content_width,
+            )
+        });
+        let fallback_h = drawer_height(
+            view.data,
+            view.files.len(),
+            show_all,
+            view.mode,
+            can_ask_agent,
+            error_height,
+            triggered_by.is_some(),
+        );
         changes_summary::show_drawer(ui, view.id, progress, fallback_h, |ui| {
-            if has_checks {
+            if has_checks || has_error {
                 match checks::show_expanded_rows(
                     ui,
                     rows,
@@ -1704,6 +1850,8 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.app_started_at,
                     view.current,
                     view.busy,
+                    can_ask_agent,
+                    local_check_error,
                     view.checks_loading,
                     view.running_checks,
                     view.local_check_name,
@@ -1717,11 +1865,12 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                                     == CheckStatus::Failed
                             })
                             .collect();
-                        let names = failed.iter().map(|row| row.name.clone()).collect();
                         out.action = Some(ResultCardAction::FixFailed {
                             prompt: checks::fix_failed_prompt(&failed),
-                            names,
                         });
+                    }
+                    Some(checks::ExpandedClick::AskAgent { prompt, name }) => {
+                        out.action = Some(ResultCardAction::AskAgent { prompt, name });
                     }
                     Some(checks::ExpandedClick::RunLocal {
                         name,
@@ -1744,20 +1893,200 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 }
             }
             if has_checks && has_files {
-                let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    y,
-                    egui::Stroke::new(1.0, divider_color()),
-                );
-                ui.add_space(CHECKS_FILES_DIVIDER);
+                drawer_divider(ui);
             }
             if has_files {
                 out.card.file = changes_summary::file_rows(ui, view.id, view.cwd, view.files);
             }
+            if has_footer {
+                if has_checks || has_files || has_error {
+                    drawer_divider(ui);
+                }
+                if let Some((provider, model, created_at)) = triggered_by {
+                    triggered_by_row(ui, view.id, provider, model, created_at);
+                }
+                if let Some(at) = last_updated {
+                    last_updated_row(ui, view.id, at);
+                }
+            }
         });
     }
     out
+}
+
+/// The provider's CLI display name, as its provider implementation reports it.
+fn provider_cli_name(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Claude => "Claude",
+        ProviderId::Antigravity => "Antigravity",
+        ProviderId::Codex => "Codex",
+        ProviderId::OpenCode => "OpenCode",
+        ProviderId::Grok => "Grok",
+        ProviderId::Copilot => "Copilot",
+        ProviderId::Local => "Local AI",
+    }
+}
+
+/// The hairline between two drawer sections, with its surrounding room.
+fn drawer_divider(ui: &mut egui::Ui) {
+    let y = ui.cursor().top() + CHECKS_FILES_DIVIDER / 2.0;
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        y,
+        egui::Stroke::new(1.0, divider_color()),
+    );
+    ui.add_space(CHECKS_FILES_DIVIDER);
+}
+
+/// The last drawer row: the CLI's 14 px mark, the model that ran the checks, and the turn's
+/// completion clock right-aligned (with the full date on hover).
+fn triggered_by_row(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    provider: ProviderId,
+    model: &str,
+    created_at: OffsetDateTime,
+) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, TRIGGERED_BY_HEIGHT), egui::Sense::hover());
+    let t = &crate::i18n::t().chat;
+    let full = (t.checks_triggered_by_tip)(provider_cli_name(provider), model);
+    let icon_size = 14.0;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - icon_size / 2.0),
+        egui::Vec2::splat(icon_size),
+    );
+    let symbol = crate::chat::conversation::cli_symbol(ui.ctx(), provider);
+    let has_icon = symbol.is_some();
+    if let Some(texture) = symbol {
+        egui::Image::new(&texture)
+            .fit_to_exact_size(egui::Vec2::splat(icon_size))
+            .paint_at(ui, icon_rect);
+    }
+    let label = if has_icon {
+        (t.checks_triggered_by)(model)
+    } else {
+        full.clone()
+    };
+    let font = TextStyle::Small.resolve(ui.style());
+    let muted = theme::text_muted();
+    let labels = ui.memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<egui::cache::FrameCache<
+                Option<(String, String, String)>,
+                crate::chat::conversation::Clock,
+            >>()
+            .get(created_at)
+            .clone()
+    });
+    let time_left = if let Some((_, full, date_time)) = labels {
+        let galley =
+            ui.fonts_mut(|fonts| fonts.layout_no_wrap(date_time.clone(), font.clone(), muted));
+        let time_x = rect.right() - galley.size().x;
+        let time_clip =
+            egui::Rect::from_min_max(egui::pos2(time_x.max(rect.left()), rect.top()), rect.max);
+        ui.painter().with_clip_rect(time_clip).galley(
+            egui::pos2(time_x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            muted,
+        );
+        let time_rect =
+            egui::Rect::from_min_max(egui::pos2(time_x.max(rect.left()), rect.top()), rect.max);
+        let time_response = ui.interact(
+            time_rect,
+            egui::Id::unique(("triggered_by_time", id)),
+            egui::Sense::hover(),
+        );
+        time_response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &date_time));
+        let _ = time_response.on_hover_text(full);
+        time_x
+    } else {
+        rect.right()
+    };
+    let text_x = if has_icon {
+        icon_rect.right() + 5.0
+    } else {
+        rect.left()
+    };
+    let label_right = (time_left - 6.0).max(rect.left());
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = (label_right - text_x).max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job.append(
+        &label,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color: muted,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let label_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.top()),
+        egui::pos2(label_right, rect.bottom()),
+    );
+    let label_clip = egui::Rect::from_min_max(
+        egui::pos2(text_x, rect.top()),
+        egui::pos2(label_right, rect.bottom()),
+    );
+    ui.painter().with_clip_rect(label_clip).galley(
+        egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        muted,
+    );
+    let label_response = ui.interact(
+        label_rect,
+        egui::Id::unique(("triggered_by_label", id)),
+        egui::Sense::hover(),
+    );
+    label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
+    let _ = label_response.on_hover_text(&full);
+}
+
+/// The second drawer footer line: when a local rerun last updated the checks, right-aligned
+/// under the date above (with the full date on hover).
+fn last_updated_row(ui: &mut egui::Ui, id: Uuid, at: OffsetDateTime) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, LAST_UPDATED_HEIGHT), egui::Sense::hover());
+    let font = TextStyle::Small.resolve(ui.style());
+    let muted = theme::text_muted();
+    let labels = ui.memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<egui::cache::FrameCache<
+                Option<(String, String, String)>,
+                crate::chat::conversation::Clock,
+            >>()
+            .get(at)
+            .clone()
+    });
+    let Some((_, full, date_time)) = labels else {
+        return;
+    };
+    let label = (crate::i18n::t().chat.checks_last_updated)(&date_time);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.clone(), font, muted));
+    let x = rect.right() - galley.size().x;
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        muted,
+    );
+    let updated_rect =
+        egui::Rect::from_min_max(egui::pos2(x.max(rect.left()), rect.top()), rect.max);
+    let response = ui.interact(
+        updated_rect,
+        egui::Id::unique(("last_updated", id)),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    let _ = response.on_hover_text(full);
 }
 
 /// Draws the result card: the turn's picture on top, one row below, and one arrow opening checks
@@ -1916,6 +2245,18 @@ fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardO
     let has_row = view.mode.has_checks() || !view.files.is_empty();
     if selected_spec.is_none() && !has_row {
         return out;
+    }
+    let error_seen_id = egui::Id::unique(("local_check_error_open", view.id));
+    if view.current && view.local_check_error.is_some() {
+        let seen = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(error_seen_id).unwrap_or(false));
+        if !seen {
+            changes_summary::set_expanded(ui.ctx(), view.id, true);
+            ui.ctx().data_mut(|d| d.insert_temp(error_seen_id, true));
+        }
+    } else if view.local_check_error.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<bool>(error_seen_id));
     }
     let mut open = changes_summary::is_expanded(ui.ctx(), view.id);
 
@@ -2396,6 +2737,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -2488,6 +2832,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -2580,6 +2927,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -2706,6 +3056,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -2834,6 +3187,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -3023,6 +3379,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -3229,6 +3588,18 @@ mod tests {
             }
             assert_eq!(marks, 16);
         }
+    }
+
+    fn gpu_renderer() -> egui_kittest::wgpu::WgpuTestRenderer {
+        let render_state = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        assert!(
+            vessel::init_gpu(&render_state),
+            "vessel GPU pipeline installs"
+        );
+        egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state)
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3593,6 +3964,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -3963,6 +4337,7 @@ mod tests {
                     theme::set_palette(mode, theme::Palette::preset(mode));
                     theme::apply(ctx);
                 })
+                .renderer(gpu_renderer())
                 .build_ui_state(
                     |ui, state: &mut ShotState| {
                         ui.painter()
@@ -4002,6 +4377,9 @@ mod tests {
                                         checks_loading: false,
                                         running_checks: &[],
                                         local_check_name: None,
+                                        local_check_error: None,
+                                        can_ask_agent: true,
+                                        triggered_by: None,
                                     },
                                 );
                             }
@@ -4027,6 +4405,9 @@ mod tests {
                                         checks_loading: false,
                                         running_checks: &[],
                                         local_check_name: None,
+                                        local_check_error: None,
+                                        can_ask_agent: true,
+                                        triggered_by: None,
                                     },
                                 );
                             }
@@ -4154,6 +4535,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                     if let Some(action) = out.action {
@@ -4284,6 +4668,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: state.current && !state.busy,
+                                triggered_by: None,
                             },
                         );
                         state.card_open = changes_summary::is_expanded(ui.ctx(), Uuid::nil());
@@ -4396,6 +4783,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -4507,6 +4897,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: state.current && !state.busy,
+                                triggered_by: None,
                             },
                         );
                         if let Some(action) = out.action {
@@ -4526,11 +4919,10 @@ mod tests {
         assert!(h.query_by_label("Fix failed").is_some());
         h.get_by_label("Fix failed").click();
         h.run_steps(2);
-        let Some(ResultCardAction::FixFailed { prompt, names }) = &h.state().action else {
+        let Some(ResultCardAction::FixFailed { prompt }) = &h.state().action else {
             panic!("no fix action: {:?}", h.state().action);
         };
         assert!(prompt.starts_with("Fix these failed checks:\n- tests: `cargo test`\n\n"));
-        assert_eq!(names, &vec!["tests".to_string()]);
 
         for (status, current, busy) in [
             (Some(CheckStatus::Failed), false, false),
@@ -4599,6 +4991,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -4696,6 +5091,7 @@ mod tests {
                         theme::set_palette(mode, theme::Palette::preset(mode));
                         theme::apply(ctx);
                     })
+                    .renderer(gpu_renderer())
                     .build_ui_state(
                         |ui, state: &mut ShotState| {
                             ui.painter()
@@ -4730,6 +5126,9 @@ mod tests {
                                     checks_loading: false,
                                     running_checks: &[],
                                     local_check_name: None,
+                                    local_check_error: None,
+                                    can_ask_agent: true,
+                                    triggered_by: None,
                                 },
                             );
                         },
@@ -4817,6 +5216,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -4988,6 +5390,11 @@ mod tests {
                                 &[]
                             },
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: state.current
+                                && !state.busy
+                                && state.running_checks.is_empty(),
+                            triggered_by: None,
                         },
                     );
                     if let Some(action) = out.action {
@@ -5191,6 +5598,9 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                local_check_error: None,
+                                can_ask_agent: true,
+                                triggered_by: None,
                             },
                         );
                     },
@@ -5243,6 +5653,10 @@ mod tests {
         let mut h = make(data.clone(), files.clone(), CardMode::Full);
         check(&mut h, &data, &files, CardMode::Full);
         vessel::set_enabled(true);
+        vessel::set_gpu_available(false);
+        let mut h = make(data.clone(), files.clone(), CardMode::Full);
+        check(&mut h, &data, &files, CardMode::Full);
+        vessel::set_gpu_available(true);
 
         let empty = TurnResultData::default();
         let mut h = make(empty.clone(), files.clone(), CardMode::Full);
@@ -5298,6 +5712,9 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: None,
                         },
                     );
                 },
@@ -5870,5 +6287,998 @@ mod tests {
                 .checks,
             base.checks
         );
+    }
+
+    struct ErrorCardState {
+        data: TurnResultData,
+        error: Option<crate::app::local_check::LocalCheckError>,
+        can_ask_agent: bool,
+        media: MediaCache,
+        action: Option<ResultCardAction>,
+    }
+
+    fn error_card_harness(
+        error: Option<crate::app::local_check::LocalCheckError>,
+        can_ask_agent: bool,
+        failed: bool,
+    ) -> egui_kittest::Harness<'static, ErrorCardState> {
+        let checks = if failed {
+            vec![run_row(CheckStatus::Failed, "tests", "cargo test")]
+        } else {
+            vec![run_row(CheckStatus::Passed, "tests", "cargo test")]
+        };
+        let state = ErrorCardState {
+            data: TurnResultData {
+                checks,
+                ..Default::default()
+            },
+            error,
+            can_ask_agent,
+            media: MediaCache::default(),
+            action: None,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([760.0, 600.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut ErrorCardState| {
+                    let out = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                            local_check_name: None,
+                            local_check_error: state.error.as_ref(),
+                            can_ask_agent: state.can_ask_agent,
+                            triggered_by: None,
+                        },
+                    );
+                    if let Some(action) = out.action {
+                        state.action = Some(action);
+                    }
+                },
+                state,
+            );
+        h.run_steps(5);
+        h
+    }
+
+    #[test]
+    fn local_check_error_card_shows_the_error_and_ask_agent_gated() {
+        use egui_kittest::kittest::Queryable;
+        let prompt = "Run this check:\n- tests: `cargo test`\n\nRun only this check, do not change any files, and report the result.";
+        let with_prompt = crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests: nope".into(),
+            prompt: Some(prompt.into()),
+        };
+        let mut h = error_card_harness(Some(with_prompt.clone()), true, true);
+        assert!(h.query_by_label("Could not run tests: nope").is_some());
+        assert!(h.query_by_label("Ask agent to run it").is_some());
+        assert!(h.query_by_label("Fix failed").is_some());
+        h.get_by_label("Ask agent to run it").click();
+        h.run_steps(2);
+        assert_eq!(
+            h.state().action,
+            Some(ResultCardAction::AskAgent {
+                prompt: prompt.into(),
+                name: "tests".into(),
+            })
+        );
+
+        let no_prompt = crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Working folder not found: /nope".into(),
+            prompt: None,
+        };
+        let h = error_card_harness(Some(no_prompt), true, true);
+        assert!(h
+            .query_by_label("Working folder not found: /nope")
+            .is_some());
+        assert!(h.query_by_label("Ask agent to run it").is_none());
+        assert!(h.query_by_label("Fix failed").is_some());
+
+        let h = error_card_harness(Some(with_prompt), false, true);
+        assert!(h.query_by_label("Could not run tests: nope").is_some());
+        assert!(h.query_by_label("Ask agent to run it").is_none());
+        assert!(
+            h.query_by_label("Fix failed").is_none(),
+            "both actions need the idle no-checks-running state"
+        );
+    }
+
+    #[test]
+    fn row_estimate_includes_one_and_two_line_local_check_errors() {
+        let one = crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        };
+        let two = crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests: ".to_string() + &"missing command detail ".repeat(20),
+            prompt: Some("Run this check".into()),
+        };
+        let drawn = |h: &egui_kittest::Harness<'static, ErrorCardState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        let mut heights = Vec::new();
+        for error in [one, two] {
+            let h = error_card_harness(Some(error.clone()), true, false);
+            let est = row_estimate_with_error(
+                Some(&h.ctx),
+                &h.state().data,
+                0,
+                true,
+                false,
+                CardMode::Full,
+                &h.state().media,
+                Some(&error),
+                true,
+                false,
+                760.0,
+            );
+            let height = drawn(&h);
+            assert!(
+                (height - est).abs() < 0.5,
+                "drawn {height} vs estimate {est}"
+            );
+            heights.push(height);
+        }
+        assert!(
+            heights[1] > heights[0] + 8.0,
+            "a two-line error is taller: {heights:?}"
+        );
+    }
+
+    struct FooterState {
+        data: TurnResultData,
+        files: Vec<FileChange>,
+        error: Option<crate::app::local_check::LocalCheckError>,
+        model: &'static str,
+        created_at: OffsetDateTime,
+        media: MediaCache,
+    }
+
+    fn footer_harness(
+        data: TurnResultData,
+        files: Vec<FileChange>,
+        error: Option<crate::app::local_check::LocalCheckError>,
+        model: &'static str,
+        width: f32,
+    ) -> egui_kittest::Harness<'static, FooterState> {
+        use egui_kittest::kittest::Queryable;
+        let state = FooterState {
+            data,
+            files,
+            error,
+            model,
+            created_at: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000),
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([width, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut FooterState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &state.files,
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                            local_check_name: None,
+                            local_check_error: state.error.as_ref(),
+                            can_ask_agent: true,
+                            triggered_by: Some((ProviderId::Claude, state.model, state.created_at)),
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(5);
+        if !changes_summary::is_expanded(&h.ctx, Uuid::nil()) {
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(5);
+        }
+        h
+    }
+
+    fn local_row(status: CheckStatus, name: &str, detail: &str, ended: OffsetDateTime) -> CheckRow {
+        CheckRow {
+            status,
+            name: name.into(),
+            description: String::new(),
+            detail: detail.into(),
+            detail_is_command: true,
+            started_at: Some(ended - Duration::seconds(2)),
+            ended_at: Some(ended),
+            no_tests: false,
+            was_failing: false,
+            output_call: Some(format!("local:{name}")),
+            tree: None,
+        }
+    }
+
+    struct UpdatedFooterState {
+        data: TurnResultData,
+        media: MediaCache,
+        triggered_by: Option<(ProviderId, &'static str, OffsetDateTime)>,
+    }
+
+    fn updated_footer_harness(
+        data: TurnResultData,
+        triggered_by: Option<(ProviderId, &'static str, OffsetDateTime)>,
+        width: f32,
+    ) -> egui_kittest::Harness<'static, UpdatedFooterState> {
+        use egui_kittest::kittest::Queryable;
+        let state = UpdatedFooterState {
+            data,
+            media: MediaCache::default(),
+            triggered_by,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([width, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut UpdatedFooterState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                            local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: state.triggered_by,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(5);
+        if !changes_summary::is_expanded(&h.ctx, Uuid::nil()) {
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(5);
+        }
+        h
+    }
+
+    fn updated_drawn_height(h: &egui_kittest::Harness<'static, UpdatedFooterState>) -> f32 {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                    Some(rect.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn row_estimate_includes_the_triggered_by_footer() {
+        use egui_kittest::kittest::Queryable;
+        let data = TurnResultData {
+            checks: vec![run_row(CheckStatus::Passed, "tests", "cargo test")],
+            ..Default::default()
+        };
+        let file = FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        };
+        let error = crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests: nope".into(),
+            prompt: Some("Run this check".into()),
+        };
+        let cases = [
+            ("checks only", Vec::new(), None, "opus-4", 760.0),
+            (
+                "checks with files",
+                vec![file.clone()],
+                None,
+                "opus-4",
+                760.0,
+            ),
+            (
+                "checks with files and error",
+                vec![file.clone()],
+                Some(error),
+                "opus-4",
+                760.0,
+            ),
+            (
+                "narrow card with a long model id",
+                vec![file],
+                None,
+                "claude-sonnet-4-5-20250929-thinking-high",
+                320.0,
+            ),
+        ];
+        let drawn = |h: &egui_kittest::Harness<'static, FooterState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        for (name, files, error, model, width) in cases {
+            let h = footer_harness(data.clone(), files.clone(), error.clone(), model, width);
+            assert!(h
+                .query_by_label(&(crate::i18n::EN.chat.checks_triggered_by_tip)(
+                    "Claude", model
+                ))
+                .is_some());
+            let created_at = h.state().created_at;
+            let (_, _, date_time) =
+                crate::chat::conversation::time_labels(created_at, &chrono::Local).unwrap();
+            assert!(h.query_all_by_label(&date_time).next().is_some());
+            let footer_rect = h.get_by_label(&date_time).rect();
+            let lines: Vec<[egui::Pos2; 2]> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::LineSegment { points, stroke }
+                        if stroke.color == divider_color() =>
+                    {
+                        Some(*points)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected_dividers = 1 + usize::from(!files.is_empty()) + 1;
+            assert_eq!(
+                lines.len(),
+                expected_dividers,
+                "{name}: under-row, checks/files and footer dividers"
+            );
+            let footer_line = lines.last().expect("footer divider");
+            assert!(
+                (footer_rect.top() - footer_line[0].y - CHECKS_FILES_DIVIDER / 2.0).abs() < 0.5,
+                "{name}: footer divider sits right above the footer row without extra gap"
+            );
+            assert!(footer_line[0].y < footer_rect.top());
+            let mut clock_shape = None;
+            let mut label_shape = None;
+            for clipped in &h.output().shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    let drawn = text.galley.text();
+                    if drawn == date_time {
+                        clock_shape = Some((clipped.clip_rect, text));
+                    } else if drawn == (crate::i18n::EN.chat.checks_triggered_by)(model) {
+                        label_shape = Some((clipped.clip_rect, text));
+                    }
+                }
+            }
+            let (clock_clip, clock_text) = clock_shape.expect("the footer date is drawn");
+            let clock_rect = egui::Rect::from_min_size(clock_text.pos, clock_text.galley.size());
+            assert!(
+                clock_clip.contains_rect(clock_rect),
+                "{name}: the clock is cut off: {clock_rect:?} outside {clock_clip:?}"
+            );
+            assert!(
+                clock_rect.max.x <= width + 0.5,
+                "{name}: the clock runs past the card: {clock_rect:?} in {width}"
+            );
+            let (label_clip, label_text) = label_shape.expect("the model label is drawn");
+            let label_rect = egui::Rect::from_min_size(label_text.pos, label_text.galley.size());
+            assert!(
+                label_rect.max.x <= clock_rect.min.x - 1.0,
+                "{name}: the label {label_rect:?} overlaps the clock {clock_rect:?}"
+            );
+            assert!(
+                label_clip.contains_rect(label_rect),
+                "{name}: the label runs outside its clip"
+            );
+            if width < 400.0 {
+                assert!(
+                    label_text.galley.elided,
+                    "{name}: the narrow label should truncate its long model id"
+                );
+            }
+            let est = row_estimate_with_error(
+                Some(&h.ctx),
+                &data,
+                files.len(),
+                true,
+                false,
+                CardMode::Full,
+                &h.state().media,
+                error.as_ref(),
+                true,
+                true,
+                width,
+            );
+            let height = drawn(&h);
+            assert!(
+                (height - est).abs() < 0.5,
+                "{name}: drawn {height} vs estimate {est}"
+            );
+        }
+    }
+
+    #[test]
+    fn row_estimate_matches_inline_fix_and_error_actions() {
+        use egui_kittest::kittest::Queryable;
+        let row = |status, name: &str| run_row(status, name, "cargo test");
+        let error = |name: &str, prompt: bool| crate::app::local_check::LocalCheckError {
+            name: name.into(),
+            message: format!("Could not run {name}: nope"),
+            prompt: prompt.then(|| format!("Run {name}")),
+        };
+        let file = FileChange {
+            path: PathBuf::from("/tmp/a.rs"),
+            added: 1,
+            removed: 0,
+            calls: Vec::new(),
+            owner: Owner::Own,
+        };
+        type InlineCase = (
+            &'static str,
+            Vec<CheckRow>,
+            Vec<FileChange>,
+            Option<crate::app::local_check::LocalCheckError>,
+            f32,
+        );
+        let cases: Vec<InlineCase> = vec![
+            (
+                "failed and passed with error on the failed row",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![],
+                Some(error("unit", true)),
+                760.0,
+            ),
+            (
+                "failed and passed with error on the passed row",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![file.clone()],
+                Some(error("style", true)),
+                760.0,
+            ),
+            (
+                "failed and passed with fallback both-button error and files",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![file.clone()],
+                Some(error("missing", true)),
+                760.0,
+            ),
+            (
+                "failed and passed with fallback Fix-only error and files",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![file.clone()],
+                Some(error("missing", false)),
+                760.0,
+            ),
+            (
+                "two failures and a pass with error on second failure",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Failed, "e2e"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![],
+                Some(error("e2e", true)),
+                760.0,
+            ),
+            (
+                "failed and passed without error (Fix only)",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![file.clone()],
+                None,
+                760.0,
+            ),
+            (
+                "passed with error (Ask only)",
+                vec![row(CheckStatus::Passed, "style")],
+                vec![],
+                Some(error("style", true)),
+                760.0,
+            ),
+            (
+                "passed without error (neither)",
+                vec![row(CheckStatus::Passed, "style")],
+                vec![],
+                None,
+                760.0,
+            ),
+            (
+                "narrow card with failed and passed rows, error and files",
+                vec![
+                    row(CheckStatus::Failed, "unit"),
+                    row(CheckStatus::Passed, "style"),
+                ],
+                vec![file],
+                Some(error("unit", true)),
+                320.0,
+            ),
+        ];
+        let drawn = |h: &egui_kittest::Harness<'static, FooterState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        for (name, checks, files, error, width) in cases {
+            let has_failed = checks.iter().any(|row| row.status == CheckStatus::Failed);
+            let has_prompt = error.as_ref().is_some_and(|error| error.prompt.is_some());
+            let data = TurnResultData {
+                checks,
+                ..Default::default()
+            };
+            let h = footer_harness(data.clone(), files.clone(), error.clone(), "opus-4", width);
+            assert_eq!(
+                h.query_by_label(crate::i18n::EN.chat.checks_fix_failed)
+                    .is_some(),
+                has_failed,
+                "{name}: Fix failed"
+            );
+            assert_eq!(
+                h.query_by_label(crate::i18n::EN.chat.checks_ask_agent)
+                    .is_some(),
+                has_prompt,
+                "{name}: Ask agent to run it"
+            );
+            if let (Some(ask), Some(fix)) = (
+                h.query_by_label(crate::i18n::EN.chat.checks_ask_agent),
+                h.query_by_label(crate::i18n::EN.chat.checks_fix_failed),
+            ) {
+                let ask = ask.rect();
+                let fix = fix.rect();
+                assert!(
+                    (ask.center().y - fix.center().y).abs() < 0.5,
+                    "{name}: both buttons share one row"
+                );
+                assert!(ask.right() <= fix.left(), "{name}: Ask is left of Fix");
+                assert!(
+                    (fix.left() - ask.right() - 6.0).abs() < 0.5,
+                    "{name}: 6 px gap between buttons"
+                );
+                assert!(
+                    fix.right() <= width + 0.5,
+                    "{name}: both buttons fit in {width}: {ask:?} {fix:?}"
+                );
+            }
+            let est = row_estimate_with_error(
+                Some(&h.ctx),
+                &data,
+                files.len(),
+                true,
+                false,
+                CardMode::Full,
+                &h.state().media,
+                error.as_ref(),
+                true,
+                true,
+                width,
+            );
+            let height = drawn(&h);
+            assert!(
+                (height - est).abs() < 0.5,
+                "{name}: drawn {height} vs estimate {est}"
+            );
+        }
+    }
+
+    #[test]
+    fn last_updated_shows_the_later_play_time_under_triggered_by() {
+        use egui_kittest::kittest::Queryable;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let first = base + Duration::seconds(100);
+        let later = first + Duration::seconds(7_200);
+        let triggered = (ProviderId::Claude, "opus-4", base + Duration::seconds(20));
+        let data = TurnResultData {
+            checks: vec![
+                local_row(CheckStatus::Failed, "tests", "cargo test", first),
+                local_row(CheckStatus::Passed, "lint", "cargo fmt --check", later),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(data.last_updated(), Some(later));
+        let mut h = updated_footer_harness(data.clone(), Some(triggered), 760.0);
+        let (_, _, trigger_date) =
+            crate::chat::conversation::time_labels(triggered.2, &chrono::Local).unwrap();
+        let (_, full, later_date) =
+            crate::chat::conversation::time_labels(later, &chrono::Local).unwrap();
+        let (_, _, first_date) =
+            crate::chat::conversation::time_labels(first, &chrono::Local).unwrap();
+        let updated_label = (crate::i18n::EN.chat.checks_last_updated)(&later_date);
+        assert!(h
+            .query_by_label(&(crate::i18n::EN.chat.checks_triggered_by_tip)(
+                "Claude", "opus-4"
+            ))
+            .is_some());
+        assert!(h.query_by_label(&updated_label).is_some());
+        assert!(h.query_by_label(&first_date).is_none(), "older run hidden");
+        let trigger_rect = h.get_by_label(&trigger_date).rect();
+        let updated_rect = h.get_by_label(&updated_label).rect();
+        assert!(
+            updated_rect.min.y >= trigger_rect.max.y - 0.5,
+            "last updated sits below the triggered date"
+        );
+        assert!(
+            (updated_rect.max.x - trigger_rect.max.x).abs() < 0.5,
+            "last updated is right-aligned under the date"
+        );
+        h.hover_at(updated_rect.center());
+        h.run_steps(45);
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &h.output().shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text.contains(&full)),
+            "last updated shows the full date on hover: {texts:?}"
+        );
+        let est = row_estimate_with_error(
+            Some(&h.ctx),
+            &data,
+            0,
+            true,
+            false,
+            CardMode::Full,
+            &h.state().media,
+            None,
+            true,
+            true,
+            760.0,
+        );
+        let drawn = updated_drawn_height(&h);
+        assert!(
+            (drawn - est).abs() < 0.5,
+            "both lines drawn {drawn} vs estimate {est}"
+        );
+    }
+
+    #[test]
+    fn last_updated_stands_alone_after_skipped_checks_and_at_320px() {
+        use egui_kittest::kittest::Queryable;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let later = base + Duration::seconds(120);
+        let (_, _, date) = crate::chat::conversation::time_labels(later, &chrono::Local).unwrap();
+        let updated_label = (crate::i18n::EN.chat.checks_last_updated)(&date);
+        let triggered = (ProviderId::Claude, "opus-4", base + Duration::seconds(20));
+        let triggered_label = (crate::i18n::EN.chat.checks_triggered_by_tip)("Claude", "opus-4");
+        let cases = [
+            (
+                "no play result",
+                vec![run_row(CheckStatus::Passed, "tests", "cargo test")],
+                Some(triggered),
+                760.0,
+                false,
+            ),
+            (
+                "only the last updated line",
+                vec![local_row(CheckStatus::Passed, "tests", "cargo test", later)],
+                None,
+                760.0,
+                true,
+            ),
+            (
+                "skipped turn then local play",
+                vec![local_row(CheckStatus::NotRun, "tests", "cargo test", later)],
+                None,
+                760.0,
+                true,
+            ),
+            (
+                "both lines at 320 px",
+                vec![local_row(CheckStatus::Passed, "tests", "cargo test", later)],
+                Some(triggered),
+                320.0,
+                true,
+            ),
+        ];
+        for (name, checks, triggered, width, has_updated) in cases {
+            let data = TurnResultData {
+                checks,
+                ..Default::default()
+            };
+            let h = updated_footer_harness(data.clone(), triggered, width);
+            assert_eq!(
+                h.query_by_label(&updated_label).is_some(),
+                has_updated,
+                "{name}: Last updated line"
+            );
+            assert_eq!(
+                h.query_by_label(&triggered_label).is_some(),
+                triggered.is_some(),
+                "{name}: Triggered by line"
+            );
+            if has_updated {
+                let rect = h.get_by_label(&updated_label).rect();
+                assert!(
+                    rect.max.x <= width + 0.5,
+                    "{name}: last updated fits in {width}: {rect:?}"
+                );
+            }
+            let est = row_estimate_with_error(
+                Some(&h.ctx),
+                &data,
+                0,
+                true,
+                false,
+                CardMode::Full,
+                &h.state().media,
+                None,
+                true,
+                triggered.is_some(),
+                width,
+            );
+            let drawn = updated_drawn_height(&h);
+            assert!(
+                (drawn - est).abs() < 0.5,
+                "{name}: drawn {drawn} vs estimate {est}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_rerun_that_proves_nothing_keeps_last_updated_empty() {
+        let failed = shell_turn(
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+            Some("fail | tests | Tests | cargo test"),
+        );
+        let ended = failed.last().unwrap().created_at;
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let run = xade_core::LocalCheckRun {
+            id: "zero".into(),
+            session_id: xade_core::SessionId::new(),
+            command: "cargo test".into(),
+            exit_code: Some(0),
+            output: zero.into(),
+            started_at: ended + Duration::seconds(10),
+            ended_at: ended + Duration::seconds(11),
+            tree_print: None,
+            output_cut: false,
+        };
+        let mut cache = ResultCardCache::default();
+        let merged = cache
+            .get_with_later(
+                &failed,
+                &[],
+                std::slice::from_ref(&run),
+                Path::new("/tmp"),
+                ProviderId::Claude,
+                &HashSet::new(),
+            )
+            .clone();
+        assert_eq!(row_named(&merged, "tests").status, CheckStatus::Failed);
+        assert_eq!(merged.last_updated(), None);
+    }
+
+    #[test]
+    fn clicking_an_inline_action_keeps_the_card_height_in_the_click_frame() {
+        use egui_kittest::kittest::Queryable;
+        struct ClickState {
+            data: TurnResultData,
+            error: Option<crate::app::local_check::LocalCheckError>,
+            media: MediaCache,
+            action: Option<ResultCardAction>,
+        }
+        let error = crate::app::local_check::LocalCheckError {
+            name: "unit".into(),
+            message: "Could not run unit: boom".into(),
+            prompt: Some("Run unit".into()),
+        };
+        let harness =
+            |checks: Vec<CheckRow>, error: Option<crate::app::local_check::LocalCheckError>| {
+                let state = ClickState {
+                    data: TurnResultData {
+                        checks,
+                        ..Default::default()
+                    },
+                    error,
+                    media: MediaCache::default(),
+                    action: None,
+                };
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size([760.0, 800.0])
+                    .with_context_setup(theme::apply)
+                    .build_ui_state(
+                        |ui, state: &mut ClickState| {
+                            let out = show(
+                                ui,
+                                &state.media,
+                                CardView {
+                                    id: Uuid::nil(),
+                                    data: &state.data,
+                                    cwd: Path::new("/tmp"),
+                                    workspace_last_edit: None,
+                                    app_started_at: OffsetDateTime::UNIX_EPOCH,
+                                    files: &[],
+                                    source: Source::Edits,
+                                    reviewers: &[],
+                                    review: ReviewState::Idle,
+                                    owner: ShaderOwner::None,
+                                    mode: CardMode::Full,
+                                    checks_enabled: true,
+                                    current: true,
+                                    busy: false,
+                                    checks_loading: false,
+                                    running_checks: &[],
+                                    local_check_name: None,
+                                    local_check_error: state.error.as_ref(),
+                                    can_ask_agent: true,
+                                    triggered_by: Some((
+                                        ProviderId::Claude,
+                                        "opus-4",
+                                        OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_040),
+                                    )),
+                                },
+                            );
+                            if let Some(action) = out.action {
+                                state.action = Some(action);
+                            }
+                        },
+                        state,
+                    );
+                h.run_steps(2);
+                let t = &crate::i18n::EN.chat;
+                if h.query_by_label(t.result_show_checks_files).is_some() {
+                    h.get_by_label(t.result_show_checks_files).click();
+                    h.run_steps(2);
+                }
+                h
+            };
+        let drawn = |h: &egui_kittest::Harness<'static, ClickState>| -> f32 {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                        Some(rect.rect.height())
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        let cases = [
+            (
+                "Play",
+                vec![
+                    run_row(CheckStatus::Failed, "unit", "cargo test"),
+                    run_row(CheckStatus::Passed, "lint", "cargo fmt --check"),
+                ],
+                None,
+                (crate::i18n::EN.chat.checks_run_local_tip)("unit", "cargo test"),
+                "run_local",
+            ),
+            (
+                "Ask agent to run it",
+                vec![
+                    run_row(CheckStatus::Failed, "unit", "cargo test"),
+                    run_row(CheckStatus::Passed, "lint", "cargo fmt --check"),
+                ],
+                Some(error.clone()),
+                crate::i18n::EN.chat.checks_ask_agent.to_string(),
+                "ask_agent",
+            ),
+            (
+                "Fix failed",
+                vec![
+                    run_row(CheckStatus::Failed, "unit", "cargo test"),
+                    run_row(CheckStatus::Failed, "e2e", "cargo test"),
+                    run_row(CheckStatus::Passed, "lint", "cargo fmt --check"),
+                ],
+                None,
+                crate::i18n::EN.chat.checks_fix_failed.to_string(),
+                "fix_failed",
+            ),
+        ];
+        for (name, checks, error, label, action) in cases {
+            let mut h = harness(checks, error);
+            let before = drawn(&h);
+            h.get_by_label(&label).click();
+            h.run_steps(1);
+            assert_eq!(drawn(&h), before, "{name}: click frame height");
+            assert!(h.state().action.is_some(), "{name}: the click was handled");
+            let handled = match h.state().action.as_ref() {
+                Some(ResultCardAction::RunLocal { .. }) => "run_local",
+                Some(ResultCardAction::AskAgent { .. }) => "ask_agent",
+                Some(ResultCardAction::FixFailed { .. }) => "fix_failed",
+                other => panic!("{name}: unexpected action {other:?}"),
+            };
+            assert_eq!(handled, action, "{name}");
+            h.run_steps(1);
+            assert_eq!(drawn(&h), before, "{name}: settled height");
+        }
     }
 }

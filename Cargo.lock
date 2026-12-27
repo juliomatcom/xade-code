@@ -6945,7 +6945,7 @@ dependencies = [
 
 [[package]]
 name = "xade"
-version = "0.63.1"
+version = "0.63.3"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -6964,6 +6964,7 @@ dependencies = [
  "ignore",
  "image",
  "latex-rust",
+ "libc",
  "nucleo-matcher",
  "portable-pty",
  "pulldown-cmark",

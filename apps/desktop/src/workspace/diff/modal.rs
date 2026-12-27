@@ -16,6 +16,8 @@ use crate::workspace::diff::model::{Cell, DiffData, Kind, Row};
 use crate::workspace::editor::SYNTAX;
 
 const GUTTER: f32 = 44.0;
+/// Lines longer than this skip syntect highlighting, which can stall on long Markdown.
+const MAX_HIGHLIGHT_BYTES: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ModalAction {
@@ -522,28 +524,10 @@ fn paint_cell(
         egui::pos2(rect.left() + GUTTER - 6.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         cell.line_no.to_string(),
-        font,
+        font.clone(),
         theme::text_muted(),
     );
-    let mut job = highlight_with(
-        ui.ctx(),
-        ui.style(),
-        code_theme,
-        &cell.text,
-        language,
-        &SYNTAX,
-    );
-    if cell.kind != Kind::Same {
-        legible_on_diff(&mut job, bg, cell.kind);
-    }
-    if !cell.highlights.is_empty() && cell.kind != Kind::Same {
-        let emphasis = match cell.kind {
-            Kind::Add => blend_over(theme::diff_add_bg(), theme::ok(), 0.28),
-            Kind::Del => blend_over(theme::diff_del_bg(), theme::danger(), 0.30),
-            Kind::Same => Color32::TRANSPARENT,
-        };
-        job = apply_highlights(job, &cell.highlights, emphasis, theme::text_muted());
-    }
+    let job = cell_job(ui.ctx(), ui.style(), cell, bg, language, code_theme, &font);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let code_rect =
         egui::Rect::from_min_max(egui::pos2(rect.left() + GUTTER, rect.top()), rect.max);
@@ -552,6 +536,40 @@ fn paint_cell(
         rect.center().y - galley.size().y / 2.0,
     );
     ui.painter_at(code_rect).galley(pos, galley, theme::text());
+}
+
+/// The layout of one cell: syntax-highlighted for ordinary lines, plain for very long ones so
+/// syntect never stalls the frame, with inline word highlights kept in both cases.
+fn cell_job(
+    ctx: &egui::Context,
+    style: &egui::Style,
+    cell: &Cell,
+    bg: Color32,
+    language: &str,
+    code_theme: &CodeTheme,
+    font: &egui::FontId,
+) -> LayoutJob {
+    let mut job = if cell.text.len() <= MAX_HIGHLIGHT_BYTES {
+        let mut job = highlight_with(ctx, style, code_theme, &cell.text, language, &SYNTAX);
+        if cell.kind != Kind::Same {
+            legible_on_diff(&mut job, bg, cell.kind);
+        }
+        job
+    } else {
+        LayoutJob::single_section(
+            cell.text.clone(),
+            egui::TextFormat::simple(font.clone(), theme::text()),
+        )
+    };
+    if !cell.highlights.is_empty() && cell.kind != Kind::Same {
+        let emphasis = match cell.kind {
+            Kind::Add => blend_over(theme::diff_add_bg(), theme::ok(), 0.28),
+            Kind::Del => blend_over(theme::diff_del_bg(), theme::danger(), 0.30),
+            Kind::Same => Color32::TRANSPARENT,
+        };
+        job = apply_highlights(job, &cell.highlights, emphasis, theme::text_muted());
+    }
+    job
 }
 
 /// Syntax colors are picked for a neutral background: on a red or green diff row a red or green
@@ -717,6 +735,109 @@ fn apply_highlights(
 mod tests {
     use super::*;
     use egui::TextFormat;
+
+    fn cell(text: &str, kind: Kind, highlights: Vec<Range<usize>>) -> Cell {
+        Cell {
+            line_no: 1,
+            text: text.to_string(),
+            kind,
+            highlights,
+        }
+    }
+
+    fn test_job(
+        text: &str,
+        kind: Kind,
+        highlights: Vec<Range<usize>>,
+        bg: Color32,
+    ) -> (LayoutJob, egui::FontId) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut job = None;
+        let mut font = None;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let style = ui.style();
+            let code_theme = CodeTheme::from_style(style);
+            let monospace = TextStyle::Monospace.resolve(style);
+            job = Some(cell_job(
+                ui.ctx(),
+                style,
+                &cell(text, kind, highlights.clone()),
+                bg,
+                "md",
+                &code_theme,
+                &monospace,
+            ));
+            font = Some(monospace);
+        });
+        out.drop_without_applying_deltas();
+        (job.expect("job"), font.expect("font"))
+    }
+
+    fn markdown_job(text: &str) -> (LayoutJob, egui::FontId) {
+        test_job(text, Kind::Same, Vec::new(), Color32::TRANSPARENT)
+    }
+
+    #[test]
+    fn a_256_byte_markdown_line_is_syntax_highlighted() {
+        let base = "## Heading with **bold** and `code` [link](https://example.com) ";
+        let text = format!("{base}{}", "a".repeat(256 - base.len()));
+        assert_eq!(text.len(), MAX_HIGHLIGHT_BYTES);
+        let (job, _) = markdown_job(&text);
+        assert_eq!(job.text, text);
+        assert!(
+            job.sections.len() > 1,
+            "syntect splits the line into colored sections: {:?}",
+            job.sections
+        );
+        let colors: std::collections::HashSet<_> =
+            job.sections.iter().map(|s| s.format.color).collect();
+        assert!(colors.len() > 1, "tokens get syntax colors: {colors:?}");
+    }
+
+    #[test]
+    fn a_257_byte_markdown_line_stays_plain_without_syntect() {
+        let base = "## Heading with **bold** and `code` [link](https://example.com) ";
+        let text = format!("{base}{}", "a".repeat(257 - base.len()));
+        assert_eq!(text.len(), MAX_HIGHLIGHT_BYTES + 1);
+        let (job, font) = markdown_job(&text);
+        assert_eq!(job.text, text);
+        assert_eq!(job.sections.len(), 1, "no syntax sections past the cap");
+        assert_eq!(job.sections[0].format.color, theme::text());
+        assert_eq!(job.sections[0].format.font_id, font);
+    }
+
+    #[test]
+    fn a_long_changed_line_keeps_exact_inline_highlights_after_multibyte_text() {
+        let changed = "CHANGED_WORD";
+        let prefix = format!("{}é {}", "a".repeat(150), "b".repeat(80));
+        let text = format!("{prefix}{changed} tail {}", "c".repeat(100));
+        assert!(text.len() > MAX_HIGHLIGHT_BYTES);
+        let start = text.find(changed).expect("changed word");
+        let range = start..start + changed.len();
+        let bg = theme::diff_add_bg();
+        let (job, _) = test_job(&text, Kind::Add, vec![range.clone()], bg);
+        assert_eq!(job.text, text);
+        let emphasis = blend_over(bg, theme::ok(), 0.28);
+        let highlighted: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == emphasis)
+            .collect();
+        assert_eq!(
+            highlighted.len(),
+            1,
+            "one emphasized span: {:?}",
+            job.sections
+        );
+        let selected = highlighted[0].byte_range.start.0..highlighted[0].byte_range.end.0;
+        assert_eq!(selected, range);
+        assert_eq!(&job.text[selected], changed);
+        assert!(
+            start > "é".len(),
+            "the highlight lies past the multibyte character"
+        );
+    }
 
     #[test]
     fn the_marks_gutter_never_meets_the_code() {
