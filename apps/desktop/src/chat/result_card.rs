@@ -482,10 +482,7 @@ fn drawer_height(
         if has_checks || has_files || has_error {
             height += CHECKS_FILES_DIVIDER;
         }
-        if has_folders {
-            height += CHECK_DIR_HEIGHT;
-        }
-        if show_triggered {
+        if has_folders || show_triggered {
             height += TRIGGERED_BY_HEIGHT;
         }
         if show_updated {
@@ -2046,11 +2043,18 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 if has_checks || has_files || has_error {
                     drawer_divider(ui);
                 }
-                if let Some(folders) = &folders {
-                    folder_row(ui, view.id, folders, view.cwd);
-                }
                 if let Some((provider, model, created_at)) = triggered_by {
-                    triggered_by_row(ui, view.id, provider, model, created_at);
+                    triggered_by_row(
+                        ui,
+                        view.id,
+                        provider,
+                        model,
+                        created_at,
+                        folders.as_ref(),
+                        view.cwd,
+                    );
+                } else if let Some(folders) = &folders {
+                    folder_row(ui, view.id, folders, view.cwd);
                 }
                 if let Some(at) = last_updated {
                     last_updated_row(ui, view.id, at);
@@ -2332,10 +2336,16 @@ fn fit_footer_label(
     }
 }
 
-fn folder_row(ui: &mut egui::Ui, id: Uuid, folders: &FooterFolders, cwd: &Path) {
-    let width = ui.available_width().max(1.0);
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, CHECK_DIR_HEIGHT), egui::Sense::hover());
+fn paint_folder_span(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    rect: egui::Rect,
+    folders: &FooterFolders,
+    cwd: &Path,
+) {
+    if rect.width() < CHECK_DIR_ICON + 4.0 {
+        return;
+    }
     let response = ui.interact(
         rect,
         egui::Id::unique(("result_folder_row", id)),
@@ -2394,6 +2404,13 @@ fn folder_row(ui: &mut egui::Ui, id: Uuid, folders: &FooterFolders, cwd: &Path) 
     let _ = response.on_hover_text(tooltip);
 }
 
+fn folder_row(ui: &mut egui::Ui, id: Uuid, folders: &FooterFolders, cwd: &Path) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, CHECK_DIR_HEIGHT), egui::Sense::hover());
+    paint_folder_span(ui, id, rect, folders, cwd);
+}
+
 /// The provider's CLI display name, as its provider implementation reports it.
 fn provider_cli_name(provider: ProviderId) -> &'static str {
     match provider {
@@ -2418,14 +2435,17 @@ fn drawer_divider(ui: &mut egui::Ui) {
     ui.add_space(CHECKS_FILES_DIVIDER);
 }
 
-/// The last drawer row: the CLI's 14 px mark, the model that ran the checks, and the turn's
-/// completion clock right-aligned (with the full date on hover).
+/// The last drawer row: the CLI's 14 px mark, the model that ran the checks, optional inline
+/// folder and branch, and the turn's completion clock right-aligned (with the full date on hover).
+#[allow(clippy::too_many_arguments)]
 fn triggered_by_row(
     ui: &mut egui::Ui,
     id: Uuid,
     provider: ProviderId,
     model: &str,
     created_at: OffsetDateTime,
+    folders: Option<&FooterFolders>,
+    cwd: &Path,
 ) {
     let width = ui.available_width().max(1.0);
     let (rect, _) =
@@ -2492,8 +2512,24 @@ fn triggered_by_row(
         rect.left()
     };
     let label_right = (time_left - 6.0).max(rect.left());
+    let avail = (label_right - text_x).max(1.0);
+    let label_max_w = if folders.is_some() {
+        let natural_w = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), muted)
+            .size()
+            .x;
+        let min_folder_room = 80.0_f32.min(avail * 0.45);
+        if natural_w + min_folder_room > avail {
+            (avail - min_folder_room).max(1.0)
+        } else {
+            natural_w.min(avail)
+        }
+    } else {
+        avail
+    };
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = (label_right - text_x).max(1.0);
+    job.wrap.max_width = label_max_w;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('\u{2026}');
@@ -2501,19 +2537,20 @@ fn triggered_by_row(
         &label,
         0.0,
         egui::TextFormat {
-            font_id: font,
+            font_id: font.clone(),
             color: muted,
             ..Default::default()
         },
     );
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let triggered_end = (text_x + galley.size().x).min(label_right);
     let label_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left(), rect.top()),
-        egui::pos2(label_right, rect.bottom()),
+        egui::pos2(triggered_end, rect.bottom()),
     );
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(text_x, rect.top()),
-        egui::pos2(label_right, rect.bottom()),
+        egui::pos2(triggered_end, rect.bottom()),
     );
     ui.painter().with_clip_rect(label_clip).galley(
         egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
@@ -2527,6 +2564,24 @@ fn triggered_by_row(
     );
     label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
     let _ = label_response.on_hover_text(&full);
+    if let Some(folders) = folders {
+        let sep = " \u{00b7} ";
+        let sep_galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(sep.to_owned(), font, muted));
+        let sep_w = sep_galley.size().x;
+        let folder_x = triggered_end + sep_w;
+        if label_right - folder_x >= CHECK_DIR_ICON + 4.0 {
+            ui.painter().galley(
+                egui::pos2(triggered_end, rect.center().y - sep_galley.size().y / 2.0),
+                sep_galley,
+                muted,
+            );
+            let folder_rect = egui::Rect::from_min_max(
+                egui::pos2(folder_x, rect.top()),
+                egui::pos2(label_right, rect.bottom()),
+            );
+            paint_folder_span(ui, id, folder_rect, folders, cwd);
+        }
+    }
 }
 
 /// The second drawer footer line: when a local rerun last updated the checks, right-aligned
@@ -8406,6 +8461,56 @@ mod tests {
         assert!(
             (est - est_without - (CHECKS_FILES_DIVIDER + CHECK_DIR_HEIGHT)).abs() < 0.5,
             "folder row and its divider: {est} vs {est_without}"
+        );
+
+        // When Triggered by is also present, folder + branch share the same single footer row.
+        let h_both = updated_footer_harness(
+            data.clone(),
+            Some((ProviderId::Claude, "claude-opus-5-6", base)),
+            760.0,
+        );
+        let drawn_both = h_both
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                    Some(rect.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        let est_both = row_estimate_with_error(
+            Some(&h_both.ctx),
+            &data,
+            0,
+            true,
+            false,
+            CardMode::Full,
+            &media,
+            None,
+            true,
+            true,
+            760.0,
+        );
+        assert!(
+            (drawn_both - est_both).abs() < 0.5,
+            "combined footer drawn {drawn_both} vs estimate {est_both}"
+        );
+        assert!(
+            (est_both - est).abs() < 0.5,
+            "inline folder adds no extra row over triggered_by: {est_both} vs {est}"
+        );
+        let texts = drawn_texts(&h_both);
+        assert!(
+            texts.iter().any(|t| t.contains("claude-opus-5-6")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("tmp") && t.contains("main")),
+            "{texts:?}"
         );
     }
 }
