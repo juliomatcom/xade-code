@@ -490,6 +490,11 @@ impl egui::Plugin for SelectionWatcher {
                 }
             }
         }
+        // An empty copy would wipe the clipboard.
+        output
+            .platform_output
+            .commands
+            .retain(|c| !matches!(c, OutputCommand::CopyText(text) if text.is_empty()));
         let Some(pos) = ctx.data_mut(|d| d.remove_temp::<Pos2>(Id::unique(READING))) else {
             return;
         };
@@ -1251,6 +1256,23 @@ mod tests {
         });
         out.drop_without_applying_deltas();
         assert_eq!(copied.as_deref(), Some("alpha:\nquote"));
+    }
+
+    #[test]
+    fn copying_only_a_break_mark_copies_nothing() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SelectionWatcher::default());
+        let mark = crate::chat::rich::markdown::BREAK_MARK;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().copy_text(mark.to_string());
+        });
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| matches!(c, OutputCommand::CopyText(_)));
+        out.drop_without_applying_deltas();
+        assert!(!copied);
     }
 
     #[test]
