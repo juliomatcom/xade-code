@@ -226,8 +226,9 @@ impl TurnPlans {
                 }
             };
             let data = caches.result_cards.get(turn, cwd, provider, caches.running);
+            let ran_checks = data.ran_checks();
             // A turn that ran checks keeps its row when a newer turn takes the full card.
-            let reported = data.reported || data.background || data.ran_checks();
+            let reported = data.reported || data.background || ran_checks;
             let kind = card_kind(
                 has_files,
                 code_changed,
@@ -238,8 +239,12 @@ impl TurnPlans {
             let next_end_at = finished
                 .get(k + 1)
                 .map(|&(_, next)| messages[next].created_at);
-            let triggered_by = turn_model_for(turn_models, end_at, next_end_at)
-                .map(|model| (model.provider_id, model.model_id.clone(), model.created_at));
+            let triggered_by = if ran_checks {
+                turn_model_for(turn_models, end_at, next_end_at)
+                    .map(|model| (model.provider_id, model.model_id.clone(), model.created_at))
+            } else {
+                None
+            };
             facts.push((start, end, kind, reported, triggered_by));
         }
         let decisions: Vec<(Option<TurnCardKind>, bool)> = facts
@@ -515,14 +520,11 @@ impl TurnView<'_> {
             None
         };
         let triggered_by = match &result {
-            Some((mode, data))
-                if matches!(mode, CardMode::Full | CardMode::Row) && data.ran_checks() =>
-            {
-                self.plan
-                    .triggered_by
-                    .as_ref()
-                    .map(|(provider, model, at)| (*provider, model.as_str(), *at))
-            }
+            Some((CardMode::Full | CardMode::Row, _)) => self
+                .plan
+                .triggered_by
+                .as_ref()
+                .map(|(provider, model, at)| (*provider, model.as_str(), *at)),
             _ => None,
         };
         let spec = RowSpec {
@@ -734,7 +736,8 @@ mod tests {
             user.created_at = at - time::Duration::seconds(2);
             let mut assistant = msg();
             assistant.role = Role::Assistant;
-            assistant.content_text = "done".into();
+            assistant.content_text =
+                "done\n\n```checks\nfail | tests | Tests | cargo test\n```".into();
             assistant.created_at = at;
             out.push(user);
             out.push(assistant);
@@ -827,6 +830,21 @@ mod tests {
     }
 
     #[test]
+    fn skipped_checks_never_get_a_triggered_by_model() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let mut messages = test_turn_messages(&[base]);
+        messages.last_mut().unwrap().content_text =
+            "done\n\n```checks\nskip | tests | Tests | cargo test\n```".into();
+        let models = vec![test_model(
+            ProviderId::Claude,
+            "opus-4",
+            base + time::Duration::seconds(1),
+        )];
+        let plans = test_plans(&messages, &models);
+        assert_eq!(plans.of_message(0).unwrap().triggered_by, None);
+    }
+
+    #[test]
     fn a_follow_up_prompt_before_the_usage_row_still_matches() {
         let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
         let (t1, t2) = (base, base + time::Duration::seconds(100));
@@ -837,7 +855,7 @@ mod tests {
         user.created_at = t1 + time::Duration::seconds(5);
         let mut assistant = msg();
         assistant.role = Role::Assistant;
-        assistant.content_text = "done".into();
+        assistant.content_text = "done\n\n```checks\nfail | tests | Tests | cargo test\n```".into();
         assistant.created_at = t2;
         messages.push(user);
         messages.push(assistant);

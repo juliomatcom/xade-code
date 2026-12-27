@@ -2930,6 +2930,94 @@ fn a_local_check_done_after_cancel_or_rewind_stores_nothing() {
 }
 
 #[test]
+fn last_updated_after_reloading_check_runs_keeps_the_stored_date() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    let workspace = Workspace {
+        id: ws,
+        root_path: dir.clone(),
+        display_name: "workspace".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    session.workspace_id = ws;
+    app.home.workspaces = vec![workspace.clone()];
+    app.writer
+        .send(WriteOp::UpsertWorkspace(workspace))
+        .unwrap();
+    app.writer
+        .send(WriteOp::InsertSession(session.clone()))
+        .unwrap();
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(60);
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session = session;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    let user = crate::app::session_vm::new_message_at(&vm, Role::User, "go".into(), None, base);
+    let mut call = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolCall,
+        String::new(),
+        Some("c1".into()),
+        base + time::Duration::seconds(1),
+    );
+    call.tool_name = Some("Bash".into());
+    call.tool_payload_json = Some(r#"{"command":"cargo test"}"#.into());
+    let mut result = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolResult,
+        "test result: FAILED. 1 failed".into(),
+        Some("c1".into()),
+        base + time::Duration::seconds(2),
+    );
+    result.is_error = true;
+    let reply = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::Assistant,
+        "done\n\n```checks\nfail | tests | Tests | cargo test\n```".into(),
+        None,
+        base + time::Duration::seconds(3),
+    );
+    vm.messages = vec![user, call, result, reply];
+    let messages = vm.messages.clone();
+    let started = base + time::Duration::seconds(10);
+    let run = local_run_fixture(sid, "run-1", "cargo test", Some(0), started);
+    vm.local_check = Some(running_local("run-1", "tests", "cargo test"));
+    app.sessions.insert(sid, vm);
+    app.on_msg(local_done(sid, "run-1", run.clone()));
+    app.writer.flush().unwrap();
+    let stored = rt.block_on(app.reader.check_runs(sid)).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].ended_at.unix_timestamp(),
+        run.ended_at.unix_timestamp()
+    );
+    app.on_msg(UiMsg::LocalCheckRuns {
+        session: sid,
+        runs: stored.clone(),
+    });
+    assert_eq!(app.sessions[&sid].local_check_runs, stored);
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    let merged = vm
+        .result_cards
+        .get_with_later(
+            &messages,
+            &[],
+            &stored,
+            &dir,
+            ProviderId::Claude,
+            &std::collections::HashSet::new(),
+        )
+        .clone();
+    assert_eq!(merged.last_updated(), Some(stored[0].ended_at));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_local_check_exit_127_sets_the_card_error_and_keeps_the_old_run_and_vm_error() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);

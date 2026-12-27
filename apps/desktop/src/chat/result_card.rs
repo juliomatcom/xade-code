@@ -80,6 +80,19 @@ impl TurnResultData {
         })
     }
 
+    /// The latest end time of a local rerun shown on this card.
+    pub(crate) fn last_updated(&self) -> Option<OffsetDateTime> {
+        self.checks
+            .iter()
+            .filter(|row| {
+                row.output_call
+                    .as_deref()
+                    .is_some_and(|call| call.starts_with("local:"))
+            })
+            .filter_map(|row| row.ended_at)
+            .max()
+    }
+
     /// The Before/After pair when both are real image files, never SVG drawings.
     pub fn shown_before_after(&self) -> Option<&BeforeAfter> {
         self.before_after
@@ -369,7 +382,9 @@ fn drawer_height(
     let has_checks = checks_rows > 0 || checks_cut > 0;
     let has_files = files > 0;
     let has_error = error_height > 0.0;
-    let has_footer = has_triggered_by && mode.has_checks() && data.ran_checks();
+    let show_triggered = has_triggered_by && mode.has_checks();
+    let show_updated = mode.has_checks() && data.last_updated().is_some();
+    let has_footer = show_triggered || show_updated;
     if !has_checks && !has_files && !has_error && !has_footer {
         return 0.0;
     }
@@ -397,7 +412,12 @@ fn drawer_height(
         if has_checks || has_files || has_error {
             height += CHECKS_FILES_DIVIDER;
         }
-        height += TRIGGERED_BY_BLOCK_HEIGHT;
+        if show_triggered {
+            height += TRIGGERED_BY_HEIGHT;
+        }
+        if show_updated {
+            height += LAST_UPDATED_HEIGHT;
+        }
     }
     height
 }
@@ -492,9 +512,9 @@ fn drawer_content_width(available_width: f32) -> f32 {
 
 /// The room between the expanded checks and files, with the line in its middle.
 const CHECKS_FILES_DIVIDER: f32 = 13.0;
-/// The fixed row height of the "Triggered by" footer.
+/// The fixed row heights of the "Triggered by" and "Last updated" footer lines.
 const TRIGGERED_BY_HEIGHT: f32 = 18.0;
-const TRIGGERED_BY_BLOCK_HEIGHT: f32 = TRIGGERED_BY_HEIGHT;
+const LAST_UPDATED_HEIGHT: f32 = 16.0;
 /// The fixed room under the single card vessel, open or closed.
 const VESSEL_BOTTOM_MARGIN: f32 = 6.0;
 
@@ -1783,10 +1803,13 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let local_check_error = view.local_check_error.filter(|_| view.current);
     let can_ask_agent = view.current && view.can_ask_agent;
     let has_error = local_check_error.is_some();
-    let triggered_by = view
-        .triggered_by
-        .filter(|_| view.mode.has_checks() && view.data.ran_checks());
-    let has_footer = triggered_by.is_some();
+    let triggered_by = view.triggered_by.filter(|_| view.mode.has_checks());
+    let last_updated = view
+        .mode
+        .has_checks()
+        .then(|| view.data.last_updated())
+        .flatten();
+    let has_footer = triggered_by.is_some() || last_updated.is_some();
     if progress > 0.0 && (has_checks || has_files || has_error || has_footer) {
         let show_all = changes_summary::shows_all(ui.ctx(), view.id);
         let content_width = (ui.available_width() - 2.0 * changes_summary::CARD_ROW_PAD).max(1.0);
@@ -1815,7 +1838,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             view.mode,
             can_ask_agent,
             error_height,
-            has_footer,
+            triggered_by.is_some(),
         );
         changes_summary::show_drawer(ui, view.id, progress, fallback_h, |ui| {
             if has_checks || has_error {
@@ -1875,11 +1898,16 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             if has_files {
                 out.card.file = changes_summary::file_rows(ui, view.id, view.cwd, view.files);
             }
-            if let Some((provider, model, created_at)) = triggered_by {
+            if has_footer {
                 if has_checks || has_files || has_error {
                     drawer_divider(ui);
                 }
-                triggered_by_row(ui, view.id, provider, model, created_at);
+                if let Some((provider, model, created_at)) = triggered_by {
+                    triggered_by_row(ui, view.id, provider, model, created_at);
+                }
+                if let Some(at) = last_updated {
+                    last_updated_row(ui, view.id, at);
+                }
             }
         });
     }
@@ -1922,17 +1950,25 @@ fn triggered_by_row(
     let width = ui.available_width().max(1.0);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, TRIGGERED_BY_HEIGHT), egui::Sense::hover());
-    let label = (crate::i18n::t().chat.checks_triggered_by)(provider_cli_name(provider), model);
+    let t = &crate::i18n::t().chat;
+    let full = (t.checks_triggered_by_tip)(provider_cli_name(provider), model);
     let icon_size = 14.0;
     let icon_rect = egui::Rect::from_min_size(
         egui::pos2(rect.left(), rect.center().y - icon_size / 2.0),
         egui::Vec2::splat(icon_size),
     );
-    if let Some(texture) = crate::chat::conversation::cli_symbol(ui.ctx(), provider) {
+    let symbol = crate::chat::conversation::cli_symbol(ui.ctx(), provider);
+    let has_icon = symbol.is_some();
+    if let Some(texture) = symbol {
         egui::Image::new(&texture)
             .fit_to_exact_size(egui::Vec2::splat(icon_size))
             .paint_at(ui, icon_rect);
     }
+    let label = if has_icon {
+        (t.checks_triggered_by)(model)
+    } else {
+        full.clone()
+    };
     let font = TextStyle::Small.resolve(ui.style());
     let muted = theme::text_muted();
     let labels = ui.memory_mut(|memory| {
@@ -1970,7 +2006,11 @@ fn triggered_by_row(
     } else {
         rect.right()
     };
-    let text_x = icon_rect.right() + 5.0;
+    let text_x = if has_icon {
+        icon_rect.right() + 5.0
+    } else {
+        rect.left()
+    };
     let label_right = (time_left - 6.0).max(rect.left());
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = (label_right - text_x).max(1.0);
@@ -2005,8 +2045,48 @@ fn triggered_by_row(
         egui::Id::unique(("triggered_by_label", id)),
         egui::Sense::hover(),
     );
-    label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-    let _ = label_response.on_hover_text(&label);
+    label_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
+    let _ = label_response.on_hover_text(&full);
+}
+
+/// The second drawer footer line: when a local rerun last updated the checks, right-aligned
+/// under the date above (with the full date on hover).
+fn last_updated_row(ui: &mut egui::Ui, id: Uuid, at: OffsetDateTime) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, LAST_UPDATED_HEIGHT), egui::Sense::hover());
+    let font = TextStyle::Small.resolve(ui.style());
+    let muted = theme::text_muted();
+    let labels = ui.memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<egui::cache::FrameCache<
+                Option<(String, String, String)>,
+                crate::chat::conversation::Clock,
+            >>()
+            .get(at)
+            .clone()
+    });
+    let Some((_, full, date_time)) = labels else {
+        return;
+    };
+    let label = (crate::i18n::t().chat.checks_last_updated)(&date_time);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.clone(), font, muted));
+    let x = rect.right() - galley.size().x;
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        muted,
+    );
+    let updated_rect =
+        egui::Rect::from_min_max(egui::pos2(x.max(rect.left()), rect.top()), rect.max);
+    let response = ui.interact(
+        updated_rect,
+        egui::Id::unique(("last_updated", id)),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+    let _ = response.on_hover_text(full);
 }
 
 /// Draws the result card: the turn's picture on top, one row below, and one arrow opening checks
@@ -6425,6 +6505,95 @@ mod tests {
         h
     }
 
+    fn local_row(status: CheckStatus, name: &str, detail: &str, ended: OffsetDateTime) -> CheckRow {
+        CheckRow {
+            status,
+            name: name.into(),
+            description: String::new(),
+            detail: detail.into(),
+            detail_is_command: true,
+            started_at: Some(ended - Duration::seconds(2)),
+            ended_at: Some(ended),
+            no_tests: false,
+            was_failing: false,
+            output_call: Some(format!("local:{name}")),
+            tree: None,
+        }
+    }
+
+    struct UpdatedFooterState {
+        data: TurnResultData,
+        media: MediaCache,
+        triggered_by: Option<(ProviderId, &'static str, OffsetDateTime)>,
+    }
+
+    fn updated_footer_harness(
+        data: TurnResultData,
+        triggered_by: Option<(ProviderId, &'static str, OffsetDateTime)>,
+        width: f32,
+    ) -> egui_kittest::Harness<'static, UpdatedFooterState> {
+        use egui_kittest::kittest::Queryable;
+        let state = UpdatedFooterState {
+            data,
+            media: MediaCache::default(),
+            triggered_by,
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([width, 800.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut UpdatedFooterState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                            local_check_name: None,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: state.triggered_by,
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(5);
+        if !changes_summary::is_expanded(&h.ctx, Uuid::nil()) {
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(5);
+        }
+        h
+    }
+
+    fn updated_drawn_height(h: &egui_kittest::Harness<'static, UpdatedFooterState>) -> f32 {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                    Some(rect.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
     #[test]
     fn row_estimate_includes_the_triggered_by_footer() {
         use egui_kittest::kittest::Queryable;
@@ -6483,7 +6652,9 @@ mod tests {
         for (name, files, error, model, width) in cases {
             let h = footer_harness(data.clone(), files.clone(), error.clone(), model, width);
             assert!(h
-                .query_by_label(&(crate::i18n::EN.chat.checks_triggered_by)("Claude", model))
+                .query_by_label(&(crate::i18n::EN.chat.checks_triggered_by_tip)(
+                    "Claude", model
+                ))
                 .is_some());
             let created_at = h.state().created_at;
             let (_, _, date_time) =
@@ -6522,7 +6693,7 @@ mod tests {
                     let drawn = text.galley.text();
                     if drawn == date_time {
                         clock_shape = Some((clipped.clip_rect, text));
-                    } else if drawn.starts_with("Claude") {
+                    } else if drawn == (crate::i18n::EN.chat.checks_triggered_by)(model) {
                         label_shape = Some((clipped.clip_rect, text));
                     }
                 }
@@ -6755,6 +6926,204 @@ mod tests {
                 "{name}: drawn {height} vs estimate {est}"
             );
         }
+    }
+
+    #[test]
+    fn last_updated_shows_the_later_play_time_under_triggered_by() {
+        use egui_kittest::kittest::Queryable;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let first = base + Duration::seconds(100);
+        let later = first + Duration::seconds(7_200);
+        let triggered = (ProviderId::Claude, "opus-4", base + Duration::seconds(20));
+        let data = TurnResultData {
+            checks: vec![
+                local_row(CheckStatus::Failed, "tests", "cargo test", first),
+                local_row(CheckStatus::Passed, "lint", "cargo fmt --check", later),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(data.last_updated(), Some(later));
+        let mut h = updated_footer_harness(data.clone(), Some(triggered), 760.0);
+        let (_, _, trigger_date) =
+            crate::chat::conversation::time_labels(triggered.2, &chrono::Local).unwrap();
+        let (_, full, later_date) =
+            crate::chat::conversation::time_labels(later, &chrono::Local).unwrap();
+        let (_, _, first_date) =
+            crate::chat::conversation::time_labels(first, &chrono::Local).unwrap();
+        let updated_label = (crate::i18n::EN.chat.checks_last_updated)(&later_date);
+        assert!(h
+            .query_by_label(&(crate::i18n::EN.chat.checks_triggered_by_tip)(
+                "Claude", "opus-4"
+            ))
+            .is_some());
+        assert!(h.query_by_label(&updated_label).is_some());
+        assert!(h.query_by_label(&first_date).is_none(), "older run hidden");
+        let trigger_rect = h.get_by_label(&trigger_date).rect();
+        let updated_rect = h.get_by_label(&updated_label).rect();
+        assert!(
+            updated_rect.min.y >= trigger_rect.max.y - 0.5,
+            "last updated sits below the triggered date"
+        );
+        assert!(
+            (updated_rect.max.x - trigger_rect.max.x).abs() < 0.5,
+            "last updated is right-aligned under the date"
+        );
+        h.hover_at(updated_rect.center());
+        h.run_steps(45);
+        fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for clipped in &h.output().shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text.contains(&full)),
+            "last updated shows the full date on hover: {texts:?}"
+        );
+        let est = row_estimate_with_error(
+            Some(&h.ctx),
+            &data,
+            0,
+            true,
+            false,
+            CardMode::Full,
+            &h.state().media,
+            None,
+            true,
+            true,
+            760.0,
+        );
+        let drawn = updated_drawn_height(&h);
+        assert!(
+            (drawn - est).abs() < 0.5,
+            "both lines drawn {drawn} vs estimate {est}"
+        );
+    }
+
+    #[test]
+    fn last_updated_stands_alone_after_skipped_checks_and_at_320px() {
+        use egui_kittest::kittest::Queryable;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let later = base + Duration::seconds(120);
+        let (_, _, date) = crate::chat::conversation::time_labels(later, &chrono::Local).unwrap();
+        let updated_label = (crate::i18n::EN.chat.checks_last_updated)(&date);
+        let triggered = (ProviderId::Claude, "opus-4", base + Duration::seconds(20));
+        let triggered_label = (crate::i18n::EN.chat.checks_triggered_by_tip)("Claude", "opus-4");
+        let cases = [
+            (
+                "no play result",
+                vec![run_row(CheckStatus::Passed, "tests", "cargo test")],
+                Some(triggered),
+                760.0,
+                false,
+            ),
+            (
+                "only the last updated line",
+                vec![local_row(CheckStatus::Passed, "tests", "cargo test", later)],
+                None,
+                760.0,
+                true,
+            ),
+            (
+                "skipped turn then local play",
+                vec![local_row(CheckStatus::NotRun, "tests", "cargo test", later)],
+                None,
+                760.0,
+                true,
+            ),
+            (
+                "both lines at 320 px",
+                vec![local_row(CheckStatus::Passed, "tests", "cargo test", later)],
+                Some(triggered),
+                320.0,
+                true,
+            ),
+        ];
+        for (name, checks, triggered, width, has_updated) in cases {
+            let data = TurnResultData {
+                checks,
+                ..Default::default()
+            };
+            let h = updated_footer_harness(data.clone(), triggered, width);
+            assert_eq!(
+                h.query_by_label(&updated_label).is_some(),
+                has_updated,
+                "{name}: Last updated line"
+            );
+            assert_eq!(
+                h.query_by_label(&triggered_label).is_some(),
+                triggered.is_some(),
+                "{name}: Triggered by line"
+            );
+            if has_updated {
+                let rect = h.get_by_label(&updated_label).rect();
+                assert!(
+                    rect.max.x <= width + 0.5,
+                    "{name}: last updated fits in {width}: {rect:?}"
+                );
+            }
+            let est = row_estimate_with_error(
+                Some(&h.ctx),
+                &data,
+                0,
+                true,
+                false,
+                CardMode::Full,
+                &h.state().media,
+                None,
+                true,
+                triggered.is_some(),
+                width,
+            );
+            let drawn = updated_drawn_height(&h);
+            assert!(
+                (drawn - est).abs() < 0.5,
+                "{name}: drawn {drawn} vs estimate {est}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_rerun_that_proves_nothing_keeps_last_updated_empty() {
+        let failed = shell_turn(
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+            Some("fail | tests | Tests | cargo test"),
+        );
+        let ended = failed.last().unwrap().created_at;
+        let zero = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+        let run = xade_core::LocalCheckRun {
+            id: "zero".into(),
+            session_id: xade_core::SessionId::new(),
+            command: "cargo test".into(),
+            exit_code: Some(0),
+            output: zero.into(),
+            started_at: ended + Duration::seconds(10),
+            ended_at: ended + Duration::seconds(11),
+            tree_print: None,
+            output_cut: false,
+        };
+        let mut cache = ResultCardCache::default();
+        let merged = cache
+            .get_with_later(
+                &failed,
+                &[],
+                std::slice::from_ref(&run),
+                Path::new("/tmp"),
+                ProviderId::Claude,
+                &HashSet::new(),
+            )
+            .clone();
+        assert_eq!(row_named(&merged, "tests").status, CheckStatus::Failed);
+        assert_eq!(merged.last_updated(), None);
     }
 
     #[test]

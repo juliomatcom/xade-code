@@ -4127,6 +4127,43 @@ fn only_messages_of_tracked_turns_get_a_rewind_button_while_idle() {
 }
 
 #[test]
+fn the_rewind_button_centers_its_text_beside_the_time() {
+    use egui_kittest::kittest::Queryable;
+    let mut v = vm(vec![
+        msg(Role::User, "first", None, None),
+        msg(Role::Assistant, "ok", None, None),
+    ]);
+    v.rewind.log.push(crate::chat::rewind_store::StoredTurn {
+        prompt_id: Some(v.messages[0].id),
+        ..Default::default()
+    });
+    let at = v.messages[0].created_at;
+    let (clock, ..) = time_labels(at, &chrono::Local).unwrap();
+    let h = card_harness(v);
+    let label =
+        crate::ui::icons::with(crate::ui::icons::REWIND, crate::i18n::EN.chat.bubble_rewind);
+    let button = h.get_by_label(&label).rect();
+    let text_center = |wanted: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => {
+                    Some(t.pos.y + t.galley.size().y / 2.0)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (text, time) = (text_center(&label), text_center(&clock));
+    assert!(
+        (text - button.center().y).abs() <= 0.5,
+        "text at {text} in {button:?}"
+    );
+    assert!((text - time).abs() <= 1.0, "text at {text}, time at {time}");
+}
+
+#[test]
 fn erased_messages_stay_as_copies_while_they_fade_and_then_go() {
     let mut v = vm(vec![msg(Role::User, "kept question", None, None)]);
     v.rewind.fading.start(vec![
@@ -4942,12 +4979,12 @@ fn triggered_by_footer_names_each_cards_own_model() {
     h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
     assert_eq!(
-        h.get_all_by_label(&(t.checks_triggered_by)("Claude", "claude-opus-4-1"))
+        h.get_all_by_label(&(t.checks_triggered_by_tip)("Claude", "claude-opus-4-1"))
             .count(),
         1
     );
     assert_eq!(
-        h.get_all_by_label(&(t.checks_triggered_by)("Claude", "claude-sonnet-4-5"))
+        h.get_all_by_label(&(t.checks_triggered_by_tip)("Claude", "claude-sonnet-4-5"))
             .count(),
         1
     );
@@ -4977,6 +5014,23 @@ fn triggered_by_footer_names_each_cards_own_model() {
         texts.iter().any(|text| text.contains(&full1)),
         "the footer clock shows the full date on hover: {texts:?}"
     );
+    let visible1 = (t.checks_triggered_by)("claude-opus-4-1");
+    assert!(
+        texts.iter().any(|text| text == &visible1),
+        "the footer row shows the model without the CLI name: {texts:?}"
+    );
+    let tip1 = (t.checks_triggered_by_tip)("Claude", "claude-opus-4-1");
+    let label = h.get_by_label(&tip1);
+    h.hover_at(label.rect().center());
+    h.run_steps(45);
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        collect_text(&clipped.shape, &mut texts);
+    }
+    assert!(
+        texts.iter().any(|text| text.contains(&tip1)),
+        "the footer row tooltip names the CLI: {texts:?}"
+    );
 }
 
 #[test]
@@ -5004,7 +5058,7 @@ fn playing_a_check_keeps_the_triggered_by_footer() {
     let t = &crate::i18n::EN.chat;
     h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
-    let footer = (t.checks_triggered_by)("Claude", "opus-4");
+    let footer = (t.checks_triggered_by_tip)("Claude", "opus-4");
     let (_, _, date_time) = time_labels(model_at, &chrono::Local).unwrap();
     assert_eq!(h.get_all_by_label(&footer).count(), 1);
     assert_eq!(h.get_all_by_label(&date_time).count(), 1);

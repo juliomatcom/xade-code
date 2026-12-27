@@ -195,7 +195,9 @@ pub(crate) fn with_time_and<R>(
                 let button = ui
                     .scope(|ui| {
                         ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
-                        ui.add(egui::Button::new(label).min_size(egui::Vec2::ZERO))
+                        // Small: as tall as its text, which this top-aligned line would otherwise
+                        // draw above the middle of a full-height button.
+                        ui.add(egui::Button::new(label).small())
                             .on_hover_text(t.bubble_rewind_tip)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                     })

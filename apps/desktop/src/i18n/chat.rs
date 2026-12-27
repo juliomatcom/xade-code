@@ -363,8 +363,12 @@ pub struct Strings {
     pub checks_fix_failed: &'static str,
     /// Checks report: button to ask the model to run a check that could not run locally.
     pub checks_ask_agent: &'static str,
-    /// Checks report: footer naming the CLI and model whose turn ran the checks.
-    pub checks_triggered_by: fn(&str, &str) -> String,
+    /// Checks report: footer naming the model whose turn ran the checks.
+    pub checks_triggered_by: fn(&str) -> String,
+    /// Checks report: footer tooltip and accessibility label naming the CLI and model.
+    pub checks_triggered_by_tip: fn(&str, &str) -> String,
+    /// Checks report: footer line naming when a local rerun last updated the checks.
+    pub checks_last_updated: fn(&str) -> String,
     /// Run-check prompt: first line.
     pub checks_run_single_header: &'static str,
     /// Run-check prompt: instructions after the check.
@@ -648,7 +652,9 @@ pub const EN: Strings = Strings {
     },
     checks_fix_failed: "Fix failed",
     checks_ask_agent: "Ask agent to run it",
-    checks_triggered_by: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
+    checks_triggered_by: |model| format!("Triggered by {model}"),
+    checks_triggered_by_tip: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
+    checks_last_updated: |when| format!("Last updated {when}"),
     checks_run_single_header: "Run this check:",
     checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
     checks_fix_failed_header: "Fix these failed checks:",

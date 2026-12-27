@@ -602,7 +602,7 @@ fn show_action_row(
                     }
                 }
             }
-            if show_fix && action_button(ui, t.checks_fix_failed, icons::TERMINAL) {
+            if show_fix && action_button(ui, t.checks_fix_failed, icons::WHATS_NEW) {
                 clicked = clicked.or(Some(ExpandedClick::FixFailed));
             }
             clicked
