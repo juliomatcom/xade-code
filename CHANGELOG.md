@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.63.2 - 2026-12-27
+
+### Bug Fixes 🐛
+- **Replaying checks from subfolders works reliably**: check instructions now ask agents to report commands that run from the workspace root (with `cd <dir> &&` when run in a subfolder), so clicking Play no longer fails when a check belongs to a subpackage. Check matching also avoids duplicate failed rows and prevents a passing check in one subfolder from marking another subfolder green.
+
 ## 0.63.1 - 2026-12-27
 
 ### Improvements 🙌
