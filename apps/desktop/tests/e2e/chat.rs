@@ -311,9 +311,15 @@ fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
     assert!(x.ui.query_by_label(&failed).is_some());
     assert_eq!(x.prompts().len(), 1, "no model turn for the local run");
 
+    // Let the newly shown "Last updated" footer settle layout/scroll before clicking Play again.
+    x.ui.run_steps(2);
     // Creating the marker outside the workspace makes the next Play click pass in place.
     std::fs::write(&marker, b"ok").unwrap();
     x.ui.get_by_label(&play_lint).click();
+    x.wait_for("the second local check spinner", |ui| {
+        ui.query_by_label(&cancel_lint).is_some()
+            || (ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none())
+    });
     x.wait_for("the local rerun to turn the row green", |ui| {
         ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none()
     });
