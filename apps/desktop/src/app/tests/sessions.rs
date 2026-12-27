@@ -4297,9 +4297,9 @@ fn reopened_session_loads_turn_models_for_each_completed_turn() {
                 },
             })
             .unwrap();
+        app.writer.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    app.writer.flush().unwrap();
     let models = rt.block_on(app.reader.turn_models(sid)).unwrap();
     assert_eq!(
         models
