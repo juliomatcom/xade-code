@@ -891,6 +891,33 @@ impl App {
                 }
                 self.refresh_cards();
             }
+            (_, AppEventKind::MultiPendingMessages { multi_id, ids }) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
+                    mvm.pending_messages = ids.into_iter().collect();
+                    mvm.feed.invalidate();
+                }
+            }
+            (
+                _,
+                AppEventKind::MultiTeamMessageDelivery {
+                    multi_id,
+                    message_id,
+                    delivery,
+                },
+            ) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
+                    if let Some(message) = mvm.team_messages.iter_mut().find(|m| m.id == message_id)
+                    {
+                        match &mut message.kind {
+                            TeamMessageKind::User { delivery: d, .. }
+                            | TeamMessageKind::Broadcast { delivery: d, .. } => {
+                                *d = Some(delivery);
+                            }
+                        }
+                    }
+                    mvm.feed.invalidate();
+                }
+            }
             (_, AppEventKind::MultiRenamed { multi_id, title }) => {
                 if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
                     mvm.multi.title.clone_from(&title);

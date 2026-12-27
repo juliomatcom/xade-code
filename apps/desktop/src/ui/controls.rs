@@ -556,6 +556,46 @@ pub fn delivery_badge(ui: &mut egui::Ui, delivery: xade_core::Delivery) {
         });
 }
 
+/// A padded pill for a waiting Team feed message: it reads "Queued" at rest like
+/// [`delivery_badge`] and offers "Steer" in `warn` on hover, keeping its width so the bubble
+/// header does not move. Returns whether it was clicked.
+pub fn queued_steer_pill(ui: &mut egui::Ui) -> bool {
+    let tc = &crate::i18n::t().chat;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let rest_color = theme::text_muted();
+    let hover_color = theme::warn();
+    let rest_galley =
+        ui.painter()
+            .layout_no_wrap(tc.bubble_queued.to_owned(), font.clone(), rest_color);
+    let hover_galley = ui
+        .painter()
+        .layout_no_wrap(tc.composer_steer.to_owned(), font, hover_color);
+    let text_size = rest_galley.size().max(hover_galley.size());
+    let margin = egui::vec2(8.0, 2.0);
+    let border = 1.0;
+    let size = text_size + 2.0 * (margin + egui::vec2(border, border));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (label, color, galley) = if response.hovered() {
+        (tc.composer_steer, hover_color, hover_galley)
+    } else {
+        (tc.bubble_queued, rest_color, rest_galley)
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(theme::CHIP_RADIUS),
+        color.gamma_multiply(0.16),
+        egui::Stroke::new(border, color.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(pos, galley, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tc.composer_steer_tip)
+        .clicked()
+}
+
 /// The neutral badge editor windows carry where sessions show their origin.
 pub fn file_badge(ui: &mut egui::Ui) {
     badge(ui, crate::i18n::t().ui.badge_file, theme::text_muted());

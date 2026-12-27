@@ -52,6 +52,7 @@ pub(crate) enum ActorCmd {
     /// Team user prompt tagged with manager dispatch sequence and interrupt epoch so races with
     /// `NeedsApproval` or stale `Idle` signals never drop or reorder prompts.
     SendTeamUser {
+        team_message_id: Uuid,
         text: String,
         delivery: Option<Delivery>,
         context: Option<String>,
@@ -670,6 +671,7 @@ impl Actor {
                     .await;
             }
             ActorCmd::SendTeamUser {
+                team_message_id,
                 text,
                 delivery,
                 context,
@@ -688,7 +690,11 @@ impl Actor {
                                 generation: *generation,
                                 session_id: self.session.id,
                                 epoch,
-                                msg: PendingUserMsg { text, context },
+                                msg: PendingUserMsg {
+                                    team_message_id,
+                                    text,
+                                    context,
+                                },
                             });
                         }
                     } else {
@@ -2223,6 +2229,7 @@ mod tests {
         let snapshot = crate::multi::wave_snapshot();
         snapshot.set(None).unwrap();
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "adjust the current work".into(),
@@ -2290,6 +2297,7 @@ mod tests {
         let snapshot = crate::multi::wave_snapshot();
         snapshot.set(None).unwrap();
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "after finish".into(),
@@ -2339,6 +2347,7 @@ mod tests {
         let snapshot = crate::multi::wave_snapshot();
         snapshot.set(None).unwrap();
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "wait for approval".into(),
@@ -3654,6 +3663,7 @@ mod tests {
     async fn ttft_is_measured_for_a_first_turn_started_by_a_broadcast() {
         let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "hello".into(),

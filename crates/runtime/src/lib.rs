@@ -301,6 +301,12 @@ pub enum ManagerCmd {
         steer: bool,
         context: Option<String>,
     },
+    /// Steers one waiting Team feed message into the team now, even when
+    /// `team_send_while_running` is off/queue. Unknown ids are a no-op.
+    SteerTeamMessage {
+        multi_id: MultiSessionId,
+        message_id: uuid::Uuid,
+    },
     /// Interrupts all running members of a multi-session and clears all pending queues.
     InterruptMultiAll {
         multi_id: MultiSessionId,
@@ -476,6 +482,18 @@ pub enum AppEventKind {
     MultiTeamMessage {
         multi_id: MultiSessionId,
         message: TeamMessage,
+    },
+    /// Team feed message ids still waiting to be delivered (held by their sender or queued on a
+    /// recipient); empty when nothing waits.
+    MultiPendingMessages {
+        multi_id: MultiSessionId,
+        ids: Vec<uuid::Uuid>,
+    },
+    /// A Team feed message's delivery changed (e.g. a waiting message was manually steered).
+    MultiTeamMessageDelivery {
+        multi_id: MultiSessionId,
+        message_id: uuid::Uuid,
+        delivery: Delivery,
     },
     MultiRenamed {
         multi_id: MultiSessionId,

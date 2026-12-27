@@ -692,6 +692,239 @@ fn the_team_feed_marks_steered_broadcasts() {
     assert_eq!(count(t.bubble_queued), 0, "{texts:?}");
 }
 
+struct PillState {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    media: crate::chat::media::MediaCache,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+}
+
+fn team_user_message(delivery: Option<xade_core::Delivery>) -> TeamMessageKind {
+    TeamMessageKind::User {
+        target: None,
+        delivery,
+    }
+}
+
+fn team_broadcast_message(delivery: Option<xade_core::Delivery>) -> TeamMessageKind {
+    TeamMessageKind::Broadcast {
+        sender_handle: "opus-1".into(),
+        sender_provider: ProviderId::Claude,
+        targets: vec![],
+        delivery,
+    }
+}
+
+/// Builds a team window harness with `messages` in its feed and `pending` indices waiting.
+fn pill_harness(
+    messages: Vec<TeamMessageKind>,
+    pending: &[usize],
+) -> (egui_kittest::Harness<'static, PillState>, Vec<uuid::Uuid>) {
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    let sid = member.session.id;
+    let now = member.session.created_at;
+    let multi = MultiSession {
+        id: MultiSessionId::new(),
+        workspace_id: member.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let team_messages: Vec<TeamMessage> = messages
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| TeamMessage {
+            id: uuid::Uuid::new_v4(),
+            multi_session_id: multi.id,
+            seq: i as i64 + 1,
+            kind,
+            content_text: format!("message {i}"),
+            created_at: now + time::Duration::seconds(i as i64),
+        })
+        .collect();
+    let ids: Vec<uuid::Uuid> = team_messages.iter().map(|m| m.id).collect();
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], team_messages);
+    vm.pending_messages = pending.iter().map(|&i| ids[i]).collect();
+    let members = HashMap::from([(sid, member)]);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = PillState {
+        vm,
+        members,
+        cache: Default::default(),
+        media: Default::default(),
+        tx,
+        rx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, w: &mut PillState| {
+                ui.painter().rect_filled(
+                    ui.max_rect(),
+                    egui::CornerRadius::ZERO,
+                    crate::settings::background::body_fill(ui.ctx()),
+                );
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    checks_loading: false,
+                    bridge: &crate::app::Bridge::for_test(),
+                    take_local_prints: false,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: true,
+                    media: &w.media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    (h, ids)
+}
+
+#[test]
+fn pending_team_feed_messages_show_a_clickable_steer_pill() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use xade_core::Delivery;
+    let t = &crate::i18n::EN.chat;
+    let (mut h, ids) = pill_harness(
+        vec![
+            team_user_message(Some(Delivery::Queued)),
+            team_broadcast_message(Some(Delivery::Queued)),
+            team_user_message(Some(Delivery::Queued)),
+        ],
+        &[0, 1],
+    );
+    let buttons = |h: &egui_kittest::Harness<'static, PillState>| {
+        let mut rects: Vec<_> = h
+            .query_all_by_label(t.bubble_queued)
+            .filter(|node| node.accesskit_node().role() == Role::Button)
+            .map(|node| node.rect())
+            .collect();
+        rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        rects
+    };
+    let pills = buttons(&h);
+    assert_eq!(pills.len(), 2, "only waiting messages are pills");
+    let labels = h
+        .query_all_by_label(t.bubble_queued)
+        .filter(|node| node.accesskit_node().role() == Role::Label)
+        .count();
+    assert_eq!(
+        labels, 1,
+        "a delivered queued prompt keeps its static badge"
+    );
+
+    for (pill, id) in pills.iter().zip(&ids) {
+        h.hover_at(pill.center());
+        h.run_steps(1);
+        assert!(
+            h.query_by_label(t.composer_steer).is_some(),
+            "hover offers Steer"
+        );
+        h.get_by_label(t.composer_steer).click();
+        h.run_steps(1);
+        match h.state_mut().rx.try_recv().expect("click sends a steer") {
+            ManagerCmd::SteerTeamMessage {
+                multi_id,
+                message_id,
+            } => {
+                assert_eq!(message_id, *id);
+                assert_eq!(multi_id, h.state().vm.multi.id);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+}
+
+#[test]
+fn the_queued_steer_pill_keeps_the_bubble_header_still_on_hover() {
+    use egui_kittest::kittest::Queryable;
+    use xade_core::Delivery;
+    let t = &crate::i18n::EN.chat;
+    let tw = &crate::i18n::EN.windows;
+    let (mut h, _) = pill_harness(
+        vec![
+            team_user_message(Some(Delivery::Queued)),
+            team_broadcast_message(Some(Delivery::Queued)),
+        ],
+        &[0, 1],
+    );
+    let mut pills: Vec<_> = h
+        .query_all_by_label(t.bubble_queued)
+        .map(|node| node.rect())
+        .collect();
+    pills.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    assert_eq!(pills.len(), 2);
+    let user_header = h.get_by_label(tw.multi_to_all).rect();
+    let broadcast_header = h.get_by_label(&(tw.multi_to_team)("opus-1")).rect();
+    for (pill, header) in pills.iter().zip([user_header, broadcast_header]) {
+        h.hover_at(pill.center());
+        h.run_steps(1);
+        let steered = h.get_by_label(t.composer_steer).rect();
+        assert_eq!(steered, *pill, "the pill keeps its size and place");
+        let now_header = if header == user_header {
+            h.get_by_label(tw.multi_to_all).rect()
+        } else {
+            h.get_by_label(&(tw.multi_to_team)("opus-1")).rect()
+        };
+        assert_eq!(now_header, header, "the bubble header does not move");
+    }
+}
+
+#[test]
+#[ignore = "writes queued steer pill screenshots when XADE_SHOT_DIR is set"]
+fn queued_steer_pill_screenshots() {
+    use egui_kittest::kittest::Queryable;
+    use xade_core::Delivery;
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let t = &crate::i18n::EN.chat;
+    for (name, mode) in [("dark", theme::Mode::Dark), ("light", theme::Mode::Light)] {
+        theme::set_palette(mode, theme::Palette::preset(mode));
+        let (mut h, _) = pill_harness(
+            vec![
+                team_user_message(Some(Delivery::Queued)),
+                team_broadcast_message(Some(Delivery::Queued)),
+            ],
+            &[0, 1],
+        );
+        crate::chat::conversation::card_cases::save_png(
+            &mut h,
+            &dir.join(format!("queued-steer-{name}-rest.png")),
+        );
+        let mut pills: Vec<_> = h
+            .query_all_by_label(t.bubble_queued)
+            .map(|node| node.rect())
+            .collect();
+        pills.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        h.hover_at(pills[0].center());
+        h.run_steps(1);
+        crate::chat::conversation::card_cases::save_png(
+            &mut h,
+            &dir.join(format!("queued-steer-{name}-hover.png")),
+        );
+    }
+    theme::set_palette(theme::Mode::Dark, theme::Palette::preset(theme::Mode::Dark));
+}
+
 /// The header's team controls over one member of a saved team, in a harness.
 struct TeamHeader {
     vm: MultiSessionVm,

@@ -1,6 +1,6 @@
 //! Composite Multi-Session window: shared Team feed + per-member tabs + unified `@handle:` composer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -66,6 +66,8 @@ pub struct MultiSessionVm {
     /// Ordered team member session ids (each member's `SessionVm` lives in `App.sessions`).
     pub member_ids: Vec<SessionId>,
     pub team_messages: Vec<TeamMessage>,
+    /// Team feed message ids still waiting to be delivered, from `MultiPendingMessages`.
+    pub pending_messages: HashSet<uuid::Uuid>,
     pub active_tab: MultiTab,
     pub input: String,
     pub handle_popup_sel: usize,
@@ -174,6 +176,7 @@ impl MultiSessionVm {
             active_repo: None,
             member_ids,
             team_messages,
+            pending_messages: HashSet::new(),
             active_tab: MultiTab::Team,
             input: String::new(),
             handle_popup_sel: 0,

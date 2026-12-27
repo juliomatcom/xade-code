@@ -4854,3 +4854,947 @@ async fn copilot_is_skipped_by_lazy_refresh() {
     );
     cleanup_scratchpad(multi_id);
 }
+
+async fn next_team_message(h: &mut common::Harness, content: &str) -> xade_core::TeamMessage {
+    let evs = h
+        .until(5, |e| {
+            matches!(
+                &e.kind,
+                AppEventKind::MultiTeamMessage { message, .. }
+                    if message.content_text == content
+            )
+        })
+        .await;
+    evs.into_iter()
+        .find_map(|e| match e.kind {
+            AppEventKind::MultiTeamMessage { message, .. } if message.content_text == content => {
+                Some(message)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn pending_until(
+    h: &mut common::Harness,
+    message_id: uuid::Uuid,
+    present: bool,
+) -> Vec<uuid::Uuid> {
+    let evs = h
+        .until(5, |e| {
+            matches!(
+                &e.kind,
+                AppEventKind::MultiPendingMessages { ids, .. }
+                    if ids.contains(&message_id) == present
+            )
+        })
+        .await;
+    evs.into_iter()
+        .rev()
+        .find_map(|e| match e.kind {
+            AppEventKind::MultiPendingMessages { ids, .. } => Some(ids),
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn wait_delivery(h: &mut common::Harness, message_id: uuid::Uuid) -> xade_core::Delivery {
+    let evs = h
+        .until(5, |e| {
+            matches!(
+                &e.kind,
+                AppEventKind::MultiTeamMessageDelivery {
+                    message_id: id,
+                    ..
+                } if *id == message_id
+            )
+        })
+        .await;
+    evs.into_iter()
+        .rev()
+        .find_map(|e| match e.kind {
+            AppEventKind::MultiTeamMessageDelivery { delivery, .. } => Some(delivery),
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn stored_delivery(
+    h: &common::Harness,
+    multi_id: xade_core::MultiSessionId,
+    message_id: uuid::Uuid,
+) -> Option<xade_core::Delivery> {
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    loaded
+        .team_messages
+        .iter()
+        .find(|m| m.id == message_id)
+        .and_then(|m| match &m.kind {
+            TeamMessageKind::Broadcast { delivery, .. }
+            | TeamMessageKind::User { delivery, .. } => *delivery,
+        })
+}
+
+#[tokio::test]
+async fn manual_steer_of_held_broadcast_reaches_streaming_target_with_setting_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="@sonnet-1">held now</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let (opus_id, sonnet_id) = (ids[0], ids[1]);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: long task".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "held now").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id,
+    })
+    .unwrap();
+    let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(prompts[1].contains("[Team steer |"));
+    assert!(prompts[1].contains("held now"));
+    assert_eq!(
+        wait_delivery(&mut h, message_id).await,
+        xade_core::Delivery::Steered
+    );
+    let pending = pending_until(&mut h, message_id, false).await;
+    assert!(!pending.contains(&message_id));
+
+    opus_gate.notify_one();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 2);
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        Some(xade_core::Delivery::Steered)
+    );
+
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}
+
+#[tokio::test]
+async fn manual_steer_of_broadcast_queued_on_busy_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="@sonnet-1">already queued</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let (opus_id, sonnet_id) = (ids[0], ids[1]);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: long task".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "already queued").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+    opus_gate.notify_one();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id,
+    })
+    .unwrap();
+    let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(prompts[1].contains("[Team steer |"));
+    assert!(prompts[1].contains("already queued"));
+    assert_eq!(
+        wait_delivery(&mut h, message_id).await,
+        xade_core::Delivery::Steered
+    );
+    let pending = pending_until(&mut h, message_id, false).await;
+    assert!(!pending.contains(&message_id));
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        Some(xade_core::Delivery::Steered)
+    );
+
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}
+
+#[tokio::test]
+async fn manual_steer_of_whole_team_broadcast_with_streaming_idle_and_needs_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let agy = SharedProvider::new(ProviderId::Antigravity);
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["<broadcast>all team update</broadcast>"],
+    );
+    agy.inner.set_ask_permission("gemini-4-neon");
+    agy.inner.set_replies("gemini-4-neon", vec!["approved"]);
+    let mut h = common::start_with(
+        dir.path(),
+        vec![Arc::new(claude.clone()), Arc::new(agy.clone())],
+    )
+    .await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+            spec(ProviderId::Claude, "claude-haiku-4-5"),
+            spec(ProviderId::Antigravity, "gemini-4-neon"),
+        ],
+    )
+    .await;
+    let sonnet_id = ids[1];
+    let neon_id = ids[3];
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: busy".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@neon-1: ask".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(neon_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::NeedsApproval))
+    })
+    .await;
+
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "all team update").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id,
+    })
+    .unwrap();
+    let sonnet = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(sonnet[1].contains("[Team steer |"));
+    assert!(sonnet[1].contains("all team update"));
+    let haiku = wait_prompts(&claude, "claude-haiku-4-5", 1).await;
+    assert!(haiku[0].contains("[Team broadcast |"));
+    assert!(haiku[0].contains("all team update"));
+    assert_eq!(agy.inner.prompts_for("gemini-4-neon").len(), 1);
+    assert_eq!(
+        wait_delivery(&mut h, message_id).await,
+        xade_core::Delivery::Steered
+    );
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        Some(xade_core::Delivery::Steered)
+    );
+    assert_eq!(agy.inner.prompts_for("gemini-4-neon").len(), 1);
+
+    h.tx.send(ManagerCmd::RespondPermission {
+        session_id: neon_id,
+        request_id: "r1".into(),
+        allow: true,
+        updated_input: None,
+        enable_auto: true,
+    })
+    .unwrap();
+    opus_gate.notify_one();
+    let neon = wait_prompts(&agy, "gemini-4-neon", 2).await;
+    assert!(neon[1].contains("[Team broadcast |"));
+    assert!(neon[1].contains("all team update"));
+    let pending = pending_until(&mut h, message_id, false).await;
+    assert!(!pending.contains(&message_id));
+
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}
+
+#[tokio::test]
+async fn manual_steer_wakes_only_the_clicked_message_on_a_paused_team() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let opus_gate = Arc::new(Notify::new());
+    claude.inner.set_gate("claude-opus-4-6", opus_gate.clone());
+    claude.inner.set_replies(
+        "claude-haiku-4-5",
+        vec![r#"<broadcast to="@sonnet-1">hop one</broadcast>"#],
+    );
+    claude.inner.set_blocks(
+        "claude-opus-4-6",
+        vec![vec![
+            r#"<broadcast to="@haiku-1">queued A</broadcast>"#,
+            r#"<broadcast to="@haiku-1">queued B</broadcast>"#,
+        ]],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(1))).unwrap();
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+            spec(ProviderId::Claude, "claude-haiku-4-5"),
+        ],
+    )
+    .await;
+    let haiku_id = ids[2];
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: sender".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-opus-4-6", 1).await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@haiku-1: trigger".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+
+    claude.inner.gates.lock().unwrap().remove("claude-opus-4-6");
+    opus_gate.notify_one();
+    let message_a = next_team_message(&mut h, "queued A").await;
+    let message_b = next_team_message(&mut h, "queued B").await;
+    h.until(5, |e| {
+        matches!(
+            e.kind,
+            AppEventKind::MultiBroadcastPaused { paused: true, .. }
+        )
+    })
+    .await;
+    assert_eq!(claude.inner.prompts_for("claude-haiku-4-5").len(), 1);
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id: message_a.id,
+    })
+    .unwrap();
+    let haiku = wait_prompts(&claude, "claude-haiku-4-5", 2).await;
+    assert!(haiku[1].contains("queued A"));
+    assert!(!haiku[1].contains("queued B"));
+    let pending = pending_until(&mut h, message_a.id, false).await;
+    assert!(!pending.contains(&message_a.id));
+    assert!(pending.contains(&message_b.id));
+    h.until(5, |e| {
+        e.session_id == Some(haiku_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-haiku-4-5").len(), 2);
+
+    h.tx.send(ManagerCmd::ResumeMultiBroadcasts { multi_id })
+        .unwrap();
+    let haiku = wait_prompts(&claude, "claude-haiku-4-5", 3).await;
+    assert!(haiku[2].contains("queued B"));
+    let pending = pending_until(&mut h, message_b.id, false).await;
+    assert!(!pending.contains(&message_b.id));
+}
+
+#[tokio::test]
+async fn manual_steer_does_nothing_for_a_stopping_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let sonnet_gate = Arc::new(Notify::new());
+    let sonnet_stop = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude
+        .inner
+        .set_stop_gate("claude-sonnet-4-6", sonnet_stop.clone());
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="@sonnet-1">after stop</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let sonnet_id = ids[1];
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: stop me".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+    h.tx.send(ManagerCmd::Interrupt {
+        session_id: sonnet_id,
+    })
+    .unwrap();
+
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "after stop").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id,
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    claude
+        .inner
+        .stop_gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_stop.notify_one();
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    opus_gate.notify_one();
+    let sonnet = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(sonnet[1].contains("[Team broadcast |"));
+    assert!(sonnet[1].contains("after stop"));
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        None,
+        "the click must not remove or steer the held broadcast"
+    );
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+}
+
+#[tokio::test]
+async fn double_clicking_a_waiting_message_delivers_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="@sonnet-1">once only</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let (opus_id, sonnet_id) = (ids[0], ids[1]);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: long task".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "once only").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+    opus_gate.notify_one();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    for _ in 0..2 {
+        h.tx.send(ManagerCmd::SteerTeamMessage {
+            multi_id,
+            message_id,
+        })
+        .unwrap();
+    }
+    let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(prompts[1].contains("once only"));
+    pending_until(&mut h, message_id, false).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 2);
+
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}
+
+#[tokio::test]
+async fn self_only_broadcast_never_appears_as_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![r#"<broadcast to="opus-1">note to self</broadcast>"#],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let opus_id = ids[0];
+    let opus_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "note to self").await;
+    opus_gate.notify_one();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(opus_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::MultiPendingMessages { ids, .. } if ids.contains(&message.id)
+        )),
+        "a self-only broadcast must not be listed as pending"
+    );
+}
+
+#[tokio::test]
+async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
+    // Normal delivery clears the pending id.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = SharedProvider::new(ProviderId::Claude);
+        let sonnet_gate = Arc::new(Notify::new());
+        claude
+            .inner
+            .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+        claude.inner.set_replies(
+            "claude-opus-4-6",
+            vec![r#"<broadcast to="@sonnet-1">normal later</broadcast>"#],
+        );
+        let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+        let (multi_id, ids) = create_team_with_members(
+            &mut h,
+            vec![
+                spec(ProviderId::Claude, "claude-opus-4-6"),
+                spec(ProviderId::Claude, "claude-sonnet-4-6"),
+            ],
+        )
+        .await;
+        let sonnet_id = ids[1];
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: "@sonnet-1: long task".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+        h.until(5, |e| {
+            e.session_id == Some(sonnet_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+        })
+        .await;
+        let opus_gate = Arc::new(Notify::new());
+        claude
+            .inner
+            .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: "@opus-1: go".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        let message = next_team_message(&mut h, "normal later").await;
+        pending_until(&mut h, message.id, true).await;
+        let opus_id = ids[0];
+        opus_gate.notify_one();
+        h.until(5, |e| {
+            e.session_id == Some(opus_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        claude
+            .inner
+            .gates
+            .lock()
+            .unwrap()
+            .remove("claude-sonnet-4-6");
+        sonnet_gate.notify_one();
+        let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+        assert!(prompts[1].contains("normal later"));
+        pending_until(&mut h, message.id, false).await;
+    }
+    // Stop and Stop All clear pending queues.
+    for stop_all in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = SharedProvider::new(ProviderId::Claude);
+        let sonnet_gate = Arc::new(Notify::new());
+        claude
+            .inner
+            .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+        claude.inner.set_replies(
+            "claude-opus-4-6",
+            vec![r#"<broadcast to="@sonnet-1">to stop</broadcast>"#],
+        );
+        let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+        let (multi_id, ids) = create_team_with_members(
+            &mut h,
+            vec![
+                spec(ProviderId::Claude, "claude-opus-4-6"),
+                spec(ProviderId::Claude, "claude-sonnet-4-6"),
+            ],
+        )
+        .await;
+        let (opus_id, sonnet_id) = (ids[0], ids[1]);
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: "@sonnet-1: long task".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+        h.until(5, |e| {
+            e.session_id == Some(sonnet_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+        })
+        .await;
+        let opus_gate = Arc::new(Notify::new());
+        claude
+            .inner
+            .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
+        h.tx.send(ManagerCmd::SendMulti {
+            multi_id,
+            text: "@opus-1: go".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+        let message = next_team_message(&mut h, "to stop").await;
+        pending_until(&mut h, message.id, true).await;
+        opus_gate.notify_one();
+        h.until(5, |e| {
+            e.session_id == Some(opus_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if stop_all {
+            h.tx.send(ManagerCmd::InterruptMultiAll { multi_id })
+                .unwrap();
+        } else {
+            h.tx.send(ManagerCmd::Interrupt {
+                session_id: sonnet_id,
+            })
+            .unwrap();
+        }
+        pending_until(&mut h, message.id, false).await;
+        claude
+            .inner
+            .gates
+            .lock()
+            .unwrap()
+            .remove("claude-sonnet-4-6");
+        sonnet_gate.notify_one();
+    }
+    // Reopening emits the current (empty) pending set.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = SharedProvider::new(ProviderId::Claude);
+        let mut h = common::start(dir.path(), Arc::new(claude)).await;
+        let (multi_id, _ids) = create_team_with_members(
+            &mut h,
+            vec![
+                spec(ProviderId::Claude, "claude-opus-4-6"),
+                spec(ProviderId::Claude, "claude-sonnet-4-6"),
+            ],
+        )
+        .await;
+        h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+        h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+            .await;
+        h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+        h.until(5, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
+            .await;
+        let evs = h
+            .until(5, |e| {
+                matches!(
+                    &e.kind,
+                    AppEventKind::MultiPendingMessages { multi_id: id, .. } if *id == multi_id
+                )
+            })
+            .await;
+        let ids = evs
+            .iter()
+            .rev()
+            .find_map(|e| match &e.kind {
+                AppEventKind::MultiPendingMessages { ids, .. } => Some(ids.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(ids.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn manual_steer_of_queued_user_prompt_marks_delivery_steered() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let sonnet_id = ids[1];
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: long task".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Streaming))
+    })
+    .await;
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet-1: queued user message".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "queued user message").await;
+    let message_id = message.id;
+    pending_until(&mut h, message_id, true).await;
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        Some(xade_core::Delivery::Queued)
+    );
+
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id,
+    })
+    .unwrap();
+    let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(prompts[1].contains("queued user message"));
+    assert_eq!(
+        wait_delivery(&mut h, message_id).await,
+        xade_core::Delivery::Steered
+    );
+    pending_until(&mut h, message_id, false).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 2);
+    assert_eq!(
+        stored_delivery(&h, multi_id, message_id).await,
+        Some(xade_core::Delivery::Steered)
+    );
+
+    claude
+        .inner
+        .gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}

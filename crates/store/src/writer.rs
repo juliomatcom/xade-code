@@ -126,6 +126,11 @@ pub enum WriteOp {
     },
     /// Appends a user or broadcast message to the shared Team feed and updates preview/timestamp.
     InsertTeamMessage(TeamMessage),
+    /// Updates how a Team feed message reached its members (e.g. `steered` after a manual steer).
+    UpdateTeamMessageDelivery {
+        id: uuid::Uuid,
+        delivery: Delivery,
+    },
     /// Updates a multi-session's title and timestamp.
     UpdateMultiSessionTitle {
         id: MultiSessionId,
@@ -188,6 +193,7 @@ impl WriteOp {
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
                 | WriteOp::InsertTeamMessage(_)
+                | WriteOp::UpdateTeamMessageDelivery { .. }
         )
     }
 }
@@ -760,6 +766,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                     updated_at = ?3
                  WHERE id = ?1",
                 params![tm.multi_session_id.0.to_string(), preview, now],
+            )?;
+        }
+        WriteOp::UpdateTeamMessageDelivery { id, delivery } => {
+            tx.execute(
+                "UPDATE team_messages SET delivery = ?1 WHERE id = ?2",
+                params![delivery.tag(), id.to_string()],
             )?;
         }
         WriteOp::UpdateMultiSessionTitle { id, title } => {

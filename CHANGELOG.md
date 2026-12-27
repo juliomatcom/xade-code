@@ -4,6 +4,7 @@
 
 ### New ✨
 - **Mid-turn team corrections**: turn on **Team sending while running → Steer** in **Settings > Chat** (off by default) and a teammate can send `<broadcast to="@handle" steer="true">` to correct a working teammate mid-turn instead of waiting for its turn to end. Steered messages, and queued prompts, show a clear padded **Steering** / **Queued** badge in the Team feed and member tabs; ordinary team broadcasts still wait.
+- **Steer any waiting team message**: click the **Queued** pill on a waiting Team feed prompt or broadcast to send it now—working teammates read it mid-turn, idle ones start, and the pill changes to **Steer** on hover.
 
 ### Bug Fixes 🐛
 - **Exact conversation copy**: copying selected text from a conversation now copies only the highlighted characters, without pulling in adjacent words or inserting extra spaces around formatted text.

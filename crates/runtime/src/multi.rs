@@ -81,6 +81,8 @@ pub(crate) enum MemberSignal {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingBroadcast {
+    /// The Team feed message this broadcast was emitted as.
+    pub team_message_id: uuid::Uuid,
     pub sender_handle: String,
     /// Canonical handles it was addressed to; empty for the whole team.
     pub targets: Vec<String>,
@@ -91,6 +93,8 @@ pub(crate) struct PendingBroadcast {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingUserMsg {
+    /// The Team feed message this prompt was sent as.
+    pub team_message_id: uuid::Uuid,
     pub text: String,
     pub context: Option<String>,
 }
@@ -106,6 +110,7 @@ pub(crate) struct MemberSnapshot {
 /// A dispatch held while the member's lazy context refresh runs.
 pub(crate) enum PendingDispatch {
     User {
+        team_message_id: uuid::Uuid,
         text: String,
         delivery: Option<Delivery>,
         context: Option<String>,
@@ -169,6 +174,8 @@ pub(crate) struct TeamState {
     pub next_team_seq: i64,
     pub consecutive_hops: u32,
     pub broadcasts_paused: bool,
+    /// Last set of waiting Team feed message ids sent to the UI; `None` before the first sync.
+    pub last_pending_ids: Option<Vec<uuid::Uuid>>,
 }
 
 impl TeamState {
@@ -369,6 +376,7 @@ mod tests {
         assert!(steered.contains("never for reports, reviews, hand-offs or acknowledgments."));
 
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "opus-1".into(),
             targets: Vec::new(),
             content: "hello".into(),

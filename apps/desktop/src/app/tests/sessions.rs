@@ -126,6 +126,94 @@ fn multi_events_only_scroll_to_end_on_user_prompts() {
 }
 
 #[test]
+fn multi_pending_and_delivery_events_update_the_team_feed() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let now = OffsetDateTime::now_utc();
+    let ws = WorkspaceId::new();
+    let multi_id = MultiSessionId::new();
+    let member_id = SessionId::new();
+    let multi = xade_core::MultiSession {
+        id: multi_id,
+        workspace_id: ws,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let mut member = crate::chat::composer::test_support::vm(String::new()).session;
+    member.id = member_id;
+    member.workspace_id = ws;
+    member.multi_session_id = Some(multi_id);
+    member.agent_handle = Some("opus-1".into());
+    app.insert_multi_vm(multi, vec![(member, Vec::new())], Vec::new());
+    let message_id = uuid::Uuid::new_v4();
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiTeamMessage {
+            multi_id,
+            message: xade_core::TeamMessage {
+                id: message_id,
+                multi_session_id: multi_id,
+                seq: 1,
+                kind: TeamMessageKind::User {
+                    target: None,
+                    delivery: Some(xade_core::Delivery::Queued),
+                },
+                content_text: "hi".into(),
+                created_at: now,
+            },
+        },
+    });
+    let before = crate::windows::multi::combined_feed(
+        app.multi_sessions.get_mut(&multi_id).unwrap(),
+        &app.sessions,
+    );
+
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiPendingMessages {
+            multi_id,
+            ids: vec![message_id],
+        },
+    });
+    let mvm = app.multi_sessions.get_mut(&multi_id).unwrap();
+    assert!(mvm.pending_messages.contains(&message_id));
+    let after_pending = crate::windows::multi::combined_feed(mvm, &app.sessions);
+    assert!(!Arc::ptr_eq(&before, &after_pending));
+
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::MultiTeamMessageDelivery {
+            multi_id,
+            message_id,
+            delivery: xade_core::Delivery::Steered,
+        },
+    });
+    let mvm = app.multi_sessions.get_mut(&multi_id).unwrap();
+    let after_delivery = crate::windows::multi::combined_feed(mvm, &app.sessions);
+    assert!(!Arc::ptr_eq(&after_pending, &after_delivery));
+    assert!(matches!(
+        after_delivery[0].kind,
+        crate::windows::multi::CombinedKind::User {
+            delivery: Some(xade_core::Delivery::Steered),
+            ..
+        }
+    ));
+    assert!(matches!(
+        &mvm.team_messages[0].kind,
+        TeamMessageKind::User {
+            delivery: Some(xade_core::Delivery::Steered),
+            ..
+        }
+    ));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_status_shows_until_output_starts_and_never_outlives_the_turn() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);

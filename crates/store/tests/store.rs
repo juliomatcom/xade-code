@@ -2043,6 +2043,69 @@ fn steered_broadcast_delivery_round_trips() {
 }
 
 #[test]
+fn update_team_message_delivery_persists_steered_broadcast() {
+    use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Pending steer".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: vec!["flash".into()],
+            delivery: None,
+        },
+        content_text: "waiting broadcast".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertTeamMessage(tm.clone()))
+        .unwrap();
+    f.writer
+        .send(WriteOp::UpdateTeamMessageDelivery {
+            id: tm.id,
+            delivery: Delivery::Steered,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert!(
+        matches!(
+            &loaded.team_messages[0].kind,
+            TeamMessageKind::Broadcast {
+                delivery: Some(Delivery::Steered),
+                ..
+            }
+        ),
+        "{:?}",
+        loaded.team_messages[0].kind
+    );
+}
+
+#[test]
 fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
     use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
 

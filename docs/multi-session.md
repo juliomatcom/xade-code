@@ -23,6 +23,7 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 - A message targets the **To:** pill: **All** by default, or a saved team's lead on a new window. The pill stays selected across sends until you pick another.
 - Start it with `@handle:` to send it to one for that message only, for example `@opus-1: plan this and hand off the tests`, without moving the pill. Typing `@` suggests handles, and the **To:** buttons under the box set the sticky target.
 - If a member is busy, your message follows the [`send_while_running` setting](settings.md#general-keys): it is queued, or it steers the running turn. Cmd+Enter (or `send_other` when `send_on_enter` is `false`) does the other one.
+- Click a **Queued** pill on a waiting Team feed prompt or broadcast to **Steer** it now: working members read it mid-turn, idle ones start a turn, and members still starting or waiting for approval keep it queued.
 
 ## How the models talk
 

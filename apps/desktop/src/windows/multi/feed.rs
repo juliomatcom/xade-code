@@ -434,9 +434,10 @@ pub(super) fn team_feed(
                             skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
                             hide_checks: plan.is_some_and(|plan| plan.hide_checks),
                         };
+                        let pending = vm.pending_messages.contains(&entry.id);
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
-                            combined_entry_row(ui, &mut view, chat, entry)
+                            combined_entry_row(ui, &mut view, chat, entry, pending, env)
                         });
                         if open_file.is_none() {
                             open_file = drawn.inner;
@@ -566,6 +567,8 @@ pub(super) fn combined_entry_row(
     view: &mut RichView<'_>,
     (place, multi_id): (&Place, MultiSessionId),
     entry: &CombinedEntry,
+    pending: bool,
+    env: &Env,
 ) -> Option<ChatLink> {
     let tw = &crate::i18n::t().windows;
     conversation::with_time(ui, entry.created_at, |ui| match &entry.kind {
@@ -580,7 +583,16 @@ pub(super) fn combined_entry_row(
                     .map_or_else(|| tw.multi_to_all.to_string(), |h| (tw.multi_to_handle)(h));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(to).small().strong().color(theme::accent()));
-                    if let Some(d) = delivery {
+                    if pending {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::controls::queued_steer_pill(ui) {
+                                let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
+                                    multi_id,
+                                    message_id: entry.id,
+                                });
+                            }
+                        });
+                    } else if let Some(d) = delivery {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             crate::ui::controls::delivery_badge(ui, *d);
                         });
@@ -658,7 +670,19 @@ pub(super) fn combined_entry_row(
                             tw.multi_model_to_model,
                             theme::text_muted(),
                         );
-                        if let Some(d) = delivery {
+                        if pending {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::ui::controls::queued_steer_pill(ui) {
+                                        let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
+                                            multi_id,
+                                            message_id: entry.id,
+                                        });
+                                    }
+                                },
+                            );
+                        } else if let Some(d) = delivery {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| crate::ui::controls::delivery_badge(ui, *d),
