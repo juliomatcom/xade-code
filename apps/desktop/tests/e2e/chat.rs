@@ -432,11 +432,10 @@ fn background_checks_card_stays_visible_during_autonomous_followup() {
         ui.query_by_label_contains(FOLLOW_UP_BASH_REPLY).is_some()
     });
     x.ui.get_by_label_contains(FOLLOW_UP_BASH_REPLY).click();
+    x.wait_for("Turn 1's failed check after restart", |ui| {
+        ui.query_by_label(&failed).is_some()
+    });
     x.settle();
-    assert!(
-        x.ui.query_by_label(&failed).is_some(),
-        "Turn 1's card keeps its failed check after restart"
-    );
     assert_eq!(
         x.ui.query_all_by_label(t.result_show_checks_files).count(),
         2,

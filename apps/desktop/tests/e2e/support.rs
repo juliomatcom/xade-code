@@ -213,7 +213,7 @@ impl Xade {
 
     /// Closes this app and starts a new one over the same data folder and workspace.
     pub fn restart(mut self, size: impl Into<Vec2>) -> Self {
-        eframe::App::on_exit(self.ui.state_mut());
+        self.ui.state_mut().shut_down();
         self.keep_dir = true;
         let dir = self.dir.clone();
         let workspace = std::fs::canonicalize(dir.join("workspace")).expect("workspace");

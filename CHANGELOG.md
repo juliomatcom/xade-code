@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.65.1 - 2026-12-27
+
+### Bug Fixes 🐛
+- **Checks in temporary folders recognized on macOS**: a check that reaches your workspace through `/tmp`, `/var` or `/etc` instead of `/private/tmp`, `/private/var` or `/private/etc` (or the other way around) is no longer marked as running in a different folder.
+
 ## 0.65.0 - 2026-12-27
 
 ### Improvements 🙌

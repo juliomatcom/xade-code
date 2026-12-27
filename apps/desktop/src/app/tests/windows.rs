@@ -302,7 +302,7 @@ fn closing_the_window_waits_for_shutdown_without_panicking() {
         }
     });
     let started = Instant::now();
-    eframe::App::on_exit(&mut app);
+    app.shut_down();
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "did not wait for the ack"
@@ -345,7 +345,7 @@ fn a_close_waits_behind_the_overlay_until_the_sessions_end() {
         assert!(!quit_frame(&mut app, &ctx, drawn, true).contains(&CancelClose));
         // The wait is over, so `on_exit` asks for no second one.
         while cmds.try_recv().is_ok() {}
-        eframe::App::on_exit(&mut app);
+        app.shut_down();
         assert!(cmds.try_recv().is_err());
         let _ = std::fs::remove_dir_all(dir);
     }

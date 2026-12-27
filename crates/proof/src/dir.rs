@@ -1,6 +1,7 @@
 //! Pure lexical folder resolution for checks, Claude's carried shell folder, and foreign-folder
 //! detection. Disk reads are limited to `.git` pointers inside the session folder.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -46,6 +47,22 @@ pub fn normalize_lexical(path: &Path) -> PathBuf {
         }
     }
     out.iter().collect()
+}
+
+/// `path` without the `/private` that macOS puts before `/tmp`, `/var` and `/etc`, so both
+/// spellings of a folder compare equal without touching the disk. Other paths are unchanged.
+fn without_private(path: &Path) -> Cow<'_, Path> {
+    if cfg!(target_os = "macos") {
+        if let Ok(rest) = path.strip_prefix("/private") {
+            if ["tmp", "var", "etc"]
+                .iter()
+                .any(|dir| rest.starts_with(dir))
+            {
+                return Cow::Owned(Path::new("/").join(rest));
+            }
+        }
+    }
+    Cow::Borrowed(path)
 }
 
 /// Resolves a shell `cd` target from `base`, expanding leading `~` only when `home_dir` is known.
@@ -444,8 +461,12 @@ impl Scope {
 
     pub(crate) fn map_to_session(&self, path: PathBuf) -> PathBuf {
         let path = normalize_lexical(&path);
-        if let Some(canon) = &self.canonical_cwd {
-            if let Ok(rest) = path.strip_prefix(canon) {
+        if path.starts_with(&self.session_cwd) {
+            return path;
+        }
+        let plain = without_private(&path);
+        for root in std::iter::once(&self.session_cwd).chain(&self.canonical_cwd) {
+            if let Ok(rest) = plain.strip_prefix(without_private(root)) {
                 return normalize_lexical(&self.session_cwd.join(rest));
             }
         }
@@ -470,11 +491,11 @@ impl Scope {
     }
 
     fn is_ancestor_of_session(&self, path: &Path) -> bool {
-        (path != self.session_cwd && self.session_cwd.starts_with(path))
-            || self
-                .canonical_cwd
-                .as_deref()
-                .is_some_and(|canon| path != canon && canon.starts_with(path))
+        let path = without_private(path);
+        std::iter::once(&self.session_cwd)
+            .chain(&self.canonical_cwd)
+            .map(|root| without_private(root))
+            .any(|root| path != root && root.starts_with(&path))
     }
 
     fn is_session_root(&self, path: &Path) -> bool {
@@ -521,7 +542,7 @@ impl Scope {
         let CheckDir::Known(path) = dir else {
             return true;
         };
-        let path = normalize_lexical(path);
+        let path = self.map_to_session(path.clone());
         if let Some(root) = self.inside_root(&path) {
             if path == root {
                 return false;
@@ -1127,5 +1148,24 @@ mod tests {
         let scope = Scope::new(&alias, None);
         assert!(!scope.is_foreign(&CheckDir::Known(canonical.join("sub"))));
         assert!(!scope.is_foreign(&CheckDir::Known(real.path().to_path_buf())));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both_spellings_of_a_private_folder_are_the_same_session() {
+        for (session, other) in [
+            ("/private/tmp/xade-w", "/tmp"),
+            ("/tmp/xade-w", "/private/tmp"),
+        ] {
+            let scope = Scope::new(Path::new(session), None);
+            let known = |rest: &str| CheckDir::Known(Path::new(other).join(rest));
+            assert!(!scope.is_foreign(&known("xade-w")));
+            assert!(!scope.is_foreign(&known("xade-w/sub")));
+            assert!(scope.is_foreign(&known("xade-other")));
+            assert_eq!(
+                scope.map_to_session(Path::new(other).join("xade-w/sub")),
+                Path::new(session).join("sub")
+            );
+        }
     }
 }

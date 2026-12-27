@@ -41,6 +41,16 @@ impl eframe::App for App {
     /// possibly twice; a repeat `ShutdownAll` returns at once. A window close has already
     /// waited behind the loading overlay; only a quit that skips it waits here, blocking.
     fn on_exit(&mut self) {
+        self.shut_down();
+        // Last: whatever asking did not end, including the children a CLI started itself.
+        xade_core::proc::kill_descendants();
+    }
+}
+
+impl App {
+    /// The orderly part of quitting: ends only what this app started. Tests close an app with
+    /// this, since the sweep in `on_exit` reaches the children of every app in the process.
+    pub fn shut_down(&mut self) {
         xade_core::proc::signal_shutdown();
         self.cancel_local_checks();
         self.remote.exit(&self.rt);
@@ -68,12 +78,8 @@ impl eframe::App for App {
         self.stop_local_servers();
         self.media.shaders.stop_all();
         self.media.canvases.shutdown();
-        // Last: whatever asking did not end, including the children a CLI started itself.
-        xade_core::proc::kill_descendants();
     }
-}
 
-impl App {
     /// The workspace root whose tree print the focused session or team shows, when it has one.
     pub(super) fn shown_tree_print_root(&self) -> Option<PathBuf> {
         if let Some(id) = self.focused_session() {
