@@ -9,6 +9,7 @@
 
 ### Fixes 🐞
 - **Play finds your shell tools on macOS and Linux**: local check reruns now pick up tools installed through your shell setup (such as `cargo`, Homebrew, `nvm`, or `mise`) when Xade is opened as a desktop app, and show the failing command's error directly under the check with an **Ask agent to run it** fallback button when a check cannot be started locally.
+- **Replaying checks from subfolders works reliably**: check instructions now ask agents to report commands that run from the workspace root (with `cd <dir> &&` when run in a subfolder), so clicking Play no longer fails when a check belongs to a subpackage. Check matching also avoids duplicate failed rows and prevents a passing check in one subfolder from marking another subfolder green.
 - **Rewind button text alignment**: centered the **Rewind** button label beside message timestamps.
 
 ## 0.63.1 - 2026-12-27
