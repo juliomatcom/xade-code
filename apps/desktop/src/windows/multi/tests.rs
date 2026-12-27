@@ -341,6 +341,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec![],
+            delivery: None,
         },
         "zzbroadcast_ignore",
     ));
@@ -664,6 +665,31 @@ fn the_team_feed_marks_prompts_that_were_queued_or_steered() {
     let count = |label: &str| texts.iter().filter(|(s, _)| s == label).count();
     assert_eq!(count(t.bubble_queued), 1, "{texts:?}");
     assert_eq!(count(t.bubble_steering), 1, "{texts:?}");
+}
+
+#[test]
+fn the_team_feed_marks_steered_broadcasts() {
+    use xade_core::Delivery;
+    let broadcast = |delivery| TeamMessageKind::Broadcast {
+        sender_handle: "opus-1".into(),
+        sender_provider: ProviderId::Claude,
+        targets: vec!["sonnet-1".into()],
+        delivery,
+    };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    let texts = painted_with(
+        MultiTab::Team,
+        member,
+        vec![
+            (broadcast(None), "plain broadcast"),
+            (broadcast(Some(Delivery::Steered)), "steered broadcast"),
+        ],
+    );
+    let t = &crate::i18n::EN.chat;
+    let count = |label: &str| texts.iter().filter(|(s, _)| s == label).count();
+    assert_eq!(count(t.bubble_steering), 1, "{texts:?}");
+    assert_eq!(count(t.bubble_queued), 0, "{texts:?}");
 }
 
 /// The header's team controls over one member of a saved team, in a harness.

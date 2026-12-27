@@ -56,11 +56,14 @@ pub enum TeamMessageKind {
     },
     /// Broadcast emitted by a team member.
     /// `targets` is empty for the whole team, else the canonical handles that received it.
+    /// `delivery` is set when at least one recipient was mid-turn and was steered in.
     Broadcast {
         sender_handle: String,
         sender_provider: ProviderId,
         #[serde(default)]
         targets: Vec<String>,
+        #[serde(default)]
+        delivery: Option<Delivery>,
     },
 }
 
@@ -225,6 +228,7 @@ pub enum TextSegment {
     Broadcast {
         targets: Vec<String>,
         content: String,
+        steer: bool,
     },
 }
 
@@ -233,20 +237,22 @@ pub enum TextSegment {
 pub struct BroadcastPayload {
     pub targets: Vec<String>,
     pub content: String,
+    pub steer: bool,
 }
 
 const OPEN_TAG: &str = "<broadcast";
 
-/// Parses an opening `<broadcast>` / `<broadcast to="@a, @b">` tag at the start of `s`.
-/// `#` targets are still accepted on read. Returns the tag's byte length and its lenient `to`
-/// handles (empty = everyone). The tag must close with `>` on the same line.
-fn parse_open_tag(s: &str) -> Option<(usize, Vec<String>)> {
+/// Parses an opening `<broadcast>` / `<broadcast to="@a, @b" steer="true">` tag at the start of `s`.
+/// `#` targets are still accepted on read. Returns the tag's byte length, its lenient `to`
+/// handles (empty = everyone), and whether `steer` is true. The tag must close with `>` on the
+/// same line.
+fn parse_open_tag(s: &str) -> Option<(usize, Vec<String>, bool)> {
     if !starts_with_ci(s, OPEN_TAG) {
         return None;
     }
     let rest = &s[OPEN_TAG.len()..];
     if rest.starts_with('>') {
-        return Some((OPEN_TAG.len() + 1, Vec::new()));
+        return Some((OPEN_TAG.len() + 1, Vec::new(), false));
     }
     if !rest.starts_with([' ', '\t']) {
         return None;
@@ -255,34 +261,92 @@ fn parse_open_tag(s: &str) -> Option<(usize, Vec<String>)> {
     if !rest[gt..].starts_with('>') {
         return None;
     }
-    Some((OPEN_TAG.len() + gt + 1, parse_to_attr(&rest[..gt])))
+    let (targets, steer) = parse_attrs(&rest[..gt]);
+    Some((OPEN_TAG.len() + gt + 1, targets, steer))
 }
 
-fn parse_to_attr(attrs: &str) -> Vec<String> {
-    let lower = attrs.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut from = 0;
-    let value_start = loop {
-        let Some(found) = lower[from..].find("to") else {
-            return Vec::new();
-        };
-        let at = from + found;
-        from = at + 2;
-        if at > 0 && !bytes[at - 1].is_ascii_whitespace() {
+/// Parses `to` and `steer` attributes in any order. Attribute names are matched only outside
+/// quoted values; an unquoted `to` list runs to the tag end or until whitespace followed by
+/// `name=`.
+fn parse_attrs(attrs: &str) -> (Vec<String>, bool) {
+    let mut targets = Vec::new();
+    let mut saw_to = false;
+    let mut steer = false;
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
             continue;
         }
-        let after = attrs[at + 2..].trim_start();
-        if let Some(value) = after.strip_prefix('=') {
-            break value.trim_start();
+        let name_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-'))
+        {
+            i += 1;
         }
-    };
-    let raw = match value_start.chars().next() {
-        Some(q @ ('"' | '\'')) => {
-            let inner = &value_start[1..];
-            &inner[..inner.find(q).unwrap_or(inner.len())]
+        if i == name_start {
+            i += attrs[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
         }
-        _ => value_start,
-    };
+        let name = &attrs[name_start..i];
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'=') {
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let (value, end) = match bytes.get(j) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let start = j + 1;
+                let close = attrs[start..]
+                    .find(q as char)
+                    .map_or(attrs.len(), |p| start + p);
+                (&attrs[start..close], (close + 1).min(attrs.len()))
+            }
+            _ => {
+                let start = j;
+                let mut k = j;
+                while k < bytes.len() {
+                    if bytes[k].is_ascii_whitespace() && starts_attr_at(attrs, k) {
+                        break;
+                    }
+                    k += attrs[k..].chars().next().map_or(1, char::len_utf8);
+                }
+                (&attrs[start..k], k)
+            }
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("to") && !saw_to {
+            saw_to = true;
+            targets = split_to_targets(value);
+        } else if name.eq_ignore_ascii_case("steer") {
+            steer = value.eq_ignore_ascii_case("true");
+        }
+        i = end;
+    }
+    (targets, steer)
+}
+
+/// Whether `s[i..]`, skipping whitespace, begins `name=` (with optional spaces around `=`).
+fn starts_attr_at(s: &str, i: usize) -> bool {
+    let trimmed = s[i..].trim_start();
+    let name_len = trimmed
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        .count();
+    if name_len == 0 {
+        return false;
+    }
+    trimmed[name_len..].trim_start().starts_with('=')
+}
+
+fn split_to_targets(raw: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for h in raw.split(|c: char| c == ',' || c.is_whitespace()) {
         let h = h
@@ -306,6 +370,7 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
     let mut in_broadcast = false;
     let mut open_raw = String::new();
     let mut open_targets: Vec<String> = Vec::new();
+    let mut open_steer = false;
     let mut fence: Option<(char, usize)> = None;
 
     for raw_line in text.split_inclusive('\n') {
@@ -361,13 +426,15 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
                             segments.push(TextSegment::Broadcast {
                                 targets: std::mem::take(&mut open_targets),
                                 content,
+                                steer: open_steer,
                             });
                         }
+                        open_steer = false;
                         in_broadcast = false;
                         i += "</broadcast>".len();
                         continue;
                     }
-                    if let Some((len, targets)) = parse_open_tag(&raw_line[i..]) {
+                    if let Some((len, targets, steer)) = parse_open_tag(&raw_line[i..]) {
                         // Malformed unclosed outer `<broadcast>`: flush it as plain text and
                         // start a fresh broadcast from this opening tag.
                         plain.push_str(&open_raw);
@@ -380,10 +447,11 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
                         }
                         open_raw = raw_line[i..i + len].to_string();
                         open_targets = targets;
+                        open_steer = steer;
                         i += len;
                         continue;
                     }
-                } else if let Some((len, targets)) = parse_open_tag(&raw_line[i..]) {
+                } else if let Some((len, targets, steer)) = parse_open_tag(&raw_line[i..]) {
                     let p = plain.trim().to_string();
                     plain.clear();
                     if !p.is_empty() {
@@ -392,6 +460,7 @@ pub fn split_broadcast_segments(text: &str) -> Vec<TextSegment> {
                     in_broadcast = true;
                     open_raw = raw_line[i..i + len].to_string();
                     open_targets = targets;
+                    open_steer = steer;
                     i += len;
                     continue;
                 }
@@ -536,9 +605,15 @@ pub fn extract_broadcasts(text: &str) -> Vec<BroadcastPayload> {
     split_broadcast_segments(text)
         .into_iter()
         .filter_map(|seg| match seg {
-            TextSegment::Broadcast { targets, content } => {
-                Some(BroadcastPayload { targets, content })
-            }
+            TextSegment::Broadcast {
+                targets,
+                content,
+                steer,
+            } => Some(BroadcastPayload {
+                targets,
+                content,
+                steer,
+            }),
             TextSegment::Plain(_) => None,
         })
         .collect()
@@ -737,7 +812,8 @@ mod tests {
                 TextSegment::Plain(canvas.into()),
                 TextSegment::Broadcast {
                     targets: vec![],
-                    content: "real".into()
+                    content: "real".into(),
+                    steer: false,
                 },
             ]
         );
@@ -963,5 +1039,89 @@ mod tests {
         let got = extract_broadcasts(nested);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].targets, ["b"]);
+    }
+
+    #[test]
+    fn broadcast_steer_attribute_is_parsed_in_any_order() {
+        let one = vec!["flash".to_string()];
+        for tag in [
+            r#"<broadcast to="@flash" steer="true">x</broadcast>"#,
+            r#"<broadcast steer="true" to="@flash">x</broadcast>"#,
+            "<broadcast to='@flash' steer='true'>x</broadcast>",
+            "<broadcast steer='TRUE' to='@flash'>x</broadcast>",
+            "<broadcast to=@flash steer=true>x</broadcast>",
+            "<broadcast steer=True to=@flash>x</broadcast>",
+            r#"<broadcast to="@flash" steer="TrUe">x</broadcast>"#,
+        ] {
+            let got = extract_broadcasts(tag);
+            assert_eq!(got.len(), 1, "{tag}");
+            assert_eq!(got[0].targets, one, "{tag}");
+            assert!(got[0].steer, "{tag}");
+        }
+
+        for tag in [
+            r#"<broadcast to="@flash" steer="false">x</broadcast>"#,
+            r#"<broadcast to="@flash" steer="yes">x</broadcast>"#,
+            "<broadcast to=@flash steer=1>x</broadcast>",
+            r#"<broadcast to="@flash">x</broadcast>"#,
+        ] {
+            let got = extract_broadcasts(tag);
+            assert_eq!(got.len(), 1, "{tag}");
+            assert_eq!(got[0].targets, one, "{tag}");
+            assert!(!got[0].steer, "{tag}");
+        }
+
+        // Unquoted `to` keeps a space-separated list when followed by `steer=`.
+        for tag in [
+            r#"<broadcast to=@opus-1, @sonnet-1 steer="true">x</broadcast>"#,
+            r#"<broadcast to=@opus-1 @sonnet-1 steer=true>x</broadcast>"#,
+            r#"<broadcast steer="true" to=@opus-1, @sonnet-1>x</broadcast>"#,
+        ] {
+            let got = extract_broadcasts(tag);
+            assert_eq!(got.len(), 1, "{tag}");
+            assert_eq!(
+                got[0].targets,
+                ["opus-1".to_string(), "sonnet-1".to_string()],
+                "{tag}"
+            );
+            assert!(got[0].steer, "{tag}");
+        }
+
+        // `steer` without `to` is still parsed; the manager decides whether it applies.
+        let got = extract_broadcasts(r#"<broadcast steer="true">x</broadcast>"#);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].targets.is_empty());
+        assert!(got[0].steer);
+
+        // A quoted value containing `to=` never creates a target attribute.
+        let got = extract_broadcasts(r#"<broadcast note="to=@flash" steer="true">x</broadcast>"#);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].targets.is_empty());
+        assert!(got[0].steer);
+    }
+
+    #[test]
+    fn steered_broadcast_tags_inside_code_stay_ignored() {
+        assert!(
+            extract_broadcasts(r#"Use `<broadcast to="@flash" steer="true">x</broadcast>`."#)
+                .is_empty()
+        );
+        let fenced = "```xml\n<broadcast to=\"@flash\" steer=\"true\">x</broadcast>\n```";
+        assert!(extract_broadcasts(fenced).is_empty());
+        let segs = split_broadcast_segments(
+            "Before\n<broadcast to=\"@flash\" steer=\"true\">steer</broadcast>\nAfter",
+        );
+        assert_eq!(
+            segs,
+            [
+                TextSegment::Plain("Before".into()),
+                TextSegment::Broadcast {
+                    targets: vec!["flash".into()],
+                    content: "steer".into(),
+                    steer: true,
+                },
+                TextSegment::Plain("After".into()),
+            ]
+        );
     }
 }

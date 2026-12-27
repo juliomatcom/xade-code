@@ -88,6 +88,7 @@ pub enum Setting {
     SharedMemory,
     ChecksByDefault,
     ChecksVessels,
+    TeamSendWhileRunning,
     MaxBroadcastHops,
     WordWrap,
     ShowWhitespace,
@@ -107,7 +108,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 31] = [
+    pub const ALL: [Setting; 32] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -123,6 +124,7 @@ impl Setting {
         Setting::SharedMemory,
         Setting::ChecksByDefault,
         Setting::ChecksVessels,
+        Setting::TeamSendWhileRunning,
         Setting::MaxBroadcastHops,
         Setting::WordWrap,
         Setting::ShowWhitespace,
@@ -160,6 +162,7 @@ impl Setting {
             Setting::SharedMemory => "shared_memory",
             Setting::ChecksByDefault => "checks_by_default",
             Setting::ChecksVessels => "checks_vessels",
+            Setting::TeamSendWhileRunning => "team_send_while_running",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
             Setting::ShowWhitespace => "show_whitespace",
@@ -196,6 +199,7 @@ impl Setting {
             | Setting::SharedMemory
             | Setting::ChecksByDefault
             | Setting::ChecksVessels
+            | Setting::TeamSendWhileRunning
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
             | Setting::ShowWhitespace
@@ -236,6 +240,10 @@ impl Setting {
                 (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
             }
             Setting::ChecksVessels => (|t| t.sm_checks_vessels, |t| t.sm_checks_vessels_desc),
+            Setting::TeamSendWhileRunning => (
+                |t| t.sm_team_send_while_running,
+                |t| t.sm_team_send_while_running_desc,
+            ),
             Setting::MaxBroadcastHops => (
                 |t| t.sm_max_broadcast_hops,
                 |t| t.sm_max_broadcast_hops_desc,

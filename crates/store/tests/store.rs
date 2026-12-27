@@ -1797,6 +1797,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec![],
+            delivery: None,
         },
         content_text: "please investigate the flaky telemetry reconnect".into(),
         created_at: now,
@@ -1809,6 +1810,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_handle: "neon-1".into(),
             sender_provider: ProviderId::Antigravity,
             targets: vec!["opus-1".into(), "sonnet-1".into()],
+            delivery: None,
         },
         content_text: "directed note".into(),
         created_at: now,
@@ -1991,6 +1993,56 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
 }
 
 #[test]
+fn steered_broadcast_delivery_round_trips() {
+    use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Steer team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: vec!["flash".into()],
+            delivery: Some(Delivery::Steered),
+        },
+        content_text: "adjust the current work".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertTeamMessage(tm.clone()))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(loaded.team_messages.len(), 1);
+    assert_eq!(loaded.team_messages[0].id, tm.id);
+    assert_eq!(loaded.team_messages[0].kind, tm.kind);
+    assert_eq!(loaded.team_messages[0].content_text, tm.content_text);
+}
+
+#[test]
 fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
     use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
 
@@ -2132,6 +2184,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec!["neon-1".into()],
+            delivery: None,
         },
         content_text: "directed quokka note".into(),
         created_at: now,

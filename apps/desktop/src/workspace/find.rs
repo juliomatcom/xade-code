@@ -1401,6 +1401,7 @@ mod tests {
                     sender_handle: "opus-1".into(),
                     sender_provider: xade_core::ProviderId::Claude,
                     targets: vec![],
+                    delivery: None,
                 },
                 content_text: "needle in broadcast".into(),
                 created_at: now + time::Duration::seconds(3),

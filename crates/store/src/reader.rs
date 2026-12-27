@@ -532,6 +532,9 @@ fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
         "broadcast" => TeamMessageKind::Broadcast {
             sender_handle: r.get::<_, String>(5)?,
             sender_provider: schema::parse_provider(6, &r.get::<_, String>(6)?)?,
+            delivery: r
+                .get::<_, Option<String>>(9)?
+                .and_then(|tag| Delivery::from_tag(&tag)),
             targets: r
                 .get::<_, Option<String>>(10)?
                 .map(|t| {

@@ -78,6 +78,7 @@ fn the_default_draft_is_valid_and_builds_the_default_config() {
 fn a_draft_of_any_config_builds_that_config() {
     let cfg = Config::parse(
         r##"{"font_size": 15.5, "send_while_running": "steer",
+        "team_send_while_running": "steer",
         "terminal_shell": "/bin/zsh", "remote": {"worker_url": ""},
         "voice": {"cli_path": "/x/whisper-cli", "language": "es"},
         "theme_light": {"accent": "#010203"}, "shortcuts": {"new_session": "cmd+alt+n"}}"##,
@@ -130,6 +131,21 @@ fn colors_and_shortcuts_reset_one_at_a_time_or_a_whole_preset() {
     assert!(draft.color_same(Mode::Light, "text", &defaults));
     draft.reset_shortcut("new_file", &defaults);
     assert!(draft.shortcut_same("new_file", &defaults));
+}
+
+#[test]
+fn team_send_while_running_draft_round_trips_and_resets() {
+    let defaults = Draft::from_config(&Config::default());
+    let mut draft = Draft::from_config(&Config::default());
+    draft.cfg.team_send_while_running = SendMode::Steer;
+    assert!(!draft.same(Setting::TeamSendWhileRunning, &defaults));
+    assert_eq!(
+        draft.build().unwrap().team_send_while_running,
+        SendMode::Steer
+    );
+    draft.reset(Setting::TeamSendWhileRunning, &defaults);
+    assert!(draft.same(Setting::TeamSendWhileRunning, &defaults));
+    assert_eq!(draft.build().unwrap(), Config::default());
 }
 
 #[test]

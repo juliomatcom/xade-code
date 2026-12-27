@@ -1303,12 +1303,13 @@ fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite
             sender_handle,
             sender_provider,
             targets,
+            delivery,
         } => (
             "broadcast",
             None,
             Some(sender_handle.as_str()),
             Some(schema::provider_str(*sender_provider)),
-            None,
+            delivery.map(Delivery::tag),
             (!targets.is_empty()).then(|| targets.join(",")),
         ),
     };

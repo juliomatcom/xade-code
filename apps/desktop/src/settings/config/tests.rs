@@ -61,6 +61,34 @@ fn send_while_running_defaults_to_queue_and_rejects_unknown_values() {
 }
 
 #[test]
+fn team_send_while_running_defaults_to_queue_round_trips_and_rejects_unknown_values() {
+    assert_eq!(Config::default().team_send_while_running, SendMode::Queue);
+    assert_eq!(
+        Config::parse(r#"{"team_send_while_running":"queue"}"#)
+            .unwrap()
+            .team_send_while_running,
+        SendMode::Queue
+    );
+    let steer = Config::parse(r#"{"team_send_while_running":"steer"}"#).unwrap();
+    assert_eq!(steer.team_send_while_running, SendMode::Steer);
+    assert!(Config::parse(r#"{"team_send_while_running":"now"}"#).is_err());
+    assert!(Config::parse(r#"{"team_send_while_running":null}"#).is_err());
+    for value in [SendMode::Queue, SendMode::Steer] {
+        let cfg = Config {
+            team_send_while_running: value,
+            ..Config::default()
+        };
+        let text = file::with_config("{}", &cfg).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), cfg);
+    }
+    let defaults = file::with_config("{}", &Config::default()).unwrap();
+    assert!(
+        defaults.contains(r#""team_send_while_running": "queue""#),
+        "{defaults}"
+    );
+}
+
+#[test]
 fn max_broadcast_hops_defaults_off_and_accepts_null_or_a_whole_number_from_one_to_one_thousand() {
     assert_eq!(Config::default().max_broadcast_hops, None);
     let hops = |json: &str| Config::parse(json).map(|c| c.max_broadcast_hops);
@@ -1040,6 +1068,7 @@ fn changed_config() -> Config {
         code_font_family: "Courier".into(),
         font_size: 14.3,
         send_while_running: SendMode::Steer,
+        team_send_while_running: SendMode::Steer,
         send_on_enter: false,
         show_fps: true,
         show_whitespace: false,

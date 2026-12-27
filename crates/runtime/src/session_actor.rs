@@ -59,13 +59,17 @@ pub(crate) enum ActorCmd {
         epoch: u64,
         snapshot: WaveSnapshot,
     },
-    /// One or more coalesced team broadcasts. Never steers: deferred back if the actor is not Idle.
+    /// One or more coalesced team broadcasts. `steer` delivers into a running turn; a
+    /// non-steering broadcast is deferred back if the actor is not Idle. `steer_enabled` adds
+    /// the steer syntax reminder to the broadcast prompt header.
     SendBroadcast {
         batch: Vec<PendingBroadcast>,
         status_summary: String,
         dispatch_seq: u64,
         epoch: u64,
         snapshot: WaveSnapshot,
+        steer: bool,
+        steer_enabled: bool,
     },
     Interrupt,
     Respond {
@@ -705,10 +709,29 @@ impl Actor {
                 dispatch_seq,
                 epoch,
                 snapshot,
+                steer,
+                steer_enabled,
             } => {
                 self.dispatch_seq = dispatch_seq;
-                // Broadcasts strictly queue and never steer: if a turn started before this arrived,
-                // hand the batch back to the manager to re-queue at the front.
+                if self.status == SessionStatus::Streaming && steer {
+                    // A steered broadcast lands inside the running turn: no new turn, no TTFT
+                    // restart, and it never counts as the human's turn.
+                    self.reserve_pre_steer_slot();
+                    let (sender_handle, display_text, prompt_text) =
+                        format_broadcast_prompt(&batch, &status_summary, true, steer_enabled);
+                    let mut msg = self.insert_message(Role::User, display_text);
+                    msg.sender_handle = Some(sender_handle);
+                    msg.tool_name = Some(Delivery::Steered.tag().to_string());
+                    self.emit(AppEventKind::MemberMessage(msg.clone()));
+                    self.store_message(msg);
+                    self.mark_sent_if_changed();
+                    self.human_turn = false;
+                    let prompt = self.build_prompt(None, prompt_text, true).await;
+                    self.send_prompt(prompt);
+                    return true;
+                }
+                // Broadcasts queue and steer only into a running turn: if a turn started before
+                // this arrived, hand the batch back to the manager to re-queue at the front.
                 if self.status != SessionStatus::Idle {
                     if let (Some((tx, generation)), Some(multi_id)) =
                         (&self.team, self.session.multi_session_id)
@@ -727,7 +750,7 @@ impl Actor {
                 self.emit(AppEventKind::Ttft(TtftEvent::Started));
                 self.start_team_turn(snapshot).await;
                 let (sender_handle, display_text, prompt_text) =
-                    format_broadcast_prompt(&batch, &status_summary);
+                    format_broadcast_prompt(&batch, &status_summary, false, steer_enabled);
                 let mut msg = self.insert_message(Role::User, display_text);
                 msg.sender_handle = Some(sender_handle);
                 self.emit(AppEventKind::MemberMessage(msg.clone()));
@@ -849,6 +872,18 @@ impl Actor {
         true
     }
 
+    /// Reserves a slot ahead of a steered prompt so the streaming assistant text persists above
+    /// it once finalized.
+    fn reserve_pre_steer_slot(&mut self) {
+        if self.has_live_text {
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.pre_steer_slots
+                .push_back((seq, OffsetDateTime::now_utc()));
+            self.has_live_text = false;
+        }
+    }
+
     async fn dispatch_user_send(
         &mut self,
         text: String,
@@ -872,15 +907,7 @@ impl Actor {
                 self.write(op);
             }
         }
-        if self.has_live_text {
-            // Reserve a slot ahead of the steered user prompt so the streaming assistant text
-            // persists above it once finalized.
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            self.pre_steer_slots
-                .push_back((seq, OffsetDateTime::now_utc()));
-            self.has_live_text = false;
-        }
+        self.reserve_pre_steer_slot();
         let mut msg = self.insert_message(Role::User, text.clone());
         if let Some(id) = message_id {
             msg.id = id;
@@ -2182,6 +2209,174 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn steered_broadcast_persists_below_streaming_text_and_clears_human_turn() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor
+            .on_cmd(ActorCmd::Send("initial".into(), None, None, None))
+            .await;
+        assert!(actor.human_turn);
+        actor
+            .on_event(ProviderEvent::TextDelta("before steer".into()))
+            .await;
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "adjust the current work".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: String::new(),
+                dispatch_seq: 1,
+                epoch: 0,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert!(!actor.human_turn);
+        assert!(actor.ttft_start.is_none());
+        let mut steered_msg = None;
+        while let Ok(ev) = out_rx.try_recv() {
+            if let AppEventKind::MemberMessage(m) = ev.kind {
+                steered_msg = Some(m);
+            }
+        }
+        assert_eq!(
+            steered_msg.and_then(|m| m.tool_name),
+            Some(Delivery::Steered.tag().to_string())
+        );
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "before steer".into(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "after steer".into(),
+            })
+            .await;
+        actor.on_event(turn_complete()).await;
+        crate::flush(&actor.writer).await;
+        let (_, msgs) = reader.load_session(sid).await.unwrap();
+        let summary: Vec<(Role, &str)> = msgs
+            .iter()
+            .map(|m| (m.role, m.content_text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Role::User, "initial"),
+                (Role::Assistant, "before steer"),
+                (Role::User, "adjust the current work"),
+                (Role::Assistant, "after steer"),
+            ]
+        );
+        assert!(msgs[1].seq < msgs[2].seq);
+        assert_eq!(msgs[2].tool_name.as_deref(), Some(Delivery::Steered.tag()));
+        assert_eq!(msgs[2].sender_handle.as_deref(), Some("peer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn idle_actor_steered_broadcast_starts_a_normal_turn() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "after finish".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: "peer".into(),
+                dispatch_seq: 1,
+                epoch: 0,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert_eq!(actor.status, SessionStatus::Streaming);
+        assert!(actor.ttft_start.is_some());
+        assert!(actor
+            .pending_prompts
+            .back()
+            .is_some_and(|p| p.starts_with("[Team broadcast |")));
+        let mut messages = Vec::new();
+        while let Ok(ev) = out_rx.try_recv() {
+            if let AppEventKind::MemberMessage(m) = ev.kind {
+                messages.push(m);
+            }
+        }
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tool_name, None);
+        crate::flush(&actor.writer).await;
+        let (_, stored) = reader.load_session(sid).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].role, Role::User);
+        assert_eq!(stored[0].tool_name, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn needs_approval_actor_defers_steered_broadcast_without_storing() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor.status = SessionStatus::NeedsApproval;
+        let (team_tx, mut team_rx) = mpsc::unbounded_channel();
+        actor.team = Some((team_tx, 3));
+        actor.session.multi_session_id = Some(xade_core::MultiSessionId::new());
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "wait for approval".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: "peer".into(),
+                dispatch_seq: 1,
+                epoch: 7,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert_eq!(actor.status, SessionStatus::NeedsApproval);
+        assert!(actor.ttft_start.is_none());
+        let signal = team_rx.try_recv().expect("deferred signal");
+        assert!(
+            matches!(
+                signal,
+                MemberSignal::BroadcastDeferred {
+                    epoch: 7,
+                    batch,
+                    ..
+                } if batch.len() == 1 && batch[0].content == "wait for approval"
+            ),
+            "unexpected signal"
+        );
+        while let Ok(ev) = out_rx.try_recv() {
+            assert!(!matches!(ev.kind, AppEventKind::MemberMessage(_)));
+        }
+        crate::flush(&actor.writer).await;
+        assert!(reader.load_session(sid).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     struct FakeProvider {
         spawns: std::sync::Mutex<usize>,
     }
@@ -3473,6 +3668,8 @@ mod tests {
                 dispatch_seq: 1,
                 epoch: 0,
                 snapshot,
+                steer: false,
+                steer_enabled: false,
             })
             .await;
         assert!(actor.ttft_start.is_some());

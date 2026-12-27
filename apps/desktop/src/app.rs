@@ -881,7 +881,7 @@ impl App {
         app.watch_computer(&cc.egui_ctx);
         app.seed_default_prompts();
         app.send_core_instructions();
-        app.send_max_broadcast_hops();
+        app.send_team_settings();
         for id in pending {
             app.retry_preflight(id);
         }

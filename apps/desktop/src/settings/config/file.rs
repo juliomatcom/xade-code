@@ -41,6 +41,7 @@ pub(super) fn defaults_json() -> String {
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
+        ("team_send_while_running", value("queue")),
         ("fork_handoff_prompt", value(DEFAULT_FORK_PROMPT_FILE)),
         ("fork_resume_prompt", value(DEFAULT_FORK_RESUME_PROMPT_FILE)),
         ("diff_review_prompt", value(DEFAULT_DIFF_REVIEW_PROMPT_FILE)),
@@ -341,6 +342,13 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (
             "send_while_running",
             Managed::Value(text(match cfg.send_while_running {
+                SendMode::Queue => "queue",
+                SendMode::Steer => "steer",
+            })),
+        ),
+        (
+            "team_send_while_running",
+            Managed::Value(text(match cfg.team_send_while_running {
                 SendMode::Queue => "queue",
                 SendMode::Steer => "steer",
             })),

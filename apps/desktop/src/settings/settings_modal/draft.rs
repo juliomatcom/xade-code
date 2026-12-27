@@ -23,6 +23,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::TerminalTransparency
             | Setting::SendOnEnter
             | Setting::SendWhileRunning
+            | Setting::TeamSendWhileRunning
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
@@ -266,6 +267,7 @@ impl Draft {
             Setting::TerminalTransparency => a.terminal_transparency == b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter == b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running == b.send_while_running,
+            Setting::TeamSendWhileRunning => a.team_send_while_running == b.team_send_while_running,
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
             Setting::SharedMemory => a.shared_memory == b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default == b.checks_by_default,
@@ -292,6 +294,7 @@ impl Draft {
             Setting::TerminalTransparency => a.terminal_transparency = b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter = b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running = b.send_while_running,
+            Setting::TeamSendWhileRunning => a.team_send_while_running = b.team_send_while_running,
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
             Setting::SharedMemory => a.shared_memory = b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default = b.checks_by_default,

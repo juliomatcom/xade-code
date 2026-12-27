@@ -24,6 +24,8 @@ pub(crate) enum CombinedKind {
         sender_provider: ProviderId,
         /// Empty for the whole team.
         targets: Vec<String>,
+        /// How the broadcast reached members that were mid-turn.
+        delivery: Option<xade_core::Delivery>,
     },
 }
 
@@ -122,12 +124,14 @@ pub(super) fn collect_combined_feed(
                 sender_handle,
                 sender_provider,
                 targets,
+                delivery,
             } => (
                 2,
                 CombinedKind::Broadcast {
                     sender_handle: sender_handle.clone(),
                     sender_provider: *sender_provider,
                     targets: targets.clone(),
+                    delivery: *delivery,
                 },
             ),
         };
@@ -566,12 +570,9 @@ pub(super) fn combined_entry_row(
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(to).small().strong().color(theme::accent()));
                     if let Some(d) = delivery {
-                        let tc = &crate::i18n::t().chat;
-                        let (label, color) = match d {
-                            xade_core::Delivery::Queued => (tc.bubble_queued, theme::text_muted()),
-                            xade_core::Delivery::Steered => (tc.bubble_steering, theme::warn()),
-                        };
-                        ui.label(RichText::new(label).small().strong().color(color));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::ui::controls::delivery_badge(ui, *d);
+                        });
                     }
                 });
                 let find = view.find.as_deref_mut();
@@ -615,6 +616,7 @@ pub(super) fn combined_entry_row(
             sender_handle,
             sender_provider,
             targets,
+            delivery,
         } => {
             // Subtle bluish bubble on the left, so model-to-model messages stand out from the
             // user's (right) while blending with the window background.
@@ -645,6 +647,12 @@ pub(super) fn combined_entry_row(
                             tw.multi_model_to_model,
                             theme::text_muted(),
                         );
+                        if let Some(d) = delivery {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| crate::ui::controls::delivery_badge(ui, *d),
+                            );
+                        }
                     });
                     ui.add_space(4.0);
                     view.message(ui, entry.id, &entry.text)

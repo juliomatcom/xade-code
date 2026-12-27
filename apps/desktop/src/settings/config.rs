@@ -162,6 +162,9 @@ pub struct Config {
     pub fork_resume_prompt: PathBuf,
     /// File with the instructions a diff review's reviewer gets; same path rules.
     pub diff_review_prompt: PathBuf,
+    /// Whether Multi-Session members may steer a working teammate mid-turn with
+    /// `<broadcast to="@handle" steer="true">`.
+    pub team_send_while_running: SendMode,
     /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses;
     /// `None` is no limit.
     pub max_broadcast_hops: Option<u32>,
@@ -251,6 +254,7 @@ impl Default for Config {
             fork_handoff_prompt: PathBuf::from(DEFAULT_FORK_PROMPT_FILE),
             fork_resume_prompt: PathBuf::from(DEFAULT_FORK_RESUME_PROMPT_FILE),
             diff_review_prompt: PathBuf::from(DEFAULT_DIFF_REVIEW_PROMPT_FILE),
+            team_send_while_running: SendMode::Queue,
             max_broadcast_hops: None,
             remote_udp_port: 0,
             remote_port_mapping: true,
@@ -303,6 +307,12 @@ impl Config {
             Some("queue") => cfg.send_while_running = SendMode::Queue,
             Some("steer") => cfg.send_while_running = SendMode::Steer,
             _ => return Err("send_while_running must be \"queue\" or \"steer\"".into()),
+        }
+        match obj.get("team_send_while_running").and_then(Value::as_str) {
+            None if !obj.contains_key("team_send_while_running") => {}
+            Some("queue") => cfg.team_send_while_running = SendMode::Queue,
+            Some("steer") => cfg.team_send_while_running = SendMode::Steer,
+            _ => return Err("team_send_while_running must be \"queue\" or \"steer\"".into()),
         }
         match obj.get("send_on_enter") {
             None => {}

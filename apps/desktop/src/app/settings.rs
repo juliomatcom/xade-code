@@ -63,13 +63,16 @@ impl App {
         } else {
             self.change_config(next);
         }
-        self.send_max_broadcast_hops();
+        self.send_team_settings();
     }
 
-    /// Tells the manager how many broadcast hops a team may chain before it pauses.
-    pub(super) fn send_max_broadcast_hops(&self) {
+    /// Tells the manager team broadcast settings: the hop cap and mid-turn steering.
+    pub(super) fn send_team_settings(&self) {
         let _ = self.cmd_tx.send(ManagerCmd::SetMaxBroadcastHops(
             self.config.max_broadcast_hops,
+        ));
+        let _ = self.cmd_tx.send(ManagerCmd::SetTeamSteer(
+            self.config.team_send_while_running == crate::settings::config::SendMode::Steer,
         ));
     }
 
@@ -579,7 +582,7 @@ impl App {
     pub fn save_settings(&mut self, next: Config) {
         self.note_disk_config(next.clone());
         self.change_config(next.clone());
-        self.send_max_broadcast_hops();
+        self.send_team_settings();
         let Some(path) = self.settings_path() else {
             return;
         };

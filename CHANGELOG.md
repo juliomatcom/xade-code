@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.64.0 - 2026-12-27
+
+### New ✨
+- **Mid-turn team corrections**: turn on **Team sending while running → Steer** in **Settings > Chat** (off by default) and a teammate can send `<broadcast to="@handle" steer="true">` to correct a working teammate mid-turn instead of waiting for its turn to end. Steered messages, and queued prompts, show a clear padded **Steering** / **Queued** badge in the Team feed and member tabs; ordinary team broadcasts still wait.
+
 ## 0.63.1 - 2026-12-27
 
 ### Improvements 🙌

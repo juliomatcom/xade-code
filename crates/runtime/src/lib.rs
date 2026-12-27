@@ -207,6 +207,9 @@ pub enum ManagerCmd {
     /// pauses. `None` (the default) is no limit; `Some(n)` pauses after `n.max(1)` consecutive
     /// hops. A team already past a lowered cap pauses at its next hop.
     SetMaxBroadcastHops(Option<u32>),
+    /// Whether directed broadcasts may use `steer="true"` to reach a working teammate mid-turn.
+    /// Off at start.
+    SetTeamSteer(bool),
     /// Shared memory on or off, from now on: the note new provider conversations get, the memory
     /// tags in replies and `/remember`/`/forget`. On at start; nothing without a memory folder.
     SetMemoryEnabled(bool),

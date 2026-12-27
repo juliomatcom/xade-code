@@ -4802,6 +4802,7 @@ mod tests {
                 sender_handle: "neon".into(),
                 sender_provider: ProviderId::Grok,
                 targets: vec!["opus".into()],
+                delivery: None,
             },
             content_text: "![Chart](before.png)".into(),
             created_at: time::OffsetDateTime::now_utc(),

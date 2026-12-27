@@ -312,12 +312,10 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 }
             }
             Setting::SendWhileRunning => {
-                for (mode, label) in [(SendMode::Queue, t.sm_queue), (SendMode::Steer, t.sm_steer)]
-                {
-                    if controls::toggle(ui, draft.cfg.send_while_running == mode, label).clicked() {
-                        draft.cfg.send_while_running = mode;
-                    }
-                }
+                send_mode_toggle(ui, &mut draft.cfg.send_while_running, t);
+            }
+            Setting::TeamSendWhileRunning => {
+                send_mode_toggle(ui, &mut draft.cfg.team_send_while_running, t);
             }
             Setting::FontSize => {
                 ui.spacing_mut().slider_width = 150.0;
@@ -387,6 +385,15 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
     );
     if reset {
         draft.reset(s, defaults);
+    }
+}
+
+/// The Queue / Steer buttons of a send-mode setting.
+fn send_mode_toggle(ui: &mut egui::Ui, value: &mut SendMode, t: &crate::i18n::settings::Strings) {
+    for (mode, label) in [(SendMode::Queue, t.sm_queue), (SendMode::Steer, t.sm_steer)] {
+        if controls::toggle(ui, *value == mode, label).clicked() {
+            *value = mode;
+        }
     }
 }
 

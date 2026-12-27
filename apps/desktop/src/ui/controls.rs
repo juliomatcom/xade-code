@@ -539,6 +539,23 @@ pub fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         });
 }
 
+/// A padded pill showing how a prompt reached a busy member.
+pub fn delivery_badge(ui: &mut egui::Ui, delivery: xade_core::Delivery) {
+    let tc = &crate::i18n::t().chat;
+    let (label, color) = match delivery {
+        xade_core::Delivery::Queued => (tc.bubble_queued, theme::text_muted()),
+        xade_core::Delivery::Steered => (tc.bubble_steering, theme::warn()),
+    };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(theme::CHIP_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).small().strong().color(color));
+        });
+}
+
 /// The neutral badge editor windows carry where sessions show their origin.
 pub fn file_badge(ui: &mut egui::Ui) {
     badge(ui, crate::i18n::t().ui.badge_file, theme::text_muted());
