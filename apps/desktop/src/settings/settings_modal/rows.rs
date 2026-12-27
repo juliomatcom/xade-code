@@ -234,7 +234,28 @@ fn tab_rows(
     }
 }
 
-/// One plain setting's row.
+/// The Check vessels toggle: off and disabled when this window has no usable vessel GPU,
+/// without touching the saved setting.
+pub(super) fn checks_vessels_control(ui: &mut egui::Ui, on: &mut bool) {
+    let t = &crate::i18n::t().settings;
+    if crate::chat::vessel::gpu_available() {
+        controls::checkbox(ui, on, t.sm_enabled);
+        return;
+    }
+    let mut off = false;
+    let response = ui
+        .add_enabled_ui(false, |ui| controls::checkbox(ui, &mut off, t.sm_enabled))
+        .inner
+        .on_disabled_hover_text(t.sm_checks_vessels_unavailable);
+    let _ = response;
+    ui.label(
+        RichText::new(t.sm_checks_vessels_unavailable)
+            .small()
+            .color(theme::text_muted()),
+    );
+}
+
+/// The title/description/control row of setting `s`.
 fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
     let t = &crate::i18n::t().settings;
     let State {
@@ -287,7 +308,7 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
             }
             Setting::ChecksVessels => {
-                controls::checkbox(ui, &mut draft.cfg.checks_vessels, t.sm_enabled);
+                checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
             }
             Setting::WordWrap => {
                 controls::checkbox(ui, &mut draft.cfg.word_wrap, t.sm_enabled);

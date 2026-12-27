@@ -5,6 +5,7 @@
 ### Improvements 🙌
 - **Expanded check cards show who ran the checks and when**: when a turn ran checks, the bottom row of its expanded card shows the CLI icon, exact model, completion date and time, and when you last reran one with Play.
 - **Fix failed drafts into the message box**: clicking **Fix failed** now places its prompt in the composer so you can edit it before sending, instead of sending immediately.
+- **Realistic GPU crystal check vessel**: the card vessel now renders as a full-width 3D glass tube with flowing liquid, swirling color transitions when a result changes, and 60 fps motion while focused (30 fps unfocused); if the graphics driver cannot draw it, the vessel is hidden and its setting is disabled.
 
 ### Fixes 🐞
 - **Play finds your shell tools on macOS and Linux**: local check reruns now pick up tools installed through your shell setup (such as `cargo`, Homebrew, `nvm`, or `mise`) when Xade is opened as a desktop app, and show the failing command's error directly under the check with an **Ask agent to run it** fallback button when a check cannot be started locally.

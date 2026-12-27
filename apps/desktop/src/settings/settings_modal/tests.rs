@@ -563,6 +563,42 @@ fn the_voice_setup_stands_in_for_the_model_and_language_rows_when_searching() {
 }
 
 #[test]
+fn no_vessel_gpu_shows_the_toggle_off_and_disabled_and_keeps_the_saved_setting() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    crate::chat::vessel::set_gpu_available(false);
+    let draft = Draft::from_config(&Config {
+        checks_vessels: true,
+        ..Config::default()
+    });
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, draft: &mut Draft| {
+                rows::checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
+            },
+            draft,
+        );
+    h.run_steps(1);
+    let checkbox = h.get_by_role(egui::accesskit::Role::CheckBox);
+    assert!(
+        checkbox.accesskit_node().is_disabled(),
+        "the toggle is disabled"
+    );
+    assert_eq!(
+        checkbox.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False),
+        "the toggle shows off while the saved value is true"
+    );
+    assert!(h.state().cfg.checks_vessels, "saved value is untouched");
+    h.state_mut().cfg.show_fps = true;
+    assert!(
+        h.state_mut().build().unwrap().checks_vessels,
+        "saving another setting keeps checks_vessels true"
+    );
+    crate::chat::vessel::set_gpu_available(true);
+}
+
+#[test]
 fn the_draft_follows_a_voice_choice_made_outside_it() {
     let mut draft = Draft::from_config(&Config::default());
     *draft.text_mut("voice.language") = "English".into();

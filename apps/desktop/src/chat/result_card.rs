@@ -3590,6 +3590,18 @@ mod tests {
         }
     }
 
+    fn gpu_renderer() -> egui_kittest::wgpu::WgpuTestRenderer {
+        let render_state = egui_kittest::wgpu::create_render_state(
+            egui_kittest::wgpu::default_wgpu_setup(),
+            eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        assert!(
+            vessel::init_gpu(&render_state),
+            "vessel GPU pipeline installs"
+        );
+        egui_kittest::wgpu::WgpuTestRenderer::from_render_state(render_state)
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum ShotCard {
         Result,
@@ -4325,6 +4337,7 @@ mod tests {
                     theme::set_palette(mode, theme::Palette::preset(mode));
                     theme::apply(ctx);
                 })
+                .renderer(gpu_renderer())
                 .build_ui_state(
                     |ui, state: &mut ShotState| {
                         ui.painter()
@@ -5078,6 +5091,7 @@ mod tests {
                         theme::set_palette(mode, theme::Palette::preset(mode));
                         theme::apply(ctx);
                     })
+                    .renderer(gpu_renderer())
                     .build_ui_state(
                         |ui, state: &mut ShotState| {
                             ui.painter()
@@ -5639,6 +5653,10 @@ mod tests {
         let mut h = make(data.clone(), files.clone(), CardMode::Full);
         check(&mut h, &data, &files, CardMode::Full);
         vessel::set_enabled(true);
+        vessel::set_gpu_available(false);
+        let mut h = make(data.clone(), files.clone(), CardMode::Full);
+        check(&mut h, &data, &files, CardMode::Full);
+        vessel::set_gpu_available(true);
 
         let empty = TurnResultData::default();
         let mut h = make(empty.clone(), files.clone(), CardMode::Full);

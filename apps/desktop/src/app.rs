@@ -669,6 +669,14 @@ impl App {
                 "wgpu adapter selected"
             );
         }
+        let vessel_gpu = cc
+            .wgpu_render_state
+            .as_ref()
+            .is_some_and(crate::chat::vessel::init_gpu);
+        crate::chat::vessel::set_gpu_available(vessel_gpu);
+        if !vessel_gpu {
+            tracing::info!("vessel GPU unavailable; vessels are off");
+        }
         cc.egui_ctx
             .add_plugin(crate::ui::selection_menu::SelectionWatcher::default());
         cc.egui_ctx
