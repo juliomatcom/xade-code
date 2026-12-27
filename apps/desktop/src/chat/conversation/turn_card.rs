@@ -20,7 +20,7 @@ use crate::workspace::changes_review::risk::is_docs_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TurnCardKind {
-    /// The result card: code changed. Only a session's latest such turn.
+    /// The result card: code changed or checks ran. Only a session's latest such turn.
     Full,
     PictureOnly,
     /// The checks and files of any other turn that reported checks.
@@ -55,7 +55,7 @@ pub(crate) fn card_kind(
     picture_ready: bool,
 ) -> Option<TurnCardKind> {
     let picture = data.has_any_picture();
-    let full = code_changed && !(picture && data.view && !data.saw_failure);
+    let full = (code_changed || data.ran_checks()) && !(picture && data.view && !data.saw_failure);
     if full {
         Some(TurnCardKind::Full)
     } else if data.reported && has_files {
@@ -122,9 +122,11 @@ pub(crate) struct TurnPlan {
     /// The turn's first and last message.
     start: usize,
     pub(crate) end: usize,
-    kind: Option<TurnCardKind>,
+    pub(crate) kind: Option<TurnCardKind>,
     pub(crate) suppress_media: Vec<MediaKey>,
     pub(crate) hide_checks: bool,
+    /// The final assistant reply holds only the checks block the card already shows.
+    pub(crate) hidden_message: Option<Uuid>,
 }
 
 /// What a session keeps about its finished turns.
@@ -171,8 +173,8 @@ impl TurnPlans {
                 }
             };
             let data = caches.result_cards.get(turn, cwd, provider, caches.running);
-            // A background check keeps its row when a newer turn takes the full card.
-            let reported = data.reported || data.background;
+            // A turn that ran checks keeps its row when a newer turn takes the full card.
+            let reported = data.reported || data.background || data.ran_checks();
             let kind = card_kind(
                 has_files,
                 code_changed,
@@ -199,12 +201,21 @@ impl TurnPlans {
                 Some(TurnCardKind::Framed) => (Vec::new(), false),
                 None => (Vec::new(), data.reported && !data.only_checks),
             };
+            let hidden_message = if hide_checks && data.only_checks {
+                turn.iter()
+                    .rev()
+                    .find(|m| m.role == Role::Assistant)
+                    .map(|m| m.id)
+            } else {
+                None
+            };
             turns.push(TurnPlan {
                 start,
                 end,
                 kind,
                 suppress_media,
                 hide_checks,
+                hidden_message,
             });
         }
         Self(turns)
@@ -453,13 +464,14 @@ impl TurnView<'_> {
             row(ui, |ui| {
                 let (file, review) = match result {
                     Some((mode, data)) => {
-                        let review = match mode {
-                            CardMode::Full => self.review_state(),
-                            CardMode::Row | CardMode::PictureOnly => ReviewState::Idle,
+                        let review = if files.is_empty() || mode != CardMode::Full {
+                            ReviewState::Idle
+                        } else {
+                            self.review_state()
                         };
                         // Nothing to hand over without files, and one review runs at a time.
-                        let reviewers = if mode == CardMode::Row
-                            && (files.is_empty() || self.review_running.is_some())
+                        let reviewers = if files.is_empty()
+                            || (mode == CardMode::Row && self.review_running.is_some())
                         {
                             &[]
                         } else {

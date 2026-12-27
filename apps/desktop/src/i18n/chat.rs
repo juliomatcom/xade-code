@@ -327,6 +327,12 @@ pub struct Strings {
     pub checks_not_run: &'static str,
     /// Checks report: status word for a check older than a later edit.
     pub checks_out_of_date: &'static str,
+    /// Checks report: stale reason when files changed since the check ran.
+    pub checks_stale_files: &'static str,
+    /// Checks report: stale reason when only lockfiles changed since the check ran.
+    pub checks_stale_lockfiles: &'static str,
+    /// Checks report: stale reason when a restart leaves a pass unproven.
+    pub checks_stale_unproven: &'static str,
     /// Checks report: status word for an observed check whose result is unknown.
     pub checks_ran: &'static str,
     /// The closed row's count of the checks in one state.
@@ -610,6 +616,9 @@ pub const EN: Strings = Strings {
     checks_not_confirmed: "Not confirmed",
     checks_not_run: "Not run",
     checks_out_of_date: "Out of date",
+    checks_stale_files: "Files changed since this check ran",
+    checks_stale_lockfiles: "Only lockfiles changed since this check ran",
+    checks_stale_unproven: "Xade can't confirm this result after a restart",
     checks_ran: "Ran",
     checks_count_failed: |n| format!("{n} failed"),
     checks_count_running: |n| format!("{n} running"),

@@ -1937,6 +1937,49 @@ fn checks_badges_start_collapsed_expand_collapse_and_hide_marker_and_block() {
         .query_by_label_contains("standalone  Standalone check")
         .is_none());
 
+    // A reply holding only its checks block after a check ran: the card shows it and
+    // the message keeps no duplicate chips.
+    let payload = serde_json::json!({ "command": "cargo test" }).to_string();
+    let messages = vec![
+        msg(Role::User, "go", None, None),
+        msg(
+            Role::ToolCall,
+            "",
+            Some(("Bash", "only-block")),
+            Some(&payload),
+        ),
+        msg(
+            Role::ToolResult,
+            "test result: ok. 1 passed; 0 failed",
+            Some(("Bash", "only-block")),
+            None,
+        ),
+        msg(
+            Role::Assistant,
+            "```checks\npass | standalone | Standalone check | cargo test\n```",
+            None,
+            None,
+        ),
+    ];
+    let rows = render(&mut vm(messages.clone()), Cards::Collapsed);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.allocated.height() > 0.0)
+            .count(),
+        3,
+        "only the user message, tool group and card draw; the hidden reply leaves no gap"
+    );
+    let mut h = card_harness(vm(messages));
+    assert!(h.query_by_label("1 passed").is_some());
+    assert!(
+        h.query_by_label_contains("standalone").is_none(),
+        "no duplicate chips in the message"
+    );
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label_contains("Standalone check").count(), 1);
+
     // The view marker is never drawn in the message, with or without a card.
     let marker = vec![
         msg(Role::User, "show me", None, None),
@@ -2193,7 +2236,7 @@ fn checks_without_a_report_show_observed_command_badge_or_no_checks_reported() {
 }
 
 #[test]
-fn docs_only_turns_get_a_row_and_never_the_full_card() {
+fn docs_only_turns_get_a_row_or_full_card_when_checks_ran() {
     use egui_kittest::kittest::Queryable;
     let messages = edited_turn(
         "write docs",
@@ -2209,6 +2252,30 @@ fn docs_only_turns_get_a_row_and_never_the_full_card() {
         1,
         "only in the row"
     );
+    assert!(h.query_by_label(t.checks_switch_on_tip).is_none());
+    h.get_by_label(t.result_show_checks_files).click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Style clean").is_some());
+
+    // Once the check actually ran, a docs-only turn gets the full card.
+    let mut messages = edited_turn(
+        "write docs",
+        "/tmp/README.md",
+        "e1",
+        "done\n\n```checks\npass | linter | Style clean | cargo fmt --check\n```",
+    );
+    let tail = messages.len() - 1;
+    let call = msg(
+        Role::ToolCall,
+        "",
+        Some(("Bash", "docs-fmt")),
+        Some(r#"{"command":"cargo fmt --check"}"#),
+    );
+    let result = msg(Role::ToolResult, "ok", Some(("Bash", "docs-fmt")), None);
+    messages.insert(tail, result);
+    messages.insert(tail, call);
+    let mut h = card_harness(vm(messages));
+    assert!(h.query_by_label("1 passed").is_some());
     assert!(h.query_by_label(t.checks_switch_on_tip).is_none());
     h.get_by_label(t.result_show_checks_files).click();
     h.run_steps(2);
@@ -4107,22 +4174,343 @@ fn erased_messages_stay_as_copies_while_they_fade_and_then_go() {
     assert!(!v.rewind.fading.is_active() && !v.scroll_to_end);
 }
 
+fn test_check_row(
+    status: xade_proof::CheckStatus,
+    output_call: Option<&str>,
+) -> xade_proof::CheckRow {
+    xade_proof::CheckRow {
+        status,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: None,
+        ended_at: None,
+        no_tests: false,
+        was_failing: false,
+        output_call: output_call.map(str::to_string),
+        tree: None,
+    }
+}
+
+fn turn_plans(messages: &[Message], running: &std::collections::HashSet<String>) -> TurnPlans {
+    let mut changes = crate::chat::changes_summary::ChangesCache::default();
+    let mut cards = crate::chat::result_card::ResultCardCache::default();
+    let turn_files = Default::default();
+    let media = MediaCache::default();
+    TurnPlans::new(
+        messages,
+        false,
+        std::path::Path::new("/tmp"),
+        ProviderId::Claude,
+        &media,
+        &mut TurnCaches {
+            changes: &mut changes,
+            result_cards: &mut cards,
+            turn_files: &turn_files,
+            running,
+        },
+    )
+}
+
+/// A no-file turn with one shell check and `reply`.
+fn no_file_check_turn(
+    prompt: &str,
+    command: &str,
+    output: &str,
+    failed: bool,
+    reply: &str,
+) -> Vec<Message> {
+    let id = format!("c-{}", uuid::Uuid::new_v4());
+    let payload = serde_json::json!({ "command": command }).to_string();
+    let mut result = msg(Role::ToolResult, output, Some(("Bash", &id)), None);
+    result.is_error = failed;
+    vec![
+        msg(Role::User, prompt, None, None),
+        msg(Role::ToolCall, "", Some(("Bash", &id)), Some(&payload)),
+        result,
+        msg(Role::Assistant, reply, None, None),
+    ]
+}
+
 #[test]
 fn a_background_check_gets_a_card_without_changed_files() {
+    use xade_proof::CheckStatus;
     let mut data = crate::chat::result_card::TurnResultData {
         reported: true,
         ..Default::default()
     };
     assert_eq!(card_kind(false, false, &data, false), None);
     data.background = true;
+    data.checks = vec![test_check_row(CheckStatus::Running, None)];
     for reported in [true, false] {
         data.reported = reported;
         assert_eq!(
             card_kind(false, false, &data, false),
-            Some(TurnCardKind::Row),
+            Some(TurnCardKind::Full),
             "reported: {reported}"
         );
     }
+}
+
+#[test]
+fn card_kind_treats_ran_checks_as_a_full_card() {
+    use crate::chat::result_card::TurnResultData;
+    use xade_proof::CheckStatus;
+    let data = |checks: Vec<xade_proof::CheckRow>, reported: bool| TurnResultData {
+        checks,
+        reported,
+        ..Default::default()
+    };
+    for status in [
+        CheckStatus::Passed,
+        CheckStatus::Failed,
+        CheckStatus::Running,
+    ] {
+        assert_eq!(
+            card_kind(
+                false,
+                false,
+                &data(vec![test_check_row(status, None)], false),
+                false
+            ),
+            Some(TurnCardKind::Full),
+            "no files, {status:?}"
+        );
+    }
+    assert_eq!(
+        card_kind(
+            false,
+            false,
+            &data(vec![test_check_row(CheckStatus::NotRun, None)], true),
+            false
+        ),
+        None,
+        "no files, only skipped"
+    );
+    assert_eq!(
+        card_kind(
+            false,
+            false,
+            &data(vec![test_check_row(CheckStatus::NotConfirmed, None)], true),
+            false
+        ),
+        None,
+        "no files, only an unobserved reported pass"
+    );
+    assert_eq!(
+        card_kind(
+            false,
+            false,
+            &data(
+                vec![test_check_row(CheckStatus::NotConfirmed, Some("c1"))],
+                true
+            ),
+            false
+        ),
+        Some(TurnCardKind::Full),
+        "no files, a not-confirmed row with an observed call"
+    );
+    assert_eq!(
+        card_kind(
+            true,
+            false,
+            &data(vec![test_check_row(CheckStatus::Passed, None)], true),
+            false
+        ),
+        Some(TurnCardKind::Full),
+        "docs-only turn with a check that ran"
+    );
+    assert_eq!(
+        card_kind(
+            true,
+            false,
+            &data(vec![test_check_row(CheckStatus::NotRun, None)], true),
+            false
+        ),
+        Some(TurnCardKind::Row),
+        "docs-only turn with only skipped checks"
+    );
+    assert_eq!(
+        card_kind(true, false, &data(Vec::new(), false), false),
+        Some(TurnCardKind::Framed),
+        "docs-only turn without checks"
+    );
+}
+
+#[test]
+fn a_no_file_turn_that_ran_checks_takes_the_full_card_from_an_older_one() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = edited_turn(
+        "code",
+        "/tmp/a.rs",
+        "e1",
+        "done\n\n```checks\npass | lint | Lint | cargo lint\n```",
+    );
+    let second_start = messages.len();
+    messages.extend(no_file_check_turn(
+        "check",
+        "cargo test",
+        "test result: ok. 1 passed; 0 failed",
+        false,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+    ));
+    let plans = turn_plans(&messages, &Default::default());
+    assert_eq!(plans.cards().count(), 2);
+    assert_eq!(plans.of_message(0).unwrap().kind, Some(TurnCardKind::Row));
+    assert_eq!(
+        plans.of_message(second_start).unwrap().kind,
+        Some(TurnCardKind::Full)
+    );
+    let h = card_harness(vm(messages));
+    assert!(
+        h.query_by_label("1 not confirmed").is_some(),
+        "older Row keeps its result"
+    );
+    assert!(
+        h.query_by_label("1 passed").is_some(),
+        "new Full card has the new result"
+    );
+    assert_eq!(
+        h.get_all_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .count(),
+        2
+    );
+
+    // A no-file turn that only restates an unobserved pass leaves the code card full.
+    let mut messages = edited_turn(
+        "code",
+        "/tmp/a.rs",
+        "e1",
+        "done\n\n```checks\npass | lint | Lint | cargo lint\n```",
+    );
+    let second_start = messages.len();
+    messages.extend([
+        msg(Role::User, "check", None, None),
+        msg(
+            Role::Assistant,
+            "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+            None,
+            None,
+        ),
+    ]);
+    let plans = turn_plans(&messages, &Default::default());
+    assert_eq!(plans.cards().count(), 1);
+    assert_eq!(plans.of_message(0).unwrap().kind, Some(TurnCardKind::Full));
+    assert_eq!(plans.of_message(second_start).unwrap().kind, None);
+    let h = card_harness(vm(messages));
+    assert!(h.query_by_label("1 not confirmed").is_some());
+    assert!(h.query_by_label("1 passed").is_none());
+}
+
+#[test]
+fn an_older_no_file_turn_with_observed_checks_demotes_to_a_row() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = no_file_check_turn(
+        "test",
+        "cargo test",
+        "test result: ok. 1 passed; 0 failed",
+        false,
+        "done",
+    );
+    let second_start = messages.len();
+    messages.extend(edited_turn("code", "/tmp/a.rs", "e1", "done again"));
+    let plans = turn_plans(&messages, &Default::default());
+    assert_eq!(plans.of_message(0).unwrap().kind, Some(TurnCardKind::Row));
+    assert_eq!(
+        plans.of_message(second_start).unwrap().kind,
+        Some(TurnCardKind::Full)
+    );
+    let h = card_harness(vm(messages));
+    assert!(
+        h.query_by_label("1 passed").is_some(),
+        "older row keeps its checks"
+    );
+    assert!(
+        h.query_by_label("No checks reported").is_some(),
+        "new full card"
+    );
+    assert_eq!(
+        h.get_all_by_label(crate::i18n::EN.chat.result_show_checks_files)
+            .count(),
+        2,
+        "the older card is a checks row, never a files-only row"
+    );
+}
+
+#[test]
+fn a_no_file_full_card_has_no_review_button_or_files_section() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let messages = no_file_check_turn(
+        "go",
+        "cargo test",
+        "test result: FAILED. 1 failed",
+        true,
+        "done\n\n```checks\nfail | tests | Tests | cargo test\n```",
+    );
+    let mut v = vm(messages);
+    v.reviewers = vec![(ProviderId::Codex, "Codex")];
+    let mut h = card_harness(v);
+    assert!(h.query_by_label("1 failed").is_some());
+    assert!(h.query_by_label("Review with another model").is_none());
+    assert!(!h.query_all_by_label_contains("0 files").next().is_some());
+    let card = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.fill == crate::settings::theme::card_fill() => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("card frame");
+    assert!(
+        card.height()
+            >= crate::chat::changes_summary::CARD_ROW_HEIGHT + crate::chat::vessel::space(),
+        "the full card draws its vessel: {card:?}"
+    );
+    h.get_by_label(t.result_show_checks_files).click();
+    h.run_steps(2);
+    assert!(h
+        .query_by_label(&(t.checks_run_local_tip)("tests", "cargo test"))
+        .is_some());
+    assert!(h.query_by_label_contains("files changed").is_none());
+    assert!(h.query_by_label(t.result_hide_checks_files).is_some());
+}
+
+#[test]
+fn a_hidden_one_shot_check_reply_updates_the_same_turn_in_place() {
+    use egui_kittest::kittest::Queryable;
+    let mut messages = edited_turn("fix", "/tmp/a.rs", "e1", "done\n\n```checks\noff\n```");
+    let id = "hidden-checks";
+    let payload = serde_json::json!({ "command": "cargo test" }).to_string();
+    messages.push(msg(Role::ToolCall, "", Some(("Bash", id)), Some(&payload)));
+    messages.push(msg(
+        Role::ToolResult,
+        "test result: ok. 1 passed; 0 failed",
+        Some(("Bash", id)),
+        None,
+    ));
+    messages.push(msg(
+        Role::Assistant,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+        None,
+        None,
+    ));
+    let plans = turn_plans(&messages, &Default::default());
+    assert_eq!(
+        plans.cards().count(),
+        1,
+        "the one-shot reply joins the same turn"
+    );
+    assert_eq!(plans.of_message(0).unwrap().kind, Some(TurnCardKind::Full));
+    assert!(plans.of_message(0).unwrap().hide_checks);
+    let h = card_harness(vm(messages));
+    assert!(h.query_by_label("1 passed").is_some());
+    assert!(h.query_by_label("Checks off").is_none());
 }
 
 #[test]

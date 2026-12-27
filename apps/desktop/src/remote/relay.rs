@@ -820,7 +820,7 @@ fn cards_for_thread(
             start,
             end,
             kind,
-            reported: data.reported || data.background,
+            reported: data.reported || data.background || data.ran_checks(),
             files,
         });
     }
@@ -3761,6 +3761,80 @@ mod tests {
             &HashSet::new()
         )
         .is_empty());
+    }
+
+    #[test]
+    fn a_no_file_turn_with_a_check_that_ran_gets_a_card_and_demotes_an_older_one_to_a_row() {
+        let sid = SessionId::new();
+        let session = created_session(WorkspaceId::new(), ProviderId::Claude);
+        let tool = |seq, name: &str, id: &str, role, payload: &str| Message {
+            tool_name: Some(name.into()),
+            tool_use_id: Some(id.into()),
+            tool_payload_json: Some(payload.into()),
+            ..card_message(sid, seq, role, "")
+        };
+        let messages = vec![
+            card_message(sid, 1, Role::User, "test"),
+            tool(
+                2,
+                "Bash",
+                "c1",
+                Role::ToolCall,
+                r#"{"command":"cargo test"}"#,
+            ),
+            tool(
+                3,
+                "Bash",
+                "c1",
+                Role::ToolResult,
+                "test result: ok. 1 passed; 0 failed",
+            ),
+            card_message(sid, 4, Role::Assistant, "done"),
+            card_message(sid, 5, Role::User, "check"),
+            tool(
+                6,
+                "Bash",
+                "c2",
+                Role::ToolCall,
+                r#"{"command":"cargo test"}"#,
+            ),
+            tool(
+                7,
+                "Bash",
+                "c2",
+                Role::ToolResult,
+                "test result: ok. 1 passed; 0 failed",
+            ),
+            card_message(
+                sid,
+                8,
+                Role::Assistant,
+                "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+            ),
+        ];
+        let cards = cards_for_thread(
+            &session,
+            &messages,
+            Path::new("/w"),
+            &HashMap::new(),
+            false,
+            &mut ImageMap::default(),
+            None,
+            &HashSet::new(),
+        );
+        assert_eq!(cards.len(), 2);
+        assert_eq!(
+            cards[0].checks.len(),
+            1,
+            "the older no-file turn stays a checks row"
+        );
+        assert!(cards[0].files.is_empty());
+        assert_eq!(
+            cards[1].checks.len(),
+            1,
+            "the newer turn takes the full card"
+        );
+        assert!(cards[1].files.is_empty());
     }
 
     #[tokio::test]

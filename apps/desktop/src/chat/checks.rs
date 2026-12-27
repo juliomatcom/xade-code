@@ -2,7 +2,7 @@
 
 use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
-use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit};
+use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit, StaleReason};
 
 use crate::settings::theme;
 use crate::ui::{controls, icons};
@@ -71,9 +71,35 @@ pub(crate) fn status_line(status: CheckStatus) -> String {
     status_word(status).to_string()
 }
 
+/// The reason line for a row shown as out of date.
+pub(crate) fn stale_reason_line(reason: StaleReason) -> &'static str {
+    let t = &crate::i18n::t().chat;
+    match reason {
+        StaleReason::Files => t.checks_stale_files,
+        StaleReason::Lockfiles => t.checks_stale_lockfiles,
+        StaleReason::Unproven => t.checks_stale_unproven,
+    }
+}
+
+fn with_stale_reason(tip: String, stale_reason: Option<StaleReason>) -> String {
+    match stale_reason {
+        Some(reason) => format!("{}\n{tip}", stale_reason_line(reason)),
+        None => tip,
+    }
+}
+
 /// Hover text and accessible explanation of one check row.
-pub(crate) fn row_tooltip(row: &CheckRow, status: CheckStatus) -> String {
+pub(crate) fn row_tooltip(
+    row: &CheckRow,
+    status: CheckStatus,
+    stale_reason: Option<StaleReason>,
+) -> String {
     let mut lines = vec![status_line(status)];
+    if status == CheckStatus::OutOfDate {
+        if let Some(reason) = stale_reason {
+            lines.push(stale_reason_line(reason).to_string());
+        }
+    }
     if row.was_failing && status == CheckStatus::Passed {
         lines.push(crate::i18n::t().chat.checks_was_failing.to_string());
     }
@@ -894,8 +920,9 @@ fn badge_row(
     child.spacing_mut().item_spacing.x = gap;
     for (i, row) in rows.iter().take(shown).enumerate() {
         let status = row.shown_status(workspace_last_edit, app_started_at);
+        let stale_reason = row.stale_reason(workspace_last_edit, app_started_at);
         let response = badge(&mut child, status, &names[i]);
-        badge_rects.push((response.rect, row_tooltip(row, status)));
+        badge_rects.push((response.rect, row_tooltip(row, status, stale_reason)));
     }
     let hidden = rows.len() - shown;
     if hidden > 0 {
@@ -1005,6 +1032,9 @@ fn expanded_row(
 ) -> Option<ExpandedClick> {
     let status = row.shown_status(workspace_last_edit, app_started_at);
     let loading = check_loading(row, checks_loading, app_started_at);
+    let stale_reason = (!loading)
+        .then(|| row.stale_reason(workspace_last_edit, app_started_at))
+        .flatten();
     let (icon, color) = badge_visual(tone(status));
     let width = ui.available_width();
     let slot = if run_slot {
@@ -1168,7 +1198,10 @@ fn expanded_row(
     } else {
         Sense::hover()
     };
-    let left_has_tip = clickable_script || clickable_output || (!detail.is_empty() && !is_script);
+    let left_has_tip = clickable_script
+        || clickable_output
+        || (!detail.is_empty() && !is_script)
+        || stale_reason.is_some();
     let left = child.add(
         egui::Label::new(job)
             .sense(sense)
@@ -1179,22 +1212,29 @@ fn expanded_row(
         if left.clicked() {
             request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
         }
+        let tip = with_stale_reason(
+            with_duration(row, crate::i18n::t().chat.checks_open_script.to_string()),
+            stale_reason,
+        );
         left.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(with_duration(
-                row,
-                crate::i18n::t().chat.checks_open_script.to_string(),
-            ))
+            .on_hover_text(tip)
     } else if clickable_output {
         if left.clicked() {
             clicked_output = row.output_call.clone();
         }
-        let tip = output_tooltip(row, chip_text.as_ref());
+        let tip = with_stale_reason(output_tooltip(row, chip_text.as_ref()), stale_reason);
         left.on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tip)
     } else if detail.is_empty() || is_script {
-        left
+        match stale_reason {
+            Some(reason) => left.on_hover_text(stale_reason_line(reason)),
+            None => left,
+        }
     } else {
-        left.on_hover_text(with_duration(row, detail.to_string()))
+        left.on_hover_text(with_stale_reason(
+            with_duration(row, detail.to_string()),
+            stale_reason,
+        ))
     };
     let remaining = (left_width - left.rect.width()).max(0.0);
     child.add_space(remaining);
@@ -1537,7 +1577,7 @@ mod tests {
         };
         assert_eq!(tone(row.status), CheckTone::Grey);
         assert_eq!(
-            row_tooltip(&row, CheckStatus::PassedReported),
+            row_tooltip(&row, CheckStatus::PassedReported, None),
             "Reported by the model, not confirmed\nTests pass\ncargo test"
         );
         let Some(ChecksBlock::Report(report)) =
@@ -1620,9 +1660,9 @@ mod tests {
             output_call: None,
             tree: None,
         };
-        let tip = row_tooltip(&row, CheckStatus::Passed);
+        let tip = row_tooltip(&row, CheckStatus::Passed, None);
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
-        let with_failure = row_tooltip(&row, CheckStatus::Failed);
+        let with_failure = row_tooltip(&row, CheckStatus::Failed, None);
         assert!(with_failure.starts_with("Failed\n"));
     }
 
@@ -1641,7 +1681,7 @@ mod tests {
             output_call: None,
             tree: None,
         };
-        let tip = row_tooltip(&row, CheckStatus::Passed);
+        let tip = row_tooltip(&row, CheckStatus::Passed, None);
         assert_eq!(tip, "Passed\nAll tests\nscript (4 lines)");
         assert!(!tip.contains("cargo test") && !tip.contains("EOF"));
     }
@@ -1987,11 +2027,11 @@ mod tests {
             tree: None,
         };
         assert_eq!(
-            row_tooltip(&row, CheckStatus::Passed),
+            row_tooltip(&row, CheckStatus::Passed, None),
             "Passed\nwas failing\ncargo test"
         );
         assert_eq!(
-            row_tooltip(&row, CheckStatus::OutOfDate),
+            row_tooltip(&row, CheckStatus::OutOfDate, None),
             "Out of date\ncargo test"
         );
     }
@@ -2026,5 +2066,56 @@ mod tests {
             "script (4 lines)\nCommand took 42s, including any approval wait\nOpen output"
         );
         assert!(!tip.contains("EOF") && !tip.contains("hi"));
+    }
+
+    #[test]
+    fn stale_reason_tooltip_lines_name_the_reason() {
+        let row = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+        };
+        let cases = [
+            (StaleReason::Files, "Files changed since this check ran"),
+            (
+                StaleReason::Lockfiles,
+                "Only lockfiles changed since this check ran",
+            ),
+            (
+                StaleReason::Unproven,
+                "Xade can't confirm this result after a restart",
+            ),
+        ];
+        for (reason, line) in cases {
+            assert_eq!(
+                row_tooltip(&row, CheckStatus::OutOfDate, Some(reason)),
+                format!("Out of date\n{line}\ncargo test")
+            );
+            assert_eq!(
+                row_tooltip(&row, CheckStatus::Passed, Some(reason)),
+                "Passed\ncargo test",
+                "only an out-of-date row shows the reason"
+            );
+            assert_eq!(
+                with_stale_reason("Open output".to_string(), Some(reason)),
+                format!("{line}\nOpen output")
+            );
+        }
+        assert_eq!(
+            row_tooltip(&row, CheckStatus::OutOfDate, None),
+            "Out of date\ncargo test"
+        );
+        assert_eq!(
+            with_stale_reason("Open output".to_string(), None),
+            "Open output"
+        );
     }
 }

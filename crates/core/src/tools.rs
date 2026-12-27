@@ -10,7 +10,7 @@ pub const CHECK_TOOL_NAME: &str = "xade_check";
 pub const MCP_TOOLS_FLAG: &str = "--mcp-tools";
 
 /// The MCP server's own `instructions`, telling agents when to use `xade_check`.
-pub const SERVER_INSTRUCTIONS: &str = "After editing Markdown, YAML, GitHub Actions workflow, JSON, TOML or shell files, run xade_check on them: for those files it is the smallest relevant check, so do not run test suites or one-off scripts for them. If code changed too, also run the tests that cover it. Skip xade_check while Xade checks are off.";
+pub const SERVER_INSTRUCTIONS: &str = "After editing Markdown, YAML, GitHub Actions workflow, JSON, TOML or shell files, run xade_check on them: for those files it is the smallest relevant check, so do not run test suites or one-off scripts for them. If code changed too, also run the tests that cover it. Run xade_check last, after any command that can rewrite files or lockfiles. Skip xade_check while Xade checks are off.";
 
 /// Escapes control characters so a path, message, or command token cannot forge another line.
 pub fn sanitize_text(value: &str) -> String {

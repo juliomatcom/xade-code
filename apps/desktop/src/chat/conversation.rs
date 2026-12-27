@@ -186,7 +186,11 @@ pub fn show(
                 for (i, m) in messages.iter().enumerate() {
                     let run = transcript.run_of[i].as_ref();
                     // A group is drawn once, with its first call.
-                    let draw = run.is_none_or(|(a, _)| *a == i);
+                    let draw = run.is_none_or(|(a, _)| *a == i)
+                        && !(m.role == Role::Assistant
+                            && plans
+                                .of_message(i)
+                                .is_some_and(|plan| plan.hidden_message == Some(m.id)));
                     if draw {
                         // The current message marks its own matches as it draws.
                         let mut chat_find =

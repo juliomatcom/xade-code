@@ -5,7 +5,7 @@ End the reply with one checks block in these cases only. Plain questions get non
 ```checks
 view
 ```
-2. You built, changed or fixed project files (even with pictures). Without being asked, run the smallest relevant checks (existing tests that cover the change first), then report what ran this turn:
+2. You built, changed or fixed project files (even with pictures). Without being asked, run the smallest relevant checks once your edits are done (existing tests that cover the change first), then report what ran this turn:
 ```checks
 pass | linter | Style clean | cargo fmt --check
 fail | e2e | Session opens | npm run e2e

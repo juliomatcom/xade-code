@@ -4523,3 +4523,149 @@ fn cut_local_output_never_confirms_a_masked_pass_but_unmasked_exit_zero_still_pa
         "an unmasked, cut run with exit 0 still passes"
     );
 }
+
+#[test]
+fn stale_reason_names_files_lockfiles_or_an_unproven_restart() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let end = at + Duration::seconds(2);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let other_files = TreePrint {
+        files: [3; 16],
+        locks: [2; 16],
+    };
+    let other_locks = TreePrint {
+        files: [1; 16],
+        locks: [4; 16],
+    };
+    let row = |status, started_at, ended_at, tree| CheckRow {
+        status,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at,
+        ended_at,
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+        tree,
+    };
+    let last = |files, locks, tree| Some(LastEdit { files, locks, tree });
+    let later = || at + Duration::seconds(1);
+
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print))
+            .stale_reason(last(Some(later()), None, None), at),
+        Some(StaleReason::Files),
+        "a source file edited after the check"
+    );
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print))
+            .stale_reason(last(None, None, Some((other_files, at))), at),
+        Some(StaleReason::Files),
+        "a tree print with different files"
+    );
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print))
+            .stale_reason(last(None, Some(end + Duration::seconds(1)), None), at),
+        Some(StaleReason::Lockfiles),
+        "a lockfile edited after the check ended"
+    );
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print))
+            .stale_reason(last(None, None, Some((other_locks, at))), at),
+        Some(StaleReason::Lockfiles),
+        "a tree print with only different locks"
+    );
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print)).stale_reason(None, later()),
+        Some(StaleReason::Unproven),
+        "a restored session after a restart"
+    );
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print)).stale_reason(
+            last(Some(later()), Some(later()), Some((other_files, at))),
+            at + Duration::seconds(10)
+        ),
+        Some(StaleReason::Files),
+        "files win when files and lockfiles both changed"
+    );
+    assert_eq!(
+        row(
+            CheckStatus::PassedReported,
+            Some(at),
+            Some(end),
+            Some(print)
+        )
+        .stale_reason(last(Some(later()), None, None), at),
+        Some(StaleReason::Files),
+        "a reported pass goes stale too"
+    );
+
+    assert_eq!(
+        row(CheckStatus::Passed, Some(at), Some(end), Some(print))
+            .stale_reason(last(None, None, Some((print, at))), at),
+        None,
+        "a fresh pass with a matching print"
+    );
+    assert_eq!(
+        row(CheckStatus::PassedReported, Some(at), Some(end), None).stale_reason(None, at),
+        None,
+        "a fresh reported pass in the same app run"
+    );
+    for status in [
+        CheckStatus::Failed,
+        CheckStatus::NotRun,
+        CheckStatus::NotConfirmed,
+        CheckStatus::Ran,
+        CheckStatus::OutOfDate,
+        CheckStatus::Running,
+        CheckStatus::Stopped,
+    ] {
+        assert_eq!(
+            row(status, Some(at), Some(end), Some(print)).stale_reason(
+                last(Some(later()), Some(later()), None),
+                at + Duration::seconds(10)
+            ),
+            None,
+            "{status:?} is never stale"
+        );
+    }
+}
+
+#[test]
+fn an_unchanged_files_print_leaves_a_lockfile_change_as_the_reason() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let edit = at + Duration::seconds(5);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let other_locks = TreePrint {
+        files: [1; 16],
+        locks: [4; 16],
+    };
+    let row = CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(at),
+        ended_at: Some(at + Duration::seconds(2)),
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+        tree: Some(print),
+    };
+    let last = Some(LastEdit {
+        files: Some(edit),
+        locks: None,
+        tree: Some((other_locks, edit)),
+    });
+    assert_eq!(row.stale_reason(last, at), Some(StaleReason::Lockfiles));
+    assert_eq!(row.shown_status(last, at), CheckStatus::OutOfDate);
+}

@@ -14,7 +14,7 @@ pub use resolve::{order_rows, reported_rows, tone, CheckRow, CheckStatus, CheckT
 pub use shell::{
     call_command, check_command, is_env_assignment, is_shell_tool, shell_command, starts_with_ci,
 };
-pub use staleness::{newest_edit_time, LastEdit};
+pub use staleness::{newest_edit_time, LastEdit, StaleReason};
 pub use tree_print::{tree_print, PrintError, TreePrint};
 
 use std::collections::HashSet;

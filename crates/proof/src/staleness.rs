@@ -7,7 +7,68 @@ use time::OffsetDateTime;
 use crate::resolve::{CheckRow, CheckStatus};
 use crate::tree_print::TreePrint;
 
+/// Why a passed check is shown as out of date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleReason {
+    /// Source files changed since the check ran.
+    Files,
+    /// Only lockfiles changed since the check ran.
+    Lockfiles,
+    /// A restored session can't prove the pass held since the restart.
+    Unproven,
+}
+
 impl CheckRow {
+    /// Why a passed check is stale, or `None` when it is fresh or not a pass. Files win over
+    /// lockfiles, and both win over an unproven restored pass.
+    pub fn stale_reason(
+        &self,
+        workspace_last_edit: Option<LastEdit>,
+        app_started_at: OffsetDateTime,
+    ) -> Option<StaleReason> {
+        if !matches!(
+            self.status,
+            CheckStatus::Passed | CheckStatus::PassedReported
+        ) {
+            return None;
+        }
+        let at = self.started_at?;
+        let now_print = workspace_last_edit.and_then(|edit| edit.tree);
+        let same = match (self.tree, now_print) {
+            (Some(a), Some((b, _))) => Some(a == b),
+            _ => None,
+        };
+        let tree_at = now_print.map(|(_, at)| at);
+        let proven =
+            |t: OffsetDateTime| same == Some(true) && tree_at.is_some_and(|started| started >= t);
+        let files_proven = |t: OffsetDateTime| {
+            matches!(
+                (self.tree, now_print),
+                (Some(a), Some((b, started))) if a.files == b.files && started >= t
+            )
+        };
+        let files_changed = workspace_last_edit
+            .and_then(|edit| edit.files)
+            .is_some_and(|t| t > at && !files_proven(t));
+        let locks_changed = workspace_last_edit
+            .and_then(|edit| edit.locks)
+            .is_some_and(|t| t > self.ended_at.unwrap_or(at) && !proven(t));
+        if files_changed
+            || matches!((self.tree, now_print), (Some(a), Some((b, _))) if a.files != b.files)
+        {
+            return Some(StaleReason::Files);
+        }
+        if locks_changed
+            || matches!((self.tree, now_print), (Some(a), Some((b, _))) if a.locks != b.locks)
+        {
+            return Some(StaleReason::Lockfiles);
+        }
+        if at < app_started_at && same != Some(true) {
+            return Some(StaleReason::Unproven);
+        }
+        None
+    }
+
     /// Applies the freshness rule: a different tree print, or a restored session without a
     /// matching print, is out of date; an edit after the check is out of date unless a matching
     /// print was started at or after that edit. No print either side leaves 2.8 behavior.
@@ -16,36 +77,14 @@ impl CheckRow {
         workspace_last_edit: Option<LastEdit>,
         app_started_at: OffsetDateTime,
     ) -> CheckStatus {
-        if matches!(
-            self.status,
-            CheckStatus::Passed | CheckStatus::PassedReported
-        ) {
-            if let Some(at) = self.started_at {
-                let now_print = workspace_last_edit.and_then(|edit| edit.tree);
-                let same = match (self.tree, now_print) {
-                    (Some(a), Some((b, _))) => Some(a == b),
-                    _ => None,
-                };
-                let tree_at = now_print.map(|(_, at)| at);
-                let proven = |t: OffsetDateTime| {
-                    same == Some(true) && tree_at.is_some_and(|started| started >= t)
-                };
-                let files_changed = workspace_last_edit
-                    .and_then(|edit| edit.files)
-                    .is_some_and(|t| t > at && !proven(t));
-                let locks_changed = workspace_last_edit
-                    .and_then(|edit| edit.locks)
-                    .is_some_and(|t| t > self.ended_at.unwrap_or(at) && !proven(t));
-                let out_of_date = files_changed
-                    || locks_changed
-                    || same == Some(false)
-                    || (at < app_started_at && same != Some(true));
-                if out_of_date {
-                    return CheckStatus::OutOfDate;
-                }
-            }
+        if self
+            .stale_reason(workspace_last_edit, app_started_at)
+            .is_some()
+        {
+            CheckStatus::OutOfDate
+        } else {
+            self.status
         }
-        self.status
     }
 }
 

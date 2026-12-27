@@ -71,6 +71,15 @@ fn is_real_picture(key: &MediaKey) -> bool {
 }
 
 impl TurnResultData {
+    /// Whether any check of the turn ran: skipped rows and passes Xade never observed don't count.
+    pub(crate) fn ran_checks(&self) -> bool {
+        self.checks.iter().any(|row| match row.status {
+            CheckStatus::NotRun => false,
+            CheckStatus::NotConfirmed => row.output_call.is_some(),
+            _ => true,
+        })
+    }
+
     /// The Before/After pair when both are real image files, never SVG drawings.
     pub fn shown_before_after(&self) -> Option<&BeforeAfter> {
         self.before_after
@@ -659,7 +668,7 @@ fn layout_right(
     inner: egui::Rect,
     added: usize,
     removed: usize,
-    files_visual: &str,
+    files_visual: Option<&str>,
     review_width: f32,
 ) -> RowLayout {
     let font = body_font(ui);
@@ -685,6 +694,18 @@ fn layout_right(
         Some(rect)
     } else {
         None
+    };
+    let Some(files_visual) = files_visual else {
+        let empty = egui::Rect::from_min_max(
+            egui::pos2(cursor, inner.top()),
+            egui::pos2(cursor, inner.bottom()),
+        );
+        return RowLayout {
+            arrow,
+            review,
+            files: [empty, empty, empty],
+            left_edge: cursor,
+        };
     };
     let totals_right = (cursor - changes_summary::CARD_GAP).max(inner.left());
     let removed_text = format!("\u{2212}{removed}");
@@ -1412,12 +1433,14 @@ fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
         egui::Pos2::ZERO,
         egui::vec2(10_000.0, changes_summary::CARD_ROW_HEIGHT),
     );
+    let files_label =
+        (!view.files.is_empty()).then(|| (crate::i18n::t().chat.result_files)(view.files.len()));
     let right = layout_right(
         ui,
         wide,
         added,
         removed,
-        &(crate::i18n::t().chat.result_files)(view.files.len()),
+        files_label.as_deref(),
         changes_summary::review_icon_width(ui, view.review, view.reviewers),
     );
     let items = closed_items(
@@ -1442,6 +1465,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let review_width = changes_summary::review_icon_width(ui, view.review, view.reviewers);
     let (added, removed) = line_totals(view.files);
     let files_count = view.files.len();
+    let has_files = files_count > 0;
     let full_files = (t.result_files)(files_count);
     let number_only = files_count.to_string();
     let row_width = ui.available_width().max(1.0);
@@ -1480,12 +1504,27 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     } else {
         full_files.clone()
     };
-    let mut layout = layout_right(ui, inner, added, removed, &files_visual, review_width);
-    if files_visual == full_files
+    let mut layout = layout_right(
+        ui,
+        inner,
+        added,
+        removed,
+        has_files.then_some(files_visual.as_str()),
+        review_width,
+    );
+    if has_files
+        && files_visual == full_files
         && layout.left_edge - changes_summary::CARD_GAP < inner.left() + 24.0
     {
         files_visual = number_only;
-        layout = layout_right(ui, inner, added, removed, &files_visual, review_width);
+        layout = layout_right(
+            ui,
+            inner,
+            added,
+            removed,
+            Some(files_visual.as_str()),
+            review_width,
+        );
     }
 
     let left_rect = egui::Rect::from_min_max(
@@ -1540,34 +1579,36 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items);
     }
 
-    let [files_rect, added_rect, removed_rect] = layout.files;
-    paint_text_cell(
-        ui,
-        files_rect,
-        egui::Id::unique(("result_files", view.id)),
-        &files_visual,
-        &full_files,
-        theme::text(),
-        true,
-    );
-    paint_text_cell(
-        ui,
-        added_rect,
-        egui::Id::unique(("result_added", view.id)),
-        &format!("+{added}"),
-        &format!("+{added}"),
-        changes_summary::added_color(added),
-        true,
-    );
-    paint_text_cell(
-        ui,
-        removed_rect,
-        egui::Id::unique(("result_removed", view.id)),
-        &format!("\u{2212}{removed}"),
-        &format!("\u{2212}{removed}"),
-        changes_summary::removed_color(removed),
-        true,
-    );
+    if has_files {
+        let [files_rect, added_rect, removed_rect] = layout.files;
+        paint_text_cell(
+            ui,
+            files_rect,
+            egui::Id::unique(("result_files", view.id)),
+            &files_visual,
+            &full_files,
+            theme::text(),
+            true,
+        );
+        paint_text_cell(
+            ui,
+            added_rect,
+            egui::Id::unique(("result_added", view.id)),
+            &format!("+{added}"),
+            &format!("+{added}"),
+            changes_summary::added_color(added),
+            true,
+        );
+        paint_text_cell(
+            ui,
+            removed_rect,
+            egui::Id::unique(("result_removed", view.id)),
+            &format!("\u{2212}{removed}"),
+            &format!("\u{2212}{removed}"),
+            changes_summary::removed_color(removed),
+            true,
+        );
+    }
     if let Some(review_rect) = layout.review {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -2048,7 +2089,7 @@ mod tests {
         assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
         assert!(data.checks[0].no_tests);
         assert_eq!(
-            checks::row_tooltip(&data.checks[0], data.checks[0].status),
+            checks::row_tooltip(&data.checks[0], data.checks[0].status, None),
             "Reported by the model, not confirmed\n0 tests ran\nTests\ncargo test"
         );
 
@@ -2076,7 +2117,8 @@ mod tests {
         assert_eq!(data.checks[0].status, CheckStatus::PassedReported);
         assert!(!data.checks[0].no_tests);
         assert!(
-            !checks::row_tooltip(&data.checks[0], data.checks[0].status).contains("0 tests ran")
+            !checks::row_tooltip(&data.checks[0], data.checks[0].status, None)
+                .contains("0 tests ran")
         );
 
         let data = extract(

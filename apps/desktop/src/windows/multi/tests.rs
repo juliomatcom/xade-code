@@ -1388,17 +1388,16 @@ fn the_team_feed_ends_a_members_turn_with_its_result_card() {
     assert!(y("Bumped the version") < card && card < y("Nothing to do"));
     assert!((y("1 passed") - card).abs() < 20.0, "in the card");
 
-    // A reopened shell-only session no longer knows the files: no card and no loose chips.
+    // A reopened shell-only session no longer knows the files: its ran check still gets
+    // the full card without a files section.
     let mut reopened = neon();
     reopened.turn_files.clear();
     let texts = painted_members(MultiTab::Team, vec![reopened], Vec::new());
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
     assert!(has("Bumped the version."), "{texts:?}");
+    assert!(has("1 passed"), "{texts:?}");
     assert!(
-        !has("changelog tests")
-            && !has("1 passed")
-            && !has("1 file")
-            && !has("Show checks and files"),
+        !has("changelog tests") && !has("1 file") && !has("0 files"),
         "{texts:?}"
     );
 
@@ -1409,6 +1408,67 @@ fn the_team_feed_ends_a_members_turn_with_its_result_card() {
     assert!(
         !texts.iter().any(|(t, _)| t.contains("1 file")),
         "{texts:?}"
+    );
+}
+
+#[test]
+fn a_checks_only_reply_keeps_its_handle_above_the_card_in_the_team_feed() {
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = SessionId::new();
+    vm.session.provider_id = ProviderId::Claude;
+    vm.session.agent_handle = Some("neon".into());
+    vm.status = SessionStatus::Idle;
+    let mut add = |role, at, text: &str, tool: Option<(&str, &str)>| {
+        let mut m = crate::app::new_message(&vm, role, text.into(), None);
+        m.created_at = start + time::Duration::seconds(at);
+        if let Some((id, payload)) = tool {
+            m.tool_use_id = Some(id.into());
+            m.tool_payload_json = Some(payload.into());
+            m.tool_name = (role == Role::ToolCall).then(|| "Bash".into());
+        }
+        vm.messages.push(m);
+    };
+    add(Role::User, 0, "check", None);
+    add(
+        Role::ToolCall,
+        1,
+        "",
+        Some(("c1", r#"{"command":"cargo test"}"#)),
+    );
+    add(
+        Role::ToolResult,
+        2,
+        "test result: ok. 8 passed; 0 failed",
+        Some(("c1", r#"{"exit_code":0}"#)),
+    );
+    add(
+        Role::Assistant,
+        3,
+        "```checks\npass | changelog tests | Notes match | cargo test\n```",
+        None,
+    );
+    let texts = painted_members(MultiTab::Team, vec![vm], Vec::new());
+    let y = |needle: &str| {
+        let found: Vec<f32> = texts
+            .iter()
+            .filter(|(t, _)| t == needle)
+            .map(|(_, r)| r.min.y)
+            .collect();
+        assert_eq!(found.len(), 1, "{needle}: {texts:?}");
+        found[0]
+    };
+    let card = y("1 passed");
+    let handle = texts
+        .iter()
+        .filter(|(t, _)| t == "@neon")
+        .map(|(_, r)| r.min.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(handle.is_finite(), "@neon header: {texts:?}");
+    assert!(handle < card, "@neon above the card: {texts:?}");
+    assert!(
+        !texts.iter().any(|(t, _)| t.contains("changelog tests")),
+        "checks block hidden in the message: {texts:?}"
     );
 }
 
