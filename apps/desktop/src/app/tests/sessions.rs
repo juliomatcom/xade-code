@@ -2909,8 +2909,15 @@ fn a_local_check_done_after_cancel_or_rewind_stores_nothing() {
     // Rewound: a late completion with the old id is dropped and the runs stay cleared.
     app.sessions.get_mut(&sid).unwrap().local_check =
         Some(running_local("run-2", "tests", "cargo test"));
+    app.sessions.get_mut(&sid).unwrap().local_check_error =
+        Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run check (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        });
     app.on_session_rewound(sid, Vec::new());
     assert!(app.sessions[&sid].local_check_runs.is_empty());
+    assert!(app.sessions[&sid].local_check_error.is_none());
     let late = local_run_fixture(sid, "run-2", "cargo test", Some(0), now);
     app.on_msg(local_done(sid, "run-2", late));
     app.writer.flush().unwrap();
@@ -2918,6 +2925,160 @@ fn a_local_check_done_after_cancel_or_rewind_stores_nothing() {
     assert!(
         rt.block_on(app.reader.check_runs(sid)).unwrap().is_empty(),
         "no stale completion was persisted"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_local_check_exit_127_sets_the_card_error_and_keeps_the_old_run_and_vm_error() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let now = OffsetDateTime::now_utc();
+    let old = local_run_fixture(
+        sid,
+        "old",
+        "cargo test",
+        Some(1),
+        now - time::Duration::seconds(10),
+    );
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.error = Some("earlier error".into());
+    vm.local_check_runs = vec![old.clone()];
+    vm.local_check = Some(running_local("run-1", "tests", "cargo test"));
+    app.sessions.insert(sid, vm);
+    app.on_msg(UiMsg::LocalCheckDone {
+        session: sid,
+        id: "run-1".into(),
+        report: crate::app::local_check::LocalCheckReport {
+            take_prints: false,
+            started_at: Some(now),
+            before: Err(xade_proof::PrintError::Unsupported),
+            after: Err(xade_proof::PrintError::Unsupported),
+            after_at: now,
+            outcome: Err(crate::app::local_check::LocalCheckFailure::ExitCode {
+                code: 127,
+                detail: Some("sh: 1: missing: not found".into()),
+            }),
+        },
+    });
+    app.writer.flush().unwrap();
+    let vm = &app.sessions[&sid];
+    assert!(vm.local_check.is_none());
+    assert_eq!(
+        vm.error.as_deref(),
+        Some("earlier error"),
+        "the provider error is left alone"
+    );
+    let error = vm.local_check_error.as_ref().expect("card error");
+    assert_eq!(error.name, "tests");
+    assert_eq!(
+        error.message,
+        "Could not run tests: sh: 1: missing: not found"
+    );
+    let prompt = error.prompt.as_ref().expect("ask prompt");
+    assert_eq!(
+        prompt,
+        "Run this check:\n- tests: `cargo test`\n\nRun only this check, do not change any files, and report the result."
+    );
+    assert!(
+        !prompt.contains("not found"),
+        "the error text stays out of the prompt"
+    );
+    assert_eq!(vm.local_check_runs, vec![old], "the old row stays");
+    assert!(
+        rt.block_on(app.reader.check_runs(sid)).unwrap().is_empty(),
+        "a failed run stores nothing"
+    );
+
+    app.sessions.get_mut(&sid).unwrap().local_check =
+        Some(running_local("run-start", "tests", "cargo test"));
+    app.on_msg(UiMsg::LocalCheckDone {
+        session: sid,
+        id: "run-start".into(),
+        report: crate::app::local_check::LocalCheckReport {
+            take_prints: false,
+            started_at: Some(now),
+            before: Err(xade_proof::PrintError::Unsupported),
+            after: Err(xade_proof::PrintError::Unsupported),
+            after_at: now,
+            outcome: Err(crate::app::local_check::LocalCheckFailure::Spawn(
+                "no shell".into(),
+            )),
+        },
+    });
+    let error = app.sessions[&sid]
+        .local_check_error
+        .as_ref()
+        .expect("start failure error");
+    assert_eq!(error.message, "Could not start tests: no shell");
+    assert!(error.prompt.is_some());
+
+    app.sessions.get_mut(&sid).unwrap().local_check =
+        Some(running_local("run-2", "tests", "cargo test"));
+    let missing = dir.join("gone");
+    app.on_msg(UiMsg::LocalCheckDone {
+        session: sid,
+        id: "run-2".into(),
+        report: crate::app::local_check::LocalCheckReport {
+            take_prints: false,
+            started_at: Some(now),
+            before: Err(xade_proof::PrintError::Unsupported),
+            after: Err(xade_proof::PrintError::Unsupported),
+            after_at: now,
+            outcome: Err(crate::app::local_check::LocalCheckFailure::BadCwd(
+                missing.clone(),
+            )),
+        },
+    });
+    let vm = &app.sessions[&sid];
+    let error = vm.local_check_error.as_ref().expect("card error");
+    assert!(error.message.starts_with("Working folder not found:"));
+    assert_eq!(error.prompt, None, "a bad folder has no ask button");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_streaming_start_clears_the_old_local_check_error_except_from_needs_approval() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let error = || crate::app::local_check::LocalCheckError {
+        name: "tests".into(),
+        message: "Could not run tests: nope".into(),
+        prompt: Some("Run this check".into()),
+    };
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    vm.local_check_error = Some(error());
+    app.sessions.insert(sid, vm);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::AutonomousTurn,
+    });
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(SessionStatus::Streaming),
+    });
+    assert!(
+        app.sessions[&sid].local_check_error.is_none(),
+        "an autonomous turn's Streaming start clears the old card error"
+    );
+
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    vm.status = SessionStatus::NeedsApproval;
+    vm.local_check_error = Some(error());
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Status(SessionStatus::Streaming),
+    });
+    assert!(
+        app.sessions[&sid].local_check_error.is_some(),
+        "NeedsApproval -> Streaming is not a new turn"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3754,5 +3915,246 @@ fn a_first_tree_print_timeout_ends_loading_but_is_not_recorded() {
     while let Ok(msg) = app.events_rx.try_recv() {
         app.on_msg(msg);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn test_turn_messages(vm: &crate::app::SessionVm, times: &[OffsetDateTime]) -> Vec<Message> {
+    let mut out = Vec::new();
+    for (i, &at) in times.iter().enumerate() {
+        let mut user = crate::app::new_message(vm, Role::User, format!("turn {i}"), None);
+        user.created_at = at - time::Duration::seconds(2);
+        let mut assistant = crate::app::new_message(vm, Role::Assistant, "done".into(), None);
+        assistant.created_at = at;
+        out.extend([user, assistant]);
+    }
+    out
+}
+
+fn test_turn_model(provider: ProviderId, model: &str, at: OffsetDateTime) -> xade_core::TurnModel {
+    xade_core::TurnModel {
+        provider_id: provider,
+        model_id: model.into(),
+        created_at: at,
+    }
+}
+
+#[test]
+fn live_turn_complete_records_the_sent_model_for_each_turn() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Streaming;
+    let base = OffsetDateTime::now_utc();
+    let (t1, t2) = (
+        base - time::Duration::seconds(20),
+        base - time::Duration::seconds(10),
+    );
+    vm.messages = test_turn_messages(&vm, &[t1, t2]);
+    vm.sent_model = "claude-opus-4".into();
+    app.sessions.insert(sid, vm);
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::TurnComplete {
+            usage: xade_core::UsageTotals::default(),
+            is_error: false,
+            interrupted: false,
+        },
+        t1,
+    );
+    app.sessions.get_mut(&sid).unwrap().sent_model = "claude-sonnet-4".into();
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::TurnComplete {
+            usage: xade_core::UsageTotals::default(),
+            is_error: false,
+            interrupted: false,
+        },
+        t2,
+    );
+    let models = &app.sessions[&sid].turn_models;
+    assert_eq!(
+        models,
+        &vec![
+            test_turn_model(ProviderId::Claude, "claude-opus-4", t1),
+            test_turn_model(ProviderId::Claude, "claude-sonnet-4", t2),
+        ]
+    );
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(models, t1, Some(t2))
+            .unwrap()
+            .model_id,
+        "claude-opus-4"
+    );
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(models, t2, None)
+            .unwrap()
+            .model_id,
+        "claude-sonnet-4"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reopened_session_loads_turn_models_for_each_completed_turn() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let workspace = Workspace {
+        id: ws,
+        root_path: dir.clone(),
+        display_name: "models".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    };
+    app.writer
+        .send(WriteOp::UpsertWorkspace(workspace))
+        .unwrap();
+    let sid = SessionId::new();
+    let mut session = crate::chat::composer::test_support::vm(String::new()).session;
+    session.id = sid;
+    session.workspace_id = ws;
+    session.title = "models".into();
+    session.origin = xade_core::SessionOrigin::Xade;
+    session.model_id = "claude-sonnet-4".into();
+    app.writer
+        .send(WriteOp::InsertSession(session.clone()))
+        .unwrap();
+    for model in ["claude-opus-4", "claude-sonnet-4"] {
+        app.writer
+            .send(WriteOp::MarkSent {
+                id: sid,
+                model_id: model.into(),
+                effort: xade_core::Effort::Default,
+            })
+            .unwrap();
+        app.writer
+            .send(WriteOp::ApplyTurnUsage {
+                session_id: sid,
+                turn: xade_core::UsageTotals {
+                    context_tokens_used: 1,
+                    context_window_max: 100,
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cache_read_tokens: 0,
+                    cost_usd: 0.0,
+                },
+            })
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.writer.flush().unwrap();
+    let models = rt.block_on(app.reader.turn_models(sid)).unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| m.model_id.as_str())
+            .collect::<Vec<_>>(),
+        ["claude-opus-4", "claude-sonnet-4"]
+    );
+    let mut vm = app.build_session_vm(session, Vec::new(), SessionStatus::Idle);
+    vm.cwd = dir.clone();
+    app.sessions.insert(sid, vm);
+    app.load_turn_models(sid);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.sessions[&sid].turn_models.len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "turn models timed out"
+        );
+        if let Ok(msg) = app
+            .events_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+        {
+            app.on_msg(msg);
+        }
+    }
+    let loaded = &app.sessions[&sid].turn_models;
+    assert_eq!(loaded, &models);
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(
+            loaded,
+            models[0].created_at,
+            Some(models[1].created_at)
+        )
+        .unwrap()
+        .model_id,
+        "claude-opus-4"
+    );
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(loaded, models[1].created_at, None)
+            .unwrap()
+            .model_id,
+        "claude-sonnet-4"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rewind_prunes_turn_models_for_removed_turns() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let base = OffsetDateTime::now_utc();
+    let (t1, t2, t3) = (
+        base - time::Duration::seconds(30),
+        base - time::Duration::seconds(20),
+        base - time::Duration::seconds(10),
+    );
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    vm.messages = test_turn_messages(&vm, &[t1, t2]);
+    let m1 = test_turn_model(
+        ProviderId::Claude,
+        "claude-opus-4",
+        t1 + time::Duration::seconds(1),
+    );
+    let m2 = test_turn_model(
+        ProviderId::Claude,
+        "claude-sonnet-4",
+        t2 + time::Duration::seconds(1),
+    );
+    vm.turn_models = vec![m1.clone(), m2];
+    app.sessions.insert(sid, vm);
+    let kept = app.sessions[&sid].messages[..2].to_vec();
+    app.on_session_rewound(sid, kept);
+    assert_eq!(app.sessions[&sid].turn_models, vec![m1.clone()]);
+
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    vm.sent_model = "claude-opus-5".into();
+    let mut user = crate::app::new_message(vm, Role::User, "new turn".into(), None);
+    user.created_at = t3 - time::Duration::seconds(2);
+    let mut assistant = crate::app::new_message(vm, Role::Assistant, "done".into(), None);
+    assistant.created_at = t3;
+    vm.messages.extend([user, assistant]);
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::TurnComplete {
+            usage: xade_core::UsageTotals::default(),
+            is_error: false,
+            interrupted: false,
+        },
+        t3,
+    );
+    let models = &app.sessions[&sid].turn_models;
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0], m1);
+    assert_eq!(models[1].model_id, "claude-opus-5");
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(models, t1, Some(t3))
+            .unwrap()
+            .model_id,
+        "claude-opus-4"
+    );
+    assert_eq!(
+        crate::chat::conversation::turn_model_for(models, t3, None)
+            .unwrap()
+            .model_id,
+        "claude-opus-5"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

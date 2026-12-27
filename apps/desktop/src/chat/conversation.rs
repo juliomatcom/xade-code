@@ -102,7 +102,9 @@ pub fn show(
         background_checks,
         running_checks,
         local_check,
+        local_check_error,
         local_check_runs,
+        turn_models,
         live_text,
         thinking_tokens,
         status_text,
@@ -129,6 +131,8 @@ pub fn show(
         SessionStatus::Streaming | SessionStatus::NeedsApproval
     );
     let local_check_name = local_check.as_ref().map(|running| running.name.clone());
+    let can_ask_agent =
+        *status == SessionStatus::Idle && running_checks.is_empty() && local_check.is_none();
     let active_checks: Vec<String> = running_checks
         .iter()
         .cloned()
@@ -140,6 +144,7 @@ pub fn show(
         plan_busy,
         cwd,
         provider,
+        turn_models,
         media,
         &mut TurnCaches {
             changes,
@@ -366,6 +371,8 @@ pub fn show(
                             busy,
                             running_checks: &active_checks,
                             local_check_name: local_check_name.as_deref(),
+                            local_check_error: local_check_error.as_ref(),
+                            can_ask_agent,
                             local_runs: local_check_runs,
                             checks_loading,
                             workspace_last_edit,

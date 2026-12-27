@@ -123,6 +123,11 @@ pub enum UiMsg {
         session: SessionId,
         runs: Vec<xade_core::LocalCheckRun>,
     },
+    /// Completed turns' models for a session.
+    TurnModels {
+        session: SessionId,
+        models: Vec<xade_core::TurnModel>,
+    },
     /// A local check run finished, was cancelled or could not run.
     LocalCheckDone {
         session: SessionId,

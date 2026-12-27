@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
-    TeamMessageKind, UsageTotals, Workspace, WorkspaceId,
+    TeamMessageKind, TurnModel, UsageTotals, Workspace, WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -206,6 +206,25 @@ impl StoreReader {
                     ended_at: schema::parse_ts(6, &r.get::<_, String>(6)?)?,
                     tree_print: r.get(7)?,
                     output_cut: r.get(8)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Models of a session's completed Xade Code turns, oldest first.
+    pub async fn turn_models(&self, session_id: SessionId) -> Result<Vec<TurnModel>, StoreError> {
+        self.with_conn(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT provider_id, model_id, created_at FROM turn_usage
+                 WHERE session_id = ?1 AND estimated = 0 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([session_id.0.to_string()], |r| {
+                Ok(TurnModel {
+                    provider_id: schema::parse_provider(0, &r.get::<_, String>(0)?)?,
+                    model_id: r.get(1)?,
+                    created_at: schema::parse_ts(2, &r.get::<_, String>(2)?)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

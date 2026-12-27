@@ -987,12 +987,22 @@ fn team_case_harness(
     member: SessionVm,
     workspace_last_edit: Option<xade_proof::LastEdit>,
 ) -> egui_kittest::Harness<'static, TeamCaseState> {
+    team_case_harness_members(vec![member], None, workspace_last_edit)
+}
+
+fn team_case_harness_members(
+    member_vms: Vec<SessionVm>,
+    active_tab: Option<MultiTab>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
+) -> egui_kittest::Harness<'static, TeamCaseState> {
     use xade_core::MultiSession;
-    let sid = member.session.id;
-    let now = member.session.created_at;
+    let (now, workspace_id) = member_vms
+        .first()
+        .map(|m| (m.session.created_at, m.session.workspace_id))
+        .expect("at least one member");
     let multi = MultiSession {
         id: xade_core::MultiSessionId::new(),
-        workspace_id: member.session.workspace_id,
+        workspace_id,
         title: "t".into(),
         preview_snippet: String::new(),
         created_at: now,
@@ -1000,8 +1010,12 @@ fn team_case_harness(
         team_id: None,
         archived: false,
     };
-    let vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
-    let members = HashMap::from([(sid, member)]);
+    let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids, Vec::new());
+    if let Some(tab) = active_tab {
+        vm.active_tab = tab;
+    }
+    let members = HashMap::from_iter(member_vms.into_iter().map(|m| (m.session.id, m)));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let state = TeamCaseState {
         vm,
@@ -1031,7 +1045,7 @@ fn team_case_harness(
                     send_on_enter: false,
                     break_all: true,
                     ide_context: None,
-                    focused: false,
+                    focused: true,
                     media: &w.media,
                 };
                 show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
@@ -1470,6 +1484,131 @@ fn a_checks_only_reply_keeps_its_handle_above_the_card_in_the_team_feed() {
         !texts.iter().any(|(t, _)| t.contains("changelog tests")),
         "checks block hidden in the message: {texts:?}"
     );
+}
+
+fn failed_checks_member(handle: &str) -> SessionVm {
+    let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(10);
+    let message = |id, role, text: &str| xade_core::Message {
+        id,
+        session_id: SessionId::new(),
+        seq: 0,
+        role,
+        content_text: text.into(),
+        thinking_text: None,
+        tool_name: None,
+        tool_use_id: None,
+        tool_payload_json: None,
+        is_error: false,
+        created_at: now,
+        provider_id: None,
+        sender_handle: None,
+        starts_turn: false,
+    };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some(handle.into());
+    member.status = SessionStatus::Idle;
+    member.messages = vec![
+        message(uuid::Uuid::new_v4(), Role::User, "go"),
+        message(
+            uuid::Uuid::new_v4(),
+            Role::Assistant,
+            "done\n\n```checks\nfail | tests | Tests | cargo test\n```",
+        ),
+    ];
+    member.local_check_error = Some(crate::app::local_check::LocalCheckError {
+        name: "tests".into(),
+        message: "Could not run tests: command not found".into(),
+        prompt: Some("Run this check".into()),
+    });
+    member
+}
+
+#[test]
+fn fix_failed_drafts_into_the_team_box_from_the_feed() {
+    use egui_kittest::kittest::Queryable;
+    let member = failed_checks_member("opus-1");
+    let sid = member.session.id;
+    let mut h = team_case_harness(member, None);
+    let show = crate::i18n::EN.chat.result_show_checks_files;
+    if h.query_by_label(show).is_some() {
+        h.get_by_label(show).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(crate::i18n::EN.chat.checks_fix_failed)
+        .click();
+    h.run_steps(2);
+    let vm = &h.state().vm;
+    assert!(
+        vm.input
+            .starts_with("@opus-1: Fix these failed checks:\n- tests: `cargo test`"),
+        "team box: {:?}",
+        vm.input
+    );
+    let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
+    assert!(h.ctx.memory(|m| m.has_focus(edit_id)), "composer focused");
+    assert_eq!(vm.sticky_to, None);
+    let member = h.state().members.get(&sid).unwrap();
+    assert!(member.fix_failed.is_none());
+    assert!(member.running_checks.is_empty(), "nothing is running");
+    assert!(member.local_check_error.is_some(), "the error stays");
+    assert!(h.state_mut()._rx.try_recv().is_err(), "nothing is sent");
+}
+
+#[test]
+fn fix_failed_drafts_in_a_member_tab_retargets_an_existing_draft() {
+    use egui_kittest::kittest::Queryable;
+    let opus = failed_checks_member("opus-1");
+    let opus_id = opus.session.id;
+    let mut sonnet = crate::chat::composer::test_support::vm(String::new());
+    sonnet.session.agent_handle = Some("sonnet-1".into());
+    sonnet.status = SessionStatus::Idle;
+    let mut h =
+        team_case_harness_members(vec![opus, sonnet], Some(MultiTab::Member(opus_id)), None);
+    h.state_mut().vm.input = "@sonnet-1: my draft".into();
+    h.state_mut().vm.sticky_to = Some("sonnet-1".into());
+    h.run_steps(2);
+    let show = crate::i18n::EN.chat.result_show_checks_files;
+    if h.query_by_label(show).is_some() {
+        h.get_by_label(show).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(crate::i18n::EN.chat.checks_fix_failed)
+        .click();
+    h.run_steps(2);
+    let vm = &h.state().vm;
+    assert!(
+        vm.input
+            .starts_with("@opus-1: my draft\n\nFix these failed checks:\n- tests: `cargo test`"),
+        "team box: {:?}",
+        vm.input
+    );
+    let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
+    assert!(h.ctx.memory(|m| m.has_focus(edit_id)), "composer focused");
+    assert_eq!(vm.sticky_to.as_deref(), Some("sonnet-1"));
+    let member = h.state().members.get(&opus_id).unwrap();
+    assert!(member.fix_failed.is_none());
+    assert!(member.running_checks.is_empty());
+    assert!(member.local_check_error.is_some());
+    assert!(h.state_mut()._rx.try_recv().is_err(), "nothing is sent");
+}
+
+#[test]
+fn fix_failed_draft_from_a_then_b_has_one_copy_addressed_to_b() {
+    let opus = failed_checks_member("opus-1");
+    let sonnet = failed_checks_member("sonnet-1");
+    let mut h = team_case_harness_members(vec![opus, sonnet], None, None);
+    let handles = vec!["opus-1".to_string(), "sonnet-1".to_string()];
+    let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+    draft_fix_failed_for_member(&mut h.state_mut().vm, &handles, Some("opus-1"), prompt);
+    draft_fix_failed_for_member(&mut h.state_mut().vm, &handles, Some("sonnet-1"), prompt);
+    assert_eq!(h.state().vm.input, format!("@sonnet-1: {prompt}"));
+    assert_eq!(h.state().vm.input.matches(prompt).count(), 1);
+    assert!(
+        h.state().vm.focus_input
+            || h.ctx
+                .memory(|m| m.has_focus(egui::Id::unique(("multi_input", h.state().vm.multi.id))))
+    );
+    assert!(h.state().vm.sticky_to.is_none());
 }
 
 #[test]

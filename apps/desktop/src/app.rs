@@ -1409,6 +1409,7 @@ impl App {
                 }
             }
             UiMsg::LocalCheckRuns { session, runs } => self.on_local_check_runs(session, runs),
+            UiMsg::TurnModels { session, models } => self.on_turn_models(session, models),
             UiMsg::LocalCheckDone {
                 session,
                 id,

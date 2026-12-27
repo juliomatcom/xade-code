@@ -127,6 +127,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         checks_changed: None,
         run_checks: false,
         fix_failed: None,
+        ask_agent: None,
         computer_on: false,
         computer_waits: false,
         background_checks: Default::default(),
@@ -134,6 +135,8 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         local_check: None,
         run_local_check: None,
         local_check_runs: Vec::new(),
+        local_check_error: None,
+        turn_models: Vec::new(),
         prints: Default::default(),
         has_tree_print: false,
         turn_files: Default::default(),
@@ -991,13 +994,17 @@ fn a_message_time_is_clock_only_and_its_hover_adds_the_date() {
     let utc = time_labels(at, &chrono::Utc).unwrap();
     assert_eq!(
         utc,
-        ("14:32".to_string(), "Thu 26 Nov 2026, 14:32:08".to_string())
+        (
+            "14:32".to_string(),
+            "Thu 26 Nov 2026, 14:32:08".to_string(),
+            "26 Nov 2026, 14:32".to_string(),
+        )
     );
     let plus2 = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
-    let (clock, full) = time_labels(at, &plus2).unwrap();
+    let (clock, full, date_time) = time_labels(at, &plus2).unwrap();
     assert_eq!(
-        (clock.as_str(), full.as_str()),
-        ("16:32", "Thu 26 Nov 2026, 16:32:08")
+        (clock.as_str(), full.as_str(), date_time.as_str()),
+        ("16:32", "Thu 26 Nov 2026, 16:32:08", "26 Nov 2026, 16:32")
     );
 }
 
@@ -1011,7 +1018,7 @@ fn user_and_assistant_messages_show_their_time_on_a_line_above_at_the_right() {
         msg(Role::Assistant, "zzassistant", None, None),
     ];
     // Both rows are built within the same minute unless the clock rolls over mid-test.
-    let (clock, _) = time_labels(rows[0].created_at, &chrono::Local).unwrap();
+    let (clock, _, _) = time_labels(rows[0].created_at, &chrono::Local).unwrap();
     assert_eq!(clock.len(), 5, "24-hour HH:MM: {clock}");
     let mut v = vm(rows);
     let input = egui::RawInput {
@@ -1811,6 +1818,7 @@ fn antigravity_steered_interjection_keeps_backgrounded_checks_in_one_turn() {
         false,
         std::path::Path::new("/tmp"),
         ProviderId::Antigravity,
+        &[],
         &media,
         &mut TurnCaches {
             changes: &mut changes,
@@ -1855,6 +1863,7 @@ fn a_queued_message_still_starts_a_new_turn() {
         false,
         std::path::Path::new("/tmp"),
         ProviderId::Antigravity,
+        &[],
         &media,
         &mut TurnCaches {
             changes: &mut changes,
@@ -4194,6 +4203,14 @@ fn test_check_row(
 }
 
 fn turn_plans(messages: &[Message], running: &std::collections::HashSet<String>) -> TurnPlans {
+    turn_plans_with_models(messages, &[], running)
+}
+
+fn turn_plans_with_models(
+    messages: &[Message],
+    turn_models: &[xade_core::TurnModel],
+    running: &std::collections::HashSet<String>,
+) -> TurnPlans {
     let mut changes = crate::chat::changes_summary::ChangesCache::default();
     let mut cards = crate::chat::result_card::ResultCardCache::default();
     let turn_files = Default::default();
@@ -4203,6 +4220,7 @@ fn turn_plans(messages: &[Message], running: &std::collections::HashSet<String>)
         false,
         std::path::Path::new("/tmp"),
         ProviderId::Claude,
+        turn_models,
         &media,
         &mut TurnCaches {
             changes: &mut changes,
@@ -4550,6 +4568,7 @@ fn an_older_background_check_keeps_its_row_without_a_report() {
         false,
         std::path::Path::new("/tmp"),
         ProviderId::Claude,
+        &[],
         &MediaCache::default(),
         &mut TurnCaches {
             changes: &mut changes,
@@ -4583,5 +4602,424 @@ fn clicking_a_check_row_opens_its_output_in_a_single_session() {
             "output.txt".to_string(),
             format!("$ cargo test\n\n{output}")
         )]
+    );
+}
+
+fn sample_local_check_error(prompt: Option<String>) -> crate::app::local_check::LocalCheckError {
+    crate::app::local_check::LocalCheckError {
+        name: "tests".into(),
+        message: "Could not run tests: command not found".into(),
+        prompt,
+    }
+}
+
+fn flush_env<'a>(
+    tx: &'a tokio::sync::mpsc::UnboundedSender<xade_runtime::ManagerCmd>,
+    media: &'a MediaCache,
+) -> crate::workspace::Env<'a> {
+    let bridge: &'static crate::app::Bridge = Box::leak(Box::new(crate::app::Bridge::for_test()));
+    crate::workspace::Env {
+        presnap: None,
+        workspace_last_edit: None,
+        app_started_at: OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge,
+        take_local_prints: false,
+        cmd_tx: tx,
+        providers: &[],
+        fork_targets: &[],
+        send_mode: crate::settings::config::SendMode::Queue,
+        send_on_enter: false,
+        break_all: true,
+        ide_context: None,
+        focused: false,
+        media,
+    }
+}
+
+#[test]
+fn closing_a_running_card_auto_opens_when_the_local_check_error_arrives() {
+    use egui_kittest::kittest::Queryable;
+    let messages = checks_turn(
+        "fail | tests | Tests | cargo test",
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+    );
+    let mut h = card_harness(vm(messages));
+    let t = &crate::i18n::EN.chat;
+    assert!(h.query_by_label(t.result_show_checks_files).is_some());
+    h.state_mut().vm.local_check_error = Some(sample_local_check_error(Some(
+        crate::chat::checks::run_check_prompt("tests", "cargo test"),
+    )));
+    h.run_steps(3);
+    assert!(h.query_by_label(t.result_hide_checks_files).is_some());
+    assert!(h
+        .query_by_label("Could not run tests: command not found")
+        .is_some());
+}
+
+#[test]
+fn ask_agent_runs_one_prompt_in_a_single_chat_and_spins_the_row() {
+    use egui_kittest::kittest::Queryable;
+    let messages = checks_turn(
+        "fail | tests | Tests | cargo test",
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+    );
+    let mut v = vm(messages);
+    let prompt = crate::chat::checks::run_check_prompt("tests", "cargo test");
+    v.local_check_error = Some(sample_local_check_error(Some(prompt.clone())));
+    let mut h = card_harness(v);
+    h.get_by_label("Ask agent to run it").click();
+    h.run_steps(2);
+    assert!(h.state().vm.local_check_error.is_none());
+    assert_eq!(
+        h.state().vm.ask_agent,
+        Some((prompt.clone(), vec!["tests".to_string()]))
+    );
+    assert!(h.state().vm.fix_failed.is_none());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let media = MediaCache::default();
+    let env = flush_env(&tx, &media);
+    crate::windows::session::flush_checks_actions(&mut h.state_mut().vm, &env);
+    h.run_steps(2);
+    assert_eq!(h.state().vm.running_checks, vec!["tests".to_string()]);
+    assert!(h.state().vm.local_check_error.is_none());
+    assert_eq!(
+        h.query_all_by_label("Running").count(),
+        1,
+        "the row spins while the agent runs it"
+    );
+    match rx.try_recv().expect("one Send") {
+        xade_runtime::ManagerCmd::Send { text, .. } => assert_eq!(text, prompt),
+        _ => panic!("not Send"),
+    }
+    assert!(rx.try_recv().is_err(), "only one prompt");
+    let users: Vec<_> = h
+        .state()
+        .vm
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert_eq!(users.len(), 2, "the visible prompt joins the user turn");
+}
+
+#[test]
+fn ask_agent_sends_one_multi_prompt_to_the_member_and_spins_the_row() {
+    use egui_kittest::kittest::Queryable;
+    let messages = checks_turn(
+        "fail | tests | Tests | cargo test",
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+    );
+    let mut v = vm(messages);
+    let multi_id = xade_core::MultiSessionId::new();
+    v.session.multi_session_id = Some(multi_id);
+    v.session.agent_handle = Some("opus-1".into());
+    let prompt = crate::chat::checks::run_check_prompt("tests", "cargo test");
+    v.local_check_error = Some(sample_local_check_error(Some(prompt.clone())));
+    let mut h = card_harness(v);
+    h.get_by_label("Ask agent to run it").click();
+    h.run_steps(2);
+    assert!(h.state().vm.local_check_error.is_none());
+    assert_eq!(
+        h.state().vm.ask_agent,
+        Some((prompt.clone(), vec!["tests".to_string()]))
+    );
+    assert!(h.state().vm.fix_failed.is_none());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let media = MediaCache::default();
+    let env = flush_env(&tx, &media);
+    crate::windows::session::flush_checks_actions(&mut h.state_mut().vm, &env);
+    h.run_steps(2);
+    assert_eq!(h.state().vm.running_checks, vec!["tests".to_string()]);
+    assert!(h
+        .state()
+        .vm
+        .messages
+        .iter()
+        .all(|m| m.role != Role::User || m.content_text != prompt));
+    assert_eq!(
+        h.query_all_by_label("Running").count(),
+        1,
+        "the member's row spins while it runs"
+    );
+    match rx.try_recv().expect("one SendMulti") {
+        xade_runtime::ManagerCmd::SendMulti {
+            multi_id: sent_id,
+            text,
+            ..
+        } => {
+            assert_eq!(sent_id, multi_id);
+            assert_eq!(text, format!("@opus-1: {prompt}"));
+        }
+        _ => panic!("not SendMulti"),
+    }
+    assert!(rx.try_recv().is_err(), "only one prompt");
+}
+
+#[test]
+fn fix_failed_drafts_the_prompt_without_sending_and_keeps_the_error() {
+    use egui_kittest::kittest::Queryable;
+    let messages = checks_turn(
+        "fail | tests | Tests | cargo test",
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+    );
+    let mut v = vm(messages);
+    let error = sample_local_check_error(Some("Run this check".into()));
+    v.local_check_error = Some(error);
+    let mut h = card_harness(v);
+    let t = &crate::i18n::EN.chat;
+    if h.query_by_label(t.result_show_checks_files).is_some() {
+        h.get_by_label(t.result_show_checks_files).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(t.checks_fix_failed).click();
+    h.run_steps(2);
+    let Some(prompt) = h.state().vm.fix_failed.clone() else {
+        panic!("no drafted prompt");
+    };
+    assert!(prompt.starts_with("Fix these failed checks:\n- tests: `cargo test`\n\n"));
+    assert!(h.state().vm.local_check_error.is_some(), "error stays");
+    assert!(h.state().vm.running_checks.is_empty(), "nothing is running");
+    assert!(h.state().vm.ask_agent.is_none(), "nothing is sent");
+    assert!(h
+        .state()
+        .vm
+        .messages
+        .iter()
+        .all(|m| m.role != Role::User || m.content_text != prompt));
+    crate::windows::session::flush_fix_failed_draft(&mut h.state_mut().vm);
+    assert_eq!(h.state().vm.input, prompt);
+    assert!(h.state().vm.focus_input);
+    assert!(h.state().vm.local_check_error.is_some());
+}
+
+#[test]
+fn fix_failed_keeps_an_existing_draft_and_a_second_click_does_not_duplicate() {
+    use egui_kittest::kittest::Queryable;
+    let messages = || {
+        checks_turn(
+            "fail | tests | Tests | cargo test",
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+        )
+    };
+    let mut v = vm(messages());
+    v.input = "my draft".into();
+    let mut h = card_harness(v);
+    let t = &crate::i18n::EN.chat;
+    if h.query_by_label(t.result_show_checks_files).is_some() {
+        h.get_by_label(t.result_show_checks_files).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(t.checks_fix_failed).click();
+    h.run_steps(2);
+    let Some(prompt) = h.state().vm.fix_failed.clone() else {
+        panic!("no drafted prompt");
+    };
+    crate::windows::session::flush_fix_failed_draft(&mut h.state_mut().vm);
+    assert_eq!(h.state().vm.input, format!("my draft\n\n{prompt}"));
+    assert!(h.state().vm.focus_input);
+    h.get_by_label(t.checks_fix_failed).click();
+    h.run_steps(2);
+    crate::windows::session::flush_fix_failed_draft(&mut h.state_mut().vm);
+    assert_eq!(h.state().vm.input, format!("my draft\n\n{prompt}"));
+    assert_eq!(h.state().vm.input.matches(&prompt).count(), 1);
+}
+
+#[test]
+fn ask_agent_and_fix_failed_hide_outside_the_idle_state() {
+    use egui_kittest::kittest::Queryable;
+    let messages = || {
+        checks_turn(
+            "fail | tests | Tests | cargo test",
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+        )
+    };
+    for status in [SessionStatus::Error("boom".into()), SessionStatus::Starting] {
+        let mut v = vm(messages());
+        v.status = status.clone();
+        v.local_check_error = Some(sample_local_check_error(Some(
+            crate::chat::checks::run_check_prompt("tests", "cargo test"),
+        )));
+        let h = card_harness(v);
+        assert!(
+            h.query_by_label_contains("Could not run tests").is_some(),
+            "no error for {status:?}"
+        );
+        assert!(h.query_by_label("Ask agent to run it").is_none());
+        assert!(h.query_by_label("Fix failed").is_none());
+    }
+    let mut v = vm(messages());
+    v.running_checks = vec!["build".into()];
+    v.local_check_error = Some(sample_local_check_error(Some(
+        crate::chat::checks::run_check_prompt("tests", "cargo test"),
+    )));
+    let h = card_harness(v);
+    assert!(h.query_by_label_contains("Could not run tests").is_some());
+    assert!(h.query_by_label("Ask agent to run it").is_none());
+    assert!(h.query_by_label("Fix failed").is_none());
+
+    let mut v = vm(messages());
+    v.local_check = Some(crate::app::local_check::RunningLocalCheck {
+        id: "run".into(),
+        name: "tests".into(),
+        command: "cargo test".into(),
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        pid: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        was_failed: true,
+    });
+    v.local_check_error = Some(sample_local_check_error(Some(
+        crate::chat::checks::run_check_prompt("tests", "cargo test"),
+    )));
+    let h = card_harness(v);
+    assert!(h.query_by_label("Ask agent to run it").is_none());
+    assert!(h.query_by_label("Fix failed").is_none());
+
+    let mut v = vm(messages());
+    v.local_check_error = Some(sample_local_check_error(None));
+    let h = card_harness(v);
+    assert!(h.query_by_label("Ask agent to run it").is_none());
+    assert!(h.query_by_label("Fix failed").is_some());
+}
+
+#[test]
+fn triggered_by_footer_names_each_cards_own_model() {
+    use egui_kittest::kittest::Queryable;
+    let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+    let at1 = base + time::Duration::seconds(100);
+    let at2 = base + time::Duration::seconds(200);
+    let mut first = no_file_check_turn(
+        "check one",
+        "cargo test",
+        "test result: ok. 1 passed; 0 failed",
+        false,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+    );
+    first.last_mut().unwrap().created_at = at1;
+    let mut second = no_file_check_turn(
+        "check two",
+        "cargo test",
+        "test result: ok. 2 passed; 0 failed",
+        false,
+        "done again\n\n```checks\npass | tests | Tests | cargo test\n```",
+    );
+    second.last_mut().unwrap().created_at = at2;
+    let second_start = first.len();
+    let mut messages = first;
+    messages.extend(second);
+    let model1_at = at1 + time::Duration::seconds(61);
+    let model2_at = at2 + time::Duration::seconds(61);
+    let models = vec![
+        xade_core::TurnModel {
+            provider_id: ProviderId::Claude,
+            model_id: "claude-opus-4-1".into(),
+            created_at: model1_at,
+        },
+        xade_core::TurnModel {
+            provider_id: ProviderId::Claude,
+            model_id: "claude-sonnet-4-5".into(),
+            created_at: model2_at,
+        },
+    ];
+    let plans = turn_plans_with_models(&messages, &models, &Default::default());
+    assert_eq!(
+        plans.of_message(0).unwrap().triggered_by,
+        Some((ProviderId::Claude, "claude-opus-4-1".into(), model1_at))
+    );
+    assert_eq!(
+        plans.of_message(second_start).unwrap().triggered_by,
+        Some((ProviderId::Claude, "claude-sonnet-4-5".into(), model2_at))
+    );
+
+    let mut v = vm(messages);
+    v.turn_models = models;
+    let mut h = card_harness(v);
+    let t = &crate::i18n::EN.chat;
+    h.get_all_by_label(t.result_show_checks_files)
+        .next()
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.get_by_label(t.result_show_checks_files).click();
+    h.run_steps(2);
+    assert_eq!(
+        h.get_all_by_label(&(t.checks_triggered_by)("Claude", "claude-opus-4-1"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.get_all_by_label(&(t.checks_triggered_by)("Claude", "claude-sonnet-4-5"))
+            .count(),
+        1
+    );
+    let (_, full1, date1) = time_labels(model1_at, &chrono::Local).unwrap();
+    let (_, _, date2) = time_labels(model2_at, &chrono::Local).unwrap();
+    assert_eq!(h.get_all_by_label(&date1).count(), 1);
+    assert_eq!(h.get_all_by_label(&date2).count(), 1);
+    let time = h.get_by_label(&date1);
+    h.hover_at(time.rect().center());
+    h.run_steps(45);
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        collect_text(&clipped.shape, &mut texts);
+    }
+    assert!(
+        texts.iter().any(|text| text.contains(&full1)),
+        "the footer clock shows the full date on hover: {texts:?}"
+    );
+}
+
+#[test]
+fn playing_a_check_keeps_the_triggered_by_footer() {
+    use egui_kittest::kittest::Queryable;
+    let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+    let at = base + time::Duration::seconds(100);
+    let mut messages = no_file_check_turn(
+        "check",
+        "cargo test",
+        "test result: FAILED. 1 failed",
+        true,
+        "done\n\n```checks\nfail | tests | Tests | cargo test\n```",
+    );
+    messages.last_mut().unwrap().created_at = at;
+    let model_at = at + time::Duration::seconds(61);
+    let models = vec![xade_core::TurnModel {
+        provider_id: ProviderId::Claude,
+        model_id: "opus-4".into(),
+        created_at: model_at,
+    }];
+    let mut v = vm(messages);
+    v.turn_models = models;
+    let mut h = card_harness(v);
+    let t = &crate::i18n::EN.chat;
+    h.get_by_label(t.result_show_checks_files).click();
+    h.run_steps(2);
+    let footer = (t.checks_triggered_by)("Claude", "opus-4");
+    let (_, _, date_time) = time_labels(model_at, &chrono::Local).unwrap();
+    assert_eq!(h.get_all_by_label(&footer).count(), 1);
+    assert_eq!(h.get_all_by_label(&date_time).count(), 1);
+    h.get_by_label(&(t.checks_run_local_tip)("tests", "cargo test"))
+        .click();
+    h.run_steps(2);
+    assert!(h.state().vm.run_local_check.is_some());
+    assert_eq!(
+        h.get_all_by_label(&footer).count(),
+        1,
+        "Play leaves the turn's model footer alone"
+    );
+    assert_eq!(
+        h.get_all_by_label(&date_time).count(),
+        1,
+        "Play leaves the turn's footer time alone"
     );
 }

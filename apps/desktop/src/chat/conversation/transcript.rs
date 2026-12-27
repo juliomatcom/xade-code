@@ -127,12 +127,12 @@ pub(super) fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> egui::R
     rect
 }
 
-/// The clock time and the full date of a message, in the machine's timezone. `tz` is a
-/// parameter so tests do not depend on the machine's.
-pub(super) fn time_labels<Tz: chrono::TimeZone>(
+/// The clock time, the full date and the date with minute of a message, in the machine's
+/// timezone. `tz` is a parameter so tests do not depend on the machine's.
+pub(crate) fn time_labels<Tz: chrono::TimeZone>(
     at: time::OffsetDateTime,
     tz: &Tz,
-) -> Option<(String, String)>
+) -> Option<(String, String, String)>
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -140,14 +140,15 @@ where
     Some((
         local.format("%H:%M").to_string(),
         local.format("%a %-d %b %Y, %H:%M:%S").to_string(),
+        local.format("%-d %b %Y, %H:%M").to_string(),
     ))
 }
 
 #[derive(Default)]
-pub(super) struct Clock;
+pub(crate) struct Clock;
 
-impl egui::cache::ComputerMut<time::OffsetDateTime, Option<(String, String)>> for Clock {
-    fn compute(&mut self, at: time::OffsetDateTime) -> Option<(String, String)> {
+impl egui::cache::ComputerMut<time::OffsetDateTime, Option<(String, String, String)>> for Clock {
+    fn compute(&mut self, at: time::OffsetDateTime) -> Option<(String, String, String)> {
         time_labels(at, &chrono::Local)
     }
 }
@@ -173,11 +174,11 @@ pub(crate) fn with_time_and<R>(
     // Formatted once while the message is drawn, not every frame.
     let labels = ui.memory_mut(|mem| {
         mem.caches
-            .cache::<egui::cache::FrameCache<Option<(String, String)>, Clock>>()
+            .cache::<egui::cache::FrameCache<Option<(String, String, String)>, Clock>>()
             .get(at)
             .clone()
     });
-    if let Some((clock, full)) = labels {
+    if let Some((clock, full, _)) = labels {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             ui.add(egui::Label::new(
                 RichText::new(clock).small().color(theme::text_muted()),

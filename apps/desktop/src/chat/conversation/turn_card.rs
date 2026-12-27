@@ -5,7 +5,7 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role};
+use xade_core::{Message, ProviderId, Role, TurnModel};
 use xade_proof::{call_command, check_command, LastEdit};
 
 use super::{is_diff_review, row};
@@ -42,6 +42,47 @@ pub(crate) fn finished_turns(messages: &[Message], busy: bool) -> Vec<(usize, us
         }
     }
     turns
+}
+
+/// The model of a finished turn ending at `end_at`, matched before the next finished turn
+/// `next_end_at`; skipped when the model id is empty.
+pub(crate) fn turn_model_for(
+    turn_models: &[TurnModel],
+    end_at: OffsetDateTime,
+    next_end_at: Option<OffsetDateTime>,
+) -> Option<&TurnModel> {
+    let model = turn_models.iter().find(|tm| {
+        tm.created_at >= end_at && next_end_at.is_none_or(|next| tm.created_at < next)
+    })?;
+    (!model.model_id.trim().is_empty()).then_some(model)
+}
+
+/// The models of the finished turns still present after a rewind, in order.
+pub(crate) fn retained_turn_models(
+    messages: &[Message],
+    kept: &std::collections::HashSet<Uuid>,
+    turn_models: &[TurnModel],
+) -> Vec<TurnModel> {
+    let finished = finished_turns(messages, false);
+    let mut retained: Vec<TurnModel> = Vec::new();
+    for (k, &(start, end)) in finished.iter().enumerate() {
+        if !messages[start..=end]
+            .iter()
+            .all(|message| kept.contains(&message.id))
+        {
+            continue;
+        }
+        let end_at = messages[end].created_at;
+        let next_end_at = finished
+            .get(k + 1)
+            .map(|&(_, next)| messages[next].created_at);
+        if let Some(model) = turn_model_for(turn_models, end_at, next_end_at) {
+            if !retained.contains(model) {
+                retained.push(model.clone());
+            }
+        }
+    }
+    retained
 }
 
 /// The card one finished turn gets: `has_files` and `code_changed` come from its files (saved
@@ -127,6 +168,8 @@ pub(crate) struct TurnPlan {
     pub(crate) hide_checks: bool,
     /// The final assistant reply holds only the checks block the card already shows.
     pub(crate) hidden_message: Option<Uuid>,
+    /// Model that produced this turn, when its turn usage row matched.
+    pub(crate) triggered_by: Option<(ProviderId, String, OffsetDateTime)>,
 }
 
 /// What a session keeps about its finished turns.
@@ -146,6 +189,14 @@ impl TurnCaches<'_> {
     }
 }
 
+type TurnFact = (
+    usize,
+    usize,
+    Option<TurnCardKind>,
+    bool,
+    Option<(ProviderId, String, OffsetDateTime)>,
+);
+
 /// The finished turns of one session, in order.
 #[derive(Default)]
 pub(crate) struct TurnPlans(Vec<TurnPlan>);
@@ -156,11 +207,13 @@ impl TurnPlans {
         busy: bool,
         cwd: &Path,
         provider: ProviderId,
+        turn_models: &[TurnModel],
         media: &MediaCache,
         caches: &mut TurnCaches<'_>,
     ) -> Self {
-        let mut facts: Vec<(usize, usize, Option<TurnCardKind>, bool)> = Vec::new();
-        for (start, end) in finished_turns(messages, busy) {
+        let finished = finished_turns(messages, busy);
+        let mut facts: Vec<TurnFact> = Vec::new();
+        for (k, &(start, end)) in finished.iter().enumerate() {
             let turn = &messages[start..=end];
             let (has_files, code_changed) = match caches.tree(turn) {
                 Some((_, c)) => (true, c.files.iter().any(|f| !is_docs_path(&f.path))),
@@ -181,15 +234,21 @@ impl TurnPlans {
                 data,
                 data.picture_ready(media, CardMode::PictureOnly),
             );
-            facts.push((start, end, kind, reported));
+            let end_at = messages[end].created_at;
+            let next_end_at = finished
+                .get(k + 1)
+                .map(|&(_, next)| messages[next].created_at);
+            let triggered_by = turn_model_for(turn_models, end_at, next_end_at)
+                .map(|model| (model.provider_id, model.model_id.clone(), model.created_at));
+            facts.push((start, end, kind, reported, triggered_by));
         }
         let decisions: Vec<(Option<TurnCardKind>, bool)> = facts
             .iter()
-            .map(|&(_, _, kind, reported)| (kind, reported))
+            .map(|&(_, _, kind, reported, _)| (kind, reported))
             .collect();
         let kinds = final_card_kinds(&decisions);
         let mut turns = Vec::with_capacity(facts.len());
-        for ((start, end, _, _), kind) in facts.into_iter().zip(kinds) {
+        for ((start, end, _, _, triggered_by), kind) in facts.into_iter().zip(kinds) {
             let turn = &messages[start..=end];
             let data = caches.result_cards.get(turn, cwd, provider, caches.running);
             let (suppress_media, hide_checks) = match kind {
@@ -216,6 +275,7 @@ impl TurnPlans {
                 suppress_media,
                 hide_checks,
                 hidden_message,
+                triggered_by,
             });
         }
         Self(turns)
@@ -255,6 +315,10 @@ pub(crate) struct TurnView<'a> {
     pub running_checks: &'a [String],
     /// The local check currently running on this card's row, if any.
     pub local_check_name: Option<&'a str>,
+    /// The current card's local check failure, shown under its expanded rows.
+    pub local_check_error: Option<&'a crate::app::local_check::LocalCheckError>,
+    /// Whether the session is idle and can send a visible agent prompt now.
+    pub can_ask_agent: bool,
     /// Stored local check reruns applied to the current card.
     pub local_runs: &'a [xade_core::LocalCheckRun],
     /// Restored printed passes are waiting on the first tree print.
@@ -287,8 +351,14 @@ impl CardClick {
         match self.action {
             Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
             Some(ResultCardAction::RunChecks) => vm.run_checks = true,
-            Some(ResultCardAction::FixFailed { prompt, names }) => {
-                vm.fix_failed = Some((prompt, names));
+            Some(ResultCardAction::FixFailed { prompt }) => {
+                if !vm.rewind.sending && !vm.rewind.busy {
+                    vm.fix_failed = Some(prompt);
+                }
+            }
+            Some(ResultCardAction::AskAgent { prompt, name }) => {
+                vm.local_check_error = None;
+                vm.ask_agent = Some((prompt, vec![name]));
             }
             Some(ResultCardAction::RunLocal {
                 name,
@@ -439,12 +509,38 @@ impl TurnView<'_> {
             )),
             TurnCardKind::Framed => None,
         };
+        let local_check_error = if kind == TurnCardKind::Full {
+            self.local_check_error
+        } else {
+            None
+        };
+        let triggered_by = match &result {
+            Some((mode, data))
+                if matches!(mode, CardMode::Full | CardMode::Row) && data.ran_checks() =>
+            {
+                self.plan
+                    .triggered_by
+                    .as_ref()
+                    .map(|(provider, model, at)| (*provider, model.as_str(), *at))
+            }
+            _ => None,
+        };
         let spec = RowSpec {
             key: scroll_list::key((id, "changes")),
             estimate: match result {
-                Some((mode, data)) => {
-                    result_card::row_estimate(data, file_count, open, show_all, mode, media)
-                }
+                Some((mode, data)) => result_card::row_estimate_with_error(
+                    Some(ui.ctx()),
+                    data,
+                    file_count,
+                    open,
+                    show_all,
+                    mode,
+                    media,
+                    local_check_error,
+                    self.can_ask_agent,
+                    triggered_by.is_some(),
+                    ui.available_width(),
+                ),
                 None => changes_summary::row_estimate(file_count, open, show_all),
             },
             force: false,
@@ -502,6 +598,13 @@ impl TurnView<'_> {
                                 } else {
                                     None
                                 },
+                                local_check_error: if current {
+                                    self.local_check_error
+                                } else {
+                                    None
+                                },
+                                can_ask_agent: self.can_ask_agent,
+                                triggered_by,
                                 checks_loading: self.checks_loading,
                             },
                         );
@@ -620,5 +723,256 @@ mod tests {
         other_turn.insert(other.id, changes("other.rs"));
         assert!(tree_in_turn(&turn, &other_turn).is_none());
         assert!(tree_in_turn(&turn, &HashMap::new()).is_none());
+    }
+
+    fn test_turn_messages(times: &[OffsetDateTime]) -> Vec<Message> {
+        let mut out = Vec::new();
+        for (i, &at) in times.iter().enumerate() {
+            let mut user = msg();
+            user.role = Role::User;
+            user.content_text = format!("turn {i}");
+            user.created_at = at - time::Duration::seconds(2);
+            let mut assistant = msg();
+            assistant.role = Role::Assistant;
+            assistant.content_text = "done".into();
+            assistant.created_at = at;
+            out.push(user);
+            out.push(assistant);
+        }
+        out
+    }
+
+    fn test_model(provider: ProviderId, model: &str, at: OffsetDateTime) -> TurnModel {
+        TurnModel {
+            provider_id: provider,
+            model_id: model.into(),
+            created_at: at,
+        }
+    }
+
+    fn test_plans(messages: &[Message], models: &[TurnModel]) -> TurnPlans {
+        let mut changes = crate::chat::changes_summary::ChangesCache::default();
+        let mut cards = crate::chat::result_card::ResultCardCache::default();
+        let turn_files = Default::default();
+        let media = MediaCache::default();
+        TurnPlans::new(
+            messages,
+            false,
+            Path::new("/tmp"),
+            ProviderId::Claude,
+            models,
+            &media,
+            &mut TurnCaches {
+                changes: &mut changes,
+                result_cards: &mut cards,
+                turn_files: &turn_files,
+                running: &Default::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn each_finished_turn_matches_its_own_model() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let (t1, t2) = (base, base + time::Duration::seconds(100));
+        let messages = test_turn_messages(&[t1, t2]);
+        let models = vec![
+            test_model(
+                ProviderId::Claude,
+                "opus-4",
+                t1 + time::Duration::seconds(1),
+            ),
+            test_model(
+                ProviderId::Claude,
+                "sonnet-4",
+                t2 + time::Duration::seconds(1),
+            ),
+        ];
+        let plans = test_plans(&messages, &models);
+        assert_eq!(
+            plans.of_message(0).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "opus-4".into(),
+                t1 + time::Duration::seconds(1)
+            ))
+        );
+        assert_eq!(
+            plans.of_message(2).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "sonnet-4".into(),
+                t2 + time::Duration::seconds(1)
+            ))
+        );
+
+        let blank = vec![
+            test_model(ProviderId::Claude, "  ", t1 + time::Duration::seconds(1)),
+            test_model(
+                ProviderId::Claude,
+                "sonnet-4",
+                t2 + time::Duration::seconds(1),
+            ),
+        ];
+        let plans = test_plans(&messages, &blank);
+        assert_eq!(plans.of_message(0).unwrap().triggered_by, None);
+        assert_eq!(
+            plans.of_message(2).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "sonnet-4".into(),
+                t2 + time::Duration::seconds(1)
+            ))
+        );
+    }
+
+    #[test]
+    fn a_follow_up_prompt_before_the_usage_row_still_matches() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let (t1, t2) = (base, base + time::Duration::seconds(100));
+        let mut messages = test_turn_messages(&[t1]);
+        let mut user = msg();
+        user.role = Role::User;
+        user.content_text = "follow up".into();
+        user.created_at = t1 + time::Duration::seconds(5);
+        let mut assistant = msg();
+        assistant.role = Role::Assistant;
+        assistant.content_text = "done".into();
+        assistant.created_at = t2;
+        messages.push(user);
+        messages.push(assistant);
+        let models = vec![
+            test_model(
+                ProviderId::Claude,
+                "opus-4",
+                t1 + time::Duration::seconds(10),
+            ),
+            test_model(
+                ProviderId::Claude,
+                "sonnet-4",
+                t2 + time::Duration::seconds(10),
+            ),
+        ];
+        let plans = test_plans(&messages, &models);
+        assert_eq!(
+            plans.of_message(0).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "opus-4".into(),
+                t1 + time::Duration::seconds(10)
+            ))
+        );
+        assert_eq!(
+            plans.of_message(2).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "sonnet-4".into(),
+                t2 + time::Duration::seconds(10)
+            ))
+        );
+    }
+
+    #[test]
+    fn a_cancelled_turn_does_not_borrow_the_next_turns_model() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let (t1, t2) = (base, base + time::Duration::seconds(100));
+        let messages = test_turn_messages(&[t1, t2]);
+        let models = vec![test_model(ProviderId::Claude, "sonnet-4", t2)];
+        let plans = test_plans(&messages, &models);
+        assert_eq!(plans.of_message(0).unwrap().triggered_by, None);
+        assert_eq!(
+            plans.of_message(2).unwrap().triggered_by,
+            Some((ProviderId::Claude, "sonnet-4".into(), t2))
+        );
+    }
+
+    #[test]
+    fn copied_fork_history_has_no_model_rows() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let times = [
+            base,
+            base + time::Duration::seconds(100),
+            base + time::Duration::seconds(200),
+        ];
+        let messages = test_turn_messages(&times);
+        let plans = test_plans(&messages, &[]);
+        assert!(plans.0.iter().all(|plan| plan.triggered_by.is_none()));
+
+        let new_only = vec![test_model(
+            ProviderId::Codex,
+            "gpt-5",
+            times[2] + time::Duration::seconds(1),
+        )];
+        let plans = test_plans(&messages, &new_only);
+        assert_eq!(plans.of_message(0).unwrap().triggered_by, None);
+        assert_eq!(plans.of_message(2).unwrap().triggered_by, None);
+        assert_eq!(
+            plans.of_message(4).unwrap().triggered_by,
+            Some((
+                ProviderId::Codex,
+                "gpt-5".into(),
+                times[2] + time::Duration::seconds(1)
+            ))
+        );
+    }
+
+    #[test]
+    fn rewind_prunes_removed_turn_models_and_keeps_the_rest() {
+        let base = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000);
+        let times = [
+            base,
+            base + time::Duration::seconds(100),
+            base + time::Duration::seconds(200),
+        ];
+        let mut messages = test_turn_messages(&times);
+        let messages_before = messages.clone();
+        let models = vec![
+            test_model(
+                ProviderId::Claude,
+                "opus-4",
+                times[0] + time::Duration::seconds(1),
+            ),
+            test_model(
+                ProviderId::Claude,
+                "sonnet-4",
+                times[1] + time::Duration::seconds(1),
+            ),
+            test_model(
+                ProviderId::Codex,
+                "gpt-5",
+                times[2] + time::Duration::seconds(1),
+            ),
+        ];
+        let kept: std::collections::HashSet<Uuid> = messages[..2].iter().map(|m| m.id).collect();
+        let retained = retained_turn_models(&messages_before, &kept, &models);
+        assert_eq!(retained, vec![models[0].clone()]);
+
+        // Rewind keeps the first turn, then a new turn completes with another model.
+        messages.truncate(2);
+        let new_at = base + time::Duration::seconds(500);
+        messages.extend(test_turn_messages(&[new_at]));
+        let mut models = retained;
+        models.push(test_model(
+            ProviderId::Claude,
+            "opus-5",
+            new_at + time::Duration::seconds(1),
+        ));
+        let plans = test_plans(&messages, &models);
+        assert_eq!(
+            plans.of_message(0).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "opus-4".into(),
+                times[0] + time::Duration::seconds(1)
+            ))
+        );
+        assert_eq!(
+            plans.of_message(2).unwrap().triggered_by,
+            Some((
+                ProviderId::Claude,
+                "opus-5".into(),
+                new_at + time::Duration::seconds(1)
+            ))
+        );
     }
 }

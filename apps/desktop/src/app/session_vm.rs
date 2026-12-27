@@ -62,9 +62,11 @@ pub struct SessionVm {
     pub checks_changed: Option<bool>,
     /// The card's off badge asked for one hidden check-only turn.
     pub run_checks: bool,
-    /// The card's "Fix failed" or per-check Run button asked for this visible message and the
-    /// check names to mark as running while it goes out.
-    pub fix_failed: Option<(String, Vec<String>)>,
+    /// The card's "Fix failed" button asked to draft this prompt into the composer.
+    pub fix_failed: Option<String>,
+    /// The card's "Ask agent to run it" button asked for this visible message and the check
+    /// names to mark as running while it goes out.
+    pub ask_agent: Option<(String, Vec<String>)>,
     /// Check names triggered from the result card, spinning until the turn ends or errors.
     pub running_checks: Vec<String>,
     /// The local check this session is running, separate from triggered model checks.
@@ -73,6 +75,10 @@ pub struct SessionVm {
     pub run_local_check: Option<crate::app::local_check::LocalCheckRequest>,
     /// Stored local check reruns of this session, oldest first.
     pub local_check_runs: Vec<xade_core::LocalCheckRun>,
+    /// Why the last local check could not run, shown on the current card; never stored.
+    pub local_check_error: Option<crate::app::local_check::LocalCheckError>,
+    /// Models of completed turns, oldest first, to label cards triggered by checks.
+    pub turn_models: Vec<xade_core::TurnModel>,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.
@@ -439,6 +445,7 @@ pub fn push_user_message(
     if delivery != Some(Delivery::Steered) {
         mark_sent(vm);
     }
+    vm.local_check_error = None;
     let mut m = new_message(vm, Role::User, text, None);
     m.tool_name = delivery.map(|d| d.tag().to_string());
     let id = m.id;

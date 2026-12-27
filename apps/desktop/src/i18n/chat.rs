@@ -361,6 +361,14 @@ pub struct Strings {
     pub checks_command_took: fn(&str) -> String,
     /// Checks report: button to ask the model to fix failed checks.
     pub checks_fix_failed: &'static str,
+    /// Checks report: button to ask the model to run a check that could not run locally.
+    pub checks_ask_agent: &'static str,
+    /// Checks report: footer naming the CLI and model whose turn ran the checks.
+    pub checks_triggered_by: fn(&str, &str) -> String,
+    /// Run-check prompt: first line.
+    pub checks_run_single_header: &'static str,
+    /// Run-check prompt: instructions after the check.
+    pub checks_run_single_tail: &'static str,
     /// Fix-failed prompt: first line.
     pub checks_fix_failed_header: &'static str,
     /// Fix-failed prompt: overflow line (count).
@@ -639,6 +647,10 @@ pub const EN: Strings = Strings {
         format!("Command took {duration}, including any approval wait")
     },
     checks_fix_failed: "Fix failed",
+    checks_ask_agent: "Ask agent to run it",
+    checks_triggered_by: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
+    checks_run_single_header: "Run this check:",
+    checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
     checks_fix_failed_header: "Fix these failed checks:",
     checks_fix_failed_more: |n| format!("- and {n} more"),
     checks_fix_failed_tail: "Run each one again first. For each, say whether the failure comes from the current changes, was there before, or is uncertain, and why. Fix only the ones the current changes caused. Do not weaken, skip or delete a test to make it pass.\nThen run them again and report the result.",

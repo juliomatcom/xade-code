@@ -41,6 +41,19 @@ const RUN_BUTTON_SIZE: f32 = 22.0;
 const RUN_BUTTON_GAP: f32 = 4.0;
 /// The spinner in the Run slot, matching the `Thinking…` spinner.
 const RUN_SPINNER: f32 = 12.0;
+/// Gap above the local check error and before its action button.
+pub(crate) const LOCAL_ERROR_GAP: f32 = 4.0;
+/// Height of a text action button ("Fix failed", "Ask agent to run it").
+pub(crate) const ACTION_BUTTON_HEIGHT: f32 = 22.0;
+/// Horizontal padding inside an action button, on each side.
+const ACTION_BUTTON_PAD_X: f32 = 8.0;
+/// Gap between side-by-side action buttons.
+const ACTION_ROW_GAP: f32 = 6.0;
+
+/// Height of the action row: its gap above and the gap below when a check row follows.
+pub(crate) fn action_row_block_height(row_follows: bool) -> f32 {
+    LOCAL_ERROR_GAP + ACTION_BUTTON_HEIGHT + if row_follows { LOCAL_ERROR_GAP } else { 0.0 }
+}
 
 pub(crate) fn status_word(status: CheckStatus) -> &'static str {
     let t = &crate::i18n::t().chat;
@@ -487,6 +500,8 @@ pub fn show_rows_with_cut(
         false,
         &[],
         None,
+        None,
+        false,
         id,
     );
 }
@@ -505,6 +520,8 @@ pub(crate) enum ExpandedClick {
     },
     /// Clicking the spinner of the local check's row cancels it.
     CancelLocalCheck,
+    /// Ask the agent to run the check that could not run locally.
+    AskAgent { prompt: String, name: String },
 }
 
 /// Expanded checks of a card: the cut count (when reported rows were cut) and one row per
@@ -518,13 +535,15 @@ pub(crate) fn show_expanded_rows(
     app_started_at: OffsetDateTime,
     current: bool,
     busy: bool,
+    can_ask_agent: bool,
+    local_check_error: Option<&crate::app::local_check::LocalCheckError>,
     checks_loading: bool,
     running_checks: &[String],
     local_check_name: Option<&str>,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
     let allow_run = current && !busy && running_checks.is_empty() && local_check_name.is_none();
-    let clicked = show_cut_and_rows(
+    show_cut_and_rows(
         ui,
         rows,
         cut,
@@ -535,74 +554,140 @@ pub(crate) fn show_expanded_rows(
         allow_run,
         running_checks,
         local_check_name,
+        local_check_error,
+        can_ask_agent,
         id,
-    );
-    if clicked.is_some() {
-        return clicked;
-    }
-    let has_failed = rows
-        .iter()
-        .any(|row| row.shown_status(workspace_last_edit, app_started_at) == CheckStatus::Failed);
-    if allow_run && has_failed {
-        ui.add_space(4.0);
-        if fix_failed_button(ui, crate::i18n::t().chat.checks_fix_failed) {
-            return Some(ExpandedClick::FixFailed);
-        }
-    }
-    None
+    )
 }
 
-/// "Fix failed": muted text on a transparent background, turning green with a hover fill.
-fn fix_failed_button(ui: &mut egui::Ui, label: &str) -> bool {
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let measure = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), theme::text_muted());
-    // Flush with the row icons: the button rect wraps the text alone, while hover paints a
-    // padded pill just outside it.
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(measure.size().x, 20.0), Sense::click());
-    let pill = egui::Rect::from_min_max(
-        egui::pos2(rect.left() - 6.0, rect.top()),
-        egui::pos2(rect.right() + 6.0, rect.bottom()),
-    );
-    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
-    let hovered = response.hovered() || response.has_focus();
-    if response.is_pointer_button_down_on() {
-        ui.painter().rect_filled(pill, radius, theme::active_fill());
-    } else if hovered {
-        ui.painter()
-            .rect_filled(pill, radius, theme::glass(theme::bg_hover()));
+/// Draws the error message (wrapped to at most two lines, full text on hover).
+fn show_local_check_error_message(
+    ui: &mut egui::Ui,
+    error: &crate::app::local_check::LocalCheckError,
+) {
+    ui.add_space(LOCAL_ERROR_GAP);
+    let width = ui.available_width().max(1.0);
+    let font = TextStyle::Small.resolve(ui.style());
+    let job = local_check_error_layout_job(&error.message, font, width);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let response = ui.add(egui::Label::new(galley).selectable(false));
+    let _ = response.on_hover_text(&error.message);
+}
+
+/// Draws the action row directly under an error or after the last failed row: Ask agent,
+/// then Fix failed, side by side. Returns the click.
+fn show_action_row(
+    ui: &mut egui::Ui,
+    ask: Option<&crate::app::local_check::LocalCheckError>,
+    show_fix: bool,
+    row_follows: bool,
+) -> Option<ExpandedClick> {
+    let ask = ask.filter(|error| error.prompt.is_some());
+    if ask.is_none() && !show_fix {
+        return None;
     }
+    let t = &crate::i18n::t().chat;
+    ui.add_space(LOCAL_ERROR_GAP);
+    let clicked = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ACTION_ROW_GAP;
+            let mut clicked = None;
+            if let Some(error) = ask {
+                if action_button(ui, t.checks_ask_agent, icons::WHATS_NEW) {
+                    if let Some(prompt) = &error.prompt {
+                        clicked = Some(ExpandedClick::AskAgent {
+                            prompt: prompt.clone(),
+                            name: error.name.clone(),
+                        });
+                    }
+                }
+            }
+            if show_fix && action_button(ui, t.checks_fix_failed, icons::TERMINAL) {
+                clicked = clicked.or(Some(ExpandedClick::FixFailed));
+            }
+            clicked
+        })
+        .inner;
+    if row_follows {
+        ui.add_space(LOCAL_ERROR_GAP);
+    }
+    clicked
+}
+
+fn local_check_error_layout_job(
+    message: &str,
+    font: egui::FontId,
+    width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width.max(1.0);
+    job.wrap.max_rows = 2;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job.append(
+        message,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color: theme::text(),
+            ..Default::default()
+        },
+    );
+    job
+}
+
+/// Height of a wrapped local check error message at `width`.
+pub(crate) fn local_check_error_message_height(
+    ctx: &egui::Context,
+    message: &str,
+    width: f32,
+) -> f32 {
+    let style = ctx.global_style();
+    let font = TextStyle::Small.resolve(&style);
+    let job = local_check_error_layout_job(message, font, width);
+    ctx.fonts_mut(|fonts| fonts.layout_job(job)).size().y
+}
+
+/// Height added under the expanded rows by a local check error and the action row it owns.
+pub(crate) fn local_check_error_block_height(
+    ctx: &egui::Context,
+    error: &crate::app::local_check::LocalCheckError,
+    can_ask_agent: bool,
+    has_fix_failed: bool,
+    row_follows: bool,
+    width: f32,
+) -> f32 {
+    let mut height = LOCAL_ERROR_GAP + local_check_error_message_height(ctx, &error.message, width);
+    if (can_ask_agent && error.prompt.is_some()) || has_fix_failed {
+        height += action_row_block_height(row_follows);
+    }
+    height
+}
+
+/// An action row button: the shared bordered secondary button with an icon, compact height,
+/// plain-text accessibility label and focus ring.
+fn action_button(ui: &mut egui::Ui, label: &str, icon: &str) -> bool {
+    let padding = ui.spacing().button_padding;
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(ACTION_BUTTON_PAD_X, padding.y);
+            ui.add(
+                egui::Button::new(icons::with(icon, label))
+                    .small()
+                    .min_size(egui::vec2(0.0, ACTION_BUTTON_HEIGHT)),
+            )
+        })
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if response.has_focus() {
         ui.painter().rect_stroke(
-            pill,
-            radius,
+            response.rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
             egui::Stroke::new(1.0, theme::accent()),
             egui::StrokeKind::Inside,
         );
     }
-    let color = if hovered {
-        theme::ok()
-    } else {
-        theme::text_muted()
-    };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    ui.painter().galley(
-        egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let keyboard = response.has_focus()
-        && ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-        });
-    let clicked = response.clicked() || keyboard;
-    if clicked {
-        response.request_focus();
-    }
+    let clicked = response.clicked();
     let _ = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     clicked
 }
@@ -618,7 +703,7 @@ pub(crate) fn safe_single_line_command(row: &CheckRow) -> Option<&str> {
     .then_some(detail)
 }
 
-/// The visible message the "Fix failed" button sends.
+/// The prompt the "Fix failed" button drafts into the composer.
 pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
     let t = &crate::i18n::t().chat;
     let mut out = String::from(t.checks_fix_failed_header);
@@ -640,6 +725,23 @@ pub(crate) fn fix_failed_prompt(rows: &[&CheckRow]) -> String {
     out
 }
 
+/// The visible message a failed local check's "Ask agent to run it" button sends.
+pub(crate) fn run_check_prompt(name: &str, command: &str) -> String {
+    let t = &crate::i18n::t().chat;
+    let mut out = String::from(t.checks_run_single_header);
+    out.push_str("\n- ");
+    out.push_str(name);
+    let command = command.trim();
+    if !command.is_empty() && !command.contains('\n') && !command.contains('`') {
+        out.push_str(": `");
+        out.push_str(command);
+        out.push('`');
+    }
+    out.push_str("\n\n");
+    out.push_str(t.checks_run_single_tail);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_cut_and_rows(
     ui: &mut egui::Ui,
@@ -652,6 +754,8 @@ fn show_cut_and_rows(
     allow_run: bool,
     running_checks: &[String],
     local_check_name: Option<&str>,
+    local_check_error: Option<&crate::app::local_check::LocalCheckError>,
+    can_ask_agent: bool,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
     if cut > 0 {
@@ -674,8 +778,21 @@ fn show_cut_and_rows(
                         )
                         && safe_single_line_command(row).is_some()
                 }));
+        let error_row =
+            local_check_error.and_then(|error| rows.iter().position(|row| row.name == error.name));
+        let last_failed = rows.iter().rposition(|row| {
+            row.shown_status(workspace_last_edit, app_started_at) == CheckStatus::Failed
+        });
+        let ask_error = if can_ask_agent {
+            local_check_error
+        } else {
+            None
+        };
+        let show_fix = can_ask_agent && last_failed.is_some();
+        let mut error_drawn = false;
+        let mut clicked = None;
         for (index, row) in rows.iter().enumerate() {
-            let clicked = expanded_row(
+            let row_clicked = expanded_row(
                 ui,
                 row,
                 workspace_last_edit,
@@ -688,10 +805,28 @@ fn show_cut_and_rows(
                 id,
                 index,
             );
-            if clicked.is_some() {
-                return clicked;
+            clicked = clicked.or(row_clicked);
+            if let Some(error) = local_check_error {
+                if error_row == Some(index) {
+                    show_local_check_error_message(ui, error);
+                    error_drawn = true;
+                    let action_clicked =
+                        show_action_row(ui, ask_error, show_fix, index + 1 < rows.len());
+                    clicked = clicked.or(action_clicked);
+                }
+            } else if show_fix && last_failed == Some(index) {
+                let action_clicked = show_action_row(ui, None, show_fix, index + 1 < rows.len());
+                clicked = clicked.or(action_clicked);
             }
         }
+        if let Some(error) = local_check_error {
+            if !error_drawn {
+                show_local_check_error_message(ui, error);
+                let action_clicked = show_action_row(ui, ask_error, show_fix, false);
+                clicked = clicked.or(action_clicked);
+            }
+        }
+        return clicked;
     }
     None
 }
@@ -2117,5 +2252,443 @@ mod tests {
             with_stale_reason("Open output".to_string(), None),
             "Open output"
         );
+    }
+
+    #[test]
+    fn run_check_prompt_names_the_check_and_command_without_error_text() {
+        let t = crate::i18n::EN.chat;
+        let prompt = run_check_prompt("tests", "cargo test");
+        assert_eq!(
+            prompt,
+            format!(
+                "{}\n- tests: `cargo test`\n\n{}",
+                t.checks_run_single_header, t.checks_run_single_tail
+            )
+        );
+        assert_eq!(
+            prompt,
+            "Run this check:\n- tests: `cargo test`\n\nRun only this check, do not change any files, and report the result."
+        );
+        let unsafe_command = run_check_prompt("script", "echo `x`\nexit 1");
+        assert!(unsafe_command.starts_with("Run this check:\n- script\n\n"));
+        assert!(!unsafe_command.contains("echo"));
+        assert!(unsafe_command.ends_with(t.checks_run_single_tail));
+    }
+
+    fn walk_shapes(shape: &egui::Shape, visit: &mut dyn FnMut(&egui::Shape)) {
+        visit(shape);
+        if let egui::Shape::Vec(shapes) = shape {
+            for shape in shapes {
+                walk_shapes(shape, visit);
+            }
+        }
+    }
+
+    #[test]
+    fn action_button_is_a_resting_pill_with_padding_hover_and_focus() {
+        use egui_kittest::kittest::Queryable;
+        struct ButtonState {
+            left: f32,
+            clicked: bool,
+        }
+        let harness = || {
+            let state = ButtonState {
+                left: 0.0,
+                clicked: false,
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([300.0, 100.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut ButtonState| {
+                        ui.add_space(10.0);
+                        state.left = ui.cursor().left();
+                        state.clicked |= action_button(ui, "Fix failed", icons::TERMINAL);
+                    },
+                    state,
+                );
+            h.run_steps(2);
+            h
+        };
+        type ButtonRects = Vec<(egui::Color32, egui::Stroke, egui::CornerRadius)>;
+        type ButtonText = Option<(egui::Pos2, egui::Vec2, egui::Color32)>;
+        let rect_info = |h: &egui_kittest::Harness<'static, ButtonState>,
+                         rect: egui::Rect|
+         -> (ButtonRects, ButtonText) {
+            let mut rects = Vec::new();
+            let mut text = None;
+            for clipped in &h.output().shapes {
+                walk_shapes(&clipped.shape, &mut |shape| match shape {
+                    egui::Shape::Rect(r)
+                        if (r.rect.min - rect.min).length() < 0.1
+                            && (r.rect.max - rect.max).length() < 0.1 =>
+                    {
+                        rects.push((r.fill, r.stroke, r.corner_radius));
+                    }
+                    egui::Shape::Text(t) if t.galley.text().ends_with("Fix failed") => {
+                        let color = t.galley.job.sections[0].format.color;
+                        text = Some((t.pos, t.galley.size(), color));
+                    }
+                    _ => {}
+                });
+            }
+            (rects, text)
+        };
+
+        let mut h = harness();
+        let rect = h.get_by_label("Fix failed").rect();
+        assert!(
+            h.query_by_label(&icons::with(icons::TERMINAL, "Fix failed"))
+                .is_none(),
+            "the accessibility label has no icon glyph"
+        );
+        assert!((rect.height() - ACTION_BUTTON_HEIGHT).abs() < 0.01);
+        assert!((rect.left() - h.state().left).abs() < 0.01);
+        let (rects, text) = rect_info(&h, rect);
+        assert!(
+            rects
+                .iter()
+                .any(|(fill, _, radius)| *fill == theme::button_fill()
+                    && *radius == egui::CornerRadius::same(theme::BUTTON_RADIUS)),
+            "resting fill and pill radius: {rects:?}"
+        );
+        assert!(
+            rects
+                .iter()
+                .any(|(_, stroke, _)| { *stroke == egui::Stroke::new(1.0, theme::border()) }),
+            "resting 1 px border: {rects:?}"
+        );
+        let (pos, size, color) = text.expect("label text");
+        assert!((pos.x - rect.left() - 8.0).abs() < 0.01, "left padding");
+        assert!(
+            (rect.width() - size.x - 16.0).abs() < 0.01,
+            "right padding: {} vs {}",
+            rect.width(),
+            size.x
+        );
+        assert!(
+            (pos.y + size.y / 2.0 - rect.center().y).abs() < 0.5,
+            "label is vertically centered"
+        );
+        assert_eq!(color, theme::text());
+
+        h.hover_at(rect.center());
+        h.run_steps(3);
+        let (rects, text) = rect_info(&h, rect);
+        assert!(
+            rects.iter().any(|(fill, _, _)| *fill == theme::bg_hover()),
+            "hover fill: {rects:?}"
+        );
+        assert!(
+            rects
+                .iter()
+                .any(|(_, stroke, _)| *stroke == egui::Stroke::new(1.0, theme::border_strong())),
+            "hover border: {rects:?}"
+        );
+        assert_eq!(text.expect("hover label text").2, theme::text());
+
+        let mut focus = harness();
+        focus.key_press(egui::Key::Tab);
+        focus.run_steps(2);
+        let (rects, _) = rect_info(&focus, focus.get_by_label("Fix failed").rect());
+        assert!(
+            rects
+                .iter()
+                .any(|(_, stroke, _)| { *stroke == egui::Stroke::new(1.0, theme::accent()) }),
+            "keyboard focus ring: {rects:?}"
+        );
+        focus.key_press(egui::Key::Space);
+        focus.run_steps(2);
+        assert!(focus.state().clicked, "keyboard activates the button");
+    }
+
+    #[test]
+    fn local_check_error_message_uses_regular_text_color() {
+        let job = local_check_error_layout_job(
+            "Could not run unit: boom",
+            egui::FontId::proportional(12.0),
+            300.0,
+        );
+        assert_eq!(job.sections[0].format.color, theme::text());
+    }
+
+    #[test]
+    fn expanded_rows_place_actions_inline_after_their_rows() {
+        use egui_kittest::kittest::Queryable;
+        struct InlineState {
+            rows: Vec<CheckRow>,
+            error: Option<crate::app::local_check::LocalCheckError>,
+        }
+        let passed = |name: &str| CheckRow {
+            status: CheckStatus::Passed,
+            name: name.into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+        };
+        let error = |name: &str, prompt: bool| crate::app::local_check::LocalCheckError {
+            name: name.into(),
+            message: format!("Could not run {name}: nope"),
+            prompt: prompt.then(|| format!("Run {name}")),
+        };
+        type InlineCase = (
+            &'static str,
+            Vec<CheckRow>,
+            Option<crate::app::local_check::LocalCheckError>,
+            Vec<&'static str>,
+            bool,
+        );
+        let cases: Vec<InlineCase> = vec![
+            (
+                "error on the first failed row before the next failed row and Fix failed",
+                vec![
+                    failed_row("unit", "cargo test", true),
+                    failed_row("e2e", "cargo test", true),
+                    passed("style"),
+                ],
+                Some(error("unit", true)),
+                vec![
+                    "unit",
+                    "Could not run unit",
+                    "Ask agent to run it",
+                    "Fix failed",
+                    "e2e",
+                    "style",
+                ],
+                true,
+            ),
+            (
+                "Fix failed under the fallback error after all rows",
+                vec![
+                    failed_row("unit", "cargo test", true),
+                    failed_row("e2e", "cargo test", true),
+                    passed("style"),
+                ],
+                Some(error("missing", false)),
+                vec![
+                    "unit",
+                    "e2e",
+                    "style",
+                    "Could not run missing",
+                    "Fix failed",
+                ],
+                false,
+            ),
+            (
+                "both actions under an error on a passed row before later rows",
+                vec![
+                    failed_row("unit", "cargo test", true),
+                    passed("style"),
+                    passed("lint"),
+                ],
+                Some(error("style", true)),
+                vec![
+                    "unit",
+                    "style",
+                    "Could not run style",
+                    "Ask agent to run it",
+                    "Fix failed",
+                    "lint",
+                ],
+                true,
+            ),
+            (
+                "error on the last failed row comes before Fix failed",
+                vec![
+                    failed_row("unit", "cargo test", true),
+                    failed_row("e2e", "cargo test", true),
+                    passed("style"),
+                ],
+                Some(error("e2e", true)),
+                vec![
+                    "unit",
+                    "e2e",
+                    "Could not run e2e",
+                    "Ask agent to run it",
+                    "Fix failed",
+                    "style",
+                ],
+                true,
+            ),
+        ];
+        for (name, rows, error, expected_order, ask) in cases {
+            let state = InlineState { rows, error };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([560.0, 400.0])
+                .with_context_setup(theme::apply)
+                .build_ui_state(
+                    |ui, state: &mut InlineState| {
+                        let _ = show_expanded_rows(
+                            ui,
+                            &state.rows,
+                            0,
+                            None,
+                            OffsetDateTime::UNIX_EPOCH,
+                            true,
+                            false,
+                            true,
+                            state.error.as_ref(),
+                            false,
+                            &[],
+                            None,
+                            egui::Id::unique("inline_rows"),
+                        );
+                    },
+                    state,
+                );
+            h.run_steps(3);
+            assert_eq!(
+                h.query_by_label(crate::i18n::EN.chat.checks_ask_agent)
+                    .is_some(),
+                ask,
+                "{name}"
+            );
+            let mut texts: Vec<(String, f32)> = Vec::new();
+            let mut button_heights = Vec::new();
+            for clipped in &h.output().shapes {
+                walk_shapes(&clipped.shape, &mut |shape| match shape {
+                    egui::Shape::Text(t) => {
+                        let text = t.galley.text().to_string();
+                        let center = t.pos.y + t.galley.size().y / 2.0;
+                        texts.push((text, center));
+                    }
+                    egui::Shape::Rect(r) if r.fill == theme::button_fill() => {
+                        button_heights.push(r.rect.height());
+                    }
+                    _ => {}
+                });
+            }
+            let y_of = |needle: &str| -> f32 {
+                let row = |text: &str, needle: &str| -> bool {
+                    if matches!(needle, "unit" | "e2e" | "style" | "lint") {
+                        text.ends_with(needle)
+                    } else {
+                        text.contains(needle)
+                    }
+                };
+                texts
+                    .iter()
+                    .find(|(text, _)| row(text, needle))
+                    .unwrap_or_else(|| panic!("{name}: missing {needle} in {texts:?}"))
+                    .1
+            };
+            let ys: Vec<f32> = expected_order.iter().map(|needle| y_of(needle)).collect();
+            for (pair, names) in ys.windows(2).zip(expected_order.windows(2)) {
+                let both_action_row = matches!(
+                    (names[0], names[1]),
+                    ("Ask agent to run it", "Fix failed") | ("Fix failed", "Ask agent to run it")
+                );
+                if both_action_row {
+                    assert!(
+                        (pair[0] - pair[1]).abs() < 0.5,
+                        "{name}: both buttons share one row"
+                    );
+                } else {
+                    assert!(
+                        pair[0] < pair[1],
+                        "{name}: {} ({}) should sit above {} ({})",
+                        names[0],
+                        pair[0],
+                        names[1],
+                        pair[1]
+                    );
+                }
+            }
+            assert!(!button_heights.is_empty(), "{name}: action button drawn");
+            assert!(
+                button_heights
+                    .iter()
+                    .all(|height| (*height - ACTION_BUTTON_HEIGHT).abs() < 0.01),
+                "{name}: button heights {button_heights:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn expanded_rows_show_the_error_once_under_the_first_duplicate_name() {
+        struct DuplicateState {
+            rows: Vec<CheckRow>,
+            error: Option<crate::app::local_check::LocalCheckError>,
+        }
+        let row = |name: &str| CheckRow {
+            status: CheckStatus::Passed,
+            name: name.into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+        };
+        let state = DuplicateState {
+            rows: vec![row("dup"), row("other"), row("dup")],
+            error: Some(crate::app::local_check::LocalCheckError {
+                name: "dup".into(),
+                message: "Could not run dup: boom".into(),
+                prompt: Some("Run dup".into()),
+            }),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([560.0, 400.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, state: &mut DuplicateState| {
+                    let _ = show_expanded_rows(
+                        ui,
+                        &state.rows,
+                        0,
+                        None,
+                        OffsetDateTime::UNIX_EPOCH,
+                        true,
+                        false,
+                        true,
+                        state.error.as_ref(),
+                        false,
+                        &[],
+                        None,
+                        egui::Id::unique("duplicate_rows"),
+                    );
+                },
+                state,
+            );
+        h.run_steps(3);
+        let mut texts: Vec<(String, f32)> = Vec::new();
+        for clipped in &h.output().shapes {
+            walk_shapes(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    let center = t.pos.y + t.galley.size().y / 2.0;
+                    texts.push((t.galley.text().to_string(), center));
+                }
+            });
+        }
+        let errors: Vec<f32> = texts
+            .iter()
+            .filter(|(text, _)| text.contains("Could not run dup"))
+            .map(|(_, y)| *y)
+            .collect();
+        assert_eq!(errors.len(), 1, "the error is shown once: {texts:?}");
+        let dup_rows: Vec<f32> = texts
+            .iter()
+            .filter(|(text, _)| text.ends_with("dup"))
+            .map(|(_, y)| *y)
+            .collect();
+        assert_eq!(dup_rows.len(), 2, "{texts:?}");
+        let other = texts
+            .iter()
+            .find(|(text, _)| text.ends_with("other"))
+            .unwrap()
+            .1;
+        assert!(dup_rows[0] < errors[0], "error under the first row");
+        assert!(errors[0] < other, "error before the other row");
+        assert!(other < dup_rows[1], "second duplicate follows");
     }
 }

@@ -108,6 +108,24 @@ pub struct MultiSessionVm {
 /// How long the header says the team was saved.
 pub const TEAM_SAVED_FOR: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// Drafts a member card's "Fix failed" prompt into the team composer, targeted at that member.
+pub(super) fn draft_fix_failed_for_member(
+    vm: &mut MultiSessionVm,
+    handles: &[String],
+    member_handle: Option<&str>,
+    prompt: &str,
+) {
+    let Some(handle) = member_handle else {
+        return;
+    };
+    strip_target_prefix(&mut vm.input, handles);
+    session::draft_fix_failed(&mut vm.input, &mut vm.focus_input, prompt);
+    let mut addressed = format!("@{handle}: ");
+    addressed.push_str(&vm.input);
+    vm.input = addressed;
+    vm.focus_input = true;
+}
+
 impl MultiSessionVm {
     /// How much longer the header says the team was saved; `None` once it stopped.
     pub fn team_saved_left(&self) -> Option<std::time::Duration> {
@@ -272,7 +290,7 @@ pub fn show(
             scroll_nav::set_top_inset(ui, bar_height);
             match vm.active_tab {
                 MultiTab::Team => {
-                    out.open_file = team_feed(ui, vm, members, md_cache, env);
+                    out.open_file = team_feed(ui, vm, members, md_cache, env, &handles);
                 }
                 MultiTab::Member(sid) => {
                     if let Some(member) = members.get_mut(&sid) {
@@ -287,6 +305,10 @@ pub fn show(
                             env.checks_loading,
                         );
                         session::flush_checks_actions(member, env);
+                        if let Some(prompt) = session::take_fix_failed_draft(member) {
+                            let handle = member.session.agent_handle.clone();
+                            draft_fix_failed_for_member(vm, &handles, handle.as_deref(), &prompt);
+                        }
                     }
                 }
             }
