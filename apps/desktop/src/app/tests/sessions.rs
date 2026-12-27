@@ -2335,7 +2335,7 @@ fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
         let vm = app.sessions.get_mut(&check_sid).unwrap();
         let messages = vm.messages.clone();
         vm.result_cards
-            .get(&messages, &dir, ProviderId::Claude, &Default::default())
+            .get_cached(&messages, &dir, ProviderId::Claude, &Default::default())
             .checks
             .clone()
     };
@@ -2570,7 +2570,7 @@ fn a_lockfile_rewritten_during_a_check_does_not_stale_its_passes() {
         let vm = app.sessions.get_mut(&sid).unwrap();
         let messages = vm.messages.clone();
         vm.result_cards
-            .get(&messages, &dir, ProviderId::Claude, &Default::default())
+            .get_cached(&messages, &dir, ProviderId::Claude, &Default::default())
             .checks
             .clone()
     };
@@ -2752,7 +2752,7 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
         let messages = vm.messages.clone();
         let running = vm.background_checks.clone();
         vm.result_cards
-            .get(&messages, &dir, ProviderId::Claude, &running)
+            .get_cached(&messages, &dir, ProviderId::Claude, &running)
             .checks
             .clone()
     };
@@ -2851,6 +2851,7 @@ fn local_run_fixture(
         ended_at: at + time::Duration::seconds(1),
         tree_print: None,
         output_cut: false,
+        branch: None,
     }
 }
 
@@ -3393,6 +3394,76 @@ fn a_check_that_only_changed_its_lockfile_stores_the_print() {
 }
 
 #[test]
+fn a_check_result_spawns_a_branch_lookup_for_its_target() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "src/a.rs", "fn a() {}\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    proof_git(&repo, &["checkout", "-qb", "feature/x"]);
+    let ws = WorkspaceId::new();
+    let sid = SessionId::new();
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(&mut app, sid, "check-1", r#"{"command":"cargo test"}"#);
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!left.is_zero(), "CheckBranch did not arrive");
+        let msg = app.events_rx.recv_timeout(left).expect("bridge message");
+        match msg {
+            UiMsg::CheckBranch {
+                session,
+                tool_use_id,
+                branch,
+            } if session == sid && tool_use_id == "check-1" => {
+                assert_eq!(branch.as_deref(), Some("feature/x"));
+                break;
+            }
+            other => app.on_msg(other),
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_foreign_check_does_not_spawn_a_tree_print() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let repo = dir.join("repo");
+    init_proof_repo(&repo);
+    proof_write(&repo, "src/a.rs", "fn a() {}\n");
+    proof_git(&repo, &["add", "."]);
+    proof_git(&repo, &["commit", "-qm", "init"]);
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let (ws, sid) = (WorkspaceId::new(), SessionId::new());
+    proof_session(&mut app, ws, sid, &repo);
+
+    send_check_tool_use(
+        &mut app,
+        sid,
+        "check-1",
+        &serde_json::json!({"command": format!("cd \"{}\" && cargo test", other.display())})
+            .to_string(),
+    );
+    assert!(
+        !app.sessions[&sid].prints.contains_key("check-1"),
+        "a foreign check skips the tree print"
+    );
+    send_check_tool_result(&mut app, sid, "check-1", None);
+    while let Ok(msg) = app.events_rx.try_recv() {
+        app.on_msg(msg);
+    }
+    assert_eq!(stored_check_print(&app, sid, "check-1"), None);
+    assert!(!app.sessions[&sid].has_tree_print);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_xade_check_mcp_call_stores_its_working_tree_print() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
@@ -3722,6 +3793,11 @@ fn a_matching_tree_print_refresh_recovers_a_pass_after_an_mtime_only_edit() {
         was_failing: false,
         output_call: None,
         tree: Some(print),
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
 
     // Checkout away and back: same content, new mtimes.
@@ -4335,4 +4411,340 @@ fn rewind_prunes_turn_models_for_removed_turns() {
         "claude-opus-5"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rewind_past_enter_worktree_resets_live_check_state_and_cards() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(60);
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    let user0 = crate::app::session_vm::new_message_at(&vm, Role::User, "hi".into(), None, base);
+    let assistant0 = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::Assistant,
+        "hello".into(),
+        None,
+        base + time::Duration::seconds(1),
+    );
+    let user1 = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::User,
+        "use a worktree".into(),
+        None,
+        base + time::Duration::seconds(2),
+    );
+    let mut enter_call = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolCall,
+        String::new(),
+        Some("w1".into()),
+        base + time::Duration::seconds(3),
+    );
+    enter_call.tool_name = Some("EnterWorktree".into());
+    enter_call.tool_payload_json = Some(r#"{"name":"wt"}"#.into());
+    let mut enter_res = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolResult,
+        "Created worktree".into(),
+        Some("w1".into()),
+        base + time::Duration::seconds(4),
+    );
+    enter_res.tool_payload_json = Some(r#"{"worktreePath":"/other/wt"}"#.into());
+    let assistant1 = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::Assistant,
+        "entered".into(),
+        None,
+        base + time::Duration::seconds(5),
+    );
+    let user2 = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::User,
+        "run tests".into(),
+        None,
+        base + time::Duration::seconds(6),
+    );
+    let mut call = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolCall,
+        String::new(),
+        Some("c1".into()),
+        base + time::Duration::seconds(7),
+    );
+    call.tool_name = Some("Bash".into());
+    call.tool_payload_json = Some(r#"{"command":"cargo test"}"#.into());
+    let result = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolResult,
+        "test result: ok. 1 passed; 0 failed".into(),
+        Some("c1".into()),
+        base + time::Duration::seconds(8),
+    );
+    let reply = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::Assistant,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```".into(),
+        None,
+        base + time::Duration::seconds(9),
+    );
+    vm.messages = vec![
+        user0.clone(),
+        assistant0.clone(),
+        user1,
+        enter_call,
+        enter_res,
+        assistant1,
+        user2,
+        call,
+        result,
+        reply,
+    ];
+    vm.check_state = xade_proof::CheckState::replay(&vm.messages, ProviderId::Claude, &dir);
+    let payload = r#"{"command":"cargo test"}"#;
+    assert_eq!(
+        xade_proof::tool_check_dir(
+            ProviderId::Claude,
+            "Bash",
+            payload,
+            "cargo test",
+            &dir,
+            &vm.check_state
+        ),
+        xade_proof::CheckDir::Known(PathBuf::from("/other/wt")),
+        "before rewind Claude's carried folder is the worktree"
+    );
+    app.sessions.insert(sid, vm);
+
+    let kept = vec![user0, assistant0];
+    app.on_session_rewound(sid, kept);
+    {
+        let vm = app.sessions.get_mut(&sid).unwrap();
+        assert_eq!(
+            xade_proof::tool_check_dir(
+                ProviderId::Claude,
+                "Bash",
+                payload,
+                "cargo test",
+                &dir,
+                &vm.check_state
+            ),
+            xade_proof::CheckDir::Known(dir.clone()),
+            "live events state resets to the session folder after rewind"
+        );
+    }
+
+    let at = base + time::Duration::seconds(20);
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolUse {
+            tool_use_id: "c2".into(),
+            name: "Bash".into(),
+            input_json: payload.into(),
+        },
+        at,
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::ToolResult {
+            tool_use_id: "c2".into(),
+            output: "test result: ok. 1 passed; 0 failed".into(),
+            is_error: false,
+            structured_json: None,
+        },
+        at + time::Duration::seconds(1),
+    );
+    app.on_provider_event_at(
+        sid,
+        ProviderEvent::AssistantText {
+            text: "done\n\n```checks\npass | tests | Tests | cargo test\n```".into(),
+        },
+        at + time::Duration::seconds(2),
+    );
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    let turn = vm.messages[2..].to_vec();
+    let mut state = xade_proof::CheckState::default();
+    let data = vm
+        .result_cards
+        .get(
+            &turn,
+            &mut state,
+            &vm.cwd,
+            ProviderId::Claude,
+            &std::collections::HashSet::new(),
+        )
+        .clone();
+    let row = data
+        .checks
+        .iter()
+        .find(|row| row.name == "tests")
+        .expect("tests row");
+    assert_eq!(row.dir, Some(xade_proof::CheckDir::Known(dir.clone())));
+    assert!(!row.foreign);
+    assert_eq!(
+        xade_proof::tool_check_dir(
+            ProviderId::Claude,
+            "Bash",
+            payload,
+            "cargo test",
+            &dir,
+            &vm.check_state
+        ),
+        xade_proof::CheckDir::Known(dir.clone())
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn check_branch_and_tree_print_keep_both_keys_in_either_order() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(60);
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    for (i, id) in ["c1", "c2"].into_iter().enumerate() {
+        let mut result = crate::app::session_vm::new_message_at(
+            &vm,
+            Role::ToolResult,
+            "ok".into(),
+            Some(id.into()),
+            base + time::Duration::seconds(i as i64 * 10),
+        );
+        result.tool_name = Some("Bash".into());
+        result.tool_payload_json = Some(r#"{"exit_code":0,"keep":1}"#.into());
+        vm.messages.push(result);
+    }
+    app.sessions.insert(sid, vm);
+    let print = xade_proof::TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let print_event = |id: &str| UiMsg::CheckPrint {
+        session: sid,
+        tool_use_id: id.into(),
+        root: dir.clone(),
+        taken_at: base + time::Duration::seconds(30),
+        call_started_at: base,
+        late: false,
+        before: Ok(print),
+        after: Ok(print),
+    };
+    let branch_event = |id: &str| UiMsg::CheckBranch {
+        session: sid,
+        tool_use_id: id.into(),
+        branch: Some("feature/x".into()),
+    };
+    app.on_msg(branch_event("c1"));
+    app.on_msg(print_event("c1"));
+    app.on_msg(print_event("c2"));
+    app.on_msg(branch_event("c2"));
+    let vm = app.sessions.get(&sid).unwrap();
+    for (i, id) in ["c1", "c2"].into_iter().enumerate() {
+        let result = vm
+            .messages
+            .iter()
+            .find(|m| m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(id))
+            .unwrap();
+        assert_eq!(
+            xade_core::tree_print(result.tool_payload_json.as_deref()),
+            Some(print.to_text()),
+            "{i} {id}: tree print kept"
+        );
+        assert_eq!(
+            xade_core::check_branch(result.tool_payload_json.as_deref()).as_deref(),
+            Some("feature/x"),
+            "{i} {id}: branch kept"
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(result.tool_payload_json.as_deref().unwrap()).unwrap();
+        assert_eq!(value["keep"], 1);
+    }
+}
+
+#[test]
+fn a_branch_arriving_after_the_card_was_drawn_appears() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let base = OffsetDateTime::now_utc() - time::Duration::seconds(60);
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.status = SessionStatus::Idle;
+    let user = crate::app::session_vm::new_message_at(&vm, Role::User, "run".into(), None, base);
+    let mut call = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolCall,
+        String::new(),
+        Some("c1".into()),
+        base + time::Duration::seconds(1),
+    );
+    call.tool_name = Some("Bash".into());
+    call.tool_payload_json = Some(r#"{"command":"cargo test"}"#.into());
+    let mut result = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::ToolResult,
+        "test result: ok. 1 passed; 0 failed".into(),
+        Some("c1".into()),
+        base + time::Duration::seconds(2),
+    );
+    result.tool_name = Some("Bash".into());
+    result.tool_payload_json = Some(r#"{"exit_code":0}"#.into());
+    let reply = crate::app::session_vm::new_message_at(
+        &vm,
+        Role::Assistant,
+        "done\n\n```checks\npass | tests | Tests | cargo test\n```".into(),
+        None,
+        base + time::Duration::seconds(3),
+    );
+    vm.messages = vec![user, call, result, reply];
+    app.sessions.insert(sid, vm);
+
+    let branch_of = |vm: &mut SessionVm| {
+        let turn = vm.messages.clone();
+        let mut state = xade_proof::CheckState::default();
+        let data = vm
+            .result_cards
+            .get(
+                &turn,
+                &mut state,
+                &vm.cwd,
+                ProviderId::Claude,
+                &HashSet::new(),
+            )
+            .clone();
+        data.checks
+            .iter()
+            .find(|row| row.name == "tests")
+            .unwrap()
+            .branch
+            .clone()
+    };
+    assert_eq!(
+        branch_of(app.sessions.get_mut(&sid).unwrap()),
+        None,
+        "the drawn card has no branch yet"
+    );
+    app.on_msg(UiMsg::CheckBranch {
+        session: sid,
+        tool_use_id: "c1".into(),
+        branch: Some("feature/x".into()),
+    });
+    assert_eq!(
+        branch_of(app.sessions.get_mut(&sid).unwrap()).as_deref(),
+        Some("feature/x"),
+        "the late branch invalidates the card cache and appears"
+    );
+    assert_eq!(
+        xade_core::check_branch(app.sessions[&sid].messages[2].tool_payload_json.as_deref())
+            .as_deref(),
+        Some("feature/x")
+    );
 }

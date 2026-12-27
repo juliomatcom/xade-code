@@ -13,6 +13,9 @@ pub const BACKGROUND_END_KEY: &str = "xadeBackgroundEnd";
 /// check's run is confirmed unchanged.
 pub const TREE_PRINT_KEY: &str = "xadeTreePrint";
 
+/// Tool-result JSON key holding the git branch of a recognized check's folder.
+pub const CHECK_BRANCH_KEY: &str = "xadeCheckBranch";
+
 /// Tool-result JSON key holding the shell commands a subagent ran under that call.
 pub const SUBAGENT_SHELL_KEY: &str = "xadeSubagentShell";
 
@@ -139,6 +142,31 @@ pub fn set_tree_print(payload: &mut Option<String>, print: &str) {
     }
 }
 
+/// The stored git branch of a tool result's check folder, when present and well-formed.
+pub fn check_branch(structured_json: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(structured_json?).ok()?;
+    value
+        .get(CHECK_BRANCH_KEY)?
+        .as_str()
+        .map(str::to_string)
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Writes `branch` into a tool result's payload JSON; a payload that is not an object is kept.
+pub fn set_check_branch(payload: &mut Option<String>, branch: &str) {
+    let mut value = match payload.as_deref() {
+        None => serde_json::json!({}),
+        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) => value,
+            Err(_) => return,
+        },
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(CHECK_BRANCH_KEY.to_string(), branch.into());
+        *payload = Some(value.to_string());
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -194,6 +222,28 @@ mod tests {
         assert!(subagent_shell(Some("{}")).is_empty());
         assert!(subagent_shell(Some(r#"{"xadeSubagentShell":"bad"}"#)).is_empty());
         assert!(subagent_shell(Some(r#"{"xadeSubagentShell":[{"command":1}]}"#)).is_empty());
+    }
+
+    #[test]
+    fn check_branch_and_tree_print_coexist_in_a_tool_payload() {
+        let mut payload = Some(r#"{"keep":1}"#.to_string());
+        assert_eq!(check_branch(payload.as_deref()), None);
+        set_tree_print(&mut payload, "print");
+        set_check_branch(&mut payload, "feature/x");
+        assert_eq!(tree_print(payload.as_deref()).as_deref(), Some("print"));
+        assert_eq!(
+            check_branch(payload.as_deref()).as_deref(),
+            Some("feature/x")
+        );
+        let value: serde_json::Value = serde_json::from_str(payload.as_deref().unwrap()).unwrap();
+        assert_eq!(value["keep"], 1);
+
+        let mut cleared = Some(r#"{"xadeCheckBranch":""}"#.to_string());
+        assert_eq!(check_branch(cleared.as_deref()), None);
+        set_check_branch(&mut cleared, "main");
+        assert_eq!(check_branch(cleared.as_deref()).as_deref(), Some("main"));
+        assert!(check_branch(Some("not json")).is_none());
+        assert!(check_branch(None).is_none());
     }
 }
 

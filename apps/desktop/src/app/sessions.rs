@@ -805,6 +805,7 @@ impl App {
             m.role == Role::ToolResult
                 && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
         });
+        let check_state = xade_proof::CheckState::replay(&messages, session.provider_id, &cwd);
         SessionVm {
             cwd,
             active_repo: None,
@@ -828,6 +829,7 @@ impl App {
             diff: None,
             changes: Default::default(),
             result_cards: Default::default(),
+            check_state,
             turn_base: None,
             turn_snapshotting: false,
             rewind: Default::default(),

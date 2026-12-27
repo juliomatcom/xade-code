@@ -1,6 +1,7 @@
 //! Observing shell commands in a turn.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use time::OffsetDateTime;
 use xade_core::{LocalCheckRun, Message, ProviderId, Role, TaskEnd};
@@ -10,6 +11,7 @@ use crate::detect::{
     has_error_line, has_success_marker, has_uppercase_failed, nonzero_failed, ran_zero_tests,
     segment_detect, unmasked, CheckKind, CheckOutcome,
 };
+use crate::dir::{self, CheckDir, CheckState, Scope, SegmentDepth, ToolResultInfo};
 use crate::resolve::is_neutral_step;
 use crate::shell::{
     call_command, check_command, command_tokens, is_command_segment, is_shell_tool,
@@ -28,6 +30,8 @@ pub(crate) struct ObservedCheck {
     pub tokens: Vec<String>,
     /// The command's shell segments, each without redirections/environment prefixes.
     pub segments: Vec<Vec<String>>,
+    /// Parenthesis nesting of each segment, aligned with `segments`.
+    pub segment_depths: Vec<SegmentDepth>,
     /// The outcome of each shell segment, aligned with `segments`.
     pub segment_outcomes: Vec<CheckOutcome>,
     /// Whether that outcome is the segment's own printed exit code, aligned with `segments`.
@@ -49,6 +53,22 @@ pub(crate) struct ObservedCheck {
     pub call_id: Option<String>,
     /// The stored working-tree print of the run, when one was saved for it.
     pub tree: Option<TreePrint>,
+    /// The git branch of `dir` when it was stored with the run.
+    pub branch: Option<String>,
+    /// The folder the shell started in before any explicit `cd`.
+    pub start_dir: CheckDir,
+    /// The folder the check ran in, after any explicit `cd` before it.
+    pub dir: CheckDir,
+    /// Whether `dir` is outside the session folder, a nested worktree, or unknown.
+    pub foreign: bool,
+}
+
+fn finish_observed(obs: &mut ObservedCheck, scope: &Scope, start_dir: CheckDir) {
+    let check_dir =
+        dir::dir_for_observed_segments(scope, &start_dir, &obs.segments, &obs.segment_depths);
+    obs.foreign = scope.is_foreign(&check_dir);
+    obs.dir = check_dir;
+    obs.start_dir = start_dir;
 }
 
 /// Every shell tool call in the turn, including shell runs saved from subagent calls.
@@ -58,6 +78,8 @@ pub(crate) fn observed_shell_checks(
     turn: &[Message],
     provider: ProviderId,
     running: &HashSet<String>,
+    state: &mut CheckState,
+    scope: &Scope,
 ) -> Vec<ObservedCheck> {
     let results: HashMap<&str, &Message> = turn
         .iter()
@@ -69,12 +91,33 @@ pub(crate) fn observed_shell_checks(
     // no earlier than the results of the calls before it.
     let mut ran_after: Option<OffsetDateTime> = None;
     for call in turn.iter().filter(|m| m.role == Role::ToolCall) {
+        #[cfg(test)]
+        crate::count_visit();
         let started_at = match ran_after {
             Some(at) if provider == ProviderId::Claude => call.created_at.max(at),
             _ => call.created_at,
         };
         if let Some(done) = call.tool_use_id.as_deref().and_then(|id| results.get(id)) {
             ran_after = Some(ran_after.map_or(done.created_at, |at| at.max(done.created_at)));
+        }
+        let carried = (provider == ProviderId::Claude).then(|| state.carried_dir(scope));
+        if provider == ProviderId::Claude {
+            let payload = call.tool_payload_json.as_deref();
+            let result = call
+                .tool_use_id
+                .as_deref()
+                .and_then(|id| results.get(id).copied())
+                .map(|result| ToolResultInfo {
+                    output: &result.content_text,
+                    is_error: result.is_error,
+                    structured_json: result.tool_payload_json.as_deref(),
+                });
+            state.apply_claude_call(
+                call.tool_name.as_deref().unwrap_or_default(),
+                payload,
+                result,
+                scope,
+            );
         }
         let Some(tool) = call.tool_name.as_deref() else {
             continue;
@@ -89,25 +132,32 @@ pub(crate) fn observed_shell_checks(
         if !is_shell_tool(tool) {
             if let Some(command) = check_command(tool, payload) {
                 if let Some(outcome) = xade_check_outcome(&result.content_text, result.is_error) {
-                    observed.push(observe_xade_check(
+                    let mut obs = observe_xade_check(
                         command,
                         outcome,
                         started_at,
                         result.created_at,
                         id,
                         result.tool_payload_json.as_deref(),
-                    ));
+                    );
+                    // `xade_check` always runs in the session folder its server started in.
+                    obs.start_dir = scope.session_dir();
+                    obs.dir = scope.session_dir();
+                    obs.foreign = false;
+                    observed.push(obs);
                 }
                 continue;
             }
             for run in xade_core::subagent_shell(result.tool_payload_json.as_deref()) {
+                #[cfg(test)]
+                crate::count_visit();
                 let started_at = OffsetDateTime::from_unix_timestamp_nanos(
                     i128::from(run.started_at) * 1_000_000,
                 )
                 .unwrap_or(OffsetDateTime::UNIX_EPOCH);
                 let subagent_payload = serde_json::json!({"command": run.command}).to_string();
                 let command = unwrap_shell(&run.command).into_owned();
-                observed.push(observe_command(
+                let mut obs = observe_command(
                     provider,
                     "Bash",
                     &subagent_payload,
@@ -122,12 +172,29 @@ pub(crate) fn observed_shell_checks(
                     false,
                     run.cut,
                     None,
-                ));
+                );
+                let start = if provider == ProviderId::Claude {
+                    carried.clone().unwrap_or_else(|| scope.session_dir())
+                } else {
+                    scope.session_dir()
+                };
+                finish_observed(&mut obs, scope, start);
+                state.note_used(&obs.dir, scope);
+                observed.push(obs);
             }
             continue;
         }
         let Some((command, background)) = call_command(tool, payload) else {
             continue;
+        };
+        let start_dir = if let Some(raw) = dir::payload_dir(payload) {
+            let dir = scope.resolve(&scope.session_dir(), &raw);
+            state.note_used(&dir, scope);
+            dir
+        } else if let Some(carried) = carried {
+            carried
+        } else {
+            scope.session_dir()
         };
         let background_result =
             xade_core::is_background_result(result.tool_payload_json.as_deref());
@@ -136,7 +203,7 @@ pub(crate) fn observed_shell_checks(
         } else {
             Some(result.created_at)
         };
-        observed.push(observe_command(
+        let mut obs = observe_command(
             provider,
             tool,
             payload,
@@ -151,14 +218,18 @@ pub(crate) fn observed_shell_checks(
             running.contains(id),
             false,
             (!background && !background_result).then(|| id.to_string()),
-        ));
+        );
+        finish_observed(&mut obs, scope, start_dir);
+        state.note_used(&obs.dir, scope);
+        observed.push(obs);
     }
     observed
 }
 
 /// Whether a local run finished without proving a clear pass or fail for its command.
 pub(crate) fn local_run_inconclusive(run: &LocalCheckRun) -> bool {
-    let obs = observe_local_run(run);
+    let scope = Scope::new(Path::new(""), None);
+    let obs = observe_local_run(run, &scope);
     obs.zero_tests || obs.outcome == CheckOutcome::Ran
 }
 
@@ -166,10 +237,16 @@ pub(crate) fn local_run_inconclusive(run: &LocalCheckRun) -> bool {
 pub(crate) fn observed_local_checks(
     runs: &[LocalCheckRun],
     turn_ended_at: Option<OffsetDateTime>,
+    state: &mut CheckState,
+    scope: &Scope,
 ) -> Vec<ObservedCheck> {
     runs.iter()
         .filter(|run| turn_ended_at.is_none_or(|end| run.started_at > end))
-        .map(observe_local_run)
+        .map(|run| {
+            let obs = observe_local_run(run, scope);
+            state.note_used(&obs.dir, scope);
+            obs
+        })
         .collect()
 }
 
@@ -186,7 +263,7 @@ fn is_plain_xade_check(command: &str) -> bool {
         && tokens.get(1).is_some_and(|word| word == "check")
 }
 
-fn observe_local_run(run: &LocalCheckRun) -> ObservedCheck {
+fn observe_local_run(run: &LocalCheckRun, scope: &Scope) -> ObservedCheck {
     let call_id = format!("local:{}", run.id);
     let tree = run.tree_print.as_deref().and_then(TreePrint::parse);
     let command = unwrap_shell(&run.command).into_owned();
@@ -200,7 +277,9 @@ fn observe_local_run(run: &LocalCheckRun) -> ObservedCheck {
             &call_id,
             None,
         );
+        finish_observed(&mut obs, scope, scope.session_dir());
         obs.tree = tree;
+        obs.branch = run.branch.clone();
         return obs;
     }
     let payload = serde_json::json!({"command": run.command}).to_string();
@@ -225,7 +304,9 @@ fn observe_local_run(run: &LocalCheckRun) -> ObservedCheck {
         run.output_cut,
         Some(call_id.clone()),
     );
+    finish_observed(&mut obs, scope, scope.session_dir());
     obs.tree = tree;
+    obs.branch = run.branch.clone();
     obs
 }
 
@@ -277,10 +358,12 @@ fn observe_xade_check(
         segment_exact.push(true);
     }
     let tree = xade_core::tree_print(structured_json).and_then(|text| TreePrint::parse(&text));
+    let branch = xade_core::check_branch(structured_json);
     ObservedCheck {
         normalized_cmd: normalize_command(&command),
         tokens,
-        segments,
+        segments: segments.clone(),
+        segment_depths: vec![SegmentDepth::default(); segments.len()],
         segment_outcomes,
         segment_exact,
         kind: Some(CheckKind::Build),
@@ -293,6 +376,10 @@ fn observe_xade_check(
         background_call: None,
         call_id: Some(call_id.to_string()),
         tree,
+        branch,
+        start_dir: CheckDir::Unknown,
+        dir: CheckDir::Unknown,
+        foreign: false,
     }
 }
 
@@ -336,6 +423,7 @@ pub(crate) fn observe_command(
         && command_unmasked
         && trusted_exit(provider, structured_json);
     let mut segments = Vec::new();
+    let mut segment_depths = Vec::new();
     let mut segment_outcomes = Vec::new();
     let mut segment_exact = Vec::new();
     let mut outcome = outcome;
@@ -344,7 +432,9 @@ pub(crate) fn observe_command(
     }
     let whole = outcome;
     let mut zero_tests = false;
+    let mut depth = 0i32;
     for (i, &raw) in raw_segments.iter().enumerate() {
+        let seg_depth = dir::scan_segment_depth(raw, &mut depth);
         let segment = matching_tokens(raw);
         if segment.is_empty() || !is_command_segment(raw) {
             continue;
@@ -386,6 +476,7 @@ pub(crate) fn observe_command(
             }
         }
         segments.push(segment);
+        segment_depths.push(seg_depth);
         segment_outcomes.push(segment_outcome);
     }
     if zero_tests && outcome == CheckOutcome::Passed {
@@ -395,10 +486,12 @@ pub(crate) fn observe_command(
         .then(|| xade_core::tree_print(structured_json))
         .flatten()
         .and_then(|text| TreePrint::parse(&text));
+    let branch = xade_core::check_branch(structured_json);
     ObservedCheck {
         normalized_cmd: normalize_command(&command),
         tokens,
         segments,
+        segment_depths,
         segment_outcomes,
         segment_exact,
         kind,
@@ -411,6 +504,10 @@ pub(crate) fn observe_command(
         background_call: background_result.then(|| call_id.to_string()),
         call_id: output_call,
         tree,
+        branch,
+        start_dir: CheckDir::Unknown,
+        dir: CheckDir::Unknown,
+        foreign: false,
     }
 }
 

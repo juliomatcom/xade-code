@@ -10,7 +10,7 @@ use uuid::Uuid;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, ProviderId, QuotaKind, QuotaWindow, Role,
     ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace,
-    WorkspaceId, BACKGROUND_END_KEY, TREE_PRINT_KEY,
+    WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -213,6 +213,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
+         DROP TABLE check_runs;
          ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE messages DROP COLUMN sender_handle;
          ALTER TABLE messages DROP COLUMN provider_id;
@@ -618,6 +619,7 @@ fn local_run(
         ended_at: started_at + Duration::seconds(1),
         tree_print: tree_print.map(str::to_string),
         output_cut: false,
+        branch: None,
     }
 }
 
@@ -651,6 +653,123 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
         .unwrap();
     writer.flush().unwrap();
     assert_eq!(block_on(reader.check_runs(sid)).unwrap().len(), 1);
+}
+
+#[test]
+fn check_runs_branch_migration_and_round_trip() {
+    let f = Fixture::new();
+    let sid = f.add_session("branch", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE check_runs;
+         CREATE TABLE check_runs (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            command TEXT NOT NULL,
+            id TEXT NOT NULL,
+            exit_code INTEGER,
+            output TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            tree_print TEXT,
+            output_cut INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (session_id, command)
+         );
+         PRAGMA user_version = 17;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let writer = StoreWriter::spawn(&f.path).unwrap();
+    let reader = StoreReader::open(&f.path).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(user_version(&f.path), SCHEMA_VERSION);
+
+    let mut run = local_run(
+        sid,
+        "r1",
+        "cargo test",
+        Some(0),
+        "ok",
+        f.base,
+        Some("print"),
+    );
+    run.branch = Some("feature/x".into());
+    writer.send(WriteOp::SaveCheckRun(run.clone())).unwrap();
+    writer.flush().unwrap();
+    let got = block_on(reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].branch.as_deref(), Some("feature/x"));
+    assert_eq!(got[0].tree_print.as_deref(), Some("print"));
+
+    run.branch = None;
+    writer.send(WriteOp::SaveCheckRun(run)).unwrap();
+    writer.flush().unwrap();
+    let got = block_on(reader.check_runs(sid)).unwrap();
+    assert_eq!(got[0].branch, None);
+}
+
+#[test]
+fn payload_keeps_tree_print_background_end_and_branch_in_any_order() {
+    let f = Fixture::new();
+    let sid = f.add_session("keys", 0);
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (i, _) in orders.iter().enumerate() {
+        let mut m = message(sid, i as i64 + 1, Role::ToolResult, "ok");
+        m.tool_use_id = Some(format!("call-{i}"));
+        m.tool_payload_json = Some(r#"{"keep":1}"#.into());
+        f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    }
+    f.writer.flush().unwrap();
+    for (i, order) in orders.iter().enumerate() {
+        let tool = format!("call-{i}");
+        for op in order {
+            match op {
+                0 => f
+                    .writer
+                    .send(WriteOp::SetTreePrint {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        print: "print".into(),
+                    })
+                    .unwrap(),
+                1 => f
+                    .writer
+                    .send(WriteOp::SetBackgroundEnd {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        end: TaskEnd::Completed,
+                    })
+                    .unwrap(),
+                _ => f
+                    .writer
+                    .send(WriteOp::SetCheckBranch {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        branch: "feature/x".into(),
+                    })
+                    .unwrap(),
+            }
+        }
+    }
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(messages.len(), orders.len());
+    for m in &messages {
+        let payload: serde_json::Value =
+            serde_json::from_str(m.tool_payload_json.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["keep"], 1);
+        assert_eq!(payload[TREE_PRINT_KEY], "print");
+        assert_eq!(payload[BACKGROUND_END_KEY], "completed");
+        assert_eq!(payload[CHECK_BRANCH_KEY], "feature/x");
+    }
 }
 
 #[test]
@@ -2661,6 +2780,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
+         DROP TABLE check_runs;
          PRAGMA user_version = 9;",
     )
     .unwrap();
@@ -3178,6 +3298,11 @@ fn a_tree_print_keeps_other_payload_keys_and_reloads_as_a_fresh_pass() {
         was_failing: false,
         output_call: Some("call-1".into()),
         tree: Some(stored),
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let restart = f.base + Duration::seconds(1);
     let edit = |tree| {

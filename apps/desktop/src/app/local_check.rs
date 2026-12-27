@@ -19,7 +19,7 @@ use std::time::Instant;
 use time::OffsetDateTime;
 use xade_core::proc::LeadGroup;
 use xade_core::{LocalCheckRun, SessionId};
-use xade_proof::{PrintError, TreePrint};
+use xade_proof::{CheckDir, PrintError, TreePrint};
 
 use super::{App, Bridge, LastEdit, SessionVm, UiMsg, WriteOp};
 
@@ -181,16 +181,35 @@ fn execute_impl(
     path_override: Option<&OsStr>,
 ) -> LocalCheckReport {
     let now = OffsetDateTime::now_utc();
-    if !cwd.is_dir() {
+    let target = match xade_proof::command_dir(command, cwd) {
+        CheckDir::Known(path) => path,
+        CheckDir::Unknown => {
+            let unresolved = xade_proof::unresolved_cd_text(command, cwd)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cwd.to_path_buf());
+            return LocalCheckReport {
+                take_prints: false,
+                started_at: None,
+                before: Err(PrintError::Unsupported),
+                after: Err(PrintError::Unsupported),
+                after_at: now,
+                outcome: Err(LocalCheckFailure::BadCwd(unresolved)),
+            };
+        }
+    };
+    let foreign = xade_proof::is_foreign_dir(&CheckDir::Known(target.clone()), cwd);
+    if !target.is_dir() {
         return LocalCheckReport {
-            take_prints,
+            take_prints: false,
             started_at: None,
             before: Err(PrintError::Unsupported),
             after: Err(PrintError::Unsupported),
             after_at: now,
-            outcome: Err(LocalCheckFailure::BadCwd(cwd.to_path_buf())),
+            outcome: Err(LocalCheckFailure::BadCwd(target)),
         };
     }
+    // Foreign folders have no workspace tree print to track; run them without one.
+    let take_prints = take_prints && !foreign;
     if cancel.load(Ordering::Relaxed) {
         return LocalCheckReport {
             take_prints,
@@ -247,16 +266,17 @@ fn execute_impl(
         };
     }
     let started_at = OffsetDateTime::now_utc();
-    let outcome = if let Some(tokens) = in_process {
+    let mut outcome = if let Some(tokens) = in_process {
         let args: Vec<OsString> = tokens[2..].iter().map(OsString::from).collect();
         let result = match &runtime {
             Ok(runtime) => {
-                let cwd = cwd.to_path_buf();
+                let check_cwd = target.clone();
                 runtime.block_on(async move {
-                    tokio::task::spawn_blocking(move || xade_tools::cli::check(&cwd, &args)).await
+                    tokio::task::spawn_blocking(move || xade_tools::cli::check(&check_cwd, &args))
+                        .await
                 })
             }
-            Err(_) => Ok(xade_tools::cli::check(cwd, &args)),
+            Err(_) => Ok(xade_tools::cli::check(&target, &args)),
         };
         let ended_at = OffsetDateTime::now_utc();
         if cancel.load(Ordering::Relaxed) {
@@ -288,6 +308,7 @@ fn execute_impl(
                             ended_at,
                             tree_print: None,
                             output_cut,
+                            branch: None,
                         })
                     }
                 }
@@ -295,7 +316,12 @@ fn execute_impl(
             }
         }
     } else {
-        match run_shell(cwd, command, cancel, pid, path.as_deref()) {
+        let shell_cwd = if cfg!(windows) && foreign {
+            target.as_path()
+        } else {
+            cwd
+        };
+        match run_shell(shell_cwd, command, cancel, pid, path.as_deref()) {
             Ok((exit_code, output, output_cut)) => Ok(LocalCheckRun {
                 id: id.to_string(),
                 session_id,
@@ -306,6 +332,7 @@ fn execute_impl(
                 ended_at: OffsetDateTime::now_utc(),
                 tree_print: None,
                 output_cut,
+                branch: None,
             }),
             Err(failure) => Err(failure),
         }
@@ -313,6 +340,14 @@ fn execute_impl(
     let after_at = OffsetDateTime::now_utc();
     let cancelled =
         cancel.load(Ordering::Relaxed) || matches!(outcome, Err(LocalCheckFailure::Cancelled));
+    if !cancelled {
+        if let Ok(run) = &mut outcome {
+            run.branch = match &runtime {
+                Ok(runtime) => runtime.block_on(xade_runtime::git::branch_for_dir(cwd, &target)),
+                Err(_) => None,
+            };
+        }
+    }
     let after = if take_prints && !cancelled {
         match &runtime {
             Ok(runtime) => runtime.block_on(xade_proof::tree_print(cwd)),
@@ -1185,6 +1220,47 @@ mod tests {
         assert_eq!(report.outcome, Err(LocalCheckFailure::BadCwd(missing)));
     }
 
+    #[test]
+    fn an_unknown_folder_reports_the_unresolved_cd_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = run(dir.path(), "cd $MISSING_DIR && echo hi");
+        assert_eq!(
+            report.outcome,
+            Err(LocalCheckFailure::BadCwd(PathBuf::from("$MISSING_DIR")))
+        );
+        assert!(!report.take_prints);
+    }
+
+    #[test]
+    fn a_foreign_missing_folder_is_bad_cwd_and_prints_no_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path().join("session");
+        let missing = temp.path().join("gone");
+        std::fs::create_dir_all(&session).unwrap();
+        let command = format!("cd \"{}\" && echo hi", missing.display());
+        let report = run(&session, &command);
+        assert_eq!(report.outcome, Err(LocalCheckFailure::BadCwd(missing)));
+        assert!(report.started_at.is_none());
+        assert!(!report.take_prints);
+        assert!(report.before.is_err() && report.after.is_err());
+    }
+
+    #[test]
+    fn a_foreign_existing_folder_runs_without_tree_prints() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = temp.path().join("session");
+        let foreign = temp.path().join("other");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::create_dir_all(&foreign).unwrap();
+        let command = format!("cd \"{}\" && printf hi", foreign.display());
+        let report = run(&session, &command);
+        assert!(!report.take_prints, "foreign runs skip tree prints");
+        assert!(report.before.is_err() && report.after.is_err());
+        let run = report.outcome.unwrap();
+        assert_eq!(run.exit_code, Some(0));
+        assert!(run.output.contains("hi"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn exit_zero_and_nonzero_capture_output_and_exit_code() {
@@ -1658,5 +1734,40 @@ printf '\n__XADE_PATH_BEGIN__\n/opt/tool/bin:/usr/bin\n\n__XADE_PATH_END__\n'"#,
             panic!("not exit 127: {failure:?}");
         };
         assert_eq!(detail.chars().count(), 200);
+    }
+
+    #[test]
+    fn a_local_run_records_the_folder_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        assert!(git(&["add", "a.txt"]));
+        assert!(git(&["commit", "-q", "-m", "init"]));
+        let report = run(dir.path(), "printf ok");
+        let run = report.outcome.unwrap();
+        assert_eq!(run.branch.as_deref(), Some("main"));
     }
 }

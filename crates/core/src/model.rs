@@ -131,6 +131,8 @@ pub struct LocalCheckRun {
     pub tree_print: Option<String>,
     /// Whether the command output was cut, keeping only the tail.
     pub output_cut: bool,
+    /// The git branch of the folder the check ran in, when known.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

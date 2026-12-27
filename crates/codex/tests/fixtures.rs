@@ -277,7 +277,11 @@ fn tool_allow_maps_command_to_bash_and_approves() {
     let parsed: Value = serde_json::from_str(input_json).expect("json");
     assert_eq!(
         parsed,
-        json!({"command": "touch made_by_shell.txt", "description": ""})
+        json!({
+            "command": "touch made_by_shell.txt",
+            "description": "",
+            "cwd": "/tmp/xade-codex-rec.oZC9/tool_allow",
+        })
     );
     let Some(ProviderEvent::PermissionRequest {
         request_id,
@@ -626,7 +630,11 @@ fn import_fixture_maps_thread_list_and_thread_read() {
     .expect("json");
     assert_eq!(
         input,
-        json!({"command": "touch imported.txt", "description": ""})
+        json!({
+            "command": "touch imported.txt",
+            "description": "",
+            "cwd": "/tmp/tmp.C0OhYHAAen/import",
+        })
     );
     assert_eq!(imp.messages[2].tool_use_id, imp.messages[3].tool_use_id);
     assert!(!imp.messages[3].is_error);

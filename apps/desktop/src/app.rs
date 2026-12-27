@@ -612,6 +612,34 @@ impl App {
         );
     }
 
+    fn on_check_branch(&mut self, session: SessionId, tool_use_id: String, branch: Option<String>) {
+        let Some(branch) = branch else {
+            return;
+        };
+        let Some(vm) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(result) = vm.messages.iter_mut().rev().find(|m| {
+            m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+        }) {
+            if xade_core::check_branch(result.tool_payload_json.as_deref()).as_deref()
+                != Some(branch.as_str())
+            {
+                xade_core::set_check_branch(&mut result.tool_payload_json, &branch);
+                changed = true;
+            }
+        }
+        if changed {
+            vm.result_cards = Default::default();
+            let _ = self.writer.send(WriteOp::SetCheckBranch {
+                session_id: session,
+                tool_use_id,
+                branch,
+            });
+        }
+    }
+
     /// The newest edit seen in `workspace_id`'s root (or the session folder when absent).
     pub(crate) fn workspace_last_edit_for(
         &self,
@@ -1442,6 +1470,11 @@ impl App {
                 before,
                 after,
             ),
+            UiMsg::CheckBranch {
+                session,
+                tool_use_id,
+                branch,
+            } => self.on_check_branch(session, tool_use_id, branch),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {

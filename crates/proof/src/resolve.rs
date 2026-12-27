@@ -1,11 +1,12 @@
 //! Resolving observed shell runs and the model's report into check rows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
 use xade_core::checks::{ReportedCheck, ReportedStatus};
 
 use crate::detect::{segment_check, short_command, CheckOutcome};
+use crate::dir::{self, CheckDir, EditEvent, Scope, SegmentDepth};
 use crate::observe::ObservedCheck;
 use crate::shell::{matching_tokens, split_segments, unwrap_shell};
 use crate::tree_print::TreePrint;
@@ -70,6 +71,17 @@ pub struct CheckRow {
     pub output_call: Option<String>,
     /// The working-tree print stored with the matched run.
     pub tree: Option<TreePrint>,
+    /// The git branch stored with the matched run, when known.
+    pub branch: Option<String>,
+    /// The folder the matched run ran in; `None` for unobserved or skipped rows.
+    pub dir: Option<CheckDir>,
+    /// Whether the matched run ran outside the session folder, in a nested worktree, or in an
+    /// unknown folder.
+    pub foreign: bool,
+    /// A later edit-tool call in the turn touched a file under a foreign `dir`.
+    pub foreign_edited_after: bool,
+    /// Where foreign edits went when this row ran in the session folder instead.
+    pub wrong_checkout: Option<PathBuf>,
 }
 
 /// Failed, then grey, then passed; keeps model order within each group.
@@ -100,6 +112,11 @@ pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                branch: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
             }
         })
         .collect();
@@ -112,6 +129,7 @@ pub fn reported_rows(report: &[ReportedCheck]) -> Vec<CheckRow> {
 pub(crate) fn resolve_checks(
     report: Option<Vec<ReportedCheck>>,
     observed: &[ObservedCheck],
+    scope: &Scope,
 ) -> Vec<CheckRow> {
     let mut rows = Vec::new();
     match report {
@@ -130,7 +148,8 @@ pub(crate) fn resolve_checks(
                 }
             }
             for obs in latest {
-                if obs.outcome == CheckOutcome::Failed && observed_fixed(obs, observed, None) {
+                if obs.outcome == CheckOutcome::Failed && observed_fixed(obs, observed, None, scope)
+                {
                     continue;
                 }
                 let (status, started_at) = match obs.outcome {
@@ -145,13 +164,14 @@ pub(crate) fn resolve_checks(
                 let tree = started_at.and(obs.tree);
                 let was_failing = status == CheckStatus::Passed
                     && observed.iter().any(|failed| {
-                        failed.outcome == CheckOutcome::Failed && fixes(obs, failed, observed, None)
+                        failed.outcome == CheckOutcome::Failed
+                            && fixes(obs, failed, observed, None, scope)
                     });
                 rows.push(CheckRow {
                     status,
                     name: short_command(&obs.command),
                     description: String::new(),
-                    detail: obs.command.clone(),
+                    detail: detail_for_observed(scope, &obs.command, &obs.dir, &obs.start_dir),
                     detail_is_command: true,
                     started_at,
                     ended_at,
@@ -159,6 +179,11 @@ pub(crate) fn resolve_checks(
                     was_failing,
                     output_call: obs.call_id.clone(),
                     tree,
+                    branch: obs.branch.clone(),
+                    dir: Some(obs.dir.clone()),
+                    foreign: obs.foreign,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
                 });
             }
         }
@@ -173,15 +198,24 @@ pub(crate) fn resolve_checks(
                 .filter(|(_, tokens, _)| !tokens.is_empty())
                 .collect();
             for check in &report {
-                let latest = latest_matching(observed, &check.detail);
+                let latest = latest_matching(observed, &check.detail, scope);
                 let name = check.name.clone();
                 let description = check.description.clone();
                 let detail = check.detail.clone();
+                let row_dir = latest.as_ref().map(|matched| matched.dir.clone());
+                let row_foreign = latest.as_ref().is_some_and(|matched| matched.foreign);
+                let row_detail = match &latest {
+                    Some(matched) => {
+                        detail_for_reported(scope, &detail, &matched.dir, &matched.start_dir)
+                    }
+                    None => detail.clone(),
+                };
                 match check.status {
                     ReportedStatus::Pass => {
                         let output_call = latest
                             .as_ref()
                             .and_then(|matched| matched.obs.call_id.clone());
+                        let branch = latest.as_ref().and_then(|m| m.obs.branch.clone());
                         let (status, started_at, ended_at, no_tests, was_failing, tree) =
                             match latest {
                                 None => (CheckStatus::NotConfirmed, None, None, false, false, None),
@@ -213,6 +247,7 @@ pub(crate) fn resolve_checks(
                                                     failed,
                                                     observed,
                                                     Some(report.as_slice()),
+                                                    scope,
                                                 )
                                         });
                                     (
@@ -229,7 +264,7 @@ pub(crate) fn resolve_checks(
                             status,
                             name,
                             description,
-                            detail,
+                            detail: row_detail,
                             detail_is_command: true,
                             started_at,
                             ended_at,
@@ -237,6 +272,11 @@ pub(crate) fn resolve_checks(
                             was_failing,
                             output_call,
                             tree,
+                            branch,
+                            dir: row_dir,
+                            foreign: row_foreign,
+                            foreign_edited_after: false,
+                            wrong_checkout: None,
                         });
                     }
                     ReportedStatus::Fail => {
@@ -255,11 +295,12 @@ pub(crate) fn resolve_checks(
                             .and_then(|matched| matched.obs.call_id.clone());
                         let tree =
                             started_at.and(latest.as_ref().and_then(|matched| matched.obs.tree));
+                        let branch = latest.as_ref().and_then(|m| m.obs.branch.clone());
                         rows.push(CheckRow {
                             status,
                             name,
                             description,
-                            detail,
+                            detail: row_detail,
                             detail_is_command: true,
                             started_at,
                             ended_at,
@@ -267,6 +308,11 @@ pub(crate) fn resolve_checks(
                             was_failing: false,
                             output_call,
                             tree,
+                            branch,
+                            dir: row_dir,
+                            foreign: row_foreign,
+                            foreign_edited_after: false,
+                            wrong_checkout: None,
                         });
                     }
                     ReportedStatus::Skip => rows.push(CheckRow {
@@ -281,6 +327,11 @@ pub(crate) fn resolve_checks(
                         was_failing: false,
                         output_call: None,
                         tree: None,
+                        branch: None,
+                        dir: None,
+                        foreign: false,
+                        foreign_edited_after: false,
+                        wrong_checkout: None,
                     }),
                 }
             }
@@ -307,11 +358,11 @@ pub(crate) fn resolve_checks(
                     *status == ReportedStatus::Fail
                         && (tokens_contain(&obs.tokens, tokens)
                             || tokens_contain(tokens, &obs.tokens)
-                            || latest_matching(std::slice::from_ref(obs), detail).is_some())
+                            || latest_matching(std::slice::from_ref(obs), detail, scope).is_some())
                 });
                 let covered_by_pass = entries.iter().any(|(status, _, detail)| {
                     *status == ReportedStatus::Pass
-                        && latest_matching(observed, detail).is_some_and(|matched| {
+                        && latest_matching(observed, detail, scope).is_some_and(|matched| {
                             matched.exact
                                 && matched.obs.command == obs.command
                                 && matched.obs.started_at == obs.started_at
@@ -326,12 +377,14 @@ pub(crate) fn resolve_checks(
                 };
                 // A row the report already shows this command under.
                 let shown = status != CheckStatus::Failed
-                    && report.iter().any(|check| reports(check, obs, observed));
+                    && report
+                        .iter()
+                        .any(|check| reports(check, obs, observed, scope));
                 if covered_by_fail || covered_by_pass || shown {
                     continue;
                 }
                 if status == CheckStatus::Failed
-                    && observed_fixed(obs, observed, Some(report.as_slice()))
+                    && observed_fixed(obs, observed, Some(report.as_slice()), scope)
                 {
                     continue;
                 }
@@ -339,13 +392,13 @@ pub(crate) fn resolve_checks(
                 let was_failing = status == CheckStatus::Passed
                     && observed.iter().any(|failed| {
                         failed.outcome == CheckOutcome::Failed
-                            && fixes(obs, failed, observed, Some(report.as_slice()))
+                            && fixes(obs, failed, observed, Some(report.as_slice()), scope)
                     });
                 rows.push(CheckRow {
                     status,
                     name: short_command(&obs.command),
                     description: String::new(),
-                    detail: obs.command.clone(),
+                    detail: detail_for_observed(scope, &obs.command, &obs.dir, &obs.start_dir),
                     detail_is_command: true,
                     started_at: Some(obs.started_at),
                     ended_at: obs.ended_at,
@@ -353,6 +406,11 @@ pub(crate) fn resolve_checks(
                     was_failing,
                     output_call: obs.call_id.clone(),
                     tree: obs.tree,
+                    branch: obs.branch.clone(),
+                    dir: Some(obs.dir.clone()),
+                    foreign: obs.foreign,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
                 });
             }
         }
@@ -368,15 +426,25 @@ pub(crate) fn apply_later_checks(
     rows: &mut [CheckRow],
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
+    edits: &[EditEvent],
 ) {
     if rows.is_empty() || (observed.is_empty() && report.is_none()) {
         return;
     }
+    let normal_edit = edits
+        .iter()
+        .any(|edit| !scope.is_foreign(&CheckDir::Known(edit.path.clone())));
     for row in rows.iter_mut() {
+        if normal_edit {
+            row.wrong_checkout = None;
+        }
         if row.detail_is_command {
             if !row.detail.trim().is_empty() {
-                if let Some(matched) = latest_matching(observed, &row.detail) {
-                    apply_later_match(row, &matched, observed, report);
+                if let Some(matched) =
+                    latest_matching_for(observed, &row.detail, scope, row.dir.as_ref())
+                {
+                    apply_later_match(row, &matched, observed, report, scope, edits);
                 }
             }
             continue;
@@ -391,15 +459,22 @@ pub(crate) fn apply_later_checks(
         }) else {
             continue;
         };
-        if let Some(matched) = latest_matching(observed, &check.detail) {
-            if apply_later_match(row, &matched, observed, Some(report)) {
-                row.detail = check.detail.clone();
+        if let Some(matched) = latest_matching_for(observed, &check.detail, scope, row.dir.as_ref())
+        {
+            if apply_later_match(row, &matched, observed, Some(report), scope, edits) {
+                row.detail =
+                    detail_for_reported(scope, &check.detail, &matched.dir, &matched.start_dir);
                 row.detail_is_command = true;
             }
         } else if check.status == ReportedStatus::Fail {
             row.status = CheckStatus::Failed;
             row.detail = check.detail.clone();
             row.detail_is_command = true;
+            row.dir = None;
+            row.foreign = false;
+            row.foreign_edited_after = false;
+            row.wrong_checkout = None;
+            row.branch = None;
         }
     }
     order_rows(rows);
@@ -411,11 +486,12 @@ fn reported_pass_for(
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
     matched: &ObservedMatch<'_>,
+    scope: &Scope,
 ) -> bool {
     report.is_some_and(|report| {
         report.iter().any(|check| {
             check.status == ReportedStatus::Pass
-                && latest_matching(observed, &check.detail)
+                && latest_matching(observed, &check.detail, scope)
                     .is_some_and(|pass| std::ptr::eq(pass.obs, matched.obs))
         })
     })
@@ -427,6 +503,7 @@ fn later_check_status(
     matched: &ObservedMatch<'_>,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
 ) -> Option<CheckStatus> {
     if row.status == CheckStatus::Failed && matched.obs.zero_tests {
         return None;
@@ -439,7 +516,7 @@ fn later_check_status(
         CheckOutcome::Running => Some(CheckStatus::Running),
         CheckOutcome::Stopped => Some(CheckStatus::Stopped),
         CheckOutcome::Ran => {
-            if reported_pass_for(observed, report, matched) {
+            if reported_pass_for(observed, report, matched, scope) {
                 Some(CheckStatus::PassedReported)
             } else if row.status == CheckStatus::Failed {
                 None
@@ -457,8 +534,10 @@ fn apply_later_match(
     matched: &ObservedMatch<'_>,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
+    edits: &[EditEvent],
 ) -> bool {
-    let Some(status) = later_check_status(row, matched, observed, report) else {
+    let Some(status) = later_check_status(row, matched, observed, report, scope) else {
         return false;
     };
     let previous = row.status;
@@ -482,7 +561,28 @@ fn apply_later_match(
     row.tree = (status == CheckStatus::Passed)
         .then_some(matched.obs.tree)
         .flatten();
+    row.branch = matched.obs.branch.clone();
+    row.dir = Some(matched.dir.clone());
+    row.foreign = matched.foreign;
+    row.detail = detail_for_reported(scope, &row.detail, &matched.dir, &matched.start_dir);
+    row.foreign_edited_after = foreign_edited_after(matched, edits);
+    if matched.foreign {
+        row.wrong_checkout = None;
+    }
     true
+}
+
+fn foreign_edited_after(matched: &ObservedMatch<'_>, edits: &[EditEvent]) -> bool {
+    if !matched.foreign {
+        return false;
+    }
+    let CheckDir::Known(dir) = &matched.dir else {
+        return false;
+    };
+    let after = matched.obs.ended_at.unwrap_or(matched.obs.started_at);
+    edits
+        .iter()
+        .any(|edit| edit.created_at > after && dir::path_inside(&edit.path, dir))
 }
 
 /// Whether a row should say "0 tests ran" for its matched observation.
@@ -495,9 +595,10 @@ pub(crate) fn reports(
     check: &ReportedCheck,
     obs: &ObservedCheck,
     observed: &[ObservedCheck],
+    scope: &Scope,
 ) -> bool {
     check.status != ReportedStatus::Skip
-        && latest_matching(observed, &check.detail)
+        && latest_matching(observed, &check.detail, scope)
             .is_some_and(|matched| std::ptr::eq(matched.obs, obs))
 }
 
@@ -505,6 +606,7 @@ pub(crate) fn reports(
 pub(crate) fn has_background_row(
     report: Option<&[ReportedCheck]>,
     observed: &[ObservedCheck],
+    scope: &Scope,
 ) -> bool {
     observed.iter().any(|obs| {
         obs.background_call.is_some()
@@ -512,7 +614,7 @@ pub(crate) fn has_background_row(
                 || report
                     .unwrap_or_default()
                     .iter()
-                    .any(|check| reports(check, obs, observed)))
+                    .any(|check| reports(check, obs, observed, scope)))
     })
 }
 
@@ -590,6 +692,7 @@ pub(crate) fn later_passes(
     later: &ObservedCheck,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
 ) -> bool {
     if later.zero_tests {
         return false;
@@ -600,7 +703,7 @@ pub(crate) fn later_passes(
         CheckOutcome::Ran => report.is_some_and(|report| {
             report.iter().any(|check| {
                 check.status == ReportedStatus::Pass
-                    && latest_matching(observed, &check.detail).is_some_and(|matched| {
+                    && latest_matching(observed, &check.detail, scope).is_some_and(|matched| {
                         std::ptr::eq(matched.obs, later) && matched.outcome != CheckOutcome::Failed
                     })
             })
@@ -614,15 +717,20 @@ pub(crate) fn fixes(
     failed: &ObservedCheck,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
 ) -> bool {
     let failed_segments = check_segments(failed);
     if failed_segments.is_empty() {
         return false;
     }
+    let same_dir = matches!(
+        (&later.dir, &failed.dir),
+        (CheckDir::Known(later), CheckDir::Known(failed)) if later == failed
+    );
     later.started_at > failed.started_at
         && later.kind == failed.kind
-        && !other_dir(cd_dir(&failed.segments), cd_dir(&later.segments))
-        && later_passes(later, observed, report)
+        && same_dir
+        && later_passes(later, observed, report, scope)
         && {
             let passed = check_segments(later);
             failed_segments
@@ -636,10 +744,11 @@ pub(crate) fn observed_fixed(
     obs: &ObservedCheck,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
+    scope: &Scope,
 ) -> bool {
     observed
         .iter()
-        .any(|later| fixes(later, obs, observed, report))
+        .any(|later| fixes(later, obs, observed, report, scope))
 }
 
 pub(crate) struct ObservedMatch<'a> {
@@ -648,6 +757,11 @@ pub(crate) struct ObservedMatch<'a> {
     /// Whether the outcome belongs to the reported steps and not to others in the same command:
     /// they are all of its steps, or each has its own printed exit code.
     exact: bool,
+    /// The folder the matched steps ran in, after any `cd` before them.
+    dir: CheckDir,
+    foreign: bool,
+    /// The folder the command started in before its own `cd`.
+    start_dir: CheckDir,
 }
 
 /// Steps that only move around, print or trim output, so they prove nothing about a check.
@@ -684,15 +798,71 @@ fn other_dir(a: Option<&Path>, b: Option<&Path>) -> bool {
 pub(crate) fn latest_matching<'a>(
     observed: &'a [ObservedCheck],
     reported: &str,
+    scope: &Scope,
+) -> Option<ObservedMatch<'a>> {
+    latest_matching_for(observed, reported, scope, None)
+}
+
+/// The step index used for shared folder rules: the first recognized check step, else the last
+/// non-neutral matched step, or after the last step when every matched step is neutral.
+fn match_dir_index(obs: &ObservedCheck, found: &[usize], only_neutral: bool) -> usize {
+    if only_neutral {
+        found.last().map_or(0, |i| i + 1)
+    } else {
+        found
+            .iter()
+            .copied()
+            .find(|&i| segment_check(&obs.segments[i]).is_some())
+            .or_else(|| found.last().copied())
+            .unwrap_or(0)
+    }
+}
+
+/// The folder of the steps matched to a reported check.
+fn dir_for_match(
+    scope: &Scope,
+    obs: &ObservedCheck,
+    found: &[usize],
+    only_neutral: bool,
+) -> CheckDir {
+    let index = match_dir_index(obs, found, only_neutral);
+    dir::dir_for_window(
+        scope,
+        &obs.start_dir,
+        &obs.segments,
+        &obs.segment_depths,
+        index,
+    )
+}
+
+fn latest_matching_for<'a>(
+    observed: &'a [ObservedCheck],
+    reported: &str,
+    scope: &Scope,
+    required_dir: Option<&CheckDir>,
 ) -> Option<ObservedMatch<'a>> {
     let reported = unwrap_shell(reported);
-    let mut steps: Vec<Vec<String>> = split_segments(reported.as_ref())
-        .into_iter()
-        .map(matching_tokens)
-        .filter(|segment| !segment.is_empty())
+    let reported_segments = dir::parsed_segments_filtered(reported.as_ref());
+    let reported_tokens: Vec<Vec<String>> = reported_segments
+        .iter()
+        .map(|segment| segment.tokens.clone())
         .collect();
+    let reported_depths: Vec<SegmentDepth> = reported_segments
+        .iter()
+        .map(|segment| segment.depth)
+        .collect();
+    let mut steps = reported_tokens.clone();
     let all_steps = steps.clone();
-    let reported_dir = cd_dir(&all_steps);
+    let raw_reported_dir = cd_dir(&all_steps);
+    let reported_has_dir = dir::has_dir_step_before(&reported_tokens, &reported_depths);
+    let reported_dir = dir::dir_for_observed_segments(
+        scope,
+        &scope.session_dir(),
+        &reported_tokens,
+        &reported_depths,
+    );
+    let reported_key = dir::raw_dir_key_before(&reported_tokens, &reported_depths);
+    let reported_foreign = reported_has_dir && scope.is_foreign(&reported_dir);
     let only_neutral = steps.iter().all(|step| is_neutral_step(step));
     if !only_neutral {
         steps.retain(|step| !is_neutral_step(step));
@@ -712,7 +882,30 @@ pub(crate) fn latest_matching<'a>(
                     .zip(&steps)
                     .all(|(&i, step)| obs.segments[i] == *step)
             })?;
-            if other_dir(reported_dir, cd_dir(&obs.segments[..found[0]])) {
+            let obs_dir = dir_for_match(scope, obs, found, only_neutral);
+            let step = match_dir_index(obs, found, only_neutral);
+            let obs_key_for = || dir::raw_dir_key_to(&obs.segments, &obs.segment_depths, step);
+            if let Some(required) = required_dir {
+                let same = match (required, &obs_dir) {
+                    (CheckDir::Known(a), CheckDir::Known(b)) => a == b,
+                    (CheckDir::Unknown, CheckDir::Unknown) => reported_key == obs_key_for(),
+                    _ => false,
+                };
+                if !same {
+                    return None;
+                }
+            }
+            if reported_foreign {
+                let obs_key = obs_key_for();
+                let same = match (&reported_dir, &obs_dir) {
+                    (CheckDir::Known(a), CheckDir::Known(b)) => a == b,
+                    (CheckDir::Unknown, CheckDir::Unknown) => reported_key == obs_key,
+                    _ => false,
+                };
+                if !same {
+                    return None;
+                }
+            } else if other_dir(raw_reported_dir, cd_dir(&obs.segments[..step])) {
                 return None;
             }
             let outcomes = || found.iter().filter_map(|&i| obs.segment_outcomes.get(i));
@@ -727,6 +920,7 @@ pub(crate) fn latest_matching<'a>(
             } else {
                 CheckOutcome::Ran
             };
+            let foreign = scope.is_foreign(&obs_dir);
             Some(ObservedMatch {
                 obs,
                 outcome,
@@ -734,7 +928,131 @@ pub(crate) fn latest_matching<'a>(
                     || found
                         .iter()
                         .all(|&i| obs.segment_exact.get(i).copied().unwrap_or(false)),
+                dir: obs_dir,
+                foreign,
+                start_dir: obs.start_dir.clone(),
             })
         })
         .max_by_key(|matched| matched.obs.started_at)
+}
+
+fn quote_cd_path(path: &Path) -> String {
+    let raw = path.display().to_string();
+    if cfg!(windows) {
+        format!("\"{}\"", raw.replace('"', "\\\""))
+    } else {
+        format!("'{}'", raw.replace('\'', "'\\''"))
+    }
+}
+
+/// Rewrites the leading `cd` segments (or prefixes one) so the detail resolves to `target` from
+/// the session folder.
+fn rewrite_cd_prefix(detail: &str, target: &Path) -> String {
+    let trimmed = detail.trim();
+    let segments = split_segments(trimmed);
+    let base = trimmed.as_ptr() as usize;
+    let mut cut = 0usize;
+    let mut consumed = false;
+    for segment in segments {
+        let tokens = matching_tokens(segment);
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens.first().map(String::as_str) != Some("cd") {
+            break;
+        }
+        let start = (segment.as_ptr() as usize).saturating_sub(base);
+        cut = start + segment.len();
+        consumed = true;
+        let rest = &trimmed[cut..];
+        let after_ws = rest.trim_start();
+        cut += rest.len() - after_ws.len();
+        if after_ws.starts_with("&&") {
+            cut += 2;
+        } else if after_ws.starts_with(';') || after_ws.starts_with('\n') {
+            cut += 1;
+        } else {
+            cut = start;
+            break;
+        }
+        let tail = &trimmed[cut..];
+        let tail_trimmed = tail.trim_start();
+        cut += tail.len() - tail_trimmed.len();
+    }
+    let suffix = if consumed {
+        trimmed[cut..].trim_start()
+    } else {
+        trimmed
+    };
+    let cd = format!("cd {}", quote_cd_path(target));
+    if suffix.is_empty() {
+        cd
+    } else {
+        format!("{cd} && {suffix}")
+    }
+}
+
+fn detail_resolves_to(scope: &Scope, detail: &str, target: &Path) -> bool {
+    matches!(
+        dir::command_dir_in_scope(scope, detail),
+        CheckDir::Known(path) if path == target
+    )
+}
+
+fn prefix_cd(scope: &Scope, detail: &str, start: &CheckDir) -> Option<String> {
+    match start {
+        CheckDir::Known(path) if !scope.is_root_check(start) => {
+            let trimmed = detail.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(format!("cd {} && {trimmed}", quote_cd_path(path)))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The detail of an observed-only row: prefix the folder the shell started in when it differs
+/// from the session folder, otherwise leave the command alone.
+pub(crate) fn detail_for_observed(
+    scope: &Scope,
+    detail: &str,
+    dir: &CheckDir,
+    start_dir: &CheckDir,
+) -> String {
+    let CheckDir::Known(target) = dir else {
+        return detail.to_string();
+    };
+    if detail_resolves_to(scope, detail, target) {
+        return detail.to_string();
+    }
+    if !scope.is_root_check(start_dir) {
+        if let Some(candidate) = prefix_cd(scope, detail, start_dir) {
+            return candidate;
+        }
+    }
+    detail.to_string()
+}
+
+/// The detail of a reported row: leave it when it resolves to the row folder; else try the
+/// matched run's starting folder as a prefix; only then replace/prepend the leading `cd`.
+pub(crate) fn detail_for_reported(
+    scope: &Scope,
+    detail: &str,
+    dir: &CheckDir,
+    start_dir: &CheckDir,
+) -> String {
+    let CheckDir::Known(target) = dir else {
+        return detail.to_string();
+    };
+    if detail_resolves_to(scope, detail, target) {
+        return detail.to_string();
+    }
+    if let Some(candidate) = prefix_cd(scope, detail, start_dir) {
+        if detail_resolves_to(scope, &candidate, target) {
+            return candidate;
+        }
+    }
+    rewrite_cd_prefix(detail, target)
 }

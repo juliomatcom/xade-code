@@ -355,6 +355,18 @@ pub struct Strings {
     pub checks_no_tests: &'static str,
     /// Checks report: a pass that was failing earlier in the turn.
     pub checks_was_failing: &'static str,
+    /// Checks report: hover text of a row that ran in another folder (path).
+    pub checks_foreign_dir_tip: fn(&str) -> String,
+    /// Checks report: hover text of a row whose folder could not be resolved.
+    pub checks_unknown_dir_tip: &'static str,
+    /// Checks report: hover text when edits and the check ran in different folders.
+    pub checks_wrong_checkout: fn(&str, &str) -> String,
+    /// Checks report: footer count of distinct checkout folders (several folders).
+    pub checks_folders_count: fn(usize) -> String,
+    /// Checks report: footer label for a check whose folder is unknown.
+    pub checks_folder_unknown: &'static str,
+    /// Checks report: footer tooltip note for a foreign folder.
+    pub checks_folder_foreign_note: &'static str,
     /// Checks report: open the shell command's output.
     pub checks_open_output: &'static str,
     /// Checks report: how long a command took, including any approval wait.
@@ -646,6 +658,16 @@ pub const EN: Strings = Strings {
     checks_reported_by_model: "Reported by the model, not confirmed",
     checks_no_tests: "0 tests ran",
     checks_was_failing: "was failing",
+    checks_foreign_dir_tip: |path| {
+        format!("Ran in {path}. Later changes there are not tracked.")
+    },
+    checks_unknown_dir_tip: "Ran in an unknown folder. Later changes are not tracked.",
+    checks_wrong_checkout: |edits, ran| {
+        format!("Changes are in {edits}, this ran in {ran}")
+    },
+    checks_folders_count: |n| format!("{n} folders"),
+    checks_folder_unknown: "Unknown folder",
+    checks_folder_foreign_note: "Later changes there are not tracked.",
     checks_open_output: "Open output",
     checks_command_took: |duration| {
         format!("Command took {duration}, including any approval wait")

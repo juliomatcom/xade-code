@@ -1,8 +1,10 @@
 //! The checks report models write in a ```checks fence, and the badges/rows that show it.
 
+use std::path::{Path, PathBuf};
+
 use egui::{Align, Layout, RichText, Sense, TextStyle, UiBuilder};
 use time::OffsetDateTime;
-use xade_proof::{tone, CheckRow, CheckStatus, CheckTone, LastEdit, StaleReason};
+use xade_proof::{tone, CheckDir, CheckRow, CheckStatus, CheckTone, LastEdit, StaleReason};
 
 use crate::settings::theme;
 use crate::ui::{controls, icons};
@@ -101,11 +103,118 @@ fn with_stale_reason(tip: String, stale_reason: Option<StaleReason>) -> String {
     }
 }
 
+fn relative_dir(from: &Path, to: &Path) -> Option<String> {
+    let from_comps: Vec<_> = from.components().collect();
+    let to_comps: Vec<_> = to.components().collect();
+    if from_comps.is_empty() || to_comps.is_empty() {
+        return None;
+    }
+    let mut common = 0;
+    while common < from_comps.len()
+        && common < to_comps.len()
+        && from_comps[common] == to_comps[common]
+    {
+        common += 1;
+    }
+    if common == 0 {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..from_comps.len() {
+        out.push("..");
+    }
+    for component in &to_comps[common..] {
+        out.push(component.as_os_str());
+    }
+    let text = out.display().to_string();
+    if text.is_empty() || text == "." {
+        Some(
+            to.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or(text),
+        )
+    } else {
+        Some(text)
+    }
+}
+
+/// A path relative to `cwd` or `~/...`, whichever is shorter.
+pub(crate) fn short_dir(path: &Path, cwd: Option<&Path>) -> String {
+    let mut best = path.display().to_string();
+    if let Some(relative) = cwd.and_then(|cwd| relative_dir(cwd, path)) {
+        if relative.len() < best.len() {
+            best = relative;
+        }
+    }
+    if let Some(home) = xade_core::proc::home_dir() {
+        if let Ok(rest) = path.strip_prefix(&home) {
+            let home_text = if rest.as_os_str().is_empty() {
+                "~".to_string()
+            } else {
+                format!("~/{}", rest.display())
+            };
+            if home_text.len() < best.len() {
+                best = home_text;
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn foreign_tip(row: &CheckRow, cwd: Option<&Path>) -> Option<String> {
+    if !row.foreign {
+        return None;
+    }
+    let t = &crate::i18n::t().chat;
+    Some(match &row.dir {
+        Some(CheckDir::Known(path)) => (t.checks_foreign_dir_tip)(&short_dir(path, cwd)),
+        _ => t.checks_unknown_dir_tip.to_string(),
+    })
+}
+
+/// A wrong-checkout warning only replaces the icon of a pass; failures stay red.
+pub(crate) fn wrong_checkout_warning(row: &CheckRow, status: CheckStatus) -> bool {
+    row.wrong_checkout.is_some()
+        && matches!(status, CheckStatus::Passed | CheckStatus::PassedReported)
+}
+
+pub(crate) fn wrong_checkout_tip(row: &CheckRow, cwd: Option<&Path>) -> Option<String> {
+    let edits = row.wrong_checkout.as_ref()?;
+    let ran = match &row.dir {
+        Some(CheckDir::Known(path)) => short_dir(path, cwd),
+        _ => String::new(),
+    };
+    Some((crate::i18n::t().chat.checks_wrong_checkout)(
+        &short_dir(edits, cwd),
+        &ran,
+    ))
+}
+
+pub(crate) fn row_tips(row: &CheckRow, cwd: Option<&Path>) -> Vec<String> {
+    let mut tips = Vec::new();
+    if let Some(tip) = wrong_checkout_tip(row, cwd) {
+        tips.push(tip);
+    }
+    if let Some(tip) = foreign_tip(row, cwd) {
+        tips.push(tip);
+    }
+    tips
+}
+
+fn with_row_tips(mut tip: String, row: &CheckRow, cwd: Option<&Path>) -> String {
+    for extra in row_tips(row, cwd) {
+        tip.push('\n');
+        tip.push_str(&extra);
+    }
+    tip
+}
+
 /// Hover text and accessible explanation of one check row.
-pub(crate) fn row_tooltip(
+pub(crate) fn row_tooltip_in(
     row: &CheckRow,
     status: CheckStatus,
     stale_reason: Option<StaleReason>,
+    cwd: Option<&Path>,
 ) -> String {
     let mut lines = vec![status_line(status)];
     if status == CheckStatus::OutOfDate {
@@ -119,6 +228,7 @@ pub(crate) fn row_tooltip(
     if row.no_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported) {
         lines.push(crate::i18n::t().chat.checks_no_tests.to_string());
     }
+    lines.extend(row_tips(row, cwd));
     if !row.description.is_empty() {
         lines.push(row.description.clone());
     }
@@ -130,6 +240,15 @@ pub(crate) fn row_tooltip(
         );
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+pub(crate) fn row_tooltip(
+    row: &CheckRow,
+    status: CheckStatus,
+    stale_reason: Option<StaleReason>,
+) -> String {
+    row_tooltip_in(row, status, stale_reason, None)
 }
 
 /// The command's duration as a tooltip line, when both times exist and it took at least a second.
@@ -416,8 +535,12 @@ fn fit_badges(widths: &[f32], avail: f32, gap: f32, plus_width: impl Fn(usize) -
     0
 }
 
-fn badge(ui: &mut egui::Ui, status: CheckStatus, name: &str) -> egui::Response {
-    let (icon, color) = badge_visual(tone(status));
+fn badge(ui: &mut egui::Ui, status: CheckStatus, name: &str, warning: bool) -> egui::Response {
+    let (icon, color) = if warning {
+        (icons::WARNING, theme::indicator_warn())
+    } else {
+        badge_visual(tone(status))
+    };
     egui::Frame::new()
         .fill(color.gamma_multiply(0.14))
         .corner_radius(egui::CornerRadius::same(theme::CHIP_RADIUS))
@@ -460,9 +583,10 @@ pub fn show_rows(
     rows: &[CheckRow],
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     id: egui::Id,
 ) {
-    show_rows_with_cut(ui, rows, 0, workspace_last_edit, app_started_at, id);
+    show_rows_with_cut(ui, rows, 0, workspace_last_edit, app_started_at, cwd, id);
 }
 
 /// Draws the checks section with a muted count of reported rows cut by the parser cap.
@@ -472,6 +596,7 @@ pub fn show_rows_with_cut(
     cut: usize,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     id: egui::Id,
 ) {
     let t = &crate::i18n::t().chat;
@@ -484,7 +609,7 @@ pub fn show_rows_with_cut(
         return;
     }
     let mut open = is_expanded(ui.ctx(), id);
-    let toggled = badge_row(ui, rows, workspace_last_edit, app_started_at, open, id);
+    let toggled = badge_row(ui, rows, workspace_last_edit, app_started_at, cwd, open, id);
     if toggled {
         open = !open;
         set_expanded(ui.ctx(), id, open);
@@ -496,6 +621,7 @@ pub fn show_rows_with_cut(
         open,
         workspace_last_edit,
         app_started_at,
+        cwd,
         false,
         false,
         &[],
@@ -533,6 +659,7 @@ pub(crate) fn show_expanded_rows(
     cut: usize,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     current: bool,
     busy: bool,
     can_ask_agent: bool,
@@ -550,6 +677,7 @@ pub(crate) fn show_expanded_rows(
         true,
         workspace_last_edit,
         app_started_at,
+        cwd,
         checks_loading,
         allow_run,
         running_checks,
@@ -750,6 +878,7 @@ fn show_cut_and_rows(
     open: bool,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     checks_loading: bool,
     allow_run: bool,
     running_checks: &[String],
@@ -773,6 +902,7 @@ fn show_cut_and_rows(
             || (allow_run
                 && rows.iter().any(|row| {
                     !check_loading(row, checks_loading, app_started_at)
+                        && play_available(row)
                         && run_button_eligible(
                             row.shown_status(workspace_last_edit, app_started_at),
                         )
@@ -797,6 +927,7 @@ fn show_cut_and_rows(
                 row,
                 workspace_last_edit,
                 app_started_at,
+                cwd,
                 checks_loading,
                 allow_run,
                 run_slot,
@@ -834,6 +965,11 @@ fn show_cut_and_rows(
 /// Whether a row gets the per-check Run button: not green and not already running.
 fn run_button_eligible(status: CheckStatus) -> bool {
     tone(status) != CheckTone::Passed && status != CheckStatus::Running
+}
+
+/// Play is hidden when the row's folder could not be resolved.
+fn play_available(row: &CheckRow) -> bool {
+    row.dir != Some(CheckDir::Unknown)
 }
 
 /// Whether a check row is still running or waiting on a triggered rerun.
@@ -1007,6 +1143,7 @@ fn badge_row(
     rows: &[CheckRow],
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     open: bool,
     id: egui::Id,
 ) -> bool {
@@ -1038,13 +1175,29 @@ fn badge_row(
         .iter()
         .zip(&names)
         .map(|(row, name)| {
-            let (icon, _) =
-                badge_visual(tone(row.shown_status(workspace_last_edit, app_started_at)));
+            let status = row.shown_status(workspace_last_edit, app_started_at);
+            let warning = wrong_checkout_warning(row, status);
+            let (icon, _) = if warning {
+                (icons::WARNING, theme::indicator_warn())
+            } else {
+                badge_visual(tone(status))
+            };
             badge_width(ui, icon, name)
         })
         .collect();
+    let folder_tip = rows.iter().find_map(|row| wrong_checkout_tip(row, cwd));
+    let folder_tip = folder_tip.or_else(|| rows.iter().find_map(|row| foreign_tip(row, cwd)));
     let gap = 4.0;
-    let shown = fit_badges(&widths, avail, gap, |hidden| plus_badge_width(ui, hidden));
+    let badge_avail = (avail
+        - if folder_tip.is_some() {
+            16.0 + gap
+        } else {
+            0.0
+        })
+    .max(1.0);
+    let shown = fit_badges(&widths, badge_avail, gap, |hidden| {
+        plus_badge_width(ui, hidden)
+    });
     let mut badge_rects: Vec<(egui::Rect, String)> = Vec::new();
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -1056,8 +1209,12 @@ fn badge_row(
     for (i, row) in rows.iter().take(shown).enumerate() {
         let status = row.shown_status(workspace_last_edit, app_started_at);
         let stale_reason = row.stale_reason(workspace_last_edit, app_started_at);
-        let response = badge(&mut child, status, &names[i]);
-        badge_rects.push((response.rect, row_tooltip(row, status, stale_reason)));
+        let warning = wrong_checkout_warning(row, status);
+        let response = badge(&mut child, status, &names[i], warning);
+        badge_rects.push((
+            response.rect,
+            row_tooltip_in(row, status, stale_reason, cwd),
+        ));
     }
     let hidden = rows.len() - shown;
     if hidden > 0 {
@@ -1065,6 +1222,14 @@ fn badge_row(
             tone(row.shown_status(workspace_last_edit, app_started_at)) == CheckTone::Failed
         });
         let _ = plus_badge(&mut child, hidden, failed);
+    }
+    if let Some(tip) = folder_tip {
+        child
+            .add(
+                egui::Label::new(RichText::new(icons::FOLDER).color(theme::indicator_warn()))
+                    .sense(Sense::hover()),
+            )
+            .on_hover_text(tip);
     }
     let chevron_rect = egui::Rect::from_center_size(
         egui::pos2(
@@ -1157,6 +1322,7 @@ fn expanded_row(
     row: &CheckRow,
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
     checks_loading: bool,
     allow_run: bool,
     run_slot: bool,
@@ -1170,7 +1336,11 @@ fn expanded_row(
     let stale_reason = (!loading)
         .then(|| row.stale_reason(workspace_last_edit, app_started_at))
         .flatten();
-    let (icon, color) = badge_visual(tone(status));
+    let (icon, color) = if wrong_checkout_warning(row, status) {
+        (icons::WARNING, theme::indicator_warn())
+    } else {
+        badge_visual(tone(status))
+    };
     let width = ui.available_width();
     let slot = if run_slot {
         RUN_BUTTON_SIZE + RUN_BUTTON_GAP
@@ -1286,6 +1456,14 @@ fn expanded_row(
     } else {
         append(&mut job, status_word(status), body.clone(), color);
     }
+    if row.foreign {
+        append(
+            &mut job,
+            &format!("  {}", icons::FOLDER),
+            body.clone(),
+            theme::indicator_warn(),
+        );
+    }
     if row.was_failing && status == CheckStatus::Passed {
         append(
             &mut job,
@@ -1302,7 +1480,14 @@ fn expanded_row(
             theme::text_muted(),
         );
     }
-    append(&mut job, "  ", body.clone(), theme::text());
+    // The foreign folder mark takes one of the two spaces before the name so its gaps
+    // balance while the row's total width stays the same.
+    append(
+        &mut job,
+        if row.foreign { " " } else { "  " },
+        body.clone(),
+        theme::text(),
+    );
     append(&mut job, &row.name, body.clone(), theme::text());
     if !row.description.is_empty() {
         append(&mut job, "  ", body.clone(), theme::text());
@@ -1336,7 +1521,9 @@ fn expanded_row(
     let left_has_tip = clickable_script
         || clickable_output
         || (!detail.is_empty() && !is_script)
-        || stale_reason.is_some();
+        || stale_reason.is_some()
+        || row.foreign
+        || row.wrong_checkout.is_some();
     let left = child.add(
         egui::Label::new(job)
             .sense(sense)
@@ -1347,9 +1534,13 @@ fn expanded_row(
         if left.clicked() {
             request_open_script(child.ctx(), "script.sh".to_string(), detail.to_string());
         }
-        let tip = with_stale_reason(
-            with_duration(row, crate::i18n::t().chat.checks_open_script.to_string()),
-            stale_reason,
+        let tip = with_row_tips(
+            with_stale_reason(
+                with_duration(row, crate::i18n::t().chat.checks_open_script.to_string()),
+                stale_reason,
+            ),
+            row,
+            cwd,
         );
         left.on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tip)
@@ -1357,18 +1548,25 @@ fn expanded_row(
         if left.clicked() {
             clicked_output = row.output_call.clone();
         }
-        let tip = with_stale_reason(output_tooltip(row, chip_text.as_ref()), stale_reason);
+        let tip = with_row_tips(
+            with_stale_reason(output_tooltip(row, chip_text.as_ref()), stale_reason),
+            row,
+            cwd,
+        );
         left.on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tip)
     } else if detail.is_empty() || is_script {
-        match stale_reason {
-            Some(reason) => left.on_hover_text(stale_reason_line(reason)),
-            None => left,
+        let base = stale_reason.map(|reason| stale_reason_line(reason).to_string());
+        if base.is_some() || row.foreign || row.wrong_checkout.is_some() {
+            left.on_hover_text(with_row_tips(base.unwrap_or_default(), row, cwd))
+        } else {
+            left
         }
     } else {
-        left.on_hover_text(with_stale_reason(
-            with_duration(row, detail.to_string()),
-            stale_reason,
+        left.on_hover_text(with_row_tips(
+            with_stale_reason(with_duration(row, detail.to_string()), stale_reason),
+            row,
+            cwd,
         ))
     };
     let remaining = (left_width - left.rect.width()).max(0.0);
@@ -1494,7 +1692,12 @@ fn expanded_row(
                 clicked = Some(ExpandedClick::CancelLocalCheck);
             }
         }
-    } else if run_slot && allow_run && !loading && run_button_eligible(status) {
+    } else if run_slot
+        && allow_run
+        && !loading
+        && run_button_eligible(status)
+        && play_available(row)
+    {
         if let Some(command) = safe_single_line_command(row) {
             let button_rect = egui::Rect::from_center_size(
                 egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
@@ -1646,6 +1849,11 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             },
             CheckRow {
                 status: CheckStatus::Failed,
@@ -1659,6 +1867,11 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             },
         ];
         let mut ordered = rows;
@@ -1709,6 +1922,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         assert_eq!(tone(row.status), CheckTone::Grey);
         assert_eq!(
@@ -1794,6 +2012,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed, None);
         assert_eq!(tip, "Passed\nNo style problems\ncargo fmt --check");
@@ -1815,6 +2038,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let tip = row_tooltip(&row, CheckStatus::Passed, None);
         assert_eq!(tip, "Passed\nAll tests\nscript (4 lines)");
@@ -1895,6 +2123,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let long_row = row("long", long);
         let short_row = row("short", "cargo test");
@@ -1911,6 +2144,7 @@ mod tests {
                 &long_row,
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                None,
                 false,
                 false,
                 false,
@@ -1924,6 +2158,7 @@ mod tests {
                 &short_row,
                 None,
                 OffsetDateTime::UNIX_EPOCH,
+                None,
                 false,
                 false,
                 false,
@@ -2066,6 +2301,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         }
     }
 
@@ -2126,6 +2366,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         assert_eq!(
             duration_tooltip(&row(Some(start + time::Duration::milliseconds(999)))),
@@ -2160,6 +2405,11 @@ mod tests {
             was_failing: true,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         assert_eq!(
             row_tooltip(&row, CheckStatus::Passed, None),
@@ -2186,6 +2436,11 @@ mod tests {
             was_failing: false,
             output_call: Some("c0".into()),
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let (chip_text, _) = detail_chip_text(&row.detail, row.detail_is_command);
         assert_eq!(
@@ -2217,6 +2472,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let cases = [
             (StaleReason::Files, "Files changed since this check ran"),
@@ -2431,6 +2691,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let error = |name: &str, prompt: bool| crate::app::local_check::LocalCheckError {
             name: name.into(),
@@ -2530,6 +2795,7 @@ mod tests {
                             0,
                             None,
                             OffsetDateTime::UNIX_EPOCH,
+                            None,
                             true,
                             false,
                             true,
@@ -2628,6 +2894,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let state = DuplicateState {
             rows: vec![row("dup"), row("other"), row("dup")],
@@ -2648,6 +2919,7 @@ mod tests {
                         0,
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        None,
                         true,
                         false,
                         true,
@@ -2690,5 +2962,88 @@ mod tests {
         assert!(dup_rows[0] < errors[0], "error under the first row");
         assert!(errors[0] < other, "error before the other row");
         assert!(other < dup_rows[1], "second duplicate follows");
+    }
+
+    #[test]
+    fn foreign_and_wrong_checkout_tooltips_name_folders() {
+        let t = crate::i18n::EN.chat;
+        let base = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
+        };
+        let foreign = CheckRow {
+            dir: Some(CheckDir::Known(PathBuf::from("/w/wt"))),
+            foreign: true,
+            ..base.clone()
+        };
+        let tip = row_tooltip_in(&foreign, CheckStatus::Passed, None, Some(Path::new("/w")));
+        assert!(tip.contains(&(t.checks_foreign_dir_tip)("wt")), "{tip}");
+        let unknown = CheckRow {
+            dir: Some(CheckDir::Unknown),
+            foreign: true,
+            ..base.clone()
+        };
+        let tip = row_tooltip_in(&unknown, CheckStatus::Passed, None, Some(Path::new("/w")));
+        assert!(tip.contains(t.checks_unknown_dir_tip), "{tip}");
+        let wrong = CheckRow {
+            dir: Some(CheckDir::Known(PathBuf::from("/w"))),
+            wrong_checkout: Some(PathBuf::from("/w/wt")),
+            branch: None,
+            ..base.clone()
+        };
+        let tip = row_tooltip_in(&wrong, CheckStatus::Passed, None, Some(Path::new("/w")));
+        assert!(tip.contains(&(t.checks_wrong_checkout)("wt", "w")), "{tip}");
+        let failed = CheckRow {
+            status: CheckStatus::Failed,
+            ..wrong
+        };
+        let tip = row_tooltip_in(&failed, CheckStatus::Failed, None, Some(Path::new("/w")));
+        assert!(tip.contains(&(t.checks_wrong_checkout)("wt", "w")), "{tip}");
+    }
+
+    #[test]
+    fn wrong_checkout_warning_only_applies_to_passed_rows() {
+        let base = CheckRow {
+            status: CheckStatus::Passed,
+            name: "tests".into(),
+            description: String::new(),
+            detail: "cargo test".into(),
+            detail_is_command: true,
+            started_at: None,
+            ended_at: None,
+            no_tests: false,
+            was_failing: false,
+            output_call: None,
+            tree: None,
+            dir: Some(CheckDir::Known(PathBuf::from("/w"))),
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: Some(PathBuf::from("/w/wt")),
+            branch: None,
+        };
+        assert!(wrong_checkout_warning(&base, CheckStatus::Passed));
+        assert!(wrong_checkout_warning(&base, CheckStatus::PassedReported));
+        assert!(!wrong_checkout_warning(&base, CheckStatus::Failed));
+        assert!(!wrong_checkout_warning(&base, CheckStatus::NotRun));
+        let no_wrong = CheckRow {
+            wrong_checkout: None,
+            branch: None,
+            ..base
+        };
+        assert!(!wrong_checkout_warning(&no_wrong, CheckStatus::Passed));
     }
 }

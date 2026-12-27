@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -43,6 +43,11 @@ fn checks_row(status: CheckStatus, at: Option<OffsetDateTime>) -> CheckRow {
         was_failing: false,
         output_call: None,
         tree: None,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     }
 }
 
@@ -88,6 +93,7 @@ fn local_run(
         ended_at: started_at + Duration::seconds(1),
         tree_print: None,
         output_cut: false,
+        branch: None,
     }
 }
 
@@ -166,14 +172,76 @@ fn delegated_turn(runs: &[xade_core::SubagentShell], report: &str) -> Vec<Messag
     vec![msg(Role::User, "go", None, None), call, result, reply]
 }
 
+/// Existing tests evaluate relative to `/` unless they name a context explicitly.
+fn evaluate(turn: &[Message], provider: ProviderId, running: &HashSet<String>) -> ChecksSummary {
+    let mut state = CheckState::default();
+    crate::evaluate(turn, provider, running, Path::new("/"), &mut state)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_later_turns(
+    rows: &mut [CheckRow],
+    turn_ended_at: Option<OffsetDateTime>,
+    later_messages: &[Message],
+    local_runs: &[xade_core::LocalCheckRun],
+    provider: ProviderId,
+    running: &HashSet<String>,
+) {
+    let mut state = CheckState::default();
+    crate::apply_later_turns(
+        rows,
+        turn_ended_at,
+        later_messages,
+        local_runs,
+        provider,
+        running,
+        Path::new("/"),
+        &mut state,
+    );
+}
+
+fn eval_new(
+    turn: &[Message],
+    provider: ProviderId,
+    running: &HashSet<String>,
+    cwd: &Path,
+) -> ChecksSummary {
+    let mut state = CheckState::default();
+    crate::evaluate(turn, provider, running, cwd, &mut state)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_later_new(
+    rows: &mut [CheckRow],
+    turn_ended_at: Option<OffsetDateTime>,
+    later_messages: &[Message],
+    local_runs: &[xade_core::LocalCheckRun],
+    provider: ProviderId,
+    running: &HashSet<String>,
+    cwd: &Path,
+) {
+    let mut state = CheckState::default();
+    crate::apply_later_turns(
+        rows,
+        turn_ended_at,
+        later_messages,
+        local_runs,
+        provider,
+        running,
+        cwd,
+        &mut state,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn extract(
     turn: &[Message],
-    _cwd: &Path,
+    cwd: &Path,
     provider: ProviderId,
     running: &HashSet<String>,
 ) -> ChecksSummary {
-    evaluate(turn, provider, running)
+    let mut state = CheckState::default();
+    crate::evaluate(turn, provider, running, cwd, &mut state)
 }
 
 #[test]
@@ -1422,6 +1490,11 @@ fn lockfiles_only_stale_a_pass_if_changed_after_it_ended() {
         was_failing: false,
         output_call: None,
         tree: None,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let edit = |files: Option<OffsetDateTime>, locks: Option<OffsetDateTime>| {
         Some(LastEdit {
@@ -3221,6 +3294,11 @@ fn shown_status_adds_the_tree_print_to_the_time_rule() {
         was_failing: false,
         output_call: None,
         tree,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let edit = |files, locks, tree| Some(LastEdit { files, locks, tree });
 
@@ -3302,6 +3380,11 @@ fn a_matching_print_started_at_or_after_an_edit_proves_the_pass_fresh() {
         was_failing: false,
         output_call: None,
         tree,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let last = |files, locks, tree| {
         Some(LastEdit {
@@ -4679,6 +4762,11 @@ fn stale_reason_names_files_lockfiles_or_an_unproven_restart() {
         was_failing: false,
         output_call: None,
         tree,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let last = |files, locks, tree| Some(LastEdit { files, locks, tree });
     let later = || at + Duration::seconds(1);
@@ -4787,6 +4875,11 @@ fn an_unchanged_files_print_leaves_a_lockfile_change_as_the_reason() {
         was_failing: false,
         output_call: None,
         tree: Some(print),
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     };
     let last = Some(LastEdit {
         files: Some(edit),
@@ -4795,4 +4888,1715 @@ fn an_unchanged_files_print_leaves_a_lockfile_change_as_the_reason() {
     });
     assert_eq!(row.stale_reason(last, at), Some(StaleReason::Lockfiles));
     assert_eq!(row.shown_status(last, at), CheckStatus::OutOfDate);
+}
+
+fn tool_pair(
+    tool: &str,
+    id: &str,
+    payload: &str,
+    output: &str,
+    structured: Option<&str>,
+    at: OffsetDateTime,
+) -> (Message, Message) {
+    let mut call = msg(Role::ToolCall, "", Some((tool, id)), Some(payload));
+    call.created_at = at;
+    let mut result = msg(Role::ToolResult, output, Some((tool, id)), structured);
+    result.created_at = at + Duration::seconds(1);
+    (call, result)
+}
+
+fn report_reply(report: &str, at: OffsetDateTime) -> Message {
+    let mut reply = msg(
+        Role::Assistant,
+        &format!("done\n\n```checks\n{report}\n```"),
+        None,
+        None,
+    );
+    reply.created_at = at;
+    reply
+}
+
+#[test]
+fn payload_dirs_are_foreign_and_bare_reports_rewrite_detail() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    for (provider, key) in [
+        (ProviderId::Codex, "cwd"),
+        (ProviderId::OpenCode, "workdir"),
+        (ProviderId::Claude, "Cwd"),
+        (ProviderId::Antigravity, "working_directory"),
+    ] {
+        let payload = serde_json::json!({"command": "cargo test", key: "/other"}).to_string();
+        let (call, result) = tool_pair(
+            "Bash",
+            "c1",
+            &payload,
+            "test result: ok. 1 passed; 0 failed",
+            None,
+            base,
+        );
+        let turn = vec![
+            msg(Role::User, "run", None, None),
+            call,
+            result,
+            report_reply(
+                "pass | tests | Tests | cargo test",
+                base + Duration::seconds(10),
+            ),
+        ];
+        let summary = eval_new(&turn, provider, &HashSet::new(), Path::new("/w"));
+        let row = row_named(&summary, "tests");
+        assert_eq!(row.status, CheckStatus::Passed, "{provider:?} {key}");
+        assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other"))));
+        assert!(row.foreign);
+        assert_eq!(
+            crate::command_dir(&row.detail, Path::new("/w")),
+            CheckDir::Known(PathBuf::from("/other")),
+            "{provider:?} {key}: {}",
+            row.detail
+        );
+    }
+}
+
+#[test]
+fn explicit_foreign_report_only_matches_the_same_folder() {
+    let report = "pass | tests | Tests | cd /other && cargo test";
+    let mismatched = shell_turn(
+        &[(
+            "cd /other2 && cargo test",
+            "test result: ok. 1 passed; 0 failed",
+            false,
+        )],
+        Some(report),
+    );
+    let summary = eval_new(
+        &mismatched,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(
+        row_named(&summary, "tests").status,
+        CheckStatus::NotConfirmed,
+        "a report in one foreign folder is not confirmed by another"
+    );
+    let matched = shell_turn(
+        &[(
+            "cd /other && cargo test",
+            "test result: ok. 1 passed; 0 failed",
+            false,
+        )],
+        Some(report),
+    );
+    let summary = eval_new(
+        &matched,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other"))));
+    assert!(row.foreign);
+}
+
+fn prior_state(turn: Vec<Message>, cwd: &Path) -> CheckState {
+    let mut state = CheckState::default();
+    crate::evaluate(&turn, ProviderId::Claude, &HashSet::new(), cwd, &mut state);
+    state
+}
+
+#[test]
+fn claude_cd_and_shell_reset_carry_across_turns() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c1, r1],
+        Path::new("/w"),
+    );
+    let (c2, r2) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c2,
+        r2,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other"))));
+    assert!(row.foreign);
+
+    let (c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let (c3, r3) = tool_pair(
+        "Bash",
+        "c3",
+        r#"{"command":"cd /other/sub"}"#,
+        "Shell cwd was reset to /private/tmp/other",
+        None,
+        base + Duration::seconds(10),
+    );
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c1, r1, c3, r3],
+        Path::new("/w"),
+    );
+    let (c4, r4) = tool_pair(
+        "Bash",
+        "c4",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(30),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c4,
+        r4,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(40),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w"))));
+    assert!(
+        !row.foreign,
+        "reset ignores the symlink-resolved printed path"
+    );
+}
+
+#[test]
+fn claude_enter_and_exit_worktree_carry_across_turns() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (enter, enter_res) = tool_pair(
+        "EnterWorktree",
+        "w1",
+        r#"{"name":"wt"}"#,
+        "ok",
+        Some(r#"{"worktreePath":"/other/wt"}"#),
+        base,
+    );
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), enter, enter_res],
+        Path::new("/w"),
+    );
+    let (c2, r2) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c2,
+        r2,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    assert_eq!(
+        row_named(&summary, "tests").dir,
+        Some(CheckDir::Known(PathBuf::from("/other/wt")))
+    );
+
+    // Plain-text output is parsed too.
+    let (enter_text, enter_text_res) = tool_pair(
+        "EnterWorktree",
+        "w2",
+        "{}",
+        "Created worktree at /other/wt2",
+        None,
+        base,
+    );
+    let mut state = prior_state(
+        vec![
+            msg(Role::User, "run", None, None),
+            enter_text,
+            enter_text_res,
+        ],
+        Path::new("/w"),
+    );
+    let (c3, r3) = tool_pair(
+        "Bash",
+        "c3",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c3,
+        r3,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    assert_eq!(
+        row_named(&summary, "tests").dir,
+        Some(CheckDir::Known(PathBuf::from("/other/wt2")))
+    );
+
+    let (enter, enter_res) = tool_pair(
+        "EnterWorktree",
+        "w1",
+        r#"{"name":"wt"}"#,
+        "ok",
+        Some(r#"{"worktreePath":"/other/wt"}"#),
+        base,
+    );
+    let (exit, exit_res) = tool_pair(
+        "ExitWorktree",
+        "w3",
+        "{}",
+        "ok",
+        None,
+        base + Duration::seconds(20),
+    );
+    let mut state = prior_state(
+        vec![
+            msg(Role::User, "run", None, None),
+            enter,
+            enter_res,
+            exit,
+            exit_res,
+        ],
+        Path::new("/w"),
+    );
+    let (c4, r4) = tool_pair(
+        "Bash",
+        "c4",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(30),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c4,
+        r4,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(40),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    assert_eq!(
+        row_named(&summary, "tests").dir,
+        Some(CheckDir::Known(PathBuf::from("/w")))
+    );
+}
+
+#[test]
+fn xade_check_ignores_claudes_carried_folder() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c1, r1],
+        Path::new("/w"),
+    );
+    let (check, check_res) = tool_pair(
+        "mcp__xade_tools__xade_check",
+        "x1",
+        r#"{"paths":["a.md"]}"#,
+        "xade-check: ok files=1",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "xade check");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w"))));
+    assert!(!row.foreign);
+}
+
+#[test]
+fn foreign_detail_resolves_to_row_dir_for_bare_relative_and_observed_rows() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    // Bare report matching a foreign observed command.
+    let bare = shell_turn(
+        &[(
+            "cd /other && cargo test",
+            "test result: ok. 1 passed; 0 failed",
+            false,
+        )],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let summary = eval_new(&bare, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other"))));
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/other")),
+        "{}",
+        row.detail
+    );
+
+    let (c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let carry = || {
+        prior_state(
+            vec![msg(Role::User, "run", None, None), c1.clone(), r1.clone()],
+            Path::new("/w"),
+        )
+    };
+    // Carried folder plus a relative cd.
+    let mut state = carry();
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cd sub && cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other/sub"))));
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/other/sub")),
+        "{}",
+        row.detail
+    );
+
+    // Observed-only row with no report.
+    let mut state = carry();
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c3",
+        r#"{"command":"cd sub && cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "cargo test");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other/sub"))));
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/other/sub")),
+        "{}",
+        row.detail
+    );
+}
+
+#[test]
+fn foreign_freshness_ignores_workspace_edits_and_uses_turn_edits_and_restart() {
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let end = at + Duration::seconds(2);
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    let row = CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(at),
+        ended_at: Some(end),
+        no_tests: false,
+        was_failing: false,
+        output_call: None,
+        tree: Some(print),
+        dir: Some(CheckDir::Known(PathBuf::from("/other"))),
+        foreign: true,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
+    };
+    let workspace = Some(LastEdit {
+        files: Some(end + Duration::seconds(10)),
+        locks: Some(end + Duration::seconds(20)),
+        tree: Some((
+            TreePrint {
+                files: [3; 16],
+                locks: [4; 16],
+            },
+            end + Duration::seconds(30),
+        )),
+    });
+    assert_eq!(row.stale_reason(workspace, at), None);
+    assert_eq!(
+        row.stale_reason(None, at + Duration::seconds(1)),
+        Some(StaleReason::Unproven)
+    );
+    let mut edited = row.clone();
+    edited.foreign_edited_after = true;
+    assert_eq!(edited.stale_reason(None, at), Some(StaleReason::Files));
+}
+
+#[test]
+fn foreign_turn_edits_set_foreign_edited_after() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cd /other && cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base,
+    );
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e1",
+        r#"{"file_path":"/other/a.rs"}"#,
+        "ok",
+        None,
+        base + Duration::seconds(5),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        edit,
+        edit_res,
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "cargo test");
+    assert!(row.foreign);
+    assert!(row.foreign_edited_after);
+    assert_eq!(row.stale_reason(None, base), Some(StaleReason::Files));
+
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e2",
+        r#"{"file_path":"/tmp/scratch.md"}"#,
+        "ok",
+        None,
+        base + Duration::seconds(5),
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1b",
+        r#"{"command":"cd /other && cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base,
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        edit,
+        edit_res,
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    assert!(!row_named(&summary, "cargo test").foreign_edited_after);
+}
+
+#[test]
+fn wrong_checkout_ignores_temp_edits_and_flags_worktree_edits() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e1",
+        r#"{"file_path":"/tmp/notes.md"}"#,
+        "ok",
+        None,
+        base,
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        edit,
+        edit_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    assert_eq!(row_named(&summary, "tests").wrong_checkout, None);
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let wt = root.join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), "gitdir: /r/.git/worktrees/wt\n").unwrap();
+    let edit_payload = serde_json::json!({
+        "changes": [{"path": wt.join("a.rs").to_string_lossy()}]
+    })
+    .to_string();
+    let (scratch, scratch_res) = tool_pair(
+        "Edit",
+        "e3",
+        r#"{"file_path":"/tmp/unrelated.md"}"#,
+        "ok",
+        None,
+        base,
+    );
+    let (edit, edit_res) = tool_pair("Edit", "e2", &edit_payload, "ok", None, base);
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        scratch,
+        scratch_res,
+        edit.clone(),
+        edit_res.clone(),
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(&turn, ProviderId::Codex, &HashSet::new(), root);
+    let row = row_named(&summary, "tests");
+    assert!(!row.foreign);
+    assert_eq!(
+        row.wrong_checkout.as_deref(),
+        Some(wt.as_path()),
+        "an unrelated temp edit neither triggers nor blocks the guard"
+    );
+
+    let (normal, normal_res) = tool_pair(
+        "Edit",
+        "e4",
+        &serde_json::json!({"file_path": root.join("src/local.rs").to_string_lossy()}).to_string(),
+        "ok",
+        None,
+        base,
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c3",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        edit,
+        edit_res,
+        normal,
+        normal_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(&turn, ProviderId::Codex, &HashSet::new(), root);
+    assert_eq!(
+        row_named(&summary, "tests").wrong_checkout,
+        None,
+        "a normal edit in the session blocks the wrong-checkout warning"
+    );
+}
+
+#[test]
+fn wrong_checkout_flags_edits_in_a_used_foreign_folder() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("session");
+    let other = temp.path().join("other");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let (used_call, used_res) = tool_pair(
+        "Bash",
+        "u1",
+        &serde_json::json!({"command": format!("cd {} && ls", other.display())}).to_string(),
+        "a.rs",
+        None,
+        base,
+    );
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e1",
+        &serde_json::json!({"file_path": other.join("a.rs").to_string_lossy()}).to_string(),
+        "ok",
+        None,
+        base + Duration::seconds(5),
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        used_call,
+        used_res,
+        edit,
+        edit_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(&turn, ProviderId::OpenCode, &HashSet::new(), &root);
+    let row = row_named(&summary, "tests");
+    assert!(!row.foreign);
+    assert_eq!(row.wrong_checkout.as_deref(), Some(other.as_path()));
+}
+
+#[test]
+fn session_inside_a_nested_worktree_marks_a_parent_checkout_check_foreign() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = root.join("repo/.claude/worktrees/x");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(
+        session.join(".git"),
+        "gitdir: /somewhere/.git/worktrees/x\n",
+    )
+    .unwrap();
+    let parent = root.join("repo");
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        &serde_json::json!({"command": format!("cd {} && cargo test", parent.display())})
+            .to_string(),
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(100),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        check,
+        check_res,
+        msg(Role::Assistant, "done", None, None),
+    ];
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), &session);
+    let row = row_named(&summary, "cargo test");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(parent.clone())));
+    assert!(row.foreign);
+    assert_eq!(
+        crate::command_dir(&row.detail, &session),
+        CheckDir::Known(parent)
+    );
+}
+
+#[test]
+fn fixes_requires_the_same_known_folder() {
+    let scope = crate::dir::Scope::new(Path::new("/w"), None);
+    let failed_turn = shell_turn(&[("cd /other/wt && cargo test", "FAILED", true)], None);
+    let later_turn = shifted_turn(
+        shell_turn(
+            &[("cargo test", "test result: ok. 1 passed; 0 failed", false)],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    let failed = crate::observe::observed_shell_checks(
+        &failed_turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        &mut CheckState::default(),
+        &scope,
+    );
+    let later = crate::observe::observed_shell_checks(
+        &later_turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        &mut CheckState::default(),
+        &scope,
+    );
+    assert!(!crate::resolve::fixes(
+        &later[0], &failed[0], &later, None, &scope
+    ));
+
+    let unknown_failed = shell_turn(&[("cd $VAR && cargo test", "FAILED", true)], None);
+    let unknown_later = shifted_turn(
+        shell_turn(
+            &[(
+                "cd $OTHER && cargo test",
+                "test result: ok. 1 passed; 0 failed",
+                false,
+            )],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    let unknown_failed = crate::observe::observed_shell_checks(
+        &unknown_failed,
+        ProviderId::Claude,
+        &HashSet::new(),
+        &mut CheckState::default(),
+        &scope,
+    );
+    let unknown_later = crate::observe::observed_shell_checks(
+        &unknown_later,
+        ProviderId::Claude,
+        &HashSet::new(),
+        &mut CheckState::default(),
+        &scope,
+    );
+    assert!(!crate::resolve::fixes(
+        &unknown_later[0],
+        &unknown_failed[0],
+        &unknown_later,
+        None,
+        &scope
+    ));
+}
+
+#[test]
+fn later_folder_pass_never_clears_a_different_folders_failure() {
+    let failed = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let ended = failed.last().map(|m| m.created_at);
+    let mut summary = eval_new(
+        &failed,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(row_named(&summary, "tests").status, CheckStatus::Failed);
+    let later = shifted_turn(
+        shell_turn(
+            &[(
+                "cd /other && cargo test",
+                "test result: ok. 1 passed; 0 failed",
+                false,
+            )],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    apply_later_new(
+        &mut summary.checks,
+        ended,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(
+        row_named(&summary, "tests").status,
+        CheckStatus::Failed,
+        "a pass in another folder does not clear the root failure"
+    );
+}
+
+#[test]
+fn incremental_evaluation_visits_each_turn_once() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let mut state = CheckState::default();
+    let turns = 8;
+    let mut visited_total = 0usize;
+    for i in 0..turns {
+        let (call, result) = tool_pair(
+            "Bash",
+            &format!("c{i}"),
+            r#"{"command":"cd /other && cargo test"}"#,
+            "test result: ok. 1 passed; 0 failed",
+            None,
+            base + Duration::seconds(i as i64 * 10),
+        );
+        let turn = vec![
+            msg(Role::User, "run", None, None),
+            call,
+            result,
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let _ = crate::take_visited();
+        let summary = crate::evaluate(
+            &turn,
+            ProviderId::Claude,
+            &HashSet::new(),
+            Path::new("/w"),
+            &mut state,
+        );
+        assert_eq!(
+            row_named(&summary, "cargo test").status,
+            CheckStatus::Passed
+        );
+        let visited = crate::take_visited();
+        assert_eq!(
+            visited, 2,
+            "one tool call is visited by observation and edit scanning"
+        );
+        visited_total += visited;
+    }
+    assert_eq!(
+        visited_total,
+        turns * 2,
+        "each turn is visited once, not the whole history per turn"
+    );
+}
+
+#[test]
+fn command_and_report_folder_use_first_check_else_last_non_neutral_step() {
+    assert_eq!(
+        crate::command_dir("cd /a && cargo test && cd /b", Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/a"))
+    );
+    assert_eq!(
+        crate::command_dir("foo && cd /b && bar", Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/b"))
+    );
+    assert_eq!(
+        crate::command_dir("cd /a && cd /b", Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/b"))
+    );
+    assert_eq!(
+        crate::command_dir("pushd /a && cargo test", Path::new("/w")),
+        CheckDir::Unknown
+    );
+    assert_eq!(
+        crate::command_dir("cd /a && popd && cargo test", Path::new("/w")),
+        CheckDir::Unknown
+    );
+
+    let turn = shell_turn(
+        &[(
+            "cd /a && cargo test && cd /b",
+            "test result: ok. 1 passed; 0 failed",
+            false,
+        )],
+        Some("pass | tests | Tests | cd /a && cargo test && cd /b"),
+    );
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    assert_eq!(
+        row_named(&summary, "tests").dir,
+        Some(CheckDir::Known(PathBuf::from("/a")))
+    );
+
+    let turn = shell_turn(
+        &[("foo && cd /b && bar", "ok", false)],
+        Some("pass | deploy | Deploy | foo && cd /b && bar"),
+    );
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "deploy");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/b"))));
+}
+
+#[test]
+fn unknown_folders_match_only_on_the_same_raw_cd_text() {
+    let report = "pass | tests | Tests | cd $VAR && cargo test";
+    let ok = "test result: ok. 1 passed; 0 failed";
+    let matched = shell_turn(&[("cd $VAR && cargo test", ok, false)], Some(report));
+    let summary = eval_new(
+        &matched,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Unknown));
+    assert!(row.foreign);
+
+    let mismatched = shell_turn(&[("cd $OTHER && cargo test", ok, false)], Some(report));
+    let summary = eval_new(
+        &mismatched,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(
+        row_named(&summary, "tests").status,
+        CheckStatus::NotConfirmed
+    );
+
+    let failed = shell_turn(
+        &[(
+            "cd $VAR && cargo test",
+            "test result: FAILED. 1 failed",
+            true,
+        )],
+        Some("fail | tests | Tests | cd $VAR && cargo test"),
+    );
+    let ended = failed.last().map(|m| m.created_at);
+    let mut summary = eval_new(
+        &failed,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(row_named(&summary, "tests").dir, Some(CheckDir::Unknown));
+    let later = shifted_turn(
+        shell_turn(&[("cd $OTHER && cargo test", ok, false)], None),
+        Duration::seconds(200),
+    );
+    apply_later_new(
+        &mut summary.checks,
+        ended,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    assert_eq!(
+        row_named(&summary, "tests").status,
+        CheckStatus::Failed,
+        "a different unresolved folder is not the same folder"
+    );
+
+    let mut summary = eval_new(
+        &failed,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let later = shifted_turn(
+        shell_turn(&[("cd $VAR && cargo test", ok, false)], None),
+        Duration::seconds(200),
+    );
+    apply_later_new(
+        &mut summary.checks,
+        ended,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Unknown));
+}
+
+#[test]
+fn detail_rewriting_uses_start_dir_and_cd_rewrite_only_as_last_resort() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let ok = "test result: ok. 1 passed; 0 failed";
+
+    // Observed-only: a relative cd from the session root stays as typed.
+    let turn = shell_turn(&[("cd sub && cargo test", ok, false)], None);
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "cargo test");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/sub"))));
+    assert_eq!(row.detail, "cd sub && cargo test");
+
+    // Non-foreign known folder still gets the start-dir prefix.
+    let payload = serde_json::json!({"command": "cargo test", "cwd": "/w/sub"}).to_string();
+    let (call, result) = tool_pair("Bash", "p1", &payload, ok, None, base);
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        call,
+        result,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(10),
+        ),
+    ];
+    let mut state = CheckState::default();
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Codex,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert!(!row.foreign);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/sub"))));
+    assert_eq!(row.detail, "cd '/w/sub' && cargo test");
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/w/sub"))
+    );
+
+    // Reported: prefix the matched run's start folder, never the final folder.
+    let (c0, r0) = tool_pair("Bash", "c0", r#"{"command":"cd /other"}"#, "", None, base);
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c0, r0],
+        Path::new("/w"),
+    );
+    let (call, result) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cd sub && cargo test"}"#,
+        ok,
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        call,
+        result,
+        report_reply(
+            "pass | tests | Tests | cd sub && cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other/sub"))));
+    assert_eq!(row.detail, "cd '/other' && cd sub && cargo test");
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/other/sub"))
+    );
+
+    // Reported: leave a detail that already resolves to the row folder.
+    let turn = shell_turn(
+        &[("cd /other && cargo test", ok, false)],
+        Some("pass | tests | Tests | cd /other && cargo test"),
+    );
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    assert_eq!(
+        row_named(&summary, "tests").detail,
+        "cd /other && cargo test"
+    );
+
+    // Reported: rewriting the cd is the last resort when the start folder is the root.
+    let turn = shell_turn(
+        &[("cd sub && cargo test", ok, false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/sub"))));
+    assert_eq!(row.detail, "cd '/w/sub' && cargo test");
+    assert_eq!(
+        crate::command_dir(&row.detail, Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/w/sub"))
+    );
+}
+
+#[test]
+fn wrong_checkout_guard_only_marks_passes_and_failed_stays_red() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let ok = "test result: ok. 1 passed; 0 failed";
+    let used_and_edit = || {
+        let (used_call, used_res) = tool_pair(
+            "Bash",
+            "u1",
+            r#"{"command":"cd /other && ls"}"#,
+            "a.rs",
+            None,
+            base,
+        );
+        let (edit, edit_res) = tool_pair(
+            "Edit",
+            "e1",
+            r#"{"file_path":"/other/a.rs"}"#,
+            "ok",
+            None,
+            base + Duration::seconds(5),
+        );
+        (used_call, used_res, edit, edit_res)
+    };
+
+    // A failed check in the session folder is not a wrong-checkout pass.
+    let (used_call, used_res, edit, edit_res) = used_and_edit();
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cargo test"}"#,
+        "test result: FAILED. 1 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        used_call,
+        used_res,
+        edit,
+        edit_res,
+        {
+            let mut c = check.clone();
+            c.created_at = base + Duration::seconds(10);
+            c
+        },
+        {
+            let mut r = check_res.clone();
+            r.created_at = base + Duration::seconds(11);
+            r.is_error = true;
+            r
+        },
+        report_reply(
+            "fail | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(
+        &turn,
+        ProviderId::OpenCode,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert!(!row.foreign);
+    assert_eq!(
+        row.wrong_checkout.as_deref(),
+        Some(Path::new("/other")),
+        "every non-foreign known row gets the note; the UI keeps failed rows red"
+    );
+
+    // A reported pass (observed but not proven) is marked, and a later failure keeps the note.
+    let (used_call, used_res, edit, edit_res) = used_and_edit();
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "done",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        used_call,
+        used_res,
+        edit,
+        edit_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let mut state = CheckState::default();
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::OpenCode,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::PassedReported);
+    assert_eq!(row.wrong_checkout.as_deref(), Some(Path::new("/other")));
+    let ended = Some(turn.last().unwrap().created_at);
+    let later = shifted_turn(
+        shell_turn(
+            &[("cargo test", "test result: FAILED. 1 failed", true)],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    let mut rows = summary.checks;
+    crate::apply_later_turns(
+        &mut rows,
+        ended,
+        &later,
+        &[],
+        ProviderId::OpenCode,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = rows.iter().find(|row| row.name == "tests").unwrap();
+    assert_eq!(row.status, CheckStatus::Failed);
+    assert_eq!(tone(row.status), CheckTone::Failed);
+    assert_eq!(
+        row.wrong_checkout.as_deref(),
+        Some(Path::new("/other")),
+        "the folder note stays on hover while the failed row stays red"
+    );
+
+    // The guard applies to a known non-root session subfolder too.
+    let (used_call, used_res) = tool_pair(
+        "Bash",
+        "u2",
+        r#"{"command":"cd /other && ls"}"#,
+        "a.rs",
+        None,
+        base,
+    );
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e2",
+        r#"{"file_path":"/other/a.rs"}"#,
+        "ok",
+        None,
+        base + Duration::seconds(5),
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c3",
+        r#"{"command":"cd /w/sub && cargo test"}"#,
+        ok,
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        used_call,
+        used_res,
+        edit,
+        edit_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cd /w/sub && cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "tests");
+    assert!(!row.foreign);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/sub"))));
+    assert_eq!(row.wrong_checkout.as_deref(), Some(Path::new("/other")));
+
+    // A later turn editing files in the session folder clears the folder note.
+    let mut later = shifted_turn(
+        shell_turn(&[("cargo test", ok, false)], None),
+        Duration::seconds(400),
+    );
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e4",
+        r#"{"file_path":"/w/src/a.rs"}"#,
+        "ok",
+        None,
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(402),
+    );
+    later.insert(1, edit);
+    later.insert(2, edit_res);
+    let mut rows = summary.checks;
+    let mut state = CheckState::default();
+    crate::apply_later_turns(
+        &mut rows,
+        Some(OffsetDateTime::UNIX_EPOCH + Duration::seconds(20)),
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = rows.iter().find(|row| row.name == "tests").unwrap();
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.wrong_checkout, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn canonical_session_prefix_maps_back_to_lexical_session() {
+    let real = tempfile::tempdir().unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    let alias = holder.path().join("link");
+    std::os::unix::fs::symlink(real.path(), &alias).unwrap();
+    let canonical = std::fs::canonicalize(real.path()).unwrap();
+    let target = canonical.join("sub");
+    let command = format!("cd {} && cargo test", target.display());
+    assert_eq!(
+        crate::command_dir(&command, &alias),
+        CheckDir::Known(alias.join("sub"))
+    );
+
+    let turn = shell_turn(
+        &[(&command, "test result: ok. 1 passed; 0 failed", false)],
+        Some(&format!("pass | tests | Tests | {command}")),
+    );
+    let summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), &alias);
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(alias.join("sub"))));
+    assert!(!row.foreign);
+}
+
+#[test]
+fn later_matching_filters_by_row_folder_before_taking_the_newest() {
+    let failed = shell_turn(
+        &[("cargo test", "test result: FAILED. 1 failed", true)],
+        Some("fail | tests | Tests | cargo test"),
+    );
+    let ended = failed.last().map(|m| m.created_at);
+    let mut summary = eval_new(
+        &failed,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let later = shifted_turn(
+        shell_turn(
+            &[
+                ("cargo test", "test result: ok. 1 passed; 0 failed", false),
+                (
+                    "cd /other && cargo test",
+                    "test result: ok. 1 passed; 0 failed",
+                    false,
+                ),
+            ],
+            None,
+        ),
+        Duration::seconds(200),
+    );
+    apply_later_new(
+        &mut summary.checks,
+        ended,
+        &later,
+        &[],
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w"))));
+    assert!(!row.foreign);
+}
+
+#[test]
+fn subagent_runs_inherit_claudes_carried_folder() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c1, r1],
+        Path::new("/w"),
+    );
+    let ok = subagent_run(
+        "cargo test",
+        base + Duration::seconds(20),
+        true,
+        "test result: ok. 5 passed; 0 failed",
+    );
+    let turn = delegated_turn(&[ok], "pass | tests | Tests | cargo test");
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/other"))));
+    assert!(row.foreign);
+}
+
+#[test]
+fn subshell_cd_does_not_persist_to_claudes_carry() {
+    assert_eq!(
+        crate::command_dir("(cd /other && cargo test)", Path::new("/w")),
+        CheckDir::Known(PathBuf::from("/other"))
+    );
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (c1, r1) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"(cd /other && cargo test)"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base,
+    );
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), c1, r1],
+        Path::new("/w"),
+    );
+    let (c2, r2) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        c2,
+        r2,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w"))));
+    assert!(!row.foreign);
+}
+
+#[test]
+fn entering_a_worktree_marks_its_folder_as_used() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (enter, enter_res) = tool_pair(
+        "EnterWorktree",
+        "w1",
+        r#"{"name":"wt"}"#,
+        "ok",
+        Some(r#"{"worktreePath":"/other/wt"}"#),
+        base - Duration::seconds(20),
+    );
+    let mut state = prior_state(
+        vec![msg(Role::User, "run", None, None), enter, enter_res],
+        Path::new("/w"),
+    );
+    let (edit, edit_res) = tool_pair(
+        "Edit",
+        "e1",
+        r#"{"file_path":"/other/wt/a.rs"}"#,
+        "ok",
+        None,
+        base,
+    );
+    let (check, check_res) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cd /w && cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        edit,
+        edit_res,
+        check,
+        check_res,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(20),
+        ),
+    ];
+    let summary = crate::evaluate(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w"))));
+    assert!(!row.foreign);
+    assert_eq!(
+        row.wrong_checkout.as_deref(),
+        Some(Path::new("/other/wt")),
+        "EnterWorktree marks the entered folder as used"
+    );
+}
+
+#[test]
+fn pushd_reported_word_for_word_matches_and_stays_unknown() {
+    let command = "pushd ../wt && cargo test";
+    let turn = shell_turn(
+        &[(command, "test result: ok. 1 passed; 0 failed", false)],
+        Some(&format!("pass | tests | Tests | {command}")),
+    );
+    let summary = eval_new(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w/proj"),
+    );
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.status, CheckStatus::Passed);
+    assert_eq!(row.dir, Some(CheckDir::Unknown));
+    assert!(row.foreign);
+    assert_eq!(row.detail, command);
+}
+
+#[test]
+fn reported_steps_drop_denied_program_steps_like_observed_ones() {
+    for command in [
+        "git fetch && cargo test",
+        "git fetch && cd ../wt && cargo test",
+    ] {
+        let turn = shell_turn(
+            &[(command, "test result: ok. 1 passed; 0 failed", false)],
+            Some(&format!("pass | tests | Tests | {command}")),
+        );
+        let summary = eval_new(
+            &turn,
+            ProviderId::Claude,
+            &HashSet::new(),
+            Path::new("/w/proj"),
+        );
+        let row = row_named(&summary, "tests");
+        assert_eq!(row.status, CheckStatus::Passed, "{command}: {row:?}");
+        if command.contains("cd ") {
+            assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/wt"))));
+            assert!(row.foreign);
+        } else {
+            assert_eq!(row.dir, Some(CheckDir::Known(PathBuf::from("/w/proj"))));
+            assert!(!row.foreign);
+        }
+    }
+}
+
+#[test]
+fn row_branch_comes_from_the_observed_run_and_a_rerun_without_one_clears_it() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (call, result) = tool_pair(
+        "Bash",
+        "c1",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        Some(r#"{"xadeCheckBranch":"feature/x"}"#),
+        base,
+    );
+    let turn = vec![
+        msg(Role::User, "run", None, None),
+        call,
+        result,
+        report_reply(
+            "pass | tests | Tests | cargo test",
+            base + Duration::seconds(10),
+        ),
+    ];
+    let mut summary = eval_new(&turn, ProviderId::Claude, &HashSet::new(), Path::new("/w"));
+    let row = row_named(&summary, "tests");
+    assert_eq!(row.branch.as_deref(), Some("feature/x"));
+
+    let ended = turn.last().map(|m| m.created_at);
+    let mut run = local_run(
+        "r1",
+        "cargo test",
+        Some(0),
+        "test result: ok. 1 passed; 0 failed",
+        base + Duration::seconds(20),
+    );
+    run.branch = Some("main".into());
+    let mut state = CheckState::default();
+    crate::apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        std::slice::from_ref(&run),
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    assert_eq!(row_named(&summary, "tests").branch.as_deref(), Some("main"));
+
+    let mut run_without_branch = run;
+    run_without_branch.id = "r2".into();
+    run_without_branch.started_at += Duration::seconds(10);
+    run_without_branch.ended_at += Duration::seconds(10);
+    run_without_branch.branch = None;
+    crate::apply_later_turns(
+        &mut summary.checks,
+        ended,
+        &[],
+        std::slice::from_ref(&run_without_branch),
+        ProviderId::Claude,
+        &HashSet::new(),
+        Path::new("/w"),
+        &mut state,
+    );
+    assert_eq!(
+        row_named(&summary, "tests").branch,
+        None,
+        "a rerun without a branch clears the old one"
+    );
 }

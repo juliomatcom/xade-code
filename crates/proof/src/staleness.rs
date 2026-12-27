@@ -33,6 +33,15 @@ impl CheckRow {
             return None;
         }
         let at = self.started_at?;
+        if self.foreign {
+            if self.foreign_edited_after {
+                return Some(StaleReason::Files);
+            }
+            if at < app_started_at {
+                return Some(StaleReason::Unproven);
+            }
+            return None;
+        }
         let now_print = workspace_last_edit.and_then(|edit| edit.tree);
         let same = match (self.tree, now_print) {
             (Some(a), Some((b, _))) => Some(a == b),

@@ -389,7 +389,14 @@ async fn run_tools_e2e(
 
     xade_runtime::flush(&c.h.writer).await;
     let (_, messages) = c.h.reader.load_session(id).await.unwrap();
-    let summary = xade_proof::evaluate(&messages, provider_id, &HashSet::new());
+    let mut state = xade_proof::CheckState::default();
+    let summary = xade_proof::evaluate(
+        &messages,
+        provider_id,
+        &HashSet::new(),
+        Path::new("."),
+        &mut state,
+    );
     let proof_ok = report_commands.iter().any(|command| {
         summary
             .checks

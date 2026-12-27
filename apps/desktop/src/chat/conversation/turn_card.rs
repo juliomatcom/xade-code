@@ -213,6 +213,7 @@ impl TurnPlans {
     ) -> Self {
         let finished = finished_turns(messages, busy);
         let mut facts: Vec<TurnFact> = Vec::new();
+        let mut state = xade_proof::CheckState::default();
         for (k, &(start, end)) in finished.iter().enumerate() {
             let turn = &messages[start..=end];
             let (has_files, code_changed) = match caches.tree(turn) {
@@ -225,7 +226,9 @@ impl TurnPlans {
                     )
                 }
             };
-            let data = caches.result_cards.get(turn, cwd, provider, caches.running);
+            let data = caches
+                .result_cards
+                .get(turn, &mut state, cwd, provider, caches.running);
             let ran_checks = data.ran_checks();
             // A turn that ran checks keeps its row when a newer turn takes the full card.
             let reported = data.reported || data.background || ran_checks;
@@ -255,7 +258,9 @@ impl TurnPlans {
         let mut turns = Vec::with_capacity(facts.len());
         for ((start, end, _, _, triggered_by), kind) in facts.into_iter().zip(kinds) {
             let turn = &messages[start..=end];
-            let data = caches.result_cards.get(turn, cwd, provider, caches.running);
+            let data = caches
+                .result_cards
+                .get_cached(turn, cwd, provider, caches.running);
             let (suppress_media, hide_checks) = match kind {
                 Some(TurnCardKind::Full) => (data.suppressed_media(media, CardMode::Full), true),
                 Some(TurnCardKind::PictureOnly) => {
@@ -506,11 +511,11 @@ impl TurnView<'_> {
             )),
             TurnCardKind::Row => Some((
                 CardMode::Row,
-                result_cards.get(turn, self.cwd, self.provider, running),
+                result_cards.get_cached(turn, self.cwd, self.provider, running),
             )),
             TurnCardKind::PictureOnly => Some((
                 CardMode::PictureOnly,
-                result_cards.get(turn, self.cwd, self.provider, running),
+                result_cards.get_cached(turn, self.cwd, self.provider, running),
             )),
             TurnCardKind::Framed => None,
         };

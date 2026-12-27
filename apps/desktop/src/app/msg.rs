@@ -148,6 +148,12 @@ pub enum UiMsg {
         before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
         after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
     },
+    /// The git branch of a recognized check's folder, resolved off the UI thread.
+    CheckBranch {
+        session: SessionId,
+        tool_use_id: String,
+        branch: Option<String>,
+    },
     /// The newest edit time found in a workspace after a turn's file changes.
     WorkspaceEditTime {
         root: PathBuf,

@@ -534,7 +534,15 @@ pub(crate) fn command_input_json(v: &Value) -> String {
     let cmd = unwrapped
         .or_else(|| v.get("command").and_then(Value::as_str))
         .unwrap_or_default();
-    json!({"command": cmd, "description": ""}).to_string()
+    let cwd = v
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let mut input = json!({"command": cmd, "description": ""});
+    if let Some(cwd) = cwd {
+        input["cwd"] = Value::String(cwd.to_string());
+    }
+    input.to_string()
 }
 
 pub(crate) fn command_result(item: &Value) -> (String, bool) {
@@ -1000,6 +1008,23 @@ mod tests {
             [ProviderEvent::ToolResult { tool_use_id, output, is_error: false, .. }]
                 if tool_use_id == "check1" && output == full
         ));
+    }
+
+    #[test]
+    fn command_input_keeps_cwd_only_when_present_and_non_empty() {
+        let with_cwd = json!({"command": "cargo test", "cwd": "/work/wt"});
+        assert_eq!(
+            serde_json::from_str::<Value>(&command_input_json(&with_cwd)).unwrap(),
+            json!({"command": "cargo test", "description": "", "cwd": "/work/wt"})
+        );
+        for missing in [
+            json!({"command": "cargo test"}),
+            json!({"command": "cargo test", "cwd": ""}),
+            json!({"command": "cargo test", "cwd": null}),
+        ] {
+            let parsed = serde_json::from_str::<Value>(&command_input_json(&missing)).unwrap();
+            assert!(parsed.get("cwd").is_none(), "{missing}");
+        }
     }
 
     #[test]

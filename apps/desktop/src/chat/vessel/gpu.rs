@@ -7,7 +7,7 @@ use eframe::egui_wgpu::{self, wgpu, Callback, CallbackResources, ScreenDescripto
 
 use crate::settings::theme;
 
-use super::{color_for, set_gpu_available, Motion};
+use super::{green_color, red_color, set_gpu_available, Motion};
 
 const SHADER: &str = include_str!("vessel.wgsl");
 /// 6 groups of four f32 fields = 16 bytes each.
@@ -25,11 +25,11 @@ pub(super) struct Uniforms {
     pub level: f32,
     pub flow_in: f32,
     pub hover: f32,
-    pub mix_t: f32,
+    pub green_end: f32,
     pub is_light: f32,
     pub has_liquid: f32,
     pub opacity: f32,
-    pub forward: f32,
+    pub flow_mode: f32,
     pub rush: f32,
     pub is_srgb: f32,
     pub color_from: [f32; 4],
@@ -49,11 +49,11 @@ impl Uniforms {
             self.level,
             self.flow_in,
             self.hover,
-            self.mix_t,
+            self.green_end,
             self.is_light,
             self.has_liquid,
             self.opacity,
-            self.forward,
+            self.flow_mode,
             self.rush,
             self.is_srgb,
             self.color_from[0],
@@ -251,26 +251,14 @@ impl egui_wgpu::CallbackTrait for VesselCallback {
     }
 }
 
-fn rgba(color: Option<Color32>) -> [f32; 4] {
-    match color {
-        Some(color) => {
-            let [r, g, b, a] = color.to_srgba_unmultiplied();
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                f32::from(a) / 255.0,
-            ]
-        }
-        None => [0.0, 0.0, 0.0, 0.0],
-    }
-}
-
-/// The old and new colors of the vessel's on-screen mix.
-pub(super) fn color_pair(motion: &Motion) -> ([f32; 4], [f32; 4]) {
-    let current = color_for(motion.status);
-    let previous = motion.prev_status.and_then(color_for);
-    (rgba(previous.or(current)), rgba(current.or(previous)))
+fn rgba(color: Color32) -> [f32; 4] {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        f32::from(a) / 255.0,
+    ]
 }
 
 /// The shader's time in seconds, wrapped to one whole cycle.
@@ -281,31 +269,34 @@ fn time_uniform(now: f64) -> f32 {
 /// Queues the GPU callback for `slot`.
 pub(super) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
     let now = ui.input(|i| i.time);
-    let (color_from, color_to) = color_pair(&motion);
     let is_light = if theme::is_light(theme::bg_window()) {
         1.0
     } else {
         0.0
     };
     let has_liquid = if motion.is_empty() { 0.0 } else { 1.0 };
-    let forward = motion.moving && motion.target > motion.level;
+    let rush = if motion.moving && motion.target_fill > motion.fill_end && motion.flow_mode > 0.0 {
+        ((motion.target_fill - motion.fill_end) * 4.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let uniforms = Uniforms {
         rect_min: [slot.min.x, slot.min.y],
         size: [slot.width(), slot.height()],
         pixels_per_point: 0.0,
         time: time_uniform(now),
-        level: motion.level,
+        level: motion.fill_end,
         flow_in: motion.flow_in,
         hover: motion.hover,
-        mix_t: motion.mix_t,
+        green_end: motion.green_end,
         is_light,
         has_liquid,
         opacity: ui.opacity(),
-        forward: if forward { 1.0 } else { 0.0 },
-        rush: ((motion.target - motion.level) * 4.0).clamp(0.0, 1.0),
+        flow_mode: motion.flow_mode,
+        rush,
         is_srgb: 0.0,
-        color_from,
-        color_to,
+        color_from: rgba(green_color()),
+        color_to: rgba(red_color()),
     };
     let callback = Callback::new_paint_callback(
         slot,
@@ -380,11 +371,11 @@ mod tests {
             ("level", std::mem::offset_of!(Uniforms, level)),
             ("flow_in", std::mem::offset_of!(Uniforms, flow_in)),
             ("hover", std::mem::offset_of!(Uniforms, hover)),
-            ("mix_t", std::mem::offset_of!(Uniforms, mix_t)),
+            ("green_end", std::mem::offset_of!(Uniforms, green_end)),
             ("is_light", std::mem::offset_of!(Uniforms, is_light)),
             ("has_liquid", std::mem::offset_of!(Uniforms, has_liquid)),
             ("opacity", std::mem::offset_of!(Uniforms, opacity)),
-            ("forward", std::mem::offset_of!(Uniforms, forward)),
+            ("flow_mode", std::mem::offset_of!(Uniforms, flow_mode)),
             ("rush", std::mem::offset_of!(Uniforms, rush)),
             ("is_srgb", std::mem::offset_of!(Uniforms, is_srgb)),
             ("color_from", std::mem::offset_of!(Uniforms, color_from)),
@@ -405,11 +396,11 @@ mod tests {
             level: 7.0,
             flow_in: 8.0,
             hover: 9.0,
-            mix_t: 10.0,
+            green_end: 10.0,
             is_light: 11.0,
             has_liquid: 12.0,
             opacity: 13.0,
-            forward: 14.0,
+            flow_mode: 14.0,
             rush: 15.0,
             is_srgb: 16.0,
             color_from: [0.1, 0.2, 0.3, 0.4],
@@ -418,22 +409,25 @@ mod tests {
         assert_eq!(uniforms.to_bytes().len(), UNIFORM_SIZE);
     }
 
-    fn test_motion(
-        status: xade_proof::CheckStatus,
-        prev: Option<xade_proof::CheckStatus>,
-        level: f32,
-        mix_t: f32,
-    ) -> Motion {
+    fn test_motion(green_end: f32, fill_end: f32, flow_mode: f32) -> Motion {
         Motion {
-            status,
-            prev_status: prev,
-            level,
-            target: level,
+            green_end,
+            fill_end,
+            target_fill: fill_end,
             moving: false,
             flow_in: 1.0,
-            mix_t,
+            flow_mode,
             hover: 0.0,
         }
+    }
+
+    const SLOT_WIDTH: f32 = 400.0;
+
+    fn slot() -> Rect {
+        Rect::from_min_size(
+            egui::pos2(10.0, 10.0),
+            egui::vec2(SLOT_WIDTH, super::super::SPACE),
+        )
     }
 
     fn gpu_harness(
@@ -474,6 +468,19 @@ mod tests {
         harness
     }
 
+    /// Renders one vessel in a slot at `(10, 10)` at a fixed shader time.
+    fn render_at(time: f64, motion: Motion, width: f32, mode: theme::Mode) -> image::RgbaImage {
+        let slot = Rect::from_min_size(
+            egui::pos2(10.0, 10.0),
+            egui::vec2(width, super::super::SPACE),
+        );
+        let mut harness = gpu_harness(width + 20.0, 40.0, mode, move |ui| {
+            ui.ctx().input_mut(|i| i.time = time);
+            super::super::paint(ui, slot, motion);
+        });
+        harness.render().unwrap()
+    }
+
     fn mean_rgba(image: &image::RgbaImage, rect: egui::Rect) -> [f64; 4] {
         let mut sum = [0.0; 4];
         let mut count = 0.0;
@@ -498,9 +505,16 @@ mod tests {
         sum
     }
 
+    fn inner_band(x0: f32, x1: f32) -> egui::Rect {
+        let slot = slot();
+        egui::Rect::from_min_size(
+            egui::pos2(slot.left() + SLOT_WIDTH * x0, slot.top() + 4.0),
+            egui::vec2(SLOT_WIDTH * (x1 - x0), super::super::SPACE - 8.0),
+        )
+    }
+
     #[test]
     fn two_gpu_vessels_keep_their_own_colors() {
-        use xade_proof::CheckStatus;
         let slot_a = Rect::from_min_size(
             egui::pos2(10.0, 10.0),
             egui::vec2(230.0, super::super::SPACE),
@@ -510,8 +524,8 @@ mod tests {
             egui::vec2(230.0, super::super::SPACE),
         );
         let mut harness = gpu_harness(520.0, 60.0, theme::Mode::Dark, move |ui| {
-            super::super::paint(ui, slot_a, test_motion(CheckStatus::Passed, None, 1.0, 0.0));
-            super::super::paint(ui, slot_b, test_motion(CheckStatus::Failed, None, 1.0, 0.0));
+            super::super::paint(ui, slot_a, test_motion(1.0, 1.0, 1.0));
+            super::super::paint(ui, slot_b, test_motion(0.0, 1.0, 1.0));
         });
         let image = harness.render().unwrap();
         let band = |slot: Rect| {
@@ -537,14 +551,231 @@ mod tests {
     }
 
     #[test]
+    fn all_green_has_no_red_fringe() {
+        let image = render_at(
+            3.0,
+            test_motion(1.0, 1.0, 1.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let core = egui::Rect::from_min_size(
+            egui::pos2(slot().left() + 12.0, slot().top() + 3.0),
+            egui::vec2(SLOT_WIDTH - 24.0, super::super::SPACE - 6.0),
+        );
+        let mut worst = i32::MIN;
+        for y in core.top() as u32..core.bottom() as u32 {
+            for x in core.left() as u32..core.right() as u32 {
+                let p = image.get_pixel(x, y);
+                worst = worst.max(i32::from(p[0]) - i32::from(p[1]));
+            }
+        }
+        assert!(
+            worst <= 10,
+            "all green has a red fringe: max(r - g) = {worst}"
+        );
+    }
+
+    #[test]
+    fn all_red_has_no_green_fringe() {
+        let image = render_at(
+            3.0,
+            test_motion(0.0, 1.0, 1.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let core = egui::Rect::from_min_size(
+            egui::pos2(slot().left() + 12.0, slot().top() + 3.0),
+            egui::vec2(SLOT_WIDTH - 24.0, super::super::SPACE - 6.0),
+        );
+        let mut worst = i32::MIN;
+        for y in core.top() as u32..core.bottom() as u32 {
+            for x in core.left() as u32..core.right() as u32 {
+                let p = image.get_pixel(x, y);
+                worst = worst.max(i32::from(p[1]) - i32::from(p[0]));
+            }
+        }
+        assert!(
+            worst <= 10,
+            "all red has a green fringe: max(g - r) = {worst}"
+        );
+    }
+
+    #[test]
+    fn a_third_green_a_third_red_and_a_third_empty() {
+        let image = render_at(
+            3.0,
+            test_motion(1.0 / 3.0, 2.0 / 3.0, 0.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let green = mean_rgba(&image, inner_band(0.08, 0.26));
+        let red = mean_rgba(&image, inner_band(0.40, 0.60));
+        let empty = mean_rgba(&image, inner_band(0.72, 0.90));
+        assert!(green[1] > green[0] + 8.0, "left third is green: {green:?}");
+        assert!(red[0] > red[1] + 8.0, "middle third is red: {red:?}");
+        assert!(
+            (empty[0] - empty[1]).abs() < 12.0,
+            "right third is empty glass: {empty:?}"
+        );
+        assert!(
+            empty[0] < red[0] - 8.0,
+            "right third is not red: empty {empty:?}, red {red:?}"
+        );
+    }
+
+    #[test]
+    fn a_twentieth_red_segment_stays_visible() {
+        let image = render_at(
+            3.0,
+            test_motion(0.95, 1.0, 0.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let center_y = slot().top() + super::super::SPACE * 0.5;
+        let red = mean_rgba(
+            &image,
+            egui::Rect::from_min_size(
+                egui::pos2(slot().left() + 386.0, center_y - 2.0),
+                egui::vec2(6.0, 4.0),
+            ),
+        );
+        assert!(red[0] > red[1] + 8.0, "the last 1/20 is red: {red:?}");
+    }
+
+    #[test]
+    fn a_segmented_tube_has_no_black_band_at_the_seam() {
+        let image = render_at(
+            3.0,
+            test_motion(0.5, 1.0, 0.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let center_y = slot().top() + super::super::SPACE * 0.5;
+        let brightness = |local_x: f32| -> f64 {
+            let mean = mean_rgba(
+                &image,
+                egui::Rect::from_center_size(
+                    egui::pos2(slot().left() + local_x, center_y),
+                    egui::vec2(3.0, 4.0),
+                ),
+            );
+            mean[0].max(mean[1]).max(mean[2])
+        };
+        let mut green_ref = 0.0;
+        let mut red_ref = 0.0;
+        let mut n = 0.0;
+        for x in (60..=130).step_by(10) {
+            green_ref += brightness(x as f32);
+            red_ref += brightness((x + 220) as f32);
+            n += 1.0;
+        }
+        green_ref /= n;
+        red_ref /= n;
+        let mut seam_min = f64::MAX;
+        for x in (150..=250).step_by(2) {
+            seam_min = seam_min.min(brightness(x as f32));
+        }
+        let floor = green_ref.min(red_ref) * 0.5;
+        assert!(
+            seam_min >= floor,
+            "dark band at seam: {seam_min} under {floor} (green {green_ref}, red {red_ref})"
+        );
+    }
+
+    #[test]
+    fn two_boil_frames_a_few_seconds_apart_differ() {
+        let motion = test_motion(1.0 / 3.0, 2.0 / 3.0, 0.0);
+        let earlier = render_at(2.0, motion, SLOT_WIDTH, theme::Mode::Dark);
+        let later = render_at(5.5, motion, SLOT_WIDTH, theme::Mode::Dark);
+        let region = egui::Rect::from_min_size(
+            egui::pos2(slot().left() + 20.0, slot().top() + 2.0),
+            egui::vec2(SLOT_WIDTH - 40.0, super::super::SPACE - 4.0),
+        );
+        let mut changed = 0usize;
+        for y in region.top() as u32..region.bottom() as u32 {
+            for x in region.left() as u32..region.right() as u32 {
+                let a = earlier.get_pixel(x, y);
+                let b = later.get_pixel(x, y);
+                let diff = (0..3)
+                    .map(|i| i32::from(a[i]).abs_diff(i32::from(b[i])))
+                    .max()
+                    .unwrap_or(0);
+                if diff > 6 {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 100, "boil frames barely differ: {changed} pixels");
+    }
+
+    #[test]
+    fn frames_at_zero_and_three_thousand_six_hundred_seconds_match() {
+        for motion in [
+            test_motion(1.0 / 3.0, 2.0 / 3.0, 0.0),
+            test_motion(1.0, 1.0, 1.0),
+        ] {
+            let start = render_at(0.0, motion, SLOT_WIDTH, theme::Mode::Dark);
+            let wrap = render_at(3600.0, motion, SLOT_WIDTH, theme::Mode::Dark);
+            assert_eq!(
+                start.as_raw(),
+                wrap.as_raw(),
+                "shader cycle does not wrap after 3600 s"
+            );
+        }
+    }
+
+    #[test]
+    fn flow_at_dir_minus_one_mirrors_dir_plus_one() {
+        let plus = render_at(
+            4.0,
+            test_motion(1.0, 1.0, 1.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let minus = render_at(
+            4.0,
+            test_motion(1.0, 1.0, -1.0),
+            SLOT_WIDTH,
+            theme::Mode::Dark,
+        );
+        let slot = slot();
+        let region = egui::Rect::from_min_size(
+            egui::pos2(slot.left() + SLOT_WIDTH * 0.15, slot.top() + 3.0),
+            egui::vec2(SLOT_WIDTH * 0.70, super::super::SPACE - 6.0),
+        );
+        let mut flipped = 0.0_f64;
+        let mut unflipped = 0.0_f64;
+        let mut count = 0.0_f64;
+        for y in region.top() as u32..region.bottom() as u32 {
+            for x in region.left() as u32..region.right() as u32 {
+                let p = plus.get_pixel(x, y);
+                let m = minus.get_pixel(x, y);
+                let local = x as f32 - slot.left();
+                let mirror_x = (slot.left() + SLOT_WIDTH - 1.0 - local) as u32;
+                let fm = minus.get_pixel(mirror_x, y);
+                for i in 0..3 {
+                    flipped += f64::from(i32::from(p[i]).abs_diff(i32::from(fm[i])));
+                    unflipped += f64::from(i32::from(p[i]).abs_diff(i32::from(m[i])));
+                }
+                count += 1.0;
+            }
+        }
+        flipped /= count;
+        unflipped /= count;
+        assert!(
+            flipped < unflipped * 0.75,
+            "dir -1 is not the mirror of dir +1: flipped {flipped}, unflipped {unflipped}"
+        );
+    }
+
+    #[test]
     fn a_vessel_half_outside_the_window_is_cut_not_stretched() {
-        use xade_proof::CheckStatus;
         let slot = Rect::from_min_size(
             egui::pos2(-80.0, 10.0),
             egui::vec2(200.0, super::super::SPACE),
         );
         let mut harness = gpu_harness(130.0, 60.0, theme::Mode::Dark, move |ui| {
-            super::super::paint(ui, slot, test_motion(CheckStatus::Passed, None, 1.0, 0.0));
+            super::super::paint(ui, slot, test_motion(1.0, 1.0, 1.0));
         });
         let image = harness.render().unwrap();
         let y = 10 + (super::super::SPACE / 2.0) as u32;
@@ -586,14 +817,13 @@ mod tests {
 
     #[test]
     fn a_vessel_fills_its_slot_at_any_width() {
-        use xade_proof::CheckStatus;
         for width in [120.0, 300.0, 720.0] {
             let slot = Rect::from_min_size(
                 egui::pos2(10.0, 10.0),
                 egui::vec2(width, super::super::SPACE),
             );
             let mut harness = gpu_harness(width + 20.0, 40.0, theme::Mode::Dark, move |ui| {
-                super::super::paint(ui, slot, test_motion(CheckStatus::Passed, None, 1.0, 0.0));
+                super::super::paint(ui, slot, test_motion(1.0, 1.0, 1.0));
             });
             let image = harness.render().unwrap();
             let y = slot.center().y as u32;
@@ -608,39 +838,6 @@ mod tests {
     }
 
     #[test]
-    fn a_color_mix_has_no_black_band() {
-        use xade_proof::CheckStatus;
-        let slot = |row: usize| {
-            Rect::from_min_size(
-                egui::pos2(10.0, 10.0 + 30.0 * row as f32),
-                egui::vec2(400.0, super::super::SPACE),
-            )
-        };
-        let mut harness = gpu_harness(420.0, 100.0, theme::Mode::Dark, move |ui| {
-            for (row, mix_t) in [0.0, 0.5, 1.0].into_iter().enumerate() {
-                super::super::paint(
-                    ui,
-                    slot(row),
-                    test_motion(CheckStatus::Passed, Some(CheckStatus::Failed), 1.0, mix_t),
-                );
-            }
-        });
-        let image = harness.render().unwrap();
-        let brightest = |row: usize, x: f32| {
-            let center = slot(row).center();
-            let column = Rect::from_center_size(egui::pos2(x, center.y), egui::vec2(6.0, 4.0));
-            let mean = mean_rgba(&image, column);
-            mean[0].max(mean[1])
-        };
-        for step in 0..60 {
-            let x = slot(0).left() + 20.0 + step as f32 * 6.0;
-            let floor = brightest(0, x).min(brightest(2, x)) * 0.5;
-            let mixed = brightest(1, x);
-            assert!(mixed >= floor, "dark band at {x}: {mixed} under {floor}");
-        }
-    }
-
-    #[test]
     fn shader_time_wraps_after_one_whole_cycle() {
         assert_eq!(time_uniform(0.0), 0.0);
         assert_eq!(time_uniform(3599.5), 3599.5);
@@ -649,45 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_color_mix_starts_old_and_ends_new() {
-        use xade_proof::CheckStatus;
-        let slot_old = Rect::from_min_size(
-            egui::pos2(10.0, 10.0),
-            egui::vec2(230.0, super::super::SPACE),
-        );
-        let slot_new = Rect::from_min_size(
-            egui::pos2(270.0, 10.0),
-            egui::vec2(230.0, super::super::SPACE),
-        );
-        let mut harness = gpu_harness(520.0, 60.0, theme::Mode::Dark, move |ui| {
-            super::super::paint(
-                ui,
-                slot_old,
-                test_motion(CheckStatus::Passed, Some(CheckStatus::Failed), 1.0, 0.0),
-            );
-            super::super::paint(
-                ui,
-                slot_new,
-                test_motion(CheckStatus::Passed, Some(CheckStatus::Failed), 1.0, 1.0),
-            );
-        });
-        let image = harness.render().unwrap();
-        let band = |slot: Rect| {
-            Rect::from_min_size(
-                egui::pos2(slot.left() + slot.width() * 0.2, slot.top() + 2.0),
-                egui::vec2(slot.width() * 0.6, slot.height() - 4.0),
-            )
-        };
-        let old = mean_rgba(&image, band(slot_old));
-        let new = mean_rgba(&image, band(slot_new));
-        assert!(old[3] > 10.0 && new[3] > 10.0, "{old:?} {new:?}");
-        assert!(old[0] > old[1], "mix_t 0 is the old red: {old:?}");
-        assert!(new[1] > new[0], "mix_t 1 is the new green: {new:?}");
-    }
-
-    #[test]
     fn gpu_vessel_honours_egui_opacity() {
-        use xade_proof::CheckStatus;
         let slot = Rect::from_min_size(
             egui::pos2(10.0, 10.0),
             egui::vec2(300.0, super::super::SPACE),
@@ -695,7 +854,7 @@ mod tests {
         let render = |opacity: f32| {
             let mut harness = gpu_harness(320.0, 40.0, theme::Mode::Dark, move |ui| {
                 ui.set_opacity(opacity);
-                super::super::paint(ui, slot, test_motion(CheckStatus::Passed, None, 1.0, 0.0));
+                super::super::paint(ui, slot, test_motion(1.0, 1.0, 1.0));
             });
             let image = harness.render().unwrap();
             mean_rgba(&image, slot)
@@ -712,49 +871,52 @@ mod tests {
     #[test]
     #[ignore = "writes vessel screenshots when XADE_SHOT_DIR is set"]
     fn vessel_gpu_screenshots() {
-        use xade_proof::CheckStatus;
         let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(std::path::PathBuf::from) else {
             return;
         };
         std::fs::create_dir_all(&dir).unwrap();
-        let mut cases: Vec<(&str, Motion)> = vec![
-            ("green", test_motion(CheckStatus::Passed, None, 1.0, 0.0)),
-            ("red", test_motion(CheckStatus::Failed, None, 1.0, 0.0)),
-            ("half", test_motion(CheckStatus::Passed, None, 0.5, 0.0)),
-            ("empty", test_motion(CheckStatus::NotRun, None, 0.0, 0.0)),
-        ];
-        for (name, mix_t) in [
-            ("mix 10%", 0.1),
-            ("mix 25%", 0.25),
-            ("mix 50%", 0.5),
-            ("mix 75%", 0.75),
-            ("mix 90%", 0.9),
-        ] {
-            cases.push((
-                name,
-                test_motion(CheckStatus::Passed, Some(CheckStatus::Failed), 1.0, mix_t),
-            ));
-        }
-        let mut filling = test_motion(CheckStatus::Passed, None, 0.6, 0.0);
-        filling.target = 1.0;
+        let mut filling = test_motion(0.5, 0.75, 1.0);
+        filling.target_fill = 1.0;
         filling.moving = true;
-        cases.push(("filling", filling));
+        let cases: Vec<(&str, &str, Motion)> = vec![
+            ("all-green", "all green", test_motion(1.0, 1.0, 1.0)),
+            ("all-red", "all red", test_motion(0.0, 1.0, 1.0)),
+            (
+                "green-red-empty",
+                "1/3 green + 1/3 red + 1/3 empty",
+                test_motion(1.0 / 3.0, 2.0 / 3.0, 0.0),
+            ),
+            ("thin-red", "1/20 red", test_motion(0.95, 1.0, 0.0)),
+            ("half-green", "1/2 green", test_motion(0.5, 0.5, 0.0)),
+            (
+                "all-red-reverse",
+                "all red, reverse flow",
+                test_motion(0.0, 1.0, -1.0),
+            ),
+            ("filling", "filling", filling),
+        ];
         for (mode_name, mode) in [("dark", theme::Mode::Dark), ("light", theme::Mode::Light)] {
+            for (slug, _, motion) in &cases {
+                let image = render_at(4.0, *motion, SLOT_WIDTH, mode);
+                image
+                    .save(dir.join(format!("vessel-{mode_name}-{slug}.png")))
+                    .unwrap();
+            }
             let row = 32.0;
             let height = row * cases.len() as f32 + 24.0;
-            let motions: Vec<(&str, Motion)> = cases
+            let motions: Vec<(&str, &str, Motion)> = cases
                 .iter()
-                .map(|(name, motion)| (*name, *motion))
+                .map(|(slug, label, motion)| (*slug, *label, *motion))
                 .collect();
             let mut harness = gpu_harness_at(2.0, 1160.0, height, mode, move |ui| {
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0.0, theme::card_fill());
-                for (i, (name, motion)) in motions.iter().enumerate() {
+                for (i, (_, label, motion)) in motions.iter().enumerate() {
                     let y = 12.0 + i as f32 * row;
                     ui.painter().text(
                         egui::pos2(20.0, y + super::super::SPACE * 0.5),
                         egui::Align2::LEFT_CENTER,
-                        *name,
+                        *label,
                         egui::FontId::proportional(11.0),
                         theme::text_muted(),
                     );

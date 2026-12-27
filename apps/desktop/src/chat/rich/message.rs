@@ -436,6 +436,7 @@ fn draw_checks(ui: &mut egui::Ui, source: &str, id: egui::Id) {
         report.cut,
         None,
         time::OffsetDateTime::UNIX_EPOCH,
+        None,
         id,
     );
 }

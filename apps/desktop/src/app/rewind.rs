@@ -662,6 +662,7 @@ impl App {
             m.role == Role::ToolResult
                 && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
         });
+        vm.check_state = xade_proof::CheckState::replay(&messages, vm.session.provider_id, &vm.cwd);
         vm.messages = messages;
         vm.changes = Default::default();
         vm.pending_permission = None;

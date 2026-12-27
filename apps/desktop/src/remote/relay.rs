@@ -806,6 +806,7 @@ fn cards_for_thread(
     }
     let mut result_cards = ResultCardCache::default();
     let mut facts = Vec::new();
+    let mut state = xade_proof::CheckState::default();
     for (start, end) in finished_turns(messages, busy) {
         let turn = &messages[start..=end];
         let files = match tree_in_turn(turn, changes) {
@@ -814,7 +815,7 @@ fn cards_for_thread(
         };
         let has_files = !files.is_empty();
         let code_changed = files.iter().any(|f| !is_docs_path(&f.path));
-        let data = result_cards.get(turn, cwd, session.provider_id, running);
+        let data = result_cards.get(turn, &mut state, cwd, session.provider_id, running);
         let kind = card_kind(has_files, code_changed, data, data.has_any_picture());
         facts.push(Fact {
             start,
@@ -836,7 +837,7 @@ fn cards_for_thread(
         if keep.is_some_and(|keep| !keep.contains(&end_seq)) {
             continue;
         }
-        let data = result_cards.get(turn, cwd, session.provider_id, running);
+        let data = result_cards.get_cached(turn, cwd, session.provider_id, running);
         let show_checks = matches!(kind, TurnCardKind::Full | TurnCardKind::Row);
         let checks = if show_checks {
             data.checks
@@ -5304,5 +5305,98 @@ mod tests {
         };
         assert_eq!(*at, 3_000);
         assert_eq!(*files_before, Some(3_000), "a source edit");
+    }
+
+    #[test]
+    fn a_skipped_turn_advances_check_state_for_a_kept_card() {
+        let cwd = Path::new("/w");
+        let sid = SessionId::new();
+        let session = created_session(WorkspaceId::new(), ProviderId::Claude);
+        let prompt1 = Uuid::new_v4();
+        let prompt2 = Uuid::new_v4();
+        let base = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(100);
+        let mut cd_call = card_message(sid, 2, Role::ToolCall, "");
+        cd_call.tool_name = Some("Bash".into());
+        cd_call.tool_use_id = Some("c1".into());
+        cd_call.tool_payload_json = Some(r#"{"command":"cd /other"}"#.into());
+        cd_call.created_at = base;
+        let mut cd_result = card_message(sid, 3, Role::ToolResult, "");
+        cd_result.tool_name = Some("Bash".into());
+        cd_result.tool_use_id = Some("c1".into());
+        cd_result.created_at = base + time::Duration::seconds(1);
+        let mut test_call = card_message(sid, 6, Role::ToolCall, "");
+        test_call.tool_name = Some("Bash".into());
+        test_call.tool_use_id = Some("c2".into());
+        test_call.tool_payload_json = Some(r#"{"command":"cargo test"}"#.into());
+        test_call.created_at = base + time::Duration::seconds(10);
+        let mut test_result = card_message(
+            sid,
+            7,
+            Role::ToolResult,
+            "test result: ok. 1 passed; 0 failed",
+        );
+        test_result.tool_name = Some("Bash".into());
+        test_result.tool_use_id = Some("c2".into());
+        test_result.created_at = base + time::Duration::seconds(11);
+        let mut reply = card_message(
+            sid,
+            8,
+            Role::Assistant,
+            "Done.\n\n```checks\npass | tests | Tests | cd /other && cargo test\n```",
+        );
+        reply.created_at = base + time::Duration::seconds(12);
+        let messages = vec![
+            Message {
+                id: prompt1,
+                ..card_message(sid, 1, Role::User, "first")
+            },
+            cd_call,
+            cd_result,
+            card_message(sid, 4, Role::Assistant, "Moved."),
+            Message {
+                id: prompt2,
+                ..card_message(sid, 5, Role::User, "test")
+            },
+            test_call,
+            test_result,
+            reply,
+        ];
+        let mut changes = HashMap::new();
+        changes.insert(
+            prompt1,
+            TurnChanges {
+                prompt_id: Some(prompt1),
+                files: vec![card_file(cwd, "first.rs", 1, 0, Owner::Own)],
+                ..Default::default()
+            },
+        );
+        changes.insert(
+            prompt2,
+            TurnChanges {
+                prompt_id: Some(prompt2),
+                files: vec![card_file(cwd, "second.rs", 1, 0, Owner::Own)],
+                ..Default::default()
+            },
+        );
+        let keep = HashSet::from([8_i64]);
+        let cards = cards_for_thread(
+            &session,
+            &messages,
+            cwd,
+            &changes,
+            false,
+            &mut ImageMap::default(),
+            Some(&keep),
+            &HashSet::new(),
+        );
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].prompt_id, prompt2.to_string());
+        assert_eq!(cards[0].checks.len(), 1);
+        assert_eq!(cards[0].checks[0].name, "tests");
+        assert_eq!(
+            cards[0].checks[0].status,
+            RemoteCheckStatus::Passed,
+            "the skipped turn still carried Claude into /other"
+        );
     }
 }

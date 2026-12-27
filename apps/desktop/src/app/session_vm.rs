@@ -54,6 +54,8 @@ pub struct SessionVm {
     pub changes: crate::chat::changes_summary::ChangesCache,
     /// Per-turn result-card data, computed once per finished turn.
     pub result_cards: crate::chat::result_card::ResultCardCache,
+    /// Incremental Claude folder / used-folder state for live tool events.
+    pub check_state: xade_proof::CheckState,
     /// Working tree at the start of the running turn, to find what the turn changed.
     pub turn_base: Option<std::sync::Arc<crate::chat::turn_files::Snapshot>>,
     /// A snapshot was requested for the running turn.

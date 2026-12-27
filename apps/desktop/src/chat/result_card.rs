@@ -2,13 +2,15 @@
 //! before/after preview, the files it changed and the next-step buttons.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{RichText, TextStyle};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xade_core::{Message, ProviderId, Role};
-use xade_proof::{parse_checks, starts_with_ci, CheckRow, CheckStatus, ChecksBlock, LastEdit};
+use xade_proof::{
+    parse_checks, starts_with_ci, CheckDir, CheckRow, CheckStatus, ChecksBlock, LastEdit,
+};
 
 use crate::chat::changes_summary::{self, FileChange, ReviewState, Source};
 use crate::chat::checks;
@@ -259,12 +261,18 @@ type MergedKey = (
     Option<(String, time::OffsetDateTime)>,
 );
 
-/// Per-turn result data, keyed by `(last message id, turn len)`, plus the current Full card's
-/// data after later turns' checks or local runs rerun the same checks.
+struct CachedCard {
+    data: TurnResultData,
+    state_before: xade_proof::CheckState,
+    state_after: xade_proof::CheckState,
+}
+
+/// Per-turn result data, keyed by `(last message id, turn len)`, plus the incremental check state
+/// before and after each turn and the current Full card's data after later turns' reruns.
 #[derive(Default)]
 pub struct ResultCardCache {
-    cards: HashMap<(Uuid, usize), TurnResultData>,
-    latest_merged: Option<(MergedKey, TurnResultData)>,
+    cards: HashMap<(Uuid, usize), CachedCard>,
+    latest_merged: Option<(MergedKey, xade_proof::CheckState, TurnResultData)>,
 }
 
 static EMPTY: TurnResultData = TurnResultData {
@@ -282,9 +290,47 @@ static EMPTY: TurnResultData = TurnResultData {
 };
 
 impl ResultCardCache {
-    /// The result data of a finished `turn`, computed once. `running` holds the tool calls whose
-    /// background command has not ended: clear the cache when it changes.
+    /// The result data of a finished `turn`, computed once and advancing `state` through the
+    /// turn. `running` holds the tool calls whose background command has not ended.
     pub fn get(
+        &mut self,
+        turn: &[Message],
+        state: &mut xade_proof::CheckState,
+        cwd: &Path,
+        provider: ProviderId,
+        running: &HashSet<String>,
+    ) -> &TurnResultData {
+        let Some(last) = turn.last() else {
+            return &EMPTY;
+        };
+        let key = (last.id, turn.len());
+        let reusable = self
+            .cards
+            .get(&key)
+            .is_some_and(|entry| entry.state_before == *state);
+        if !reusable {
+            let state_before = state.clone();
+            let mut state_after = state.clone();
+            let data = extract_with_state(turn, &mut state_after, cwd, provider, running);
+            self.cards.insert(
+                key,
+                CachedCard {
+                    data,
+                    state_before,
+                    state_after,
+                },
+            );
+            self.latest_merged = None;
+        }
+        let Some(entry) = self.cards.get(&key) else {
+            return &EMPTY;
+        };
+        *state = entry.state_after.clone();
+        &entry.data
+    }
+
+    /// The result data of `turn` when it was already computed by [`get`](Self::get).
+    pub fn get_cached(
         &mut self,
         turn: &[Message],
         cwd: &Path,
@@ -294,13 +340,17 @@ impl ResultCardCache {
         let Some(last) = turn.last() else {
             return &EMPTY;
         };
-        self.cards
-            .entry((last.id, turn.len()))
-            .or_insert_with(|| extract(turn, cwd, provider, running))
+        let key = (last.id, turn.len());
+        if !self.cards.contains_key(&key) {
+            let mut state = xade_proof::CheckState::default();
+            self.get(turn, &mut state, cwd, provider, running);
+        }
+        self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data)
     }
 
     /// Like [`get`](Self::get), then applies check runs and reports from `later` turns and
     /// `local_runs`, so a rerun of the same check changes the current Full card's rows in place.
+    #[allow(clippy::too_many_arguments)]
     pub fn get_with_later(
         &mut self,
         turn: &[Message],
@@ -310,25 +360,40 @@ impl ResultCardCache {
         provider: ProviderId,
         running: &HashSet<String>,
     ) -> &TurnResultData {
-        if later.is_empty() && local_runs.is_empty() {
-            return self.get(turn, cwd, provider, running);
-        }
         let Some(turn_last) = turn.last() else {
-            return self.get(turn, cwd, provider, running);
+            return &EMPTY;
         };
-        let key = (
+        let key = (turn_last.id, turn.len());
+        if !self.cards.contains_key(&key) {
+            let mut state = xade_proof::CheckState::default();
+            self.get(turn, &mut state, cwd, provider, running);
+        }
+        if later.is_empty() && local_runs.is_empty() {
+            return self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data);
+        }
+        let merged_key = (
             turn_last.id,
             turn.len(),
             later.last().map(|m| (m.id, later.len())),
             local_runs.len(),
             local_runs.last().map(|r| (r.id.clone(), r.ended_at)),
         );
+        let state_after = self
+            .cards
+            .get(&key)
+            .map(|entry| entry.state_after.clone())
+            .unwrap_or_default();
         let cached = self
             .latest_merged
             .as_ref()
-            .is_some_and(|(at, _)| *at == key);
+            .is_some_and(|(at, state, _)| *at == merged_key && *state == state_after);
         if !cached {
-            let mut merged = self.get(turn, cwd, provider, running).clone();
+            let mut merged = self
+                .cards
+                .get(&key)
+                .map(|entry| entry.data.clone())
+                .unwrap_or_default();
+            let mut later_state = state_after.clone();
             xade_proof::apply_later_turns(
                 &mut merged.checks,
                 turn.last().map(|m| m.created_at),
@@ -336,14 +401,18 @@ impl ResultCardCache {
                 local_runs,
                 provider,
                 running,
+                cwd,
+                &mut later_state,
             );
             merged.saw_failure = merged
                 .checks
                 .iter()
                 .any(|row| row.status == CheckStatus::Failed);
-            self.latest_merged = Some((key, merged));
+            self.latest_merged = Some((merged_key, state_after, merged));
         }
-        self.latest_merged.as_ref().map_or(&EMPTY, |(_, data)| data)
+        self.latest_merged
+            .as_ref()
+            .map_or(&EMPTY, |(_, _, data)| data)
     }
 }
 
@@ -382,9 +451,10 @@ fn drawer_height(
     let has_checks = checks_rows > 0 || checks_cut > 0;
     let has_files = files > 0;
     let has_error = error_height > 0.0;
+    let has_folders = mode.has_checks() && footer_folders_visible(data);
     let show_triggered = has_triggered_by && mode.has_checks();
     let show_updated = mode.has_checks() && data.last_updated().is_some();
-    let has_footer = show_triggered || show_updated;
+    let has_footer = has_folders || show_triggered || show_updated;
     if !has_checks && !has_files && !has_error && !has_footer {
         return 0.0;
     }
@@ -411,6 +481,9 @@ fn drawer_height(
     if has_footer {
         if has_checks || has_files || has_error {
             height += CHECKS_FILES_DIVIDER;
+        }
+        if has_folders {
+            height += CHECK_DIR_HEIGHT;
         }
         if show_triggered {
             height += TRIGGERED_BY_HEIGHT;
@@ -512,9 +585,13 @@ fn drawer_content_width(available_width: f32) -> f32 {
 
 /// The room between the expanded checks and files, with the line in its middle.
 const CHECKS_FILES_DIVIDER: f32 = 13.0;
-/// The fixed row heights of the "Triggered by" and "Last updated" footer lines.
+/// The fixed row heights of the folder, "Triggered by" and "Last updated" footer lines.
+const CHECK_DIR_HEIGHT: f32 = 18.0;
 const TRIGGERED_BY_HEIGHT: f32 = 18.0;
 const LAST_UPDATED_HEIGHT: f32 = 16.0;
+/// The folder-row icon size and the gap after it.
+const CHECK_DIR_ICON: f32 = 12.0;
+const CHECK_DIR_GAP: f32 = 4.0;
 /// The fixed room under the single card vessel, open or closed.
 const VESSEL_BOTTOM_MARGIN: f32 = 6.0;
 
@@ -528,56 +605,48 @@ fn card_vessel_height(data: &TurnResultData, mode: CardMode) -> f32 {
     }
 }
 
-/// The aggregate vessel state `(status, half)`: color from finished rows only, red on any
-/// confirmed failure, green only when every finished row is confirmed passed (or not run) with
-/// at least one passed, half full while any check is in progress; empty otherwise.
+/// The aggregate vessel proportions: confirmed passes fill green from the left, failures fill red
+/// after them, every other row (and any loading or running row) leaves its share empty.
 fn card_vessel_state(
     rows: &[CheckRow],
     workspace_last_edit: Option<LastEdit>,
     app_started_at: OffsetDateTime,
     checks_loading: bool,
     running_checks: &[String],
-) -> (CheckStatus, bool) {
-    let shown = |row: &CheckRow| row.shown_status(workspace_last_edit, app_started_at);
-    let loading: Vec<bool> = rows
-        .iter()
-        .map(|row| checks::check_loading(row, checks_loading, app_started_at))
-        .collect();
-    let statuses: Vec<CheckStatus> = rows.iter().map(shown).collect();
-    let in_progress: Vec<bool> = rows
-        .iter()
-        .zip(&statuses)
-        .enumerate()
-        .map(|(i, (row, status))| {
-            !loading[i] && checks::check_in_progress(row, *status, running_checks)
-        })
-        .collect();
-    let half = in_progress.iter().any(|running| *running);
-    if statuses
-        .iter()
-        .enumerate()
-        .any(|(i, status)| !loading[i] && *status == CheckStatus::Failed)
-    {
-        return (CheckStatus::Failed, half);
+) -> vessel::VesselTargets {
+    let total = rows.len();
+    if total == 0 {
+        return vessel::VesselTargets {
+            green_end: 0.0,
+            fill_end: 0.0,
+        };
     }
-    let mut any_passed = false;
-    for (i, status) in statuses.iter().enumerate() {
-        if in_progress[i] {
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for row in rows {
+        let is_loading = checks::check_loading(row, checks_loading, app_started_at);
+        let shown = row.shown_status(workspace_last_edit, app_started_at);
+        let is_in_progress = !is_loading && checks::check_in_progress(row, shown, running_checks);
+        if is_loading || is_in_progress {
             continue;
         }
-        if loading[i] {
-            return (CheckStatus::NotRun, half);
-        }
-        match status {
-            CheckStatus::Passed => any_passed = true,
-            CheckStatus::NotRun => {}
-            _ => return (CheckStatus::NotRun, half),
+        match shown {
+            CheckStatus::Failed => failed += 1,
+            CheckStatus::Passed if row.wrong_checkout.is_some() => {}
+            CheckStatus::Passed => passed += 1,
+            CheckStatus::NotRun
+            | CheckStatus::OutOfDate
+            | CheckStatus::NotConfirmed
+            | CheckStatus::PassedReported
+            | CheckStatus::Ran
+            | CheckStatus::Stopped
+            | CheckStatus::Running => {}
         }
     }
-    if any_passed {
-        (CheckStatus::Passed, half)
-    } else {
-        (CheckStatus::NotRun, half)
+    let total = total as f32;
+    vessel::VesselTargets {
+        green_end: passed as f32 / total,
+        fill_end: (passed + failed) as f32 / total,
     }
 }
 
@@ -595,13 +664,32 @@ fn checks_expanded_height(rows: usize, cut: usize) -> f32 {
     height
 }
 
+#[cfg(test)]
 fn extract(
     turn: &[Message],
     cwd: &Path,
     provider: ProviderId,
     running: &HashSet<String>,
 ) -> TurnResultData {
-    let summary = xade_proof::evaluate_block(turn, provider, running, extract_checks_report(turn));
+    let mut state = xade_proof::CheckState::default();
+    extract_with_state(turn, &mut state, cwd, provider, running)
+}
+
+fn extract_with_state(
+    turn: &[Message],
+    state: &mut xade_proof::CheckState,
+    cwd: &Path,
+    provider: ProviderId,
+    running: &HashSet<String>,
+) -> TurnResultData {
+    let summary = xade_proof::evaluate_block(
+        turn,
+        provider,
+        running,
+        extract_checks_report(turn),
+        cwd,
+        state,
+    );
     let only_checks = reply_is_only_checks(turn);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
     TurnResultData {
@@ -898,6 +986,7 @@ fn closed_items(
     statuses: &[CheckStatus],
     checks_loading: bool,
     app_started_at: OffsetDateTime,
+    cwd: Option<&Path>,
 ) -> Vec<ClosedItem> {
     let t = &crate::i18n::t().chat;
     let mut groups = std::collections::BTreeMap::<ClosedState, Vec<&CheckRow>>::new();
@@ -907,7 +996,14 @@ fn closed_items(
             loading_rows.push(row);
             continue;
         }
-        groups.entry(closed_state(*status)).or_default().push(row);
+        let state = if row.wrong_checkout.is_some()
+            && matches!(status, CheckStatus::Passed | CheckStatus::PassedReported)
+        {
+            ClosedState::OutOfDate
+        } else {
+            closed_state(*status)
+        };
+        groups.entry(state).or_default().push(row);
     }
     let mut items: Vec<ClosedItem> = groups
         .into_iter()
@@ -921,39 +1017,45 @@ fn closed_items(
                 ClosedState::Stopped => t.checks_count_stopped,
                 ClosedState::NotRun => t.checks_count_not_run,
             };
-            let tooltip = group
-                .iter()
-                .map(|row| match checks::duration_tooltip(row) {
+            let mut lines = Vec::new();
+            for row in &group {
+                lines.push(match checks::duration_tooltip(row) {
                     Some(duration) => format!("{}\n{duration}", row.name),
                     None => row.name.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+                });
+                lines.extend(checks::row_tips(row, cwd));
+            }
             ClosedItem {
                 status: closed_state_status(state),
                 loading: false,
                 label: word(group.len()),
-                tooltip,
+                tooltip: lines.join("\n"),
             }
         })
         .collect();
     if !loading_rows.is_empty() {
-        let tooltip = loading_rows
-            .iter()
-            .map(|row| match checks::duration_tooltip(row) {
+        let mut lines = Vec::new();
+        for row in &loading_rows {
+            lines.push(match checks::duration_tooltip(row) {
                 Some(duration) => format!("{}\n{duration}", row.name),
                 None => row.name.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            });
+            lines.extend(checks::row_tips(row, cwd));
+        }
         items.push(ClosedItem {
             status: CheckStatus::NotRun,
             loading: true,
             label: t.checks_loading.to_string(),
-            tooltip,
+            tooltip: lines.join("\n"),
         });
     }
     items
+}
+
+fn closed_rows_folder_tip(rows: &[CheckRow], cwd: Option<&Path>) -> Option<String> {
+    rows.iter()
+        .find_map(|row| checks::wrong_checkout_tip(row, cwd))
+        .or_else(|| rows.iter().find_map(|row| checks::foreign_tip(row, cwd)))
 }
 
 /// A count's width: its mark, or the loading ring while running, and its text.
@@ -1060,16 +1162,24 @@ fn paint_closed_item(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, item: &C
 
 /// The closed row's counts, each in full, scrolling sideways in `rect` when they do not fit. A
 /// plain wheel still scrolls the chat. Returns where the scroll bar is, if there is one.
+const FOLDER_MARK: f32 = 14.0;
+
 fn show_closed_items(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     card: Uuid,
     items: &[ClosedItem],
+    folder_tip: Option<&str>,
 ) -> Option<egui::Rect> {
     const BAR: f32 = 6.0;
     // A pixel each side, for the smoothed edge of the first mark.
     let area = rect.expand2(egui::vec2(1.0, 0.0));
-    let width = closed_items_width(ui, items) + 2.0;
+    let folder_space = if folder_tip.is_some() {
+        FOLDER_MARK + CHECK_ITEM_GAP
+    } else {
+        0.0
+    };
+    let width = closed_items_width(ui, items) + folder_space + 2.0;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
     child.spacing_mut().scroll = egui::style::ScrollStyle {
         bar_width: BAR,
@@ -1085,6 +1195,26 @@ fn show_closed_items(
             let (content, _) =
                 ui.allocate_exact_size(egui::vec2(width, area.height()), egui::Sense::hover());
             let mut x = content.left() + 1.0;
+            if let Some(tip) = folder_tip {
+                let folder_rect = egui::Rect::from_min_size(
+                    egui::pos2(x, content.center().y - FOLDER_MARK / 2.0),
+                    egui::vec2(FOLDER_MARK, FOLDER_MARK),
+                );
+                controls::paint_centered_glyph(
+                    ui,
+                    folder_rect,
+                    icons::FOLDER,
+                    FOLDER_MARK,
+                    theme::indicator_warn(),
+                );
+                ui.interact(
+                    folder_rect,
+                    egui::Id::unique(("result_check_folder", card)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(tip);
+                x += folder_space;
+            }
             for (i, item) in items.iter().enumerate() {
                 let width = closed_item_width(ui, item);
                 let rect = egui::Rect::from_min_size(
@@ -1557,8 +1687,15 @@ fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
         &statuses,
         view.checks_loading,
         view.app_started_at,
+        Some(view.cwd),
     );
+    let folder_width = if closed_rows_folder_tip(&view.data.checks, Some(view.cwd)).is_some() {
+        FOLDER_MARK + CHECK_ITEM_GAP
+    } else {
+        0.0
+    };
     (closed_items_width(ui, &items)
+        + folder_width
         + changes_summary::CARD_GAP
         + (wide.right() - right.left_edge)
         + 2.0 * changes_summary::CARD_ROW_PAD)
@@ -1684,8 +1821,10 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             &statuses,
             view.checks_loading,
             view.app_started_at,
+            Some(view.cwd),
         );
-        scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items);
+        let folder_tip = closed_rows_folder_tip(&view.data.checks, Some(view.cwd));
+        scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items, folder_tip.as_deref());
     }
 
     if has_files {
@@ -1772,7 +1911,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         changes_summary::set_expanded(ui.ctx(), view.id, *open);
     }
     if let Some((area, slot, _)) = vessel {
-        let (status, half) = card_vessel_state(
+        let targets = card_vessel_state(
             &view.data.checks,
             view.workspace_last_edit,
             view.app_started_at,
@@ -1783,8 +1922,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             ui,
             egui::Id::unique(("result_vessel", view.id)),
             row_rect.union(area),
-            status,
-            half,
+            targets,
         );
         vessel::paint(ui, slot, motion);
     }
@@ -1809,7 +1947,12 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         .has_checks()
         .then(|| view.data.last_updated())
         .flatten();
-    let has_footer = triggered_by.is_some() || last_updated.is_some();
+    let folders = view
+        .mode
+        .has_checks()
+        .then(|| footer_folders(&view.data.checks))
+        .flatten();
+    let has_footer = folders.is_some() || triggered_by.is_some() || last_updated.is_some();
     if progress > 0.0 && (has_checks || has_files || has_error || has_footer) {
         let show_all = changes_summary::shows_all(ui.ctx(), view.id);
         let content_width = (ui.available_width() - 2.0 * changes_summary::CARD_ROW_PAD).max(1.0);
@@ -1848,6 +1991,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.data.checks_cut,
                     view.workspace_last_edit,
                     view.app_started_at,
+                    Some(view.cwd),
                     view.current,
                     view.busy,
                     can_ask_agent,
@@ -1902,6 +2046,9 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                 if has_checks || has_files || has_error {
                     drawer_divider(ui);
                 }
+                if let Some(folders) = &folders {
+                    folder_row(ui, view.id, folders, view.cwd);
+                }
                 if let Some((provider, model, created_at)) = triggered_by {
                     triggered_by_row(ui, view.id, provider, model, created_at);
                 }
@@ -1912,6 +2059,339 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         });
     }
     out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FooterFolderKind {
+    Session,
+    Foreign(PathBuf),
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FooterFolderBranch {
+    dir: Option<PathBuf>,
+    branches: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FooterFolderEntry {
+    kind: FooterFolderKind,
+    folders: Vec<FooterFolderBranch>,
+    latest_branch: Option<String>,
+    latest_rank: Option<(Option<OffsetDateTime>, usize)>,
+    foreign: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FooterFolders {
+    entries: Vec<FooterFolderEntry>,
+    any_foreign: bool,
+}
+
+fn footer_folders_visible(data: &TurnResultData) -> bool {
+    data.checks.iter().any(|row| row.dir.is_some())
+}
+
+fn footer_folders(rows: &[CheckRow]) -> Option<FooterFolders> {
+    let mut entries: Vec<FooterFolderEntry> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(dir) = &row.dir else {
+            continue;
+        };
+        let kind = match dir {
+            CheckDir::Known(path) if row.foreign => FooterFolderKind::Foreign(path.clone()),
+            CheckDir::Known(_) => FooterFolderKind::Session,
+            CheckDir::Unknown => FooterFolderKind::Unknown,
+        };
+        let pos = entries
+            .iter()
+            .position(|entry| match (&entry.kind, &kind) {
+                (FooterFolderKind::Session, FooterFolderKind::Session) => true,
+                (FooterFolderKind::Foreign(a), FooterFolderKind::Foreign(b)) => a == b,
+                (FooterFolderKind::Unknown, FooterFolderKind::Unknown) => true,
+                _ => false,
+            })
+            .unwrap_or_else(|| {
+                entries.push(FooterFolderEntry {
+                    kind: kind.clone(),
+                    folders: Vec::new(),
+                    latest_branch: None,
+                    latest_rank: None,
+                    foreign: matches!(
+                        kind,
+                        FooterFolderKind::Foreign(_) | FooterFolderKind::Unknown
+                    ),
+                });
+                entries.len() - 1
+            });
+        let entry = &mut entries[pos];
+        match dir {
+            CheckDir::Known(path) => {
+                let folder = entry
+                    .folders
+                    .iter()
+                    .position(|folder| folder.dir.as_ref() == Some(path))
+                    .unwrap_or_else(|| {
+                        entry.folders.push(FooterFolderBranch {
+                            dir: Some(path.clone()),
+                            branches: Vec::new(),
+                        });
+                        entry.folders.len() - 1
+                    });
+                if let Some(branch) = row.branch.as_deref().filter(|b| !b.is_empty()) {
+                    if !entry.folders[folder]
+                        .branches
+                        .iter()
+                        .any(|old| old == branch)
+                    {
+                        entry.folders[folder].branches.push(branch.to_string());
+                    }
+                }
+            }
+            CheckDir::Unknown => {
+                if entry.folders.is_empty() {
+                    entry.folders.push(FooterFolderBranch {
+                        dir: None,
+                        branches: Vec::new(),
+                    });
+                }
+            }
+        }
+        let rank = (row.ended_at.or(row.started_at), index);
+        if entry.latest_rank.as_ref().is_none_or(|old| rank > *old) {
+            entry.latest_rank = Some(rank);
+            entry.latest_branch = row.branch.clone().filter(|b| !b.is_empty());
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let any_foreign = entries.iter().any(|entry| entry.foreign);
+    Some(FooterFolders {
+        entries,
+        any_foreign,
+    })
+}
+
+fn footer_folder_display(path: &Path, cwd: &Path) -> String {
+    if path == cwd {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+    } else {
+        checks::short_dir(path, Some(cwd))
+    }
+}
+
+fn footer_entry_folder_text(entry: &FooterFolderEntry, cwd: &Path) -> String {
+    match &entry.kind {
+        FooterFolderKind::Unknown => String::new(),
+        FooterFolderKind::Foreign(path) => footer_folder_display(path, cwd),
+        FooterFolderKind::Session => {
+            let paths: Vec<&Path> = entry
+                .folders
+                .iter()
+                .filter_map(|folder| folder.dir.as_deref())
+                .collect();
+            let path = if paths.len() == 1 { paths[0] } else { cwd };
+            footer_folder_display(path, cwd)
+        }
+    }
+}
+
+fn footer_folders_tooltip(folders: &FooterFolders, t: &crate::i18n::chat::Strings) -> String {
+    let single = folders.entries.len() == 1;
+    let mut lines = Vec::new();
+    for entry in &folders.entries {
+        match &entry.kind {
+            FooterFolderKind::Unknown => {
+                lines.push(if single {
+                    t.checks_unknown_dir_tip.to_string()
+                } else {
+                    t.checks_folder_unknown.to_string()
+                });
+            }
+            FooterFolderKind::Foreign(path) => {
+                let branches: Vec<&str> = entry
+                    .folders
+                    .iter()
+                    .flat_map(|folder| folder.branches.iter().map(String::as_str))
+                    .collect();
+                if branches.is_empty() {
+                    lines.push(path.display().to_string());
+                } else {
+                    for branch in branches {
+                        lines.push(format!("{} \u{00b7} {branch}", path.display()));
+                    }
+                }
+                if single {
+                    lines.push(t.checks_folder_foreign_note.to_string());
+                }
+            }
+            FooterFolderKind::Session => {
+                for folder in &entry.folders {
+                    let Some(path) = &folder.dir else {
+                        continue;
+                    };
+                    if folder.branches.is_empty() {
+                        lines.push(path.display().to_string());
+                    } else {
+                        for branch in &folder.branches {
+                            lines.push(format!("{} \u{00b7} {branch}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn middle_truncate_with(text: &str, max_width: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let ell = "\u{2026}";
+    if max_width < measure(ell) {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 1 {
+        return ell.to_string();
+    }
+    for keep in (1..chars.len()).rev() {
+        let start = keep.div_ceil(2);
+        let end = keep - start;
+        let mut candidate: String = chars[..start].iter().collect();
+        candidate.push('\u{2026}');
+        candidate.extend(chars[chars.len() - end..].iter());
+        if measure(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    ell.to_string()
+}
+
+fn end_truncate_with(text: &str, max_width: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let ell = "\u{2026}";
+    if max_width < measure(ell) {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (1..chars.len()).rev() {
+        let mut candidate: String = chars[..keep].iter().collect();
+        candidate.push('\u{2026}');
+        if measure(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    ell.to_string()
+}
+
+fn fit_footer_label(
+    folder: &str,
+    branch: Option<&str>,
+    max_width: f32,
+    measure: &dyn Fn(&str) -> f32,
+) -> String {
+    let Some(branch) = branch.filter(|branch| !branch.is_empty()) else {
+        return middle_truncate_with(folder, max_width, measure);
+    };
+    let suffix = format!(" \u{00b7} {} {branch}", icons::GIT_BRANCH);
+    if measure(folder) + measure(&suffix) <= max_width {
+        return format!("{folder}{suffix}");
+    }
+    let ell_width = measure("\u{2026}");
+    let suffix_width = measure(&suffix);
+    if max_width >= suffix_width + ell_width {
+        let folder_budget = max_width - suffix_width;
+        return format!(
+            "{}{suffix}",
+            middle_truncate_with(folder, folder_budget, measure)
+        );
+    }
+    let prefix = if max_width >= ell_width {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    let prefix_width = measure(prefix);
+    let sep = " \u{00b7} ";
+    let branch_icon = format!("{} ", icons::GIT_BRANCH);
+    let overhead = measure(sep) + measure(&branch_icon);
+    let branch_budget = max_width - prefix_width - overhead;
+    if branch_budget >= ell_width {
+        let short_branch = end_truncate_with(branch, branch_budget, measure);
+        format!("{prefix}{sep}{branch_icon}{short_branch}")
+    } else {
+        middle_truncate_with(folder, max_width, measure)
+    }
+}
+
+fn folder_row(ui: &mut egui::Ui, id: Uuid, folders: &FooterFolders, cwd: &Path) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, CHECK_DIR_HEIGHT), egui::Sense::hover());
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("result_folder_row", id)),
+        egui::Sense::hover(),
+    );
+    let t = &crate::i18n::t().chat;
+    let font = TextStyle::Small.resolve(ui.style());
+    let muted = theme::text_muted();
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - CHECK_DIR_ICON / 2.0),
+        egui::Vec2::splat(CHECK_DIR_ICON),
+    );
+    let icon_color = if folders.any_foreign {
+        theme::indicator_warn()
+    } else {
+        muted
+    };
+    controls::paint_centered_glyph(ui, icon_rect, icons::FOLDER, CHECK_DIR_ICON, icon_color);
+    let text_x = icon_rect.right() + CHECK_DIR_GAP;
+    let max_width = (rect.right() - text_x).max(0.0);
+    let (folder, branch) = if folders.entries.len() == 1 {
+        let entry = &folders.entries[0];
+        let folder = match &entry.kind {
+            FooterFolderKind::Unknown => t.checks_folder_unknown.to_string(),
+            FooterFolderKind::Foreign(_) | FooterFolderKind::Session => {
+                footer_entry_folder_text(entry, cwd)
+            }
+        };
+        let branch = match entry.kind {
+            FooterFolderKind::Unknown => None,
+            _ => entry.latest_branch.as_deref(),
+        };
+        (folder, branch)
+    } else {
+        ((t.checks_folders_count)(folders.entries.len()), None)
+    };
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), muted)
+            .size()
+            .x
+    };
+    let label = fit_footer_label(&folder, branch, max_width, &measure);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_no_wrap(label, font, muted));
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(text_x, rect.top()),
+        egui::pos2(rect.right(), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(clip).galley(
+        egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        muted,
+    );
+    let tooltip = footer_folders_tooltip(folders, t);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &tooltip));
+    let _ = response.on_hover_text(tooltip);
 }
 
 /// The provider's CLI display name, as its provider implementation reports it.
@@ -2375,6 +2855,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         }
     }
 
@@ -2680,6 +3165,11 @@ mod tests {
                     was_failing: false,
                     output_call: None,
                     tree: None,
+                    dir: None,
+                    foreign: false,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
+                    branch: None,
                 },
                 CheckRow {
                     status: CheckStatus::Failed,
@@ -2693,6 +3183,11 @@ mod tests {
                     was_failing: false,
                     output_call: None,
                     tree: None,
+                    dir: None,
+                    foreign: false,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
+                    branch: None,
                 },
             ],
             ..TurnResultData::default()
@@ -2889,6 +3384,11 @@ mod tests {
                         was_failing: false,
                         output_call: None,
                         tree: None,
+                        dir: None,
+                        foreign: false,
+                        foreign_edited_after: false,
+                        wrong_checkout: None,
+                        branch: None,
                     }],
                     ..TurnResultData::default()
                 },
@@ -3013,6 +3513,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let file = FileChange {
             path: PathBuf::from("/tmp/a.rs"),
@@ -3142,6 +3647,11 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             })
             .collect();
         for (pane, fits) in [(1600.0, true), (500.0, false)] {
@@ -3488,9 +3998,14 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             })
             .collect();
-        let items = closed_items(&rows, &statuses, false, OffsetDateTime::UNIX_EPOCH);
+        let items = closed_items(&rows, &statuses, false, OffsetDateTime::UNIX_EPOCH, None);
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -3530,12 +4045,23 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             };
-            let one = closed_items(&[row(0)], &[status], false, OffsetDateTime::UNIX_EPOCH);
+            let one = closed_items(
+                &[row(0)],
+                &[status],
+                false,
+                OffsetDateTime::UNIX_EPOCH,
+                None,
+            );
             assert!(one[0].label.starts_with("1 "), "{}", one[0].label);
             assert_eq!(one[0].tooltip, "check 0", "the names stay in the tip");
             let rows: Vec<CheckRow> = (0..5).map(row).collect();
-            let group = closed_items(&rows, &[status; 5], false, OffsetDateTime::UNIX_EPOCH);
+            let group = closed_items(&rows, &[status; 5], false, OffsetDateTime::UNIX_EPOCH, None);
             assert_eq!(group.len(), 1);
             assert!(group[0].label.starts_with("5 "), "{}", group[0].label);
             assert_eq!(group[0].status, status);
@@ -3738,6 +4264,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         if review == ShotReview::Stale {
             vec![
@@ -4492,6 +5023,11 @@ mod tests {
                 was_failing: false,
                 output_call: None,
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             }],
             ..TurnResultData::default()
         };
@@ -4737,6 +5273,11 @@ mod tests {
                     was_failing: false,
                     output_call: None,
                     tree: None,
+                    dir: None,
+                    foreign: false,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
+                    branch: None,
                 })
                 .collect(),
             ..TurnResultData::default()
@@ -4858,6 +5399,11 @@ mod tests {
                         was_failing: false,
                         output_call: None,
                         tree: None,
+                        dir: None,
+                        foreign: false,
+                        foreign_edited_after: false,
+                        wrong_checkout: None,
+                        branch: None,
                     }]
                 })
                 .unwrap_or_default();
@@ -4960,6 +5506,11 @@ mod tests {
                     was_failing: false,
                     output_call: Some("c0".into()),
                     tree: None,
+                    dir: None,
+                    foreign: false,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
+                    branch: None,
                 }],
                 ..Default::default()
             },
@@ -5026,12 +5577,18 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         let items = closed_items(
             &[row],
             &[CheckStatus::Passed],
             false,
             OffsetDateTime::UNIX_EPOCH,
+            None,
         );
         assert_eq!(
             items[0].tooltip,
@@ -5065,6 +5622,11 @@ mod tests {
                 was_failing: true,
                 output_call: Some("c0".into()),
                 tree: None,
+                dir: None,
+                foreign: false,
+                foreign_edited_after: false,
+                wrong_checkout: None,
+                branch: None,
             }],
             ..TurnResultData::default()
         };
@@ -5185,6 +5747,11 @@ mod tests {
                     was_failing: false,
                     output_call: Some("c0".into()),
                     tree: None,
+                    dir: None,
+                    foreign: false,
+                    foreign_edited_after: false,
+                    wrong_checkout: None,
+                    branch: None,
                 }],
                 ..Default::default()
             },
@@ -5274,7 +5841,14 @@ mod tests {
             } else {
                 ProviderId::Claude
             };
-            let summary = xade_proof::evaluate(&turn, provider, &HashSet::new());
+            let mut state = xade_proof::CheckState::default();
+            let summary = xade_proof::evaluate(
+                &turn,
+                provider,
+                &HashSet::new(),
+                Path::new("/tmp"),
+                &mut state,
+            );
             let data = extract(&turn, Path::new("/tmp"), provider, &HashSet::new());
             assert_eq!(data.checks, summary.checks, "{}: checks", case.name);
             assert_eq!(
@@ -5420,24 +5994,29 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         }
     }
 
     #[test]
-    fn card_vessel_state_colors_finished_rows_and_halves_for_running_checks() {
+    fn card_vessel_state_segments_passes_and_failures_by_row_share() {
         let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
         let print = xade_proof::TreePrint {
             files: [1; 16],
             locks: [2; 16],
         };
         let passed = || checks_row(CheckStatus::Passed, None);
+        let failed = || checks_row(CheckStatus::Failed, None);
         let stale = || checks_row(CheckStatus::Passed, Some(OffsetDateTime::UNIX_EPOCH));
         let loading_row = || {
             let mut row = checks_row(CheckStatus::Passed, Some(OffsetDateTime::UNIX_EPOCH));
             row.tree = Some(print);
             row
         };
-        let failed = || checks_row(CheckStatus::Failed, None);
         let named = |name: &str, status: CheckStatus| CheckRow {
             name: name.into(),
             ..checks_row(status, None)
@@ -5450,10 +6029,16 @@ mod tests {
         let state = |rows: &[CheckRow], loading: bool, running: &[&str]| {
             card_vessel_state(rows, None, base, loading, &names(running))
         };
+        let want = |green_end: f32, fill_end: f32| vessel::VesselTargets {
+            green_end,
+            fill_end,
+        };
 
+        assert_eq!(state(&[], false, &[]), want(0.0, 0.0), "no rows is empty");
         assert_eq!(
             state(&[passed(), passed()], false, &[]),
-            (CheckStatus::Passed, false)
+            want(1.0, 1.0),
+            "all passed is all green"
         );
         assert_eq!(
             state(
@@ -5461,67 +6046,33 @@ mod tests {
                 false,
                 &[]
             ),
-            (CheckStatus::Passed, false),
-            "passed plus not run is green"
+            want(0.5, 0.5),
+            "passed plus skipped is half green"
         );
         assert_eq!(
             state(&[passed(), failed()], false, &[]),
-            (CheckStatus::Failed, false)
+            want(0.5, 1.0),
+            "passed plus failed is half green and full"
         );
         assert_eq!(
-            state(&[failed(), stale(), loading_row()], true, &[]),
-            (CheckStatus::Failed, false),
-            "a failure stays red even beside stale or loading rows"
+            state(&[failed()], false, &[]),
+            want(0.0, 1.0),
+            "a failure fills red"
         );
+        let wrong = CheckRow {
+            wrong_checkout: Some(PathBuf::from("/wt")),
+            branch: None,
+            ..passed()
+        };
         assert_eq!(
-            state(&[passed(), stale()], false, &[]),
-            (CheckStatus::NotRun, false),
-            "an out-of-date row keeps the vessel empty"
-        );
-        assert_eq!(
-            state(&[passed(), loading_row()], true, &[]),
-            (CheckStatus::NotRun, false),
-            "a loading row keeps the vessel empty"
-        );
-        for other in [CheckStatus::PassedReported, CheckStatus::NotConfirmed] {
-            assert_eq!(
-                state(&[passed(), checks_row(other, None)], false, &[]),
-                (CheckStatus::NotRun, false),
-                "{other:?} is not a confirmed pass"
-            );
-        }
-        assert_eq!(
-            state(&[checks_row(CheckStatus::NotRun, None)], false, &[]),
-            (CheckStatus::NotRun, false)
-        );
-
-        assert_eq!(
-            state(
-                &[passed(), checks_row(CheckStatus::Running, None)],
-                false,
-                &[]
-            ),
-            (CheckStatus::Passed, true),
-            "a finished pass with a running check is green half"
-        );
-        assert_eq!(
-            state(
-                &[failed(), checks_row(CheckStatus::Running, None)],
-                false,
-                &[]
-            ),
-            (CheckStatus::Failed, true),
-            "a finished failure with a running check is red half"
-        );
-        assert_eq!(
-            state(&[checks_row(CheckStatus::Running, None)], false, &[]),
-            (CheckStatus::NotRun, true),
-            "only a running check is empty"
+            state(&[wrong], false, &[]),
+            want(0.0, 0.0),
+            "a wrong-checkout pass is not green"
         );
         assert_eq!(
             state(&[named("e2e", CheckStatus::Failed)], false, &["e2e"]),
-            (CheckStatus::Failed, true),
-            "rerunning the only failed check holds red at half instead of draining"
+            want(0.0, 0.0),
+            "rerunning a failed row moves it out of red"
         );
         assert_eq!(
             state(
@@ -5529,8 +6080,8 @@ mod tests {
                 false,
                 &["e2e"]
             ),
-            (CheckStatus::Failed, true),
-            "rerunning a failed check holds red at half until it passes"
+            want(0.5, 0.5),
+            "rerunning a failed row leaves only the finished pass"
         );
         assert_eq!(
             state(
@@ -5538,18 +6089,49 @@ mod tests {
                 false,
                 &["e2e"]
             ),
-            (CheckStatus::Passed, false),
+            want(1.0, 1.0),
             "a row that passed is finished even while its name stays listed"
         );
         assert_eq!(
-            state(
-                &[passed(), checks_row(CheckStatus::Running, None), stale()],
-                false,
-                &[]
-            ),
-            (CheckStatus::NotRun, true),
-            "running plus an out-of-date row leaves the vessel empty"
+            state(&[passed(), stale()], false, &[]),
+            want(0.5, 0.5),
+            "a stale row leaves its share empty"
         );
+        assert_eq!(
+            state(&[stale()], false, &[]),
+            want(0.0, 0.0),
+            "only a stale row is empty"
+        );
+        assert_eq!(
+            state(&[passed(), loading_row()], true, &[]),
+            want(0.5, 0.5),
+            "a loading row leaves its share empty"
+        );
+        assert_eq!(
+            state(&[loading_row()], true, &[]),
+            want(0.0, 0.0),
+            "only a loading row is empty"
+        );
+        assert_eq!(
+            state(&[failed(), stale(), loading_row()], true, &[]),
+            want(0.0, 1.0 / 3.0),
+            "a failure counts red even beside stale or loading rows"
+        );
+        for other in [
+            CheckStatus::PassedReported,
+            CheckStatus::NotConfirmed,
+            CheckStatus::NotRun,
+            CheckStatus::OutOfDate,
+            CheckStatus::Running,
+            CheckStatus::Ran,
+            CheckStatus::Stopped,
+        ] {
+            assert_eq!(
+                state(&[passed(), checks_row(other, None)], false, &[]),
+                want(0.5, 0.5),
+                "{other:?} leaves its share empty"
+            );
+        }
     }
 
     #[test]
@@ -5776,6 +6358,11 @@ mod tests {
             was_failing: false,
             output_call: None,
             tree: Some(print),
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         };
         (app_started_at, print, row)
     }
@@ -5976,6 +6563,7 @@ mod tests {
                         0,
                         None,
                         OffsetDateTime::UNIX_EPOCH,
+                        None,
                         egui::Id::unique("standalone_checks"),
                     );
                 },
@@ -6134,6 +6722,40 @@ mod tests {
             "older cards get no triggered spinner"
         );
         assert!(older.query_by_label("Running").is_none());
+    }
+
+    #[test]
+    fn play_is_hidden_for_an_unknown_folder_but_not_a_missing_known_one() {
+        use egui_kittest::kittest::Queryable;
+        let t = crate::i18n::EN.chat;
+        let tip = (t.checks_run_local_tip)("tests", "cargo test");
+        let harness = |dir: Option<xade_proof::CheckDir>| {
+            let mut row = run_row(CheckStatus::Failed, "tests", "cargo test");
+            row.dir = dir;
+            let mut h = run_card_harness(
+                TurnResultData {
+                    checks: vec![row],
+                    ..Default::default()
+                },
+                true,
+                false,
+            );
+            h.get_by_label(t.result_show_checks_files).click();
+            h.run_steps(2);
+            h
+        };
+        let unknown = harness(Some(xade_proof::CheckDir::Unknown));
+        assert!(
+            unknown.query_by_label(&tip).is_none(),
+            "Play is hidden for an unknown folder"
+        );
+        let missing = harness(Some(xade_proof::CheckDir::Known(PathBuf::from(
+            "/no/such/folder",
+        ))));
+        assert!(
+            missing.query_by_label(&tip).is_some(),
+            "a known missing folder is not disabled up front"
+        );
     }
 
     #[test]
@@ -6536,6 +7158,11 @@ mod tests {
             was_failing: false,
             output_call: Some(format!("local:{name}")),
             tree: None,
+            dir: None,
+            foreign: false,
+            foreign_edited_after: false,
+            wrong_checkout: None,
+            branch: None,
         }
     }
 
@@ -7128,6 +7755,7 @@ mod tests {
             ended_at: ended + Duration::seconds(11),
             tree_print: None,
             output_cut: false,
+            branch: None,
         };
         let mut cache = ResultCardCache::default();
         let merged = cache
@@ -7280,5 +7908,504 @@ mod tests {
             h.run_steps(1);
             assert_eq!(drawn(&h), before, "{name}: settled height");
         }
+    }
+
+    #[test]
+    fn failed_wrong_checkout_row_stays_red_and_keeps_fix_and_folder_note() {
+        use egui_kittest::kittest::Queryable;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+        let mut failed = checks_row(CheckStatus::Failed, None);
+        failed.dir = Some(xade_proof::CheckDir::Known(PathBuf::from("/w")));
+        failed.wrong_checkout = Some(PathBuf::from("/w/wt"));
+        assert_eq!(
+            card_vessel_state(std::slice::from_ref(&failed), None, base, false, &[]),
+            vessel::VesselTargets {
+                green_end: 0.0,
+                fill_end: 1.0,
+            },
+            "the failed row still fills red"
+        );
+        let t = crate::i18n::EN.chat;
+        let items = closed_items(
+            &[failed.clone()],
+            &[CheckStatus::Failed],
+            false,
+            base,
+            Some(Path::new("/w")),
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, CheckStatus::Failed);
+        assert_eq!(items[0].label, (t.checks_count_failed)(1));
+        assert!(
+            items[0]
+                .tooltip
+                .contains(&(t.checks_wrong_checkout)("wt", "w")),
+            "{}",
+            items[0].tooltip
+        );
+        let h = footer_harness(
+            TurnResultData {
+                checks: vec![failed],
+                ..Default::default()
+            },
+            vec![],
+            None,
+            "opus-4",
+            760.0,
+        );
+        assert!(
+            h.query_by_label(t.checks_fix_failed).is_some(),
+            "Fix failed stays available for the failed row"
+        );
+    }
+
+    #[test]
+    fn result_card_cache_recomputes_turns_after_upstream_state_changes() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+        let mut enter_call = msg(
+            Role::ToolCall,
+            "",
+            Some(("EnterWorktree", "w1")),
+            Some(r#"{"name":"wt"}"#),
+        );
+        enter_call.created_at = base;
+        let mut enter_res = msg(
+            Role::ToolResult,
+            "ok",
+            Some(("EnterWorktree", "w1")),
+            Some(r#"{"worktreePath":"/other/wt"}"#),
+        );
+        enter_res.created_at = base + Duration::seconds(1);
+        let t1 = vec![
+            msg(Role::User, "run", None, None),
+            enter_call.clone(),
+            enter_res.clone(),
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let t2 = shell_turn(
+            &[("cargo test", "test result: ok. 1 passed; 0 failed", false)],
+            Some("pass | tests | Tests | cargo test"),
+        );
+        let running = std::collections::HashSet::new();
+        let mut cache = ResultCardCache::default();
+        let mut state = xade_proof::CheckState::default();
+        let _ = cache.get(
+            &t1,
+            &mut state,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &running,
+        );
+        let data = cache
+            .get(
+                &t2,
+                &mut state,
+                Path::new("/w"),
+                ProviderId::Claude,
+                &running,
+            )
+            .clone();
+        assert_eq!(
+            row_named(&data, "tests").dir,
+            Some(xade_proof::CheckDir::Known(PathBuf::from("/other/wt")))
+        );
+
+        // The earlier turn changed (rewind or history reload): the later turn has the same key
+        // but its cached state is stale and must be rebuilt from the new state.
+        let t1_changed = vec![
+            msg(Role::User, "run", None, None),
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let mut state = xade_proof::CheckState::default();
+        let _ = cache.get(
+            &t1_changed,
+            &mut state,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &running,
+        );
+        let data = cache
+            .get(
+                &t2,
+                &mut state,
+                Path::new("/w"),
+                ProviderId::Claude,
+                &running,
+            )
+            .clone();
+        assert_eq!(
+            row_named(&data, "tests").dir,
+            Some(xade_proof::CheckDir::Known(PathBuf::from("/w")))
+        );
+
+        // A late tool result changes the earlier turn's key and state.
+        let t1_pending = vec![msg(Role::User, "run", None, None), enter_call.clone()];
+        let mut cache = ResultCardCache::default();
+        let mut state = xade_proof::CheckState::default();
+        let _ = cache.get(
+            &t1_pending,
+            &mut state,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &running,
+        );
+        let data = cache
+            .get(
+                &t2,
+                &mut state,
+                Path::new("/w"),
+                ProviderId::Claude,
+                &running,
+            )
+            .clone();
+        assert_eq!(
+            row_named(&data, "tests").dir,
+            Some(xade_proof::CheckDir::Known(PathBuf::from("/w")))
+        );
+        let t1_late = vec![
+            msg(Role::User, "run", None, None),
+            enter_call,
+            enter_res,
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let _ = cache.get(
+            &t1_late,
+            &mut state,
+            Path::new("/w"),
+            ProviderId::Claude,
+            &running,
+        );
+        let data = cache
+            .get(
+                &t2,
+                &mut state,
+                Path::new("/w"),
+                ProviderId::Claude,
+                &running,
+            )
+            .clone();
+        assert_eq!(
+            row_named(&data, "tests").dir,
+            Some(xade_proof::CheckDir::Known(PathBuf::from("/other/wt")))
+        );
+    }
+
+    fn observed_folder_row(
+        dir: xade_proof::CheckDir,
+        foreign: bool,
+        branch: Option<&str>,
+        at: OffsetDateTime,
+    ) -> CheckRow {
+        let mut row = run_row(CheckStatus::Passed, "tests", "cargo test");
+        row.started_at = Some(at);
+        row.ended_at = Some(at + Duration::seconds(1));
+        row.dir = Some(dir);
+        row.foreign = foreign;
+        row.branch = branch.map(str::to_string);
+        row
+    }
+
+    fn drawn_texts<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<String> {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn folder_footer_renders_single_foreign_unknown_multi_and_omits_unobserved() {
+        let t = &crate::i18n::EN.chat;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+
+        let data = TurnResultData {
+            checks: vec![observed_folder_row(
+                xade_proof::CheckDir::Known(PathBuf::from("/tmp")),
+                false,
+                Some("main"),
+                base,
+            )],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data.clone(), None, 760.0);
+        let texts = drawn_texts(&h);
+        let session_label = format!("tmp \u{00b7} {} main", icons::GIT_BRANCH);
+        assert!(texts.iter().any(|text| text == &session_label), "{texts:?}");
+        let folders = footer_folders(&data.checks).unwrap();
+        let tip = footer_folders_tooltip(&folders, t);
+        assert!(tip.contains("/tmp \u{00b7} main"), "{tip}");
+
+        let data = TurnResultData {
+            checks: vec![observed_folder_row(
+                xade_proof::CheckDir::Known(PathBuf::from("/other/wt")),
+                true,
+                Some("wt-branch"),
+                base,
+            )],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data.clone(), None, 760.0);
+        let texts = drawn_texts(&h);
+        let foreign_label = format!("/other/wt \u{00b7} {} wt-branch", icons::GIT_BRANCH);
+        assert!(texts.iter().any(|text| text == &foreign_label), "{texts:?}");
+        let folders = footer_folders(&data.checks).unwrap();
+        let tip = footer_folders_tooltip(&folders, t);
+        assert!(tip.contains("/other/wt \u{00b7} wt-branch"), "{tip}");
+        assert!(tip.contains(t.checks_folder_foreign_note), "{tip}");
+
+        let data = TurnResultData {
+            checks: vec![observed_folder_row(
+                xade_proof::CheckDir::Unknown,
+                true,
+                None,
+                base,
+            )],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data.clone(), None, 760.0);
+        let texts = drawn_texts(&h);
+        assert!(
+            texts.iter().any(|text| text == t.checks_folder_unknown),
+            "{texts:?}"
+        );
+        let folders = footer_folders(&data.checks).unwrap();
+        assert_eq!(
+            footer_folders_tooltip(&folders, t),
+            t.checks_unknown_dir_tip
+        );
+
+        let data = TurnResultData {
+            checks: vec![
+                observed_folder_row(
+                    xade_proof::CheckDir::Known(PathBuf::from("/tmp")),
+                    false,
+                    Some("main"),
+                    base,
+                ),
+                observed_folder_row(
+                    xade_proof::CheckDir::Known(PathBuf::from("/other/wt")),
+                    true,
+                    Some("wt-branch"),
+                    base,
+                ),
+            ],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data.clone(), None, 760.0);
+        let texts = drawn_texts(&h);
+        let multi = (t.checks_folders_count)(2);
+        assert!(texts.iter().any(|text| text == &multi), "{texts:?}");
+        let folders = footer_folders(&data.checks).unwrap();
+        let tip = footer_folders_tooltip(&folders, t);
+        assert!(tip.contains("/tmp \u{00b7} main"), "{tip}");
+        assert!(tip.contains("/other/wt \u{00b7} wt-branch"), "{tip}");
+
+        let unobserved = TurnResultData {
+            checks: vec![run_row(CheckStatus::Passed, "tests", "cargo test")],
+            ..Default::default()
+        };
+        assert!(footer_folders(&unobserved.checks).is_none());
+        let h = updated_footer_harness(unobserved, None, 760.0);
+        let texts = drawn_texts(&h);
+        assert!(
+            !texts.iter().any(|text| text.contains("folder")),
+            "no footer folder row for an unobserved row: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn folder_footer_groups_non_foreign_folders_and_lists_other_branches_in_hover() {
+        let t = &crate::i18n::EN.chat;
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let root = observed_folder_row(
+            xade_proof::CheckDir::Known(PathBuf::from("/tmp")),
+            false,
+            Some("main"),
+            base,
+        );
+        let site = observed_folder_row(
+            xade_proof::CheckDir::Known(PathBuf::from("/tmp/site")),
+            false,
+            Some("feat"),
+            base + Duration::seconds(10),
+        );
+        let folders = footer_folders(&[root.clone(), site.clone()]).unwrap();
+        assert_eq!(
+            folders.entries.len(),
+            1,
+            "root and site are one non-foreign checkout entry"
+        );
+        let tip = footer_folders_tooltip(&folders, t);
+        assert!(tip.contains("/tmp \u{00b7} main"), "{tip}");
+        assert!(tip.contains("/tmp/site \u{00b7} feat"), "{tip}");
+        let data = TurnResultData {
+            checks: vec![root.clone(), site.clone()],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data, None, 760.0);
+        let texts = drawn_texts(&h);
+        let label = format!("tmp \u{00b7} {} feat", icons::GIT_BRANCH);
+        assert!(
+            texts.iter().any(|text| text == &label),
+            "one entry shows the session folder and latest branch: {texts:?}"
+        );
+        assert!(!texts
+            .iter()
+            .any(|text| text == &(t.checks_folders_count)(2)));
+
+        // Every run in the same subfolder shows that subfolder.
+        let site_old = observed_folder_row(
+            xade_proof::CheckDir::Known(PathBuf::from("/tmp/site")),
+            false,
+            Some("main"),
+            base,
+        );
+        let folders = footer_folders(&[site_old.clone(), site.clone()]).unwrap();
+        assert_eq!(folders.entries.len(), 1);
+        let data = TurnResultData {
+            checks: vec![
+                site_old,
+                observed_folder_row(
+                    xade_proof::CheckDir::Known(PathBuf::from("/tmp/site")),
+                    false,
+                    Some("feat"),
+                    base + Duration::seconds(10),
+                ),
+            ],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data, None, 760.0);
+        let texts = drawn_texts(&h);
+        let sub_label = format!("site \u{00b7} {} feat", icons::GIT_BRANCH);
+        assert!(texts.iter().any(|text| text == &sub_label), "{texts:?}");
+
+        // Root plus a worktree is two entries.
+        let worktree = observed_folder_row(
+            xade_proof::CheckDir::Known(PathBuf::from("/other/wt")),
+            true,
+            Some("wt"),
+            base,
+        );
+        let folders = footer_folders(&[root.clone(), worktree.clone()]).unwrap();
+        assert_eq!(folders.entries.len(), 2);
+        let data = TurnResultData {
+            checks: vec![root, worktree],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data, None, 760.0);
+        let texts = drawn_texts(&h);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == &(t.checks_folders_count)(2)),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn folder_footer_middle_truncates_the_path_then_truncates_the_branch() {
+        let measure = |text: &str| text.chars().count() as f32;
+        let path = "/w/projects/very-long-name/src/deep/module";
+        let branch = "feature/some-long-branch-name";
+        let full = fit_footer_label(path, Some(branch), 1_000.0, &measure);
+        assert_eq!(
+            full,
+            format!("{path} \u{00b7} {} {branch}", icons::GIT_BRANCH)
+        );
+        let medium = fit_footer_label(path, Some(branch), 55.0, &measure);
+        assert!(medium.contains(branch), "branch stays whole: {medium}");
+        let path_part = medium.split(" \u{00b7} ").next().unwrap();
+        assert!(path_part.contains('\u{2026}'), "{medium}");
+        assert!(
+            path_part.starts_with("/w/") && path_part.ends_with("module"),
+            "{medium}"
+        );
+        let narrow = fit_footer_label(path, Some(branch), 14.0, &measure);
+        assert!(narrow.chars().count() <= 14, "{narrow}");
+        assert!(narrow.contains('\u{2026}'), "{narrow}");
+        assert!(!narrow.contains(branch), "{narrow}");
+
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let data = TurnResultData {
+            checks: vec![observed_folder_row(
+                xade_proof::CheckDir::Known(PathBuf::from("/tmp/very-long-nested-project-folder")),
+                false,
+                Some("feature/very-long-branch"),
+                base,
+            )],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data, None, 200.0);
+        let texts = drawn_texts(&h);
+        assert!(
+            texts.iter().any(|text| text.contains('\u{2026}')),
+            "{texts:?}"
+        );
+        for text in &texts {
+            assert!(text.chars().count() < 80, "wrapped text: {text}");
+        }
+    }
+
+    #[test]
+    fn row_estimate_matches_drawn_height_with_the_folder_footer() {
+        let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+        let data = TurnResultData {
+            checks: vec![observed_folder_row(
+                xade_proof::CheckDir::Known(PathBuf::from("/tmp")),
+                false,
+                Some("main"),
+                base,
+            )],
+            ..Default::default()
+        };
+        let h = updated_footer_harness(data.clone(), None, 760.0);
+        let drawn = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == theme::card_fill() => {
+                    Some(rect.rect.height())
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        let media = MediaCache::default();
+        let est = row_estimate_with_error(
+            Some(&h.ctx),
+            &data,
+            0,
+            true,
+            false,
+            CardMode::Full,
+            &media,
+            None,
+            true,
+            false,
+            760.0,
+        );
+        assert!((drawn - est).abs() < 0.5, "drawn {drawn} vs estimate {est}");
+        let mut without_dir = data.clone();
+        without_dir.checks[0].dir = None;
+        let est_without = row_estimate_with_error(
+            Some(&h.ctx),
+            &without_dir,
+            0,
+            true,
+            false,
+            CardMode::Full,
+            &media,
+            None,
+            true,
+            false,
+            760.0,
+        );
+        assert!(
+            (est - est_without - (CHECKS_FILES_DIVIDER + CHECK_DIR_HEIGHT)).abs() < 0.5,
+            "folder row and its divider: {est} vs {est_without}"
+        );
     }
 }

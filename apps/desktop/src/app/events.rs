@@ -1111,10 +1111,20 @@ impl App {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains(&root);
-                if dir == root
+                let spawn_print = dir == root
                     && !timed_out
-                    && xade_proof::check_command(&name, &input_json).is_some()
-                {
+                    && xade_proof::check_command(&name, &input_json).is_some_and(|command| {
+                        let target = xade_proof::tool_check_dir(
+                            provider,
+                            &name,
+                            &input_json,
+                            &command,
+                            &dir,
+                            &vm.check_state,
+                        );
+                        !xade_proof::is_foreign_dir(&target, &dir)
+                    });
+                if spawn_print {
                     let cwd = dir.clone();
                     let print_root = root.clone();
                     let timeouts = Arc::clone(&self.tree_print_timeouts);
@@ -1149,17 +1159,64 @@ impl App {
                 is_error,
                 structured_json,
             } => {
+                let call = vm.messages.iter().rev().find(|c| {
+                    c.role == Role::ToolCall
+                        && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                });
                 let code_change = !is_error
-                    && vm
-                        .messages
-                        .iter()
-                        .rev()
-                        .find(|c| {
-                            c.role == Role::ToolCall
-                                && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
-                        })
+                    && call
                         .and_then(|c| c.tool_name.as_deref())
                         .is_some_and(is_code_change);
+                let branch_target = call.and_then(|call| {
+                    let tool = call.tool_name.as_deref()?;
+                    let payload = call.tool_payload_json.as_deref().unwrap_or_default();
+                    let command = if xade_core::is_check_tool(tool) {
+                        xade_proof::check_command(tool, payload)?
+                    } else if xade_proof::is_shell_tool(tool) {
+                        let (command, _) = xade_proof::call_command(tool, payload)?;
+                        xade_proof::is_check(&command).then_some(command)?
+                    } else {
+                        return None;
+                    };
+                    let xade_proof::CheckDir::Known(target) = xade_proof::tool_check_dir(
+                        provider,
+                        tool,
+                        payload,
+                        &command,
+                        &dir,
+                        &vm.check_state,
+                    ) else {
+                        return None;
+                    };
+                    Some(target)
+                });
+                if let Some(target) = branch_target {
+                    let cwd = dir.clone();
+                    let session = id;
+                    let tool_id = tool_use_id.clone();
+                    let bridge = self.bridge.clone();
+                    self.rt.spawn(async move {
+                        let branch = xade_runtime::git::branch_for_dir(&cwd, &target).await;
+                        bridge.send(UiMsg::CheckBranch {
+                            session,
+                            tool_use_id: tool_id,
+                            branch,
+                        });
+                    });
+                }
+                if let Some(call) = call {
+                    if let Some(tool) = call.tool_name.as_deref() {
+                        vm.check_state.observe_tool_result(
+                            provider,
+                            tool,
+                            call.tool_payload_json.as_deref().unwrap_or_default(),
+                            &output,
+                            is_error,
+                            structured_json.as_deref(),
+                            &dir,
+                        );
+                    }
+                }
                 if !is_error {
                     touched = vm.touched_path(&tool_use_id);
                 }

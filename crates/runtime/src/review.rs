@@ -13,6 +13,7 @@ use uuid::Uuid;
 use xade_core::{
     AgentProvider, Effort, Message, ProviderId, Role, SessionId, SpawnConfig, UsageTotals,
 };
+use xade_proof::{is_edit_tool, payload_paths};
 use xade_store::{StoreReader, WriterHandle};
 
 use crate::git::{git_working_tree_diff_for, DiffError};
@@ -578,91 +579,6 @@ pub(crate) fn call_paths(payload: &str, cwd: &Path) -> Vec<PathBuf> {
         .iter()
         .filter_map(|raw| canonicalize_lenient(&cwd.join(raw)))
         .collect()
-}
-
-pub(crate) fn is_edit_tool(tool: &str) -> bool {
-    matches!(
-        tool.trim().to_ascii_lowercase().as_str(),
-        "edit"
-            | "multiedit"
-            | "write"
-            | "notebookedit"
-            | "edit_file"
-            | "write_file"
-            | "apply_patch"
-    )
-}
-
-/// The files an edit call's payload names: the usual path keys, the keys of a `changes` map or
-/// the `path`s of its entries (Codex), and the file headers of any patch text inside it
-/// (`apply_patch`, `diff --git`). A payload that is not JSON is read as patch text.
-fn payload_paths(payload: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    match serde_json::from_str::<serde_json::Value>(payload) {
-        Ok(val) => {
-            if let Some(obj) = val.as_object() {
-                const KEYS: &[&str] =
-                    &["file_path", "notebook_path", "path", "Path", "target_file"];
-                for key in KEYS {
-                    if let Some(s) = obj.get(*key).and_then(serde_json::Value::as_str) {
-                        out.push(s.to_string());
-                    }
-                }
-                match obj.get("changes") {
-                    Some(serde_json::Value::Object(changes)) => out.extend(changes.keys().cloned()),
-                    Some(serde_json::Value::Array(changes)) => {
-                        out.extend(changes.iter().filter_map(|c| {
-                            match c {
-                                serde_json::Value::String(s) => Some(s.clone()),
-                                c => c
-                                    .get("path")
-                                    .or_else(|| c.get("file_path"))
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(String::from),
-                            }
-                        }));
-                    }
-                    _ => {}
-                }
-            }
-            patch_paths_in(&val, &mut out);
-        }
-        Err(_) => patch_header_paths(payload, &mut out),
-    }
-    out.retain(|p| !p.trim().is_empty());
-    out
-}
-
-/// Patch headers in every string of `val`.
-fn patch_paths_in(val: &serde_json::Value, out: &mut Vec<String>) {
-    match val {
-        serde_json::Value::String(s) => patch_header_paths(s, out),
-        serde_json::Value::Array(items) => items.iter().for_each(|v| patch_paths_in(v, out)),
-        serde_json::Value::Object(map) => map.values().for_each(|v| patch_paths_in(v, out)),
-        _ => {}
-    }
-}
-
-/// The paths named by the file headers of a patch: `*** Update/Add/Delete File:` and
-/// `*** Move to:` (apply_patch), and both sides of `diff --git a/old b/new`.
-fn patch_header_paths(text: &str, out: &mut Vec<String>) {
-    const MARKERS: &[&str] = &[
-        "*** Update File:",
-        "*** Add File:",
-        "*** Delete File:",
-        "*** Move to:",
-    ];
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(path) = MARKERS.iter().find_map(|m| line.strip_prefix(m)) {
-            out.push(path.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix("diff --git a/") {
-            if let Some((old, new)) = rest.rsplit_once(" b/") {
-                out.push(old.to_string());
-                out.push(new.to_string());
-            }
-        }
-    }
 }
 
 /// `p` made absolute-canonical even when its tail no longer exists (a deleted file or folder):

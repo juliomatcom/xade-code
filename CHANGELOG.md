@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.65.0 - 2026-12-27
+
+### Improvements 🙌
+- **Proportional check vessel with underwater sway and directional flow**: the check card's crystal vessel now splits into equal parts per check—green for confirmed passes, red for failures, and empty for skipped, stale, unconfirmed, or running checks. It flows in the direction of change as checks update (rightward as green grows, leftward as red takes over) and keeps flowing when full of one color, while partial or mixed vessels sway and simmer gently.
+- **Check cards show the folder and branch where checks ran**: expanded check cards now include a footer row showing the folder and git branch captured when the checks ran, so switching branches later never rewrites older cards.
+
+### Bug Fixes 🐛
+- **Accurate check validation and Play reruns across git worktrees**: checks run in another worktree or external folder now show an amber folder mark, skip workspace-root freshness checks (while still flagging same-turn edits under that folder), and run Play in the right directory (reporting a missing folder cleanly if the worktree was deleted). Running checks in the main checkout when all edits were made in a worktree now warns instead of counting as green.
+
 ## 0.64.0 - 2026-12-27
 
 ### New ✨

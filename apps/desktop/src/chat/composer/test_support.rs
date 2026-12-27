@@ -55,6 +55,7 @@ pub(crate) fn vm(input: String) -> SessionVm {
         diff: None,
         changes: Default::default(),
         result_cards: Default::default(),
+        check_state: xade_proof::CheckState::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),

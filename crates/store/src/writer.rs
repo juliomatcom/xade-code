@@ -14,7 +14,7 @@ use xade_core::{
     panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
     QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId,
     TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
-    TREE_PRINT_KEY,
+    CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -63,6 +63,12 @@ pub enum WriteOp {
         session_id: SessionId,
         tool_use_id: String,
         print: String,
+    },
+    /// Records on a stored tool result the git branch of its check folder.
+    SetCheckBranch {
+        session_id: SessionId,
+        tool_use_id: String,
+        branch: String,
     },
     /// Upserts a local check rerun by `(session_id, command)`.
     SaveCheckRun(LocalCheckRun),
@@ -188,6 +194,7 @@ impl WriteOp {
                 | WriteOp::UpdateSession { .. }
                 | WriteOp::SetBackgroundEnd { .. }
                 | WriteOp::SetTreePrint { .. }
+                | WriteOp::SetCheckBranch { .. }
                 | WriteOp::SaveCheckRun(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
@@ -629,11 +636,29 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 print
             ])?;
         }
+        WriteOp::SetCheckBranch {
+            session_id,
+            tool_use_id,
+            branch,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{CHECK_BRANCH_KEY}"),
+                branch
+            ])?;
+        }
         WriteOp::SaveCheckRun(run) => {
             tx.prepare_cached(
                 "INSERT INTO check_runs (session_id, command, id, exit_code, output,
-                    started_at, ended_at, tree_print, output_cut)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    started_at, ended_at, tree_print, output_cut, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(session_id, command) DO UPDATE SET
                     id = excluded.id,
                     exit_code = excluded.exit_code,
@@ -641,7 +666,8 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                     started_at = excluded.started_at,
                     ended_at = excluded.ended_at,
                     tree_print = excluded.tree_print,
-                    output_cut = excluded.output_cut",
+                    output_cut = excluded.output_cut,
+                    branch = excluded.branch",
             )?
             .execute(params![
                 run.session_id.0.to_string(),
@@ -653,6 +679,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 fmt_ts(run.ended_at),
                 run.tree_print,
                 run.output_cut,
+                run.branch,
             ])?;
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {

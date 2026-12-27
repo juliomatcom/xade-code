@@ -21,10 +21,10 @@ pub mod tools;
 pub use computer::McpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
 pub use events::{
-    background_end, is_background_result, set_background_end, set_subagent_shell, set_tree_print,
-    subagent_shell, tree_print, ProviderEvent, SessionCommand, SubagentShell, TaskEnd,
-    BACKGROUND_END_KEY, SHELL_EXIT_CODE_KEY, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_KEY,
-    SUBAGENT_SHELL_MAX, TREE_PRINT_KEY,
+    background_end, check_branch, is_background_result, set_background_end, set_check_branch,
+    set_subagent_shell, set_tree_print, subagent_shell, tree_print, ProviderEvent, SessionCommand,
+    SubagentShell, TaskEnd, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, SHELL_EXIT_CODE_KEY,
+    SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_KEY, SUBAGENT_SHELL_MAX, TREE_PRINT_KEY,
 };
 pub use ids::{MultiSessionId, ProviderId, ScheduleId, SessionId, TeamId, WorkspaceId};
 pub use memory::{

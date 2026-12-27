@@ -121,6 +121,7 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         diff: None,
         changes: Default::default(),
         result_cards: Default::default(),
+        check_state: xade_proof::CheckState::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),
@@ -4236,6 +4237,11 @@ fn test_check_row(
         was_failing: false,
         output_call: output_call.map(str::to_string),
         tree: None,
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
     }
 }
 

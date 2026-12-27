@@ -192,7 +192,7 @@ impl StoreReader {
         self.with_conn(move |c| {
             let mut stmt = c.prepare(
                 "SELECT id, session_id, command, exit_code, output, started_at, ended_at,
-                        tree_print, output_cut
+                        tree_print, output_cut, branch
                  FROM check_runs WHERE session_id = ?1 ORDER BY started_at ASC",
             )?;
             let rows = stmt.query_map([session_id.0.to_string()], |r| {
@@ -206,6 +206,7 @@ impl StoreReader {
                     ended_at: schema::parse_ts(6, &r.get::<_, String>(6)?)?,
                     tree_print: r.get(7)?,
                     output_cut: r.get(8)?,
+                    branch: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
