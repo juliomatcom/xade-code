@@ -306,8 +306,8 @@ fn a_theme_removes_the_message_containers() {
         (boxed, text.unwrap())
     };
     let (boxed, left) = drawn(r#","message_containers":true"#);
-    assert!(boxed > 5000 && left < 600, "{boxed} {left}");
-    // As Blood is: a short message lies on the right, as nothing else shows that it is there.
+    assert!(boxed > 1000 && left > 1000, "{boxed} {left}");
+    // As Blood is: no box, and a short message still lies on the right.
     let (boxed, left) = drawn("");
     assert!(boxed == 0 && left > 1000, "{boxed} {left}");
 }

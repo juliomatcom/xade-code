@@ -700,6 +700,51 @@ fn a_bubble_stays_inside_the_width_on_either_side() {
 }
 
 #[test]
+fn a_short_user_bubble_stays_snug_on_the_right_with_message_containers() {
+    use crate::settings::theme::{self, Mode, Palette};
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            theme::set_palette(Mode::Dark, Palette::preset(Mode::Dark));
+        }
+    }
+    let _restore = Restore;
+    theme::set_palette(Mode::Circuit, Palette::preset(Mode::Circuit));
+    assert!(theme::message_containers());
+
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600.0, 200.0),
+        )),
+        ..Default::default()
+    };
+    let fill = Color32::from_rgb(20, 30, 20);
+    let mut width = None;
+    let out = ctx.run_ui(input, |ui| {
+        width = snug_width(ui, "hey", Beside::default());
+        bubble_of(ui, Side::Right, fill, egui::Stroke::NONE, width, |ui| {
+            ui.label("hey");
+        });
+    });
+    let box_rect = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+        _ => None,
+    });
+    out.drop_without_applying_deltas();
+
+    let w = width.expect("short user message should get a snug width with message_containers");
+    assert!(w < 120.0, "expected snug width, got {w}");
+    let rect = box_rect.expect("filled user bubble rect");
+    assert!(
+        rect.width() < 150.0 && rect.left() > 400.0,
+        "short user bubble should hug the right edge, got {rect:?}"
+    );
+}
+
+#[test]
 fn sending_jumps_to_the_bottom_and_keeps_following_new_messages() {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);

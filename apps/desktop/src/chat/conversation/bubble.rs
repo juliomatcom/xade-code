@@ -98,8 +98,8 @@ pub(super) fn is_heading(line: &str) -> bool {
         && rest.chars().next().is_none_or(char::is_whitespace)
 }
 
-/// About how wide a message on the right is, in a theme without message containers: with no box to
-/// see, only its place tells that it lies there. `None` for one as wide as there is room.
+/// About how wide a message on the right is, so short bubbles hug their text on the right instead
+/// of stretching across the column. `None` for one as wide as there is room.
 pub(crate) fn snug_width(ui: &egui::Ui, text: &str, beside: Beside<'_>) -> Option<f32> {
     /// Longer than any line that is not wrapped.
     const LONGEST: usize = 2000;
@@ -107,7 +107,7 @@ pub(crate) fn snug_width(ui: &egui::Ui, text: &str, beside: Beside<'_>) -> Optio
     const PICTURES: f32 = 420.0;
     /// The bullet or number of a list.
     const LIST: f32 = 30.0;
-    if theme::message_containers() || text.len() > LONGEST || text.contains("```") {
+    if text.len() > LONGEST || text.contains("```") {
         return None;
     }
     let starts = |marks: &[char]| text.lines().any(|l| l.trim_start().starts_with(marks));

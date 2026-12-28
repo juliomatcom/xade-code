@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.71.1 - 2026-12-29
+
+### Bug Fixes 🐛
+- **Right-aligned message bubbles**: in themes with message boxes, such as Circuit, short messages you send now hug their text on the right instead of stretching across the chat column.
+
 ## 0.71.0 - 2026-12-29
 
 ### New ✨
