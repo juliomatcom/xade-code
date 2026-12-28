@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.70.1 - 2026-12-28
+
+### Improvements 🙌
+- **No boxes behind messages**: chats in every theme now show only the text, with yours on the right in a color of its own. Bring the boxes back with **Message containers** in **Settings > Colors**.
+- **Softer sun in Sunset Light**: the middle of the picture is less bright, so text over it is easier to read.
+
+### Bug Fixes 🐛
+- **Blood no longer breaks the app on computers without Vulkan**: where Xade draws with OpenGL, as in many Linux virtual machines, moving effects stay off and the theme's picture shows instead.
+- **Theme previews follow your message color**: changing only that color now updates the picture in the **Theme** menu.
+
 ## 0.70.0 - 2026-12-28
 
 ### New ✨

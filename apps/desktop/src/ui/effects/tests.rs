@@ -766,6 +766,19 @@ fn an_effect_too_slow_for_the_computer_is_refused() {
 }
 
 /// One too slow in full is drawn with fewer pixels, down to a limit, rather than refused.
+/// Closing a second device there stops everything the app draws.
+#[test]
+fn an_effect_opens_no_second_device_with_opengl() {
+    assert!(gpu::may_open_another(wgpu::Backend::Gl).is_err());
+    for backend in [
+        wgpu::Backend::Vulkan,
+        wgpu::Backend::Metal,
+        wgpu::Backend::Dx12,
+    ] {
+        assert!(gpu::may_open_another(backend).is_ok(), "{backend:?}");
+    }
+}
+
 #[test]
 fn a_slow_computer_draws_the_background_with_fewer_pixels() {
     let screen = vec2(3337.0, 1397.0);

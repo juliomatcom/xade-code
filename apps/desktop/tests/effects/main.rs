@@ -25,7 +25,8 @@ use support::Xade;
 /// Never spent by a test that passes.
 const LIMIT: Duration = Duration::from_secs(40);
 
-/// Held by every test; one that times effects or sets other colors wants it alone.
+/// Held by every test; one that times effects, sets other colors or shows a
+/// picture wants it alone.
 static GPU: RwLock<()> = RwLock::new(());
 
 /// The Blood theme with this effect and no picture.
@@ -161,7 +162,8 @@ fn blood_drips_from_the_quota_chart_onto_the_message_box() {
 
 #[test]
 fn the_heart_beats_in_place_of_the_picture() {
-    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    // Alone, as whether a picture shows is the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
     let mut x = start_with("{}");
     x.write("say hello");
     x.press(Modifiers::NONE, Key::Enter);
@@ -403,6 +405,63 @@ fn messages_with_pictures_without_containers_lie_on_the_right() {
     }
 }
 
+/// Abyss has no boxes behind its messages, and no shade: only their text covers the picture.
+#[test]
+fn nothing_darkens_the_picture_of_abyss_behind_messages() {
+    // Alone, as the colors it sets are the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    let size = [1280.0, 800.0];
+    let dark = egui::Theme::Dark;
+    let settings = r#"{"theme_mode":"abyss"}"#;
+    let mut x = Xade::start_prepared_rendered_with_settings(&[], size, dark, settings, |_| {});
+    let stop = xade::i18n::EN.chat.composer_stop;
+    let send = |x: &mut Xade, text: &str| {
+        x.write(text);
+        x.press(Modifiers::NONE, Key::Enter);
+        let reply = format!("Echo: {text}");
+        x.wait_for("the reply", |ui| {
+            let mut replies = ui.query_all_by_label_contains(&reply);
+            replies.next().is_some() && ui.query_by_label(stop).is_none()
+        });
+        x.settle();
+    };
+    // Only the first one is answered with a note.
+    x.write("hello");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    send(&mut x, "one");
+    // The picture is loaded off the UI thread and fades in: until it no longer changes.
+    let started = Instant::now();
+    let mut before = picture(&mut x, "abyss-before");
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        x.settle();
+        let next = picture(&mut x, "abyss-before");
+        // Inside the jellyfish in the middle.
+        let shown = next.get_pixel(775, 415)[1] > 60;
+        if shown && next == before {
+            break;
+        }
+        before = next;
+        assert!(started.elapsed() < LIMIT, "no picture");
+    }
+    send(&mut x, "two");
+    let after = picture(&mut x, "abyss-after");
+    // Below the messages that were there already, beside the icon of the model, which has dark parts.
+    let (mut lit, mut darker) = (0, 0);
+    for (x, y, was) in before.enumerate_pixels() {
+        if !(330..1240).contains(&x) || !(440..600).contains(&y) {
+            continue;
+        }
+        let sum = |p: &image::Rgba<u8>| p.0[..3].iter().map(|c| i32::from(*c)).sum::<i32>();
+        let change = sum(after.get_pixel(x, y)) - sum(was);
+        lit += u32::from(change > 100);
+        darker += u32::from(change < -6);
+    }
+    assert!(lit > 200, "no message: {lit}");
+    assert_eq!(darker, 0, "a shade behind the messages");
+}
+
 /// The selected buttons of the bars take their color from the theme in `settings.json`.
 #[test]
 fn a_theme_colors_the_selected_buttons() {
@@ -428,7 +487,8 @@ fn a_theme_colors_the_selected_buttons() {
 /// A terminal lets the heart through as it did the picture, also in a theme with no picture.
 #[test]
 fn the_heart_shows_through_a_terminal() {
-    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    // Alone, as whether a picture shows is the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
     for (name, theme, through) in [
         ("terminal", "{}", 40),
         ("terminal-plain", r#"{"background_image":null}"#, 40),

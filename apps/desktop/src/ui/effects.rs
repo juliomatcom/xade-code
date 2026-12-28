@@ -300,10 +300,13 @@ pub fn set(ctx: &egui::Context, source: Option<&str>, shown: bool, data_dir: Pat
                 let Some((adapter, device, format)) = gpu else {
                     return Ok(None);
                 };
+                // First, as it also tells whether effects can be used here at all.
+                let own = limited
+                    .then(|| gpu::own_device(&adapter, &device))
+                    .transpose()?;
                 let mut pipeline = gpu::compile(&device, format, &checked.wgsl)?;
                 let on = checked.on;
-                if limited {
-                    let (own, queue) = gpu::own_device(&adapter, &device)?;
+                if let Some((own, queue)) = own {
                     let trial = gpu::compile(&own, format, &checked.wgsl)?;
                     pipeline.behind_pixels =
                         budget::try_on(&own, &queue, format, &trial, &on, screen)?;

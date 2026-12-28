@@ -212,7 +212,7 @@ pub fn build_prompt(
     out.push_str("- All changes are proposals until the user presses Save; never claim in the note that something was saved.\n");
     out.push_str("- Every changed key must exist in the defaults schema, with the exact key name and block nesting.\n");
     out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_user`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n");
-    out.push_str("- `message_containers` in a theme block is true or false: the boxes, bubbles or containers behind chat messages. Set it to false when they ask to remove them or make them transparent. Then give `text_user` a soft tint that is easy to tell from `text`, unless they want one color, as the boxes no longer tell their messages from the replies.\n");
+    out.push_str("- `message_containers` in a theme block is true or false: the boxes, bubbles or containers behind chat messages. Set it to true when they ask for them, and to false to remove them or make them transparent. Without them give `text_user` a soft tint that is easy to tell from `text`, unless they want one color, as the boxes no longer tell their messages from the replies.\n");
     out.push_str(BACKGROUND_RULES);
     out.push_str(EFFECT_RULES);
     out.push_str("## Settings documentation\n\n");
@@ -785,12 +785,22 @@ mod tests {
     #[test]
     fn the_users_messages_follow_new_text_unless_they_had_a_color() {
         let reply = r##"{"theme_custom":{"text":"#ffeedd"}}"##;
+        let mut plain = Config {
+            theme_mode: Mode::Dark,
+            ..Config::default()
+        };
+        plain.theme.text_user = plain.theme.text;
+        let (dark, _) = custom(reply, &plain);
         let text = Color32::from_rgb(0xff, 0xee, 0xdd);
-        let (dark, _) = custom(reply, &Config::default());
         assert_eq!(dark.theme_custom.text_user, text);
         // Again, over the custom theme that made.
         let (again, _) = custom(r##"{"theme_custom":{"text":"#eeeeee"}}"##, &dark);
         assert_eq!(again.theme_custom.text_user, again.theme_custom.text);
+        // A dark theme made light gets the color that suits it.
+        let light = r##"{"theme_custom":{"bg_window":"#ffffff","text":"#111111"}}"##;
+        let (light, _) = custom(light, &dark);
+        let user = Palette::preset(Mode::Light).text_user;
+        assert_eq!(light.theme_custom.text_user, user);
         let blood = Config {
             theme_mode: Mode::Blood,
             ..Config::default()

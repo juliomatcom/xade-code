@@ -307,6 +307,7 @@ impl App {
             data_dir: self.review_prefs_path.parent()?.to_path_buf(),
             window: palette.bg_window,
             text: palette.text,
+            user: palette.text_user,
             muted: palette.text_muted,
         })
     }

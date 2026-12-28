@@ -282,7 +282,7 @@ const ABYSS: &[(&str, &str)] = &[
     ("border_light", "#7fa3ad"),
     ("border_card", "#d9e8ec47"),
     ("text", "#d9e8ec"),
-    ("text_user", "#d9e8ec"),
+    ("text_user", "#a8f5ea"),
     ("text_muted", "#8ba6b0"),
     ("text_ignored", "#66808a"),
     ("accent", "#14a3a0"),
@@ -361,6 +361,7 @@ const BLOOD: &[(&str, &str)] = &[
 /// bars and the sidebar.
 const SUNSET: &[(&str, &str)] = &[
     ("bg_card", "#ffffff"),
+    ("text_user", "#4d0b36"),
     ("text_muted", "#2b323b"),
     ("text_ignored", "#3a424c"),
     ("accent", "#02432f"),
@@ -405,7 +406,7 @@ macro_rules! palette {
                     $($name: pick($dark, $light),)*
                     background_image: None,
                     effect: (mode == Mode::Blood).then(|| effects::BUILTIN_BLOOD.to_string()),
-                    message_containers: mode != Mode::Blood,
+                    message_containers: false,
                 };
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
@@ -515,8 +516,8 @@ macro_rules! palette {
                     let [r, g, b, _] = palette.text.to_srgba_unmultiplied();
                     palette.border_card = Color32::from_rgba_unmultiplied(r, g, b, 0x47);
                 }
-                // A theme that gives the user's messages no color of their own keeps it so.
-                if !map.contains_key("text_user") && preset.text_user == preset.text {
+                // The preset's color for the user's messages goes with the preset's text.
+                if !map.contains_key("text_user") && palette.text != preset.text {
                     palette.text_user = palette.text;
                 }
                 match map.get(CONTAINERS_KEY) {
@@ -605,7 +606,7 @@ palette! {
     border_card = "#d6dae147", "#161a1f47";
     text = "#d6dae1", "#161a1f";
     /// The user's own messages in a chat.
-    text_user = "#d6dae1", "#161a1f";
+    text_user = "#b5e8d3", "#17407a";
     text_muted = "#8a93a1", "#4a535e";
     /// Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`.
     text_ignored = "#6f7785", "#5b636e";
@@ -1236,15 +1237,18 @@ mod palette_tests {
     use super::*;
 
     #[test]
-    fn only_blood_has_no_message_containers_and_any_theme_can_change_that() {
+    fn no_theme_has_message_containers_and_any_can_bring_them_back() {
         for mode in Mode::ALL {
             let parse = |json: &str| {
                 let block: Map<String, Value> = serde_json::from_str(json).unwrap();
                 Palette::parse(mode, &block)
             };
             let preset = Palette::preset(mode);
-            assert_eq!(preset.message_containers, mode != Mode::Blood);
-            assert_eq!(preset.text_user != preset.text, mode == Mode::Blood);
+            assert!(!preset.message_containers);
+            // The color tells the user's messages from the replies.
+            assert_ne!(preset.text_user, preset.text);
+            let own = parse(r##"{"text":"#777777"}"##).unwrap();
+            assert_eq!(own.text_user, own.text);
             for on in [true, false] {
                 let set = parse(&format!(r#"{{"message_containers":{on}}}"#)).unwrap();
                 assert_eq!(set.message_containers, on);

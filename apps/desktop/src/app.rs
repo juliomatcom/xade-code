@@ -699,6 +699,8 @@ impl App {
                 "wgpu adapter selected"
             );
         }
+        // None is loaded yet, whatever another app of this process showed.
+        theme::set_picture(false);
         let vessel_gpu = cc
             .wgpu_render_state
             .as_ref()

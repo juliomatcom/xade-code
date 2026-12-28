@@ -4926,6 +4926,7 @@ mod tests {
                     data_dir: temp.path().to_path_buf(),
                     window: theme::bg_window(),
                     text: theme::text(),
+                    user: theme::text_user(),
                     muted: theme::text_muted(),
                 };
                 crate::settings::background::load(&request).expect("load built-in background")

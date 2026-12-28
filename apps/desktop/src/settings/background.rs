@@ -43,6 +43,8 @@ pub struct Request {
     pub data_dir: PathBuf,
     pub window: Color32,
     pub text: Color32,
+    /// The user's own messages.
+    pub user: Color32,
     pub muted: Color32,
 }
 
@@ -79,7 +81,12 @@ fn load_with(request: &Request, max_side: u32, may_download: bool) -> Result<Col
         let bytes = media::read_picture(&path)?;
         media::decode_picture(&bytes, is_svg(&path), max_side)?
     };
-    make_readable(&mut image, request.window, request.text, request.muted);
+    make_readable(
+        &mut image,
+        request.window,
+        [request.text, request.user],
+        request.muted,
+    );
     Ok(image)
 }
 
@@ -103,7 +110,7 @@ pub(crate) const SIDEBAR_VEIL: f32 = 0.3;
 
 /// Darkens the picture (lightens it in a light theme) until text is readable on every pixel of it:
 /// evenly by what suits 95% of it, then more on the pixels that still need it.
-fn make_readable(image: &mut ColorImage, window: Color32, text: Color32, muted: Color32) {
+fn make_readable(image: &mut ColorImage, window: Color32, texts: [Color32; 2], muted: Color32) {
     let linear: Vec<f32> = (0..=255u8).map(theme::linear_channel).collect();
     let luminance = |c: Color32| {
         0.2126 * linear[usize::from(c.r())]
@@ -112,19 +119,27 @@ fn make_readable(image: &mut ColorImage, window: Color32, text: Color32, muted: 
     };
     let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
     let own = luminance(window);
-    // A theme whose own window color misses the target is not asked for more than it has.
-    let wants = [(text, TEXT_CONTRAST), (muted, MUTED_CONTRAST)].map(|(fg, target)| {
-        let fg = luminance(fg);
-        (fg, target.min(contrast(fg, own)) - 0.01)
-    });
+    let lighter = luminance(texts[0]) > own;
+    // A theme whose own window color misses the target is not asked for more than it has. A color
+    // that is not on the text's side of the window color is left out: no exposure suits both.
+    let wants: Vec<(f32, f32)> = [
+        (texts[0], TEXT_CONTRAST),
+        (texts[1], TEXT_CONTRAST),
+        (muted, MUTED_CONTRAST),
+    ]
+    .into_iter()
+    .map(|(fg, target)| (luminance(fg), target))
+    .filter(|(fg, _)| if lighter { *fg > own } else { *fg < own })
+    .map(|(fg, target)| (fg, target.min(contrast(fg, own)) - 0.01))
+    .collect();
     let readable = |c: Color32| {
         let l = luminance(c);
         wants
             .iter()
-            .all(|(fg, target)| (*fg > own) == (*fg > l) && contrast(*fg, l) >= *target)
+            .all(|(fg, target)| lighter == (*fg > l) && contrast(*fg, l) >= *target)
     };
     // Toward black (white in a light theme), like a change of exposure: hues and shapes stay.
-    let end = if wants[0].0 > own {
+    let end = if lighter {
         Color32::BLACK
     } else {
         Color32::WHITE
@@ -315,11 +330,11 @@ fn shows_behind(ctx: &egui::Context) -> bool {
     current(ctx).is_some() || effects::behind()
 }
 
-/// Draws `body`, a message without a container: the picture or effect behind it is dimmed softly,
-/// to keep its text readable.
+/// Draws `body`, a message without a container: a moving effect behind it is dimmed softly, to keep
+/// its text readable. A still picture already is, everywhere (`make_readable`).
 pub fn dimmed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let drawn = ui.vertical(body);
-    if shows_behind(ui.ctx()) && drawn.response.rect.height() > 0.0 {
+    if effects::behind() && drawn.response.rect.height() > 0.0 {
         let dim = dim_shape(drawn.response.rect);
         ui.data_mut(|d| {
             if let Some(dims) = d.get_temp_mut_or_default::<Option<Vec<egui::Shape>>>(dims_id()) {
@@ -512,7 +527,7 @@ pub fn preview_key(request: &Request) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     request.source.hash(&mut hasher);
-    [request.window, request.text, request.muted].hash(&mut hasher);
+    [request.window, request.text, request.user, request.muted].hash(&mut hasher);
     hasher.finish()
 }
 
@@ -836,7 +851,7 @@ mod tests {
         for mode in Mode::ALL {
             let p = Palette::preset(mode);
             let mut image = ColorImage::new([pixels.len(), 1], pixels.clone());
-            make_readable(&mut image, p.bg_window, p.text, p.text_muted);
+            make_readable(&mut image, p.bg_window, [p.text, p.text_user], p.text_muted);
             for c in &image.pixels {
                 assert!(contrast(p.text, *c) >= 4.4, "{mode:?} text on {c:?}");
                 assert!(contrast(p.text_muted, *c) >= 2.9, "{mode:?} muted on {c:?}");
@@ -849,8 +864,61 @@ mod tests {
         let p = Palette::preset(Mode::Dark);
         let deep = Color32::from_rgb(5, 30, 40);
         let mut image = ColorImage::new([4, 4], vec![deep; 16]);
-        make_readable(&mut image, p.bg_window, p.text, p.text_muted);
+        make_readable(&mut image, p.bg_window, [p.text, p.text_user], p.text_muted);
         assert_eq!(image.pixels[0], blend(deep, p.bg_window, MIN_VEIL));
+    }
+
+    #[test]
+    fn a_color_no_exposure_can_suit_does_not_wash_the_picture_out() {
+        let picture = [
+            Color32::from_rgb(200, 90, 40),
+            Color32::from_rgb(20, 60, 120),
+        ];
+        for mode in [Mode::Dark, Mode::Light] {
+            let p = Palette::preset(mode);
+            let made = |user, muted| {
+                let mut image = ColorImage::new([2, 1], picture.to_vec());
+                make_readable(&mut image, p.bg_window, [p.text, user], muted);
+                image.pixels
+            };
+            let usual = made(p.text, p.text);
+            // The window's own color, and one on its other side.
+            let beyond = if mode == Mode::Dark {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            for odd in [p.bg_window, beyond] {
+                assert_eq!(made(odd, p.text), usual, "{mode:?} user {odd:?}");
+                assert_eq!(made(p.text, odd), usual, "{mode:?} muted {odd:?}");
+            }
+            assert_ne!(usual[0], usual[1]);
+        }
+    }
+
+    #[test]
+    fn a_preview_is_made_again_for_every_color_it_depends_on() {
+        let p = Palette::preset(Mode::Abyss);
+        let request = Request {
+            source: BUILTIN_ABYSS.into(),
+            data_dir: PathBuf::new(),
+            window: p.bg_window,
+            text: p.text,
+            user: p.text_user,
+            muted: p.text_muted,
+        };
+        let key = preview_key(&request);
+        let changes: [fn(&mut Request); 4] = [
+            |r| r.window = Color32::RED,
+            |r| r.text = Color32::RED,
+            |r| r.user = Color32::RED,
+            |r| r.muted = Color32::RED,
+        ];
+        for change in changes {
+            let mut other = request.clone();
+            change(&mut other);
+            assert_ne!(preview_key(&other), key);
+        }
     }
 
     #[test]
@@ -875,10 +943,16 @@ mod tests {
                 data_dir: PathBuf::new(),
                 window: p.bg_window,
                 text: p.text,
+                user: p.text_user,
                 muted: p.text_muted,
             })
             .unwrap();
             assert!(image.width() >= 1600, "{mode:?}");
+            // The user's own messages may lie right on it.
+            let least = image.pixels.iter().step_by(7);
+            let least = least.map(|c| contrast(p.text_user, *c));
+            let least = least.fold(f32::MAX, f32::min);
+            assert!(least > TEXT_CONTRAST - 0.2, "{mode:?}: {least}");
         }
     }
 
@@ -956,6 +1030,7 @@ mod tests {
                 data_dir: dir.path().into(),
                 window: p.bg_window,
                 text: p.text,
+                user: p.text_user,
                 muted: p.text_muted,
             })
             .unwrap();

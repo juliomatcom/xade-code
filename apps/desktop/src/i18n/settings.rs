@@ -504,7 +504,7 @@ pub const EN: Strings = Strings {
     sm_effect_desc: "What the theme draws behind the text of the whole app, the quota charts, tabs, chats, the message box, the sidebar and its sessions: builtin:blood, builtin:embers, builtin:stars or a shader file of your own. Configure with AI can write or change one for you. Empty for none.",
     sm_effect_hint: "builtin:embers or a .wgsl file",
     sm_containers: "Message containers",
-    sm_containers_desc: "The boxes behind the messages of a chat. Without them, a background picture or moving background is dimmed softly around the text instead.",
+    sm_containers_desc: "The boxes behind the messages of a chat. Without them only the text shows, with yours on the right in a color of its own, and a moving background is dimmed softly around it. Off by default.",
     sm_animations_3d: "3D animations",
     sm_animations_3d_desc: "Moving effects drawn by your graphics card, in every theme: the crystal vessel on check cards and effects such as Blood's drips. Off shows none of them. Ask Configure with AI to change or add an effect. On by default.",
     sm_animations_3d_unavailable: "Not supported by this graphics driver",

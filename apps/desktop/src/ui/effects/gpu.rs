@@ -233,6 +233,15 @@ pub(super) fn compile(
     }
 }
 
+/// Whether a second device leaves the app's alone. With OpenGL all devices draw in one context, and
+/// closing one deletes the vertex array bound for all: nothing of the app would be drawn again.
+pub(super) fn may_open_another(backend: wgpu::Backend) -> Result<(), String> {
+    if backend == wgpu::Backend::Gl {
+        return Err("it needs Vulkan, and this computer draws with OpenGL".into());
+    }
+    Ok(())
+}
+
 /// Another connection to the graphics card, for work of our own. wgpu fails to set up the window's
 /// surface while any thread sends work over the same one, so only the UI thread may submit to the
 /// app's. Compiling for it is fine anywhere: that submits nothing, and error scopes are per thread.
@@ -240,6 +249,7 @@ pub(super) fn own_device(
     adapter: &wgpu::Adapter,
     like: &wgpu::Device,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    may_open_another(adapter.get_info().backend)?;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("theme effect try"),
         required_features: like.features(),
