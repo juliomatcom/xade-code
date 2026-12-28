@@ -18,7 +18,7 @@ use xade::icons;
 use xade_computer::{ComputerController, ControlMode, Driver, Host, Platform, Settings};
 use xade_core::{AgentProvider, ProviderId, SessionId};
 
-use crate::provider::{DemoProvider, Stage, FABLE};
+use crate::provider::{DemoProvider, Stage, SOLO};
 use crate::stage::{Camera, FPS, SCALE};
 use crate::story::{isolate, shop};
 use crate::voice::Mic;
@@ -446,11 +446,11 @@ pub fn record(out: &Path) {
     cam.dictate(None, PROMPT);
     cam.run(10);
     cam.press(Modifiers::COMMAND, Key::Enter);
-    cam.await_prompt(FABLE, 1);
+    cam.await_prompt(SOLO, 1);
 
     let session = *cam.ui.state().sessions.keys().next().expect("a session");
     let t = cam.now();
-    let t = cam.think(t, FABLE, 8, 60);
+    let t = cam.think(t, SOLO, 8, 60);
     cam.run_until(t);
     // The real controller takes the lease, so the strip is the app's own.
     observe(&computer, session);
@@ -460,8 +460,8 @@ pub fn record(out: &Path) {
     // before each one, as a model writes, shows what it is doing.
     let step =
         |cam: &mut Camera, saying: &str, arguments: serde_json::Value, seen: Option<&str>| {
-            let t = cam.stream(cam.now(), FABLE, saying, 5);
-            let t = cam.say(t, FABLE, saying, None);
+            let t = cam.stream(cam.now(), SOLO, saying, 5);
+            let t = cam.say(t, SOLO, saying, None);
             cam.run_until(t);
             let answer = match seen {
                 // The fake driver's element list is not the chat app's.
@@ -471,7 +471,7 @@ pub fn record(out: &Path) {
                 }
                 None => drive(&computer, session, arguments.clone()),
             };
-            cam.tool(cam.now(), FABLE, TOOL, arguments.to_string(), &answer, 8)
+            cam.tool(cam.now(), SOLO, TOOL, arguments.to_string(), &answer, 8)
         };
     let seen = "Target: Team Chat — #releases\n[0] textfield \"Message #releases\"\n\
                 [1] button \"Send\"";
@@ -521,9 +521,9 @@ pub fn record(out: &Path) {
     cam.run_until(t + HOLD);
     cam.beat("Done: the agent reports back");
     let reply = "Posted the v0.22.0 release note to #releases in Team Chat.";
-    let t = cam.stream(cam.now(), FABLE, reply, 4);
-    let t = cam.say(t, FABLE, reply, None);
-    let t = cam.done(t + 8, FABLE, 18_000);
+    let t = cam.stream(cam.now(), SOLO, reply, 4);
+    let t = cam.say(t, SOLO, reply, None);
+    let t = cam.done(t + 8, SOLO, 18_000);
     cam.run_until(t + 30);
     cam.cut();
     computer.shutdown();

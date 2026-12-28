@@ -19,7 +19,7 @@ use xade_core::{
 };
 use xade_runtime::TeamStore;
 
-use crate::provider::{DemoProvider, Stage, FABLE, FLASH, NEON, OPUS, SONNET};
+use crate::provider::{DemoProvider, Stage, FLASH, NEON, OPUS, SOLO, SONNET};
 use crate::stage::{Camera, FPS, SCALE, SIZE};
 use crate::voice::Mic;
 
@@ -348,10 +348,10 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     cam.run(3);
     cam.type_text(SOLO_PROMPT, 200);
     cam.press(Modifiers::COMMAND, Key::Enter);
-    cam.await_prompt(FABLE, 1);
+    cam.await_prompt(SOLO, 1);
     cam.ui.remove_cursor();
     let t = cam.now();
-    let t = cam.think(t, FABLE, 15, 90);
+    let t = cam.think(t, SOLO, 15, 90);
     cam.run_until(t);
 
     cam.roll(&out.join("master.mp4"));
@@ -665,26 +665,26 @@ fn solo_turn(cam: &mut Camera, start: u32) -> u32 {
     let read = serde_json::json!({ "file_path": "web/SaleBanner.tsx" }).to_string();
     let t = cam.tool(
         start + 6,
-        FABLE,
+        SOLO,
         "Read",
         read,
         "export function SaleBanner() {}",
         14,
     );
     let intro = "A wave equation on a small grid does it, and you can try it right here:";
-    let t = cam.think(t + 2, FABLE, 24, 640);
-    let t = cam.stream(t, FABLE, intro, 3);
+    let t = cam.think(t + 2, SOLO, 24, 640);
+    let t = cam.stream(t, SOLO, intro, 3);
     let t = cam.say(
         t,
-        FABLE,
+        SOLO,
         &format!("{intro}\n\n```shader Water\n{WATER}\n```"),
         None,
     );
     // A block of its own, so the Home card previews words and not shader source.
     let hint = "Drag across the water to push it. `damping` sets how long ripples last.";
-    let t = cam.stream(t + 6, FABLE, hint, 3);
-    let t = cam.say(t, FABLE, hint, None);
-    cam.done(t + 3, FABLE, 52_000)
+    let t = cam.stream(t + 6, SOLO, hint, 3);
+    let t = cam.say(t, SOLO, hint, None);
+    cam.done(t + 3, SOLO, 52_000)
 }
 
 /// Runs the water and drags across it.
@@ -847,7 +847,7 @@ pub fn record_terminals(out: &Path) {
         if count == 1 {
             cam.type_text(TERMINALS_PROMPT, 200);
             cam.press(Modifiers::COMMAND, Key::Enter);
-            cam.await_prompt(FABLE, 1);
+            cam.await_prompt(SOLO, 1);
             cam.ui.remove_cursor();
         }
         if count == 3 {
@@ -878,15 +878,15 @@ pub fn record_terminals(out: &Path) {
     let t = cam.now();
     let t = cam.patch(
         t + 2,
-        FABLE,
+        SOLO,
         "src/routes/checkout.rs",
         CHECKOUT_RS,
         WIRED_RS,
         6,
     );
     let done = "Done. Request six in a minute now gets `429` with `Retry-After`.";
-    let t = cam.say(t, FABLE, done, None);
-    let end = cam.done(t + 2, FABLE, 24_000);
+    let t = cam.say(t, SOLO, done, None);
+    let end = cam.done(t + 2, SOLO, 24_000);
     cam.run_until(end + 10);
 
     // The three terminals' tiles, found by their tabs now that the panes are split.
@@ -1048,8 +1048,8 @@ fn history(root: &Path, shop: &Path) -> Vec<ImportedSession> {
         session(2, &web, "Why is the build slow on CI?", SONNET, 3, "The cache key ignored the lockfile, so every run reinstalled dependencies. Keying on the lockfile hash cut the install step from 94s to 6s.\n\n- Cache key: lockfile hash and Node version\n- Build and test now run as parallel jobs\n\nA full run went from 7m 40s to 3m 05s."),
         session(3, &payments, "Rename Account to Workspace", OPUS, 26, "Renamed the type, its table and 14 call sites. The migration keeps the old name as a view for one release so rollbacks stay safe.\n\n- Migration `0043` renames the table and its indexes\n- The API accepts `account_id` until the next version\n\nType check and the billing tests pass."),
         session(4, &web, "Flaky e2e test on Safari", SONNET, 50, "The test raced the animation. Waiting for the transition end event instead of a fixed timeout made it pass 200 runs in a row.\n\n- The drawer test waits for `transitionend`\n- The same helper replaces four other sleeps\n\nThe suite is 11s faster."),
-        session(5, shop, "Add request logging middleware", FABLE, 5, "Added a middleware that logs each request's method, path, status and duration, and wired it in where the router is built.\n\n- Request ids are passed on to the payments API\n- Health checks are left out of the log\n- Slow requests over 500 ms log a warning"),
+        session(5, shop, "Add request logging middleware", SOLO, 5, "Added a middleware that logs each request's method, path, status and duration, and wired it in where the router is built.\n\n- Request ids are passed on to the payments API\n- Health checks are left out of the log\n- Slow requests over 500 ms log a warning"),
         session(6, &web, "Audit accessibility of the nav", SONNET, 28, "Contrast passes. The menu button had no accessible name and focus was lost when the drawer closed. Both are fixed.\n\n- The button is named \"Open menu\" and reports its state\n- Closing the drawer returns focus to the button\n- Escape closes it"),
-        session(7, &payments, "Write release notes for v2.3", FABLE, 8, "Grouped the changes into Added, Changed and Fixed, with the user-facing items first, and linked each entry to its pull request.\n\n- **Added:** saved carts, gift notes at checkout\n- **Changed:** faster product search\n- **Fixed:** tax on promo codes, a double charge on retry"),
+        session(7, &payments, "Write release notes for v2.3", SOLO, 8, "Grouped the changes into Added, Changed and Fixed, with the user-facing items first, and linked each entry to its pull request.\n\n- **Added:** saved carts, gift notes at checkout\n- **Changed:** faster product search\n- **Fixed:** tax on promo codes, a double charge on retry"),
     ]
 }

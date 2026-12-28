@@ -43,7 +43,7 @@ const HABITS: [Habit; 5] = [
     Habit(
         ProviderId::Claude,
         "claude",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         22,
         [14_000, 3_600, 610_000],
         Some(0.46),

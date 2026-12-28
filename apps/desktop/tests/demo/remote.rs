@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use xade::icons;
 use xade_core::{AgentProvider, ProviderEvent, ProviderId};
 
-use crate::provider::{DemoProvider, Stage, FABLE};
+use crate::provider::{DemoProvider, Stage, SOLO};
 use crate::stage::{Camera, FPS, SCALE};
 use crate::story::{isolate, shop};
 use crate::voice::Mic;
@@ -80,27 +80,27 @@ pub fn record(out: &Path) {
 
     cam.type_text(PROMPT, 200);
     cam.press(Modifiers::COMMAND, Key::Enter);
-    cam.await_prompt(FABLE, 1);
+    cam.await_prompt(SOLO, 1);
     let t = cam.now();
-    let t = cam.patch(t + 2, FABLE, "src/routes/checkout.rs", BEFORE, AFTER, 6);
-    let t = cam.shell(t + 2, FABLE, "cargo test", "test result: ok. 42 passed", 6);
-    let t = cam.shell(t + 2, FABLE, "cargo clippy", "Finished", 6);
+    let t = cam.patch(t + 2, SOLO, "src/routes/checkout.rs", BEFORE, AFTER, 6);
+    let t = cam.shell(t + 2, SOLO, "cargo test", "test result: ok. 42 passed", 6);
+    let t = cam.shell(t + 2, SOLO, "cargo clippy", "Finished", 6);
     let report = "Fixed: the discount now applies before VAT.\n\n```checks\n\
         pass | Tests | 42 passed | cargo test\n\
         pass | Clippy | No warnings | cargo clippy\n```";
-    let t = cam.say(t, FABLE, report, None);
-    let end = cam.done(t + 2, FABLE, 24_000);
+    let t = cam.say(t, SOLO, report, None);
+    let end = cam.done(t + 2, SOLO, 24_000);
     cam.run_until(end + FPS);
 
     cam.type_text("Push it", 200);
     cam.press(Modifiers::COMMAND, Key::Enter);
-    cam.await_prompt(FABLE, 2);
+    cam.await_prompt(SOLO, 2);
     let input = serde_json::json!({ "command": "git push origin main" }).to_string();
     let t = cam.now();
-    let id = cam.tool_start(t + 2, FABLE, "Bash", input.clone());
+    let id = cam.tool_start(t + 2, SOLO, "Bash", input.clone());
     cam.run(6);
     cam.stage.emit(
-        FABLE,
+        SOLO,
         ProviderEvent::PermissionRequest {
             request_id: "push".into(),
             tool_use_id: id,

@@ -9,8 +9,9 @@ use xade_core::{
     QuotaGroup, QuotaKind, QuotaWindow, SessionCommand, SessionHandle, SpawnConfig,
 };
 
-pub const FABLE: &str = "claude-fable-5-2";
-pub const OPUS: &str = "claude-opus-5-5";
+/// The left pane's session: Opus too, under its own id, since `Stage` knows sessions by model.
+pub const SOLO: &str = "claude-opus-5-6[1m]";
+pub const OPUS: &str = "claude-opus-5-6";
 pub const SONNET: &str = "claude-sonnet-5-5";
 pub const NEON: &str = "gemini-4-neon";
 /// OpenCode names models `provider/model`, and the pickers show that id.
@@ -86,8 +87,8 @@ impl AgentProvider for DemoProvider {
     fn models(&self) -> Vec<ModelOption> {
         match self.id {
             ProviderId::Claude => vec![
-                model(FABLE, "Fable 5.2"),
-                model(OPUS, "Opus 5.5"),
+                model(SOLO, "Opus 5.6"),
+                model(OPUS, "Opus 5.6"),
                 model(SONNET, "Sonnet 5.5"),
             ],
             ProviderId::Antigravity => vec![model(NEON, "Gemini 4 Neon")],

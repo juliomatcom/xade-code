@@ -39,6 +39,8 @@ still remote "$web/app-remote.webp" 2400x
 magick "$out/modal.png" -gravity center -crop 2420x1342+0+0 +repage -resize 1620x \
   -quality 86 "$web/multi-session-new.webp"
 cp "$web/multi-session-new.webp" "$docs/multi-session-new.webp"
+# The README's picture.
+still team "$docs/multi-session-hero.webp" 1920x
 still member "$docs/multi-session-member.webp" 1480x
 still team-done "$docs/multi-session-team.webp" 1480x
 
