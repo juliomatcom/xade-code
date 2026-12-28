@@ -34,13 +34,6 @@
             <stop offset="100%" stop-color="#064e3b" />
         </linearGradient>
 
-        <linearGradient id="gloss" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="25%" stop-color="rgba(255,255,255,0)" />
-            <stop offset="45%" stop-color="rgba(255,255,255,0.08)" />
-            <stop offset="50%" stop-color="rgba(255,255,255,0.25)" />
-            <stop offset="55%" stop-color="rgba(255,255,255,0)" />
-        </linearGradient>
-
         <g id="facet-248">
             <path d="M 0,0 L 248,0 L 236,12 L 12,12 Z" fill="rgba(167, 243, 208, 0.3)" />
             <path d="M 0,0 L 12,12 L 12,236 L 0,248 Z" fill="rgba(255, 255, 255, 0.15)" />
@@ -110,8 +103,6 @@
             <rect width="116" height="116" fill="url(#jade2)" />
             <use href="#facet-116" />
         </g>
-
-        <rect width="512" height="512" fill="url(#gloss)" pointer-events="none" />
 
         <rect width="512" height="512" rx="115" ry="115" fill="none" stroke="#2a3341" stroke-width="4" pointer-events="none" />
     </g>

@@ -10,8 +10,20 @@ pub struct SessionVm {
     /// changes follow it.
     pub active_repo: Option<PathBuf>,
     pub status: SessionStatus,
+    /// The provider started a turn on its own; its first assistant/tool message starts a card
+    /// turn.
+    pub pending_turn_start: bool,
     /// Background agents still running after the turn; Claude only.
     pub background: u32,
+    /// Tool calls whose background command has not ended; their card rows spin.
+    pub background_checks: std::collections::HashSet<String>,
+    /// Prints of the working tree taken before recognized shell checks, by tool call id.
+    pub prints: std::collections::HashMap<
+        String,
+        tokio::task::JoinHandle<Result<xade_proof::TreePrint, xade_proof::PrintError>>,
+    >,
+    /// Whether a message in this session carries a stored tree print.
+    pub has_tree_print: bool,
     /// Messages held while a turn runs; the oldest goes out when the session turns idle.
     pub queued: std::collections::VecDeque<String>,
     pub messages: Vec<Message>,
@@ -40,15 +52,43 @@ pub struct SessionVm {
     pub diff: Option<DiffState>,
     /// Per-turn "files changed" summaries, computed once per finished turn.
     pub changes: crate::chat::changes_summary::ChangesCache,
+    /// Per-turn result-card data, computed once per finished turn.
+    pub result_cards: crate::chat::result_card::ResultCardCache,
+    /// Incremental Claude folder / used-folder state for live tool events.
+    pub check_state: xade_proof::CheckState,
     /// Working tree at the start of the running turn, to find what the turn changed.
-    pub turn_base: Option<crate::chat::turn_files::Snapshot>,
+    pub turn_base: Option<std::sync::Arc<crate::chat::turn_files::Snapshot>>,
     /// A snapshot was requested for the running turn.
     pub turn_snapshotting: bool,
+    /// The card's shield switch asked for this checks state; window sends it.
+    pub checks_changed: Option<bool>,
+    /// The card's off badge asked for one hidden check-only turn.
+    pub run_checks: bool,
+    /// The card's "Fix failed" button asked to draft this prompt into the composer.
+    pub fix_failed: Option<String>,
+    /// The card's "Ask agent to run it" button asked for this visible message and the check
+    /// names to mark as running while it goes out.
+    pub ask_agent: Option<(String, Vec<String>)>,
+    /// Check names triggered from the result card, spinning until the turn ends or errors.
+    pub running_checks: Vec<String>,
+    /// The local check this session is running, separate from triggered model checks.
+    pub local_check: Option<crate::app::local_check::RunningLocalCheck>,
+    /// The card asked to run this check locally.
+    pub run_local_check: Option<crate::app::local_check::LocalCheckRequest>,
+    /// A "run all checks" in progress: the checks still to start, one after another.
+    pub run_all: Option<std::collections::VecDeque<crate::app::local_check::LocalCheckRequest>>,
+    /// Stored local check reruns of this session, oldest first.
+    pub local_check_runs: Vec<xade_core::LocalCheckRun>,
+    /// Why the last local check could not run, shown on the current card; never stored.
+    pub local_check_error: Option<crate::app::local_check::LocalCheckError>,
+    /// Models of completed turns, oldest first, to label cards triggered by checks.
+    pub turn_models: Vec<xade_core::TurnModel>,
     /// Computer Use is on for this session; never stored.
     pub computer_on: bool,
     /// Enabled during a turn: the provider gets the tool when it ends.
     pub computer_waits: bool,
-    /// Files each finished turn changed, keyed by the turn's last message; memory only.
+    /// Files each finished turn changed, keyed by an id inside the turn; single chats reload
+    /// them from the rewind log after a restart.
     pub turn_files: std::collections::HashMap<uuid::Uuid, crate::chat::turn_files::TurnChanges>,
     /// Rewind bookkeeping: finished turns and the dialog's inputs.
     pub rewind: RewindState,
@@ -58,7 +98,7 @@ pub struct SessionVm {
     pub sent_effort: xade_core::Effort,
     /// Whether another process shares or has changed this live session's transcript.
     pub sync: running::SessionSync,
-    /// `@` file autocomplete of the composer.
+    /// `#` file autocomplete of the composer.
     pub mention: crate::chat::mention::MentionState,
     /// Why an attachment was refused, shown above the input until it expires or a send.
     pub attach_note: Option<(String, std::time::Instant)>,
@@ -86,6 +126,8 @@ pub struct SessionVm {
     pub renaming: Option<String>,
     /// The user just sent a message: the conversation jumps to the bottom and sticks there.
     pub scroll_to_end: bool,
+    /// A reviewed message the result card asked to scroll to.
+    pub scroll_to_message: Option<uuid::Uuid>,
     /// What the transcript draws from `messages`, kept between frames.
     pub transcript: crate::chat::conversation::TranscriptCache,
     /// Heights of the transcript's rows, so only those on screen are drawn.
@@ -183,6 +225,42 @@ impl SessionVm {
         }
     }
 
+    /// The call's command went on in the background.
+    pub fn background_started(&mut self, tool_use_id: String) {
+        self.background_checks.insert(tool_use_id);
+        self.result_cards = Default::default();
+    }
+
+    /// Records how a background command ended: on its result and its card.
+    pub fn background_ended(&mut self, tool_use_id: &str, end: xade_core::TaskEnd) {
+        self.background_checks.remove(tool_use_id);
+        let Some(result) =
+            self.messages.iter_mut().rev().find(|m| {
+                m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id)
+            })
+        else {
+            return;
+        };
+        xade_core::set_background_end(&mut result.tool_payload_json, end);
+        self.result_cards = Default::default();
+    }
+
+    /// The provider process is gone, and its background commands with it.
+    pub fn stop_background(&mut self) {
+        if !self.background_checks.is_empty() {
+            self.background_checks.clear();
+            self.result_cards = Default::default();
+        }
+        self.clear_prints();
+    }
+
+    /// Stops the check tree prints still running for the turn.
+    pub fn clear_prints(&mut self) {
+        for (_, handle) in self.prints.drain() {
+            handle.abort();
+        }
+    }
+
     /// The status dot's state: background agents keep it streaming while the turn is idle.
     pub fn shown_status(&self) -> SessionStatus {
         if self.status == SessionStatus::Idle && self.background > 0 {
@@ -190,6 +268,18 @@ impl SessionVm {
         } else {
             self.status.clone()
         }
+    }
+
+    /// Whether anything is actively running in this session (turn, startup, background agents,
+    /// checks, diff review, or fork preparation).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            SessionStatus::Streaming | SessionStatus::Starting
+        ) || self.background > 0
+            || !self.background_checks.is_empty()
+            || self.review_running.is_some()
+            || self.fork_preparing
     }
 
     /// The path the tool call `tool_use_id` named (a file, or a folder for a search), when it
@@ -311,6 +401,7 @@ pub(crate) fn new_message_at(
         created_at,
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -329,7 +420,8 @@ pub(super) fn flush_live_before_steer(vm: &mut SessionVm) {
     let text = std::mem::take(&mut vm.live_text);
     vm.thinking_tokens = None;
     vm.status_text = None;
-    let m = new_message(vm, Role::Assistant, text, None);
+    let mut m = new_message(vm, Role::Assistant, text, None);
+    m.starts_turn = std::mem::take(&mut vm.pending_turn_start);
     vm.pre_steer_assistant.push_back(m.id);
     vm.messages.push(m);
 }
@@ -340,6 +432,9 @@ pub fn push_user_message(
     text: String,
     delivery: Option<Delivery>,
 ) -> uuid::Uuid {
+    if delivery != Some(Delivery::Steered) {
+        vm.pending_turn_start = false;
+    }
     // The runtime titles the stored row the same way; this keeps the window in step.
     if vm.session.title.is_empty() {
         vm.session.title = xade_core::Session::derive_title(&text);
@@ -354,6 +449,7 @@ pub fn push_user_message(
     if delivery != Some(Delivery::Steered) {
         mark_sent(vm);
     }
+    vm.local_check_error = None;
     let mut m = new_message(vm, Role::User, text, None);
     m.tool_name = delivery.map(|d| d.tag().to_string());
     let id = m.id;

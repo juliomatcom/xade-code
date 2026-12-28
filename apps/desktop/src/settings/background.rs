@@ -20,10 +20,16 @@ const ABYSS: &[u8] = include_bytes!("../../../../assets/backgrounds/abyss.jpg");
 pub const BUILTIN_SUNSET: &str = "builtin:sunset";
 const SUNSET: &[u8] = include_bytes!("../../../../assets/backgrounds/sunset.svg");
 
+/// The picture shipped with the Blood theme.
+pub const BUILTIN_BLOOD: &str = "builtin:blood";
+const BLOOD: &[u8] = include_bytes!("../../../../assets/backgrounds/blood.svg");
+
 /// The folder beside `settings.json` that keeps downloaded and drawn pictures.
 const FOLDER: &str = "backgrounds";
 /// What every GPU holds, and enough for a window.
 const MAX_SIDE: u32 = 2048;
+/// The longest side of the picture in a theme preview.
+const PREVIEW_SIDE: u32 = 200;
 const JPEG_QUALITY: u8 = 88;
 const MAX_SVG_BYTES: usize = 256 * 1024;
 
@@ -41,23 +47,36 @@ pub struct Request {
 
 /// Blocking: reads or downloads the picture and makes it readable.
 pub fn load(request: &Request) -> Result<ColorImage, String> {
+    load_with(request, MAX_SIDE, true)
+}
+
+/// Blocking: the picture of a theme preview, small, and never downloaded (one not kept yet is an
+/// error), since a menu hover must not start a transfer.
+pub fn load_preview(request: &Request) -> Result<ColorImage, String> {
+    load_with(request, PREVIEW_SIDE, false)
+}
+
+fn load_with(request: &Request, max_side: u32, may_download: bool) -> Result<ColorImage, String> {
     let source = request.source.trim();
     let mut image = if source == BUILTIN_ABYSS {
-        media::decode_picture(ABYSS, false, MAX_SIDE)?
+        media::decode_picture(ABYSS, false, max_side)?
     } else if source == BUILTIN_SUNSET {
-        media::decode_picture(SUNSET, true, MAX_SIDE)?
+        media::decode_picture(SUNSET, true, max_side)?
+    } else if source == BUILTIN_BLOOD {
+        media::decode_picture(BLOOD, true, max_side)?
     } else {
         let path = if media::is_web_url(source) {
             let kept = cached(&request.data_dir, source);
             match kept {
                 Some(path) => path,
-                None => request.data_dir.join(download(&request.data_dir, source)?),
+                None if may_download => request.data_dir.join(download(&request.data_dir, source)?),
+                None => return Err(format!("{source} is not downloaded")),
             }
         } else {
             request.data_dir.join(xade_core::proc::expand_home(source))
         };
         let bytes = media::read_picture(&path)?;
-        media::decode_picture(&bytes, is_svg(&path), MAX_SIDE)?
+        media::decode_picture(&bytes, is_svg(&path), max_side)?
     };
     make_readable(&mut image, request.window, request.text, request.muted);
     Ok(image)
@@ -75,11 +94,11 @@ const MUTED_CONTRAST: f32 = 3.0;
 /// How much of the window color always covers the picture.
 const MIN_VEIL: f32 = 0.05;
 /// How much of the window color covers the picture in a window whose text is everywhere.
-const READING_VEIL: f32 = 0.4;
+pub(crate) const READING_VEIL: f32 = 0.4;
 /// How much of their own color covers the picture around the windows: little, so that it visibly
 /// runs on from one window to the next. The picture alone is already readable.
-const CANVAS_VEIL: f32 = 0.12;
-const SIDEBAR_VEIL: f32 = 0.3;
+pub(crate) const CANVAS_VEIL: f32 = 0.12;
+pub(crate) const SIDEBAR_VEIL: f32 = 0.3;
 
 /// Darkens the picture (lightens it in a light theme) until text is readable on every pixel of it:
 /// evenly by what suits 95% of it, then more on the pixels that still need it.
@@ -240,17 +259,27 @@ pub fn fill_or_clear(ctx: &egui::Context, fill: Color32) -> Color32 {
     }
 }
 
+const BACKING_MARGIN: egui::Vec2 = egui::vec2(6.0, 4.0);
+
+/// How far a [`backed`] box reaches left of its text: nothing while no picture shows.
+pub fn backing_reach(ctx: &egui::Context) -> f32 {
+    if current(ctx).is_some() {
+        BACKING_MARGIN.x
+    } else {
+        0.0
+    }
+}
+
 /// Draws `body` on a soft backing while a picture shows, for text that has no card of its own; the
 /// picture stays clear around it.
 pub fn backed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    const MARGIN: egui::Vec2 = egui::vec2(6.0, 4.0);
     let backing = ui.painter().add(egui::Shape::Noop);
     let drawn = ui.vertical(body);
     if current(ui.ctx()).is_some() && drawn.response.rect.height() > 0.0 {
         ui.painter().set(
             backing,
             egui::epaint::RectShape::filled(
-                drawn.response.rect.expand2(MARGIN),
+                drawn.response.rect.expand2(BACKING_MARGIN),
                 CornerRadius::same(theme::CARD_RADIUS),
                 theme::glass(theme::bg_window()),
             ),
@@ -366,6 +395,48 @@ fn part(rect: Rect, app: Rect, size: egui::Vec2) -> Option<Rect> {
     let whole = Rect::from_center_size(app.center(), size * scale);
     let at = |p: egui::Pos2| ((p - whole.min) / whole.size()).to_pos2();
     Some(Rect::from_min_max(at(rect.min), at(rect.max)))
+}
+
+// ----- theme previews -----
+
+/// The small pictures of the Theme menu's previews, by `preview_key`; `None` while loading or when
+/// it could not be had. Kept for the session: a few hundred KB at most.
+#[derive(Clone, Default)]
+struct Previews(HashMap<u64, Option<TextureHandle>>);
+
+/// What a preview picture is made from: the picture and the colors it is made readable for.
+pub fn preview_key(request: &Request) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    request.source.hash(&mut hasher);
+    [request.window, request.text, request.muted].hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The loaded picture of a preview.
+pub fn preview(ctx: &egui::Context, key: u64) -> Option<TextureHandle> {
+    ctx.data(|d| d.get_temp::<Previews>(slot()))
+        .and_then(|p| p.0.get(&key).cloned().flatten())
+}
+
+/// True the first time `key` is asked, which is when the caller loads it; later calls say false.
+pub fn preview_ask(ctx: &egui::Context, key: u64) -> bool {
+    ctx.data_mut(|d| {
+        let previews = d.get_temp_mut_or_default::<Previews>(slot());
+        let asked = previews.0.contains_key(&key);
+        previews.0.entry(key).or_default();
+        !asked
+    })
+}
+
+/// Keeps the loaded picture of a preview; a failure leaves it without one.
+pub fn set_preview(ctx: &egui::Context, key: u64, image: Option<ColorImage>) {
+    let texture = image.map(|image| ctx.load_texture("theme_preview", image, Default::default()));
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Previews>(slot())
+            .0
+            .insert(key, texture);
+    });
 }
 
 // ----- pictures a Configure with AI reply asks for -----
@@ -679,7 +750,7 @@ mod tests {
 
     #[test]
     fn the_shipped_pictures_load() {
-        for mode in [Mode::Abyss, Mode::Sunset] {
+        for mode in [Mode::Abyss, Mode::Sunset, Mode::Blood] {
             let p = Palette::preset(mode);
             let image = load(&Request {
                 source: p.background_image.unwrap(),

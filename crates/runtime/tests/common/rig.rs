@@ -132,6 +132,7 @@ impl AgentProvider for Fake {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         })
     }
 }
@@ -156,6 +157,7 @@ pub async fn rig() -> Rig {
         h.reader.clone(),
         Some(h.forks.clone()),
         Some(memory.clone()),
+        None,
         None,
     );
     h.tx = tx;

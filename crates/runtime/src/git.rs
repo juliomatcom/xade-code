@@ -1,7 +1,7 @@
 //! Git status of a directory via the user's `git`; read-only, no library.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub enum GitState {
         files: Vec<(PathBuf, char)>,
         /// More files changed than `files` holds.
         files_truncated: bool,
+        /// The commit HEAD points at; `None` before the first commit.
+        head_oid: Option<String>,
     },
     NotARepo,
     GitMissing,
@@ -104,8 +106,15 @@ pub async fn toplevel(dir: &Path) -> Option<PathBuf> {
 /// Whether `dir` is inside a git work tree according to the filesystem (`.git` in an ancestor
 /// of its canonical path, so a symlinked workspace is recognized).
 pub fn is_inside_repo(dir: &Path) -> bool {
+    repo_root(dir).is_some()
+}
+
+/// The canonical root of the innermost git work tree around `dir`, read from the filesystem.
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    dir.ancestors().any(|a| a.join(".git").exists())
+    dir.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// The innermost repository around `dir`: the nearest ancestor holding `.git` (a folder, or a
@@ -124,6 +133,103 @@ pub fn find_repo_root(dir: &Path, stop_at: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                _ => out.push(comp),
+            },
+            other => out.push(other),
+        }
+    }
+    out.iter().collect()
+}
+
+/// The git branch checked out at `target`, read from `session_cwd` with `git for-each-ref` over
+/// all worktrees. Never falls back to the live branch; detached or unknown folders give `None`.
+/// A nested repo or submodule inside the session folder is not attributed to its parent checkout.
+pub async fn branch_for_dir(session_cwd: &Path, target: &Path) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(session_cwd)
+        .args([
+            "for-each-ref",
+            "--format=%(worktreepath)%09%(refname:short)",
+            "refs/heads",
+        ])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .no_window();
+    let out = timeout(Duration::from_secs(2), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let session_lex = normalize_lexical(session_cwd);
+    let session_canon = std::fs::canonicalize(session_cwd)
+        .ok()
+        .map(|path| normalize_lexical(&path));
+    let target_lex = normalize_lexical(target);
+    let mut targets = vec![target_lex.clone()];
+    if let Some(canon) = &session_canon {
+        if let Ok(rest) = target_lex.strip_prefix(&session_lex) {
+            let mapped = normalize_lexical(&canon.join(rest));
+            if mapped != target_lex {
+                targets.push(mapped);
+            }
+        }
+    }
+    let inside_session = target_lex.starts_with(&session_lex)
+        || session_canon
+            .as_ref()
+            .is_some_and(|canon| target_lex.starts_with(canon));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut best: Option<(PathBuf, String, PathBuf)> = None;
+    for line in text.lines() {
+        let Some((worktree, branch)) = line.split_once('\t') else {
+            continue;
+        };
+        let (worktree, branch) = (worktree.trim(), branch.trim());
+        if worktree.is_empty() || branch.is_empty() {
+            continue;
+        }
+        let worktree = normalize_lexical(Path::new(worktree));
+        let Some(matched) = targets.iter().find(|target| target.starts_with(&worktree)) else {
+            continue;
+        };
+        let longer = best
+            .as_ref()
+            .is_none_or(|(old, _, _)| worktree.components().count() > old.components().count());
+        if longer {
+            best = Some((worktree, branch.to_string(), matched.clone()));
+        }
+    }
+    let (worktree, branch, matched) = best?;
+    if inside_session {
+        if !matched.exists() {
+            return None;
+        }
+        let mut current = matched.as_path();
+        while current != worktree.as_path() && current.starts_with(&worktree) {
+            if current.join(".git").exists() {
+                return None;
+            }
+            current = current.parent()?;
+        }
+    }
+    Some(branch)
 }
 
 /// Why the working-tree diff could not be produced.
@@ -418,9 +524,11 @@ pub fn parse_porcelain_v2(out: &str) -> GitState {
         }
     }
     let detached = head.as_deref() == Some("(detached)");
+    let oid = oid.filter(|o| o != "(initial)");
     GitState::Repo {
         branch: head.filter(|_| !detached),
         detached_sha: oid
+            .as_ref()
             .filter(|_| detached)
             .map(|s| s.chars().take(7).collect()),
         has_upstream,
@@ -432,6 +540,7 @@ pub fn parse_porcelain_v2(out: &str) -> GitState {
         changed,
         files,
         files_truncated,
+        head_oid: oid,
     }
 }
 
@@ -466,6 +575,7 @@ mod tests {
             changed: HashSet::new(),
             files: Vec::new(),
             files_truncated: false,
+            head_oid: Some("0123456789abcdef0123456789abcdef01234567".into()),
         }
     }
 
@@ -647,10 +757,12 @@ mod tests {
     #[test]
     fn initial_commit() {
         let out = "# branch.oid (initial)\n# branch.head main\n";
-        assert_eq!(
-            parsed(out),
-            repo(Some("main"), None, false, (0, 0), (0, 0, 0))
-        );
+        let mut want = repo(Some("main"), None, false, (0, 0), (0, 0, 0));
+        if let GitState::Repo { head_oid, .. } = &mut want {
+            // No commit yet: no HEAD to compare a file with.
+            *head_oid = None;
+        }
+        assert_eq!(parsed(out), want);
     }
 
     /// A fresh repo with untracked files only (no commit yet) still reports its branch.
@@ -914,5 +1026,109 @@ mod tests {
         // A path outside the stop folder is refused without a lookup.
         assert_eq!(find_repo_root(outer, &ws), None);
         assert_eq!(find_repo_root(Path::new("/no/such/place"), &ws), None);
+    }
+
+    async fn worktree_repo() -> Option<(tempfile::TempDir, PathBuf)> {
+        let dir = fresh_repo()?;
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.txt"), "one\n").expect("write");
+        commit_all(&root);
+        Some((dir, root))
+    }
+
+    #[tokio::test]
+    async fn branch_for_dir_reads_main_subfolder_and_linked_worktree() {
+        let Some((_dir, root)) = worktree_repo().await else {
+            return;
+        };
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        assert_eq!(branch_for_dir(&root, &root).await.as_deref(), Some("main"));
+        assert_eq!(branch_for_dir(&root, &sub).await.as_deref(), Some("main"));
+        let wt = root.join("wt");
+        assert!(run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt-branch",
+                wt.to_str().unwrap()
+            ]
+        ));
+        let wt_sub = wt.join("sub");
+        std::fs::create_dir_all(&wt_sub).expect("wt sub");
+        assert_eq!(
+            branch_for_dir(&root, &wt).await.as_deref(),
+            Some("wt-branch")
+        );
+        assert_eq!(
+            branch_for_dir(&root, &wt_sub).await.as_deref(),
+            Some("wt-branch")
+        );
+        assert_eq!(
+            branch_for_dir(&root, &root.join("sub")).await.as_deref(),
+            Some("main"),
+            "the nested worktree does not take over the main checkout"
+        );
+    }
+
+    #[tokio::test]
+    async fn branch_for_dir_rejects_detached_unknown_nested_and_deleted_folders() {
+        let Some((_dir, root)) = worktree_repo().await else {
+            return;
+        };
+        let outside = tempfile::tempdir().expect("outside");
+        assert_eq!(
+            branch_for_dir(&root, outside.path()).await,
+            None,
+            "an unrelated folder never falls back to the live branch"
+        );
+
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("nested");
+        std::fs::write(nested.join(".git"), "gitdir: /elsewhere\n").expect("nested git");
+        assert_eq!(
+            branch_for_dir(&root, &nested).await,
+            None,
+            "a nested repo or submodule is not attributed to the parent checkout"
+        );
+        let nested_inside = nested.join("src");
+        std::fs::create_dir_all(&nested_inside).expect("nested src");
+        assert_eq!(branch_for_dir(&root, &nested_inside).await, None);
+
+        let wt = root.join("wt-gone");
+        assert!(run_git(
+            &root,
+            &["worktree", "add", "-q", "-b", "gone", wt.to_str().unwrap()]
+        ));
+        assert!(run_git(
+            &root,
+            &["worktree", "remove", "--force", wt.to_str().unwrap()]
+        ));
+        assert_eq!(branch_for_dir(&root, &wt).await, None);
+
+        assert!(run_git(&root, &["checkout", "-q", "--detach", "HEAD"]));
+        assert_eq!(branch_for_dir(&root, &root).await, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn branch_for_dir_maps_a_symlinked_session_folder() {
+        let Some((_dir, root)) = worktree_repo().await else {
+            return;
+        };
+        let holder = tempfile::tempdir().expect("holder");
+        let link = holder.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).expect("symlink");
+        let sub = link.join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        assert_eq!(branch_for_dir(&link, &sub).await.as_deref(), Some("main"));
+        let canonical_sub = std::fs::canonicalize(&sub).expect("canonical");
+        assert_eq!(
+            branch_for_dir(&link, &canonical_sub).await.as_deref(),
+            Some("main")
+        );
     }
 }

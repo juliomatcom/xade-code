@@ -223,7 +223,7 @@ fn header(ui: &mut egui::Ui, modal: &GitModal, review: Option<&ReviewTarget>, ac
             ui.label(RichText::new(summary).color(theme::text_muted()));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(icons::with(icons::CLOSE, t.diff_close)).clicked() {
+            if controls::window_button(ui, icons::CLOSE, t.diff_close, "").clicked() {
                 *action = Action::Close;
             }
             if ui

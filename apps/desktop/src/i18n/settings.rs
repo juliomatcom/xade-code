@@ -61,6 +61,12 @@ pub struct Strings {
     pub keymap_shortcuts: &'static str,
     /// Shortcut description: Open settings.
     pub keymap_open_settings: &'static str,
+    /// Shortcut description: Make the text larger.
+    pub keymap_zoom_in: &'static str,
+    /// Shortcut description: Make the text smaller.
+    pub keymap_zoom_out: &'static str,
+    /// Shortcut description: Reset the text size.
+    pub keymap_zoom_reset: &'static str,
     /// Shortcut description: Close a modal.
     pub keymap_close_modal: &'static str,
     /// Shortcut description: Show tab 1-9 of the focused window.
@@ -87,6 +93,8 @@ pub struct Strings {
     pub theme_abyss: &'static str,
     /// The light theme with a sunset glow behind the windows.
     pub theme_sunset: &'static str,
+    /// The black and crimson theme.
+    pub theme_blood: &'static str,
     /// Theme menu entry: the user's own theme.
     pub theme_custom: &'static str,
     /// Composer hint verb: queue the message.
@@ -254,6 +262,17 @@ pub struct Strings {
     pub sm_input_break_all_desc: &'static str,
     pub sm_shared_memory: &'static str,
     pub sm_shared_memory_desc: &'static str,
+    /// Setting: checks on by default for new chats.
+    pub sm_checks_by_default: &'static str,
+    /// Explanation of `checks_by_default`.
+    pub sm_checks_by_default_desc: &'static str,
+    pub sm_checks_vessels: &'static str,
+    /// Explanation of `checks_vessels`.
+    pub sm_checks_vessels_desc: &'static str,
+    /// Why `checks_vessels` cannot be toggled on this computer.
+    pub sm_checks_vessels_unavailable: &'static str,
+    pub sm_team_send_while_running: &'static str,
+    pub sm_team_send_while_running_desc: &'static str,
     pub sm_max_broadcast_hops: &'static str,
     pub sm_max_broadcast_hops_desc: &'static str,
     pub sm_word_wrap: &'static str,
@@ -264,8 +283,8 @@ pub struct Strings {
     pub sm_insert_spaces_desc: &'static str,
     pub sm_tab_size: &'static str,
     pub sm_tab_size_desc: &'static str,
-    pub sm_rich_output_prompt: &'static str,
-    pub sm_rich_output_prompt_desc: &'static str,
+    pub sm_format_on_save: &'static str,
+    pub sm_format_on_save_desc: &'static str,
     pub sm_fork_handoff_prompt: &'static str,
     pub sm_fork_handoff_prompt_desc: &'static str,
     pub sm_fork_resume_prompt: &'static str,
@@ -433,8 +452,15 @@ pub const EN: Strings = Strings {
     sm_input_break_all_desc: "Lets the message box break a long word at any letter instead of overflowing. On by default.",
     sm_shared_memory: "Shared memory",
     sm_shared_memory_desc: "Lets sessions share the notes kept in the memory folder. On by default.",
+    sm_checks_by_default: "Checks on by default",
+    sm_checks_by_default_desc: "New sessions and teams run the smallest relevant tests, builds and linters after code changes and report them on the result card. Each chat can toggle this in its composer. On by default.",
+    sm_checks_vessels: "Check vessels",
+    sm_checks_vessels_desc: "One crystal vessel under a result card with checks fills half while a check runs and completes green when every check passed or red when one failed. Off shows the plain card. On by default.",
+    sm_checks_vessels_unavailable: "Not supported by this graphics driver",
+    sm_team_send_while_running: "Team sending while running",
+    sm_team_send_while_running_desc: "Steer lets agents correct a working teammate mid-turn; ordinary messages still wait.",
     sm_max_broadcast_hops: "Max broadcast hops",
-    sm_max_broadcast_hops_desc: "How many times in a row agents of a team may pass messages to each other before it pauses, from 1 to 1000. The default is 20.",
+    sm_max_broadcast_hops_desc: "How many agent-to-agent broadcasts a team may chain in a row before it pauses, from 1 to 1000. Leave it blank to turn the limit off (the default).",
     sm_word_wrap: "Word wrap",
     sm_word_wrap_desc: "Wraps long lines in file windows instead of scrolling sideways. On by default.",
     sm_show_whitespace: "Show whitespace",
@@ -443,8 +469,8 @@ pub const EN: Strings = Strings {
     sm_insert_spaces_desc: "Tab types spaces instead of a tab character in file windows. On by default.",
     sm_tab_size: "Tab size",
     sm_tab_size_desc: "How many spaces Tab inserts when it types spaces, from 1 to 8. The default is 2.",
-    sm_rich_output_prompt: "Rich output note",
-    sm_rich_output_prompt_desc: "A note that tells new conversations chat can draw diagrams and pages. A file path, relative to the data folder unless absolute. On by default.",
+    sm_format_on_save: "Format Markdown on save",
+    sm_format_on_save_desc: "Saving a Markdown file tidies the lines you changed and leaves the rest alone. On by default.",
     sm_fork_handoff_prompt: "Fork hand-off prompt",
     sm_fork_handoff_prompt_desc: "The file with the prompt a fork asks the original agent to write its hand-off with. Relative to the data folder unless absolute.",
     sm_fork_resume_prompt: "Fork resume prompt",
@@ -508,6 +534,9 @@ pub const EN: Strings = Strings {
     keymap_toggle_view: "Home / Workspace",
     keymap_shortcuts: "Keyboard shortcuts",
     keymap_open_settings: "Open settings",
+    keymap_zoom_in: "Zoom in (larger text)",
+    keymap_zoom_out: "Zoom out (smaller text)",
+    keymap_zoom_reset: "Reset the text size",
     keymap_close_modal: "Close a modal",
     keymap_focus_window: "Show tab 1-9 of the focused window",
     keymap_group_sessions: "Sessions",
@@ -521,6 +550,7 @@ pub const EN: Strings = Strings {
     theme_light: "Light",
     theme_abyss: "Abyss",
     theme_sunset: "Sunset Light",
+    theme_blood: "Blood",
     theme_custom: "Custom",
     send_queue: "queue",
     send_steer: "steer",
@@ -669,6 +699,7 @@ fn color_desc(key: &str) -> &'static str {
         "bg_row_selected" => "A faint fill behind the selected row in the sidebar.",
         "bg_file" => "File windows: their frame and body.",
         "bg_raised" => "Raised surfaces such as dialogs and inputs.",
+        "bg_card" => "The result card at the end of a turn, and its files list.",
         "bg_hover" => "The fill under the pointer.",
         "bg_button" => "A button at rest.",
         "bg_code_inline" => "A faint fill behind inline code.",
@@ -676,6 +707,7 @@ fn color_desc(key: &str) -> &'static str {
         "border" => "Borders and dividers.",
         "border_strong" => "Borders that must stand out, such as the message box.",
         "border_light" => "The outline of your message bubbles.",
+        "border_card" => "The outline of the result card.",
         "text" => "Normal text.",
         "text_muted" => "Secondary text and hints.",
         "text_ignored" => "Names of files that .gitignore excludes.",
@@ -688,6 +720,15 @@ fn color_desc(key: &str) -> &'static str {
         "warn" => "Warning text and marks.",
         "warn_bg" => "The muted fill behind warning text.",
         "danger" => "Errors and destructive actions.",
+        "indicator_ok" => {
+            "The checks shield, and dots, rings and bars: ready, passed or plenty left."
+        }
+        "indicator_spinner" => "Spinners for active sessions (tabs, sidebar and loading).",
+        "indicator_active" => "Loading spinners and the dots of what is at work or unsaved.",
+        "indicator_warn" => "Dots, spinners and bars: waiting on you, or getting full.",
+        "indicator_danger" => "Dots and bars: failed, full or recording.",
+        "indicator_idle" => "Dots with nothing going on.",
+        "indicator_track" => "The unfilled part of a ring.",
         "cache_fresh" => "The \"minutes left\" text of the prompt cache.",
         "find_match" => "Every match of Find in a file.",
         "find_current" => "The current match of Find in a file.",

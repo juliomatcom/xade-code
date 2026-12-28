@@ -13,7 +13,8 @@ use egui::{SizeHint, Vec2};
 use image::{DynamicImage, ImageDecoder};
 use resvg::usvg;
 
-use crate::chat::canvas::Canvases;
+use crate::chat::canvas::{Canvases, SnapshotKey};
+use crate::chat::shader::ShaderOwner;
 use crate::settings::config;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -45,6 +46,8 @@ pub enum MediaKey {
     /// A file outside the session folder and temp: never read, so it raises no macOS prompt.
     Outside(PathBuf),
     Url(String),
+    /// An inline canvas snapshot, keyed by source, theme and quantized scale.
+    Snapshot(SnapshotKey),
 }
 
 impl MediaKey {
@@ -104,6 +107,8 @@ struct Slot {
 pub enum MediaState {
     Loading,
     Ready {
+        /// The decoded pixels, kept for Point & Fix crops.
+        image: Arc<egui::ColorImage>,
         texture: egui::TextureHandle,
         /// Points at 1:1.
         size: Vec2,
@@ -291,6 +296,26 @@ pub(crate) fn fetch_picture(url: &str) -> Result<(Vec<u8>, bool), String> {
     fetch(url, PICTURE_BYTES, PICTURE_TIMEOUT)
 }
 
+/// Fetches a chat image with chat's own size and timeout limits. Blocking.
+pub(crate) fn fetch_chat_image(url: &str) -> Result<(Vec<u8>, bool), String> {
+    fetch(url, MAX_BYTES, HTTP_TIMEOUT)
+}
+
+/// Reads a chat image file with chat's own size limit. Blocking.
+pub(crate) fn read_chat_image(path: &Path) -> Result<Vec<u8>, String> {
+    read_file(path, MAX_BYTES)
+}
+
+/// Decodes chat raster or SVG bytes to pixels at most `max_side` long, without a background.
+/// Blocking.
+pub(crate) fn decode_chat_image(
+    bytes: &[u8],
+    svg: bool,
+    max_side: u32,
+) -> Result<egui::ColorImage, String> {
+    decode_picture(bytes, svg, max_side)
+}
+
 /// The bytes of a window background's file. Blocking.
 pub(crate) fn read_picture(path: &Path) -> Result<Vec<u8>, String> {
     read_file(path, PICTURE_BYTES)
@@ -473,6 +498,8 @@ pub struct Zoom {
     pub title: String,
     /// Of an `svg` block, to draw it larger.
     pub source: Option<Arc<str>>,
+    /// The chat window that opened the lightbox.
+    pub owner: ShaderOwner,
 }
 
 #[derive(Default)]
@@ -495,12 +522,34 @@ pub struct MediaCache {
     pub canvases: Canvases,
     /// Shader cards and their one live sandbox worker.
     pub shaders: crate::chat::shader::ShaderHost,
+    /// Point & Fix picks on pictures.
+    pub points: crate::chat::point::PointHost,
+    /// Preview windows asked for during the frame, drained by `App`.
+    previews: RefCell<Vec<crate::windows::preview::PreviewContent>>,
     inner: RefCell<Inner>,
 }
 
 impl MediaCache {
+    /// Ready canvas snapshot pixels, read off the UI thread only when already cached.
+    pub(crate) fn snapshot_pixels(&self) -> crate::chat::canvas::SnapshotPixels {
+        self.canvases.snapshot_pixels()
+    }
+
+    /// Asks `App` to open (or focus) the preview window for `content`.
+    pub fn open_preview(&self, content: crate::windows::preview::PreviewContent) {
+        self.previews.borrow_mut().push(content);
+    }
+
+    /// Takes the preview requests made since the last call.
+    pub fn take_preview_requests(&self) -> Vec<crate::windows::preview::PreviewContent> {
+        std::mem::take(&mut *self.previews.borrow_mut())
+    }
+
     /// The entry of `key`, `None` until requested (or once evicted).
     pub fn state(&self, key: &MediaKey, zoomed: bool) -> Option<MediaState> {
+        if let MediaKey::Snapshot(key) = key {
+            return self.canvases.snapshot_state(key);
+        }
         let slot = Slot {
             key: key.clone(),
             zoomed,
@@ -515,6 +564,10 @@ impl MediaCache {
     /// Marks `key` as on screen, loading it when it is not there yet. `source` is the text of
     /// an `svg` block; files and addresses need none.
     pub fn show(&self, ctx: &egui::Context, key: &MediaKey, zoomed: bool, source: Option<&str>) {
+        if let MediaKey::Snapshot(key) = key {
+            self.canvases.touch_snapshot(key, ctx.cumulative_pass_nr());
+            return;
+        }
         let pass = ctx.cumulative_pass_nr();
         let slot = Slot {
             key: key.clone(),
@@ -551,7 +604,7 @@ impl MediaCache {
             (MediaKey::Math { .. }, None) => return,
             (MediaKey::File(path), _) => Source::File(path.clone()),
             (MediaKey::Url(url), _) => Source::Url(url.clone()),
-            (MediaKey::Outside(_), _) => return,
+            (MediaKey::Outside(_) | MediaKey::Snapshot(_), _) => return,
         };
         inner.entries.insert(
             slot.clone(),
@@ -573,6 +626,10 @@ impl MediaCache {
 
     /// Forgets a failed load, so the next frame asks again.
     pub fn retry(&self, key: &MediaKey) {
+        if let MediaKey::Snapshot(key) = key {
+            self.canvases.retry_snapshot(key);
+            return;
+        }
         self.inner
             .borrow_mut()
             .entries
@@ -618,9 +675,13 @@ impl MediaCache {
                 size,
                 vector,
             }) => {
-                let bytes = image.pixels.len() * 4;
-                let texture = ctx.load_texture("media", image, egui::TextureOptions::LINEAR);
+                let image = Arc::new(image);
+                // The cache accounts for both the CPU pixels and the GPU texture.
+                let bytes = image.pixels.len() * 4 * 2;
+                let texture =
+                    ctx.load_texture("media", Arc::clone(&image), egui::TextureOptions::LINEAR);
                 let state = MediaState::Ready {
+                    image,
                     texture,
                     size,
                     vector,
@@ -660,6 +721,7 @@ impl MediaCache {
     }
 
     pub fn zoom(&self, zoom: Zoom) {
+        self.points.cancel();
         self.inner.borrow_mut().zoom = Some(zoom);
     }
 
@@ -668,6 +730,7 @@ impl MediaCache {
     }
 
     pub fn close_zoom(&self) {
+        self.points.cancel();
         self.inner.borrow_mut().zoom = None;
     }
 }

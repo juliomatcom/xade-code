@@ -77,6 +77,7 @@ pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, P
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered: false,
     })
 }
 
@@ -289,7 +290,7 @@ impl Agent {
         self.phase = Phase::CreatingSession;
         let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
         let cwd = cwd.to_string_lossy().into_owned();
-        let mcp = mcp_servers(self.cfg.computer_use.as_ref());
+        let mcp = mcp_servers(self.cfg.computer_use.as_ref(), self.cfg.tools.as_ref());
         match self.cfg.resume.clone() {
             Some(sid) => {
                 let params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp, "_meta": ask_mode_meta()});

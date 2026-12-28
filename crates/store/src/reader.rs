@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use time::OffsetDateTime;
 use xade_core::{
-    Delivery, Effort, Message, MultiMemberBadge, MultiSession, MultiSessionId, ProviderId,
-    QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage, TeamMessageKind,
-    UsageTotals, Workspace, WorkspaceId,
+    Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
+    ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
+    TeamMessageKind, TurnModel, UsageTotals, Workspace, WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -180,6 +180,55 @@ impl StoreReader {
                 [session_id.0.to_string()],
                 |r| r.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// Local check reruns stored for a session, oldest first.
+    pub async fn check_runs(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<LocalCheckRun>, StoreError> {
+        self.with_conn(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT id, session_id, command, exit_code, output, started_at, ended_at,
+                        tree_print, output_cut, branch
+                 FROM check_runs WHERE session_id = ?1 ORDER BY started_at ASC",
+            )?;
+            let rows = stmt.query_map([session_id.0.to_string()], |r| {
+                Ok(LocalCheckRun {
+                    id: r.get(0)?,
+                    session_id: schema::session_id(1, &r.get::<_, String>(1)?)?,
+                    command: r.get(2)?,
+                    exit_code: r.get(3)?,
+                    output: r.get(4)?,
+                    started_at: schema::parse_ts(5, &r.get::<_, String>(5)?)?,
+                    ended_at: schema::parse_ts(6, &r.get::<_, String>(6)?)?,
+                    tree_print: r.get(7)?,
+                    output_cut: r.get(8)?,
+                    branch: r.get(9)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Models of a session's completed Xade Code turns, oldest first.
+    pub async fn turn_models(&self, session_id: SessionId) -> Result<Vec<TurnModel>, StoreError> {
+        self.with_conn(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT provider_id, model_id, created_at FROM turn_usage
+                 WHERE session_id = ?1 AND estimated = 0 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([session_id.0.to_string()], |r| {
+                Ok(TurnModel {
+                    provider_id: schema::parse_provider(0, &r.get::<_, String>(0)?)?,
+                    model_id: r.get(1)?,
+                    created_at: schema::parse_ts(2, &r.get::<_, String>(2)?)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
         .await
     }
@@ -380,7 +429,7 @@ const SESSION_COLS: &str = "id, workspace_id, provider_id, provider_session_id, 
     preview_snippet, model_id, effort, auto_mode, context_tokens_used, context_window_max,
     input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at, updated_at,
     origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status,
-    archived";
+    archived, checks_enabled, checks_announced, instructed_session";
 
 fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -416,11 +465,14 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
             .get::<_, Option<String>>(22)?
             .and_then(|s| ScheduleStatus::from_str(&s)),
         archived: r.get(23)?,
+        checks_enabled: r.get(24)?,
+        checks_announced: r.get(25)?,
+        instructed_session: r.get(26)?,
     })
 }
 
 const MESSAGE_COLS: &str = "id, session_id, seq, role, content_text, thinking_text, tool_name,
-    tool_use_id, tool_payload_json, is_error, created_at, provider_id, sender_handle";
+    tool_use_id, tool_payload_json, is_error, created_at, provider_id, sender_handle, starts_turn";
 
 fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
     Ok(Message {
@@ -440,6 +492,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
             .map(|p| schema::parse_provider(11, &p))
             .transpose()?,
         sender_handle: r.get(12)?,
+        starts_turn: r.get(13)?,
     })
 }
 
@@ -499,6 +552,9 @@ fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
         "broadcast" => TeamMessageKind::Broadcast {
             sender_handle: r.get::<_, String>(5)?,
             sender_provider: schema::parse_provider(6, &r.get::<_, String>(6)?)?,
+            delivery: r
+                .get::<_, Option<String>>(9)?
+                .and_then(|tag| Delivery::from_tag(&tag)),
             targets: r
                 .get::<_, Option<String>>(10)?
                 .map(|t| {

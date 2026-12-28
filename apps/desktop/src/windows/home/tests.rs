@@ -1507,7 +1507,11 @@ fn the_sessions_menu_lists_fork_and_continue_as_multi_session() {
     run(&mut app, vec![]);
     let texts = run(&mut app, vec![]);
     let t = &crate::i18n::EN.windows;
-    for label in [t.menu_fork_session, t.menu_promote_multi] {
+    for label in [
+        t.menu_toggle_checks,
+        t.menu_fork_session,
+        t.menu_promote_multi,
+    ] {
         assert!(find(&texts, label).is_some(), "missing {label}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1534,6 +1538,9 @@ fn test_session(ws: WorkspaceId, title: &str) -> xade_core::Session {
         sent_model_id: String::new(),
         sent_effort: xade_core::Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
         usage: xade_core::UsageTotals::default(),
         created_at: now,
         updated_at: now,

@@ -1,6 +1,6 @@
 //! Theme tokens, dark and light; the only place that names colors. Each one can be overridden in
 //! settings.json: the `theme` block for dark, `theme_light`,
-//! `theme_abyss`, `theme_sunset` and `theme_custom` for the others.
+//! `theme_abyss`, `theme_sunset`, `theme_blood` and `theme_custom` for the others.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
@@ -19,11 +19,53 @@ use crate::settings::{background, config};
 static PICTURE: AtomicBool = AtomicBool::new(false);
 /// How much of its own color a surface keeps over the picture.
 const GLASS: f32 = 0.6;
+/// The same for the result card, nearly opaque over a background picture.
+const CARD_GLASS: f32 = 0.94;
+/// The result card on a light theme, where nearly opaque reads as a plain white box: close to
+/// the bubbles beside it, and as see-through as its status colors stay readable.
+const LIGHT_CARD_GLASS: f32 = 0.65;
 /// The same for a selected segment, which often lies on a see-through button group.
 const ACTIVE_GLASS: f32 = 0.4;
 
 pub(crate) fn set_picture(shown: bool) {
     PICTURE.store(shown, Ordering::Relaxed);
+}
+
+/// The result card's fill, one surface for the picture's underside, row and expanded lists:
+/// `bg_card` see-through while a window background picture shows (barely on a dark theme),
+/// otherwise solid `bg_card`.
+pub fn card_fill() -> Color32 {
+    let picture = PICTURE.load(Ordering::Relaxed);
+    let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).1.clone();
+    card_fill_for(&palette, picture)
+}
+
+fn card_fill_for(palette: &Palette, picture: bool) -> Color32 {
+    if picture {
+        let keep = if is_light(palette.bg_card) {
+            LIGHT_CARD_GLASS
+        } else {
+            CARD_GLASS
+        };
+        palette.bg_card.gamma_multiply(keep)
+    } else {
+        palette.bg_card
+    }
+}
+
+/// Fill behind floating picture controls: black at 60% in every theme (they sit on a picture).
+pub fn overlay_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 0, 0, 153)
+}
+
+/// Fill behind the selected segment of a floating Before/After toggle: black at 85%.
+pub fn overlay_selected_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(0, 0, 0, 217)
+}
+
+/// Icons and text of floating picture controls: white in every theme.
+pub fn overlay_text() -> Color32 {
+    Color32::WHITE
 }
 
 /// `fill` for a card, bubble, code block or message box in a window's body: see-through while a
@@ -97,17 +139,20 @@ pub enum Mode {
     Abyss,
     /// The light colors with a sunset glow behind the windows.
     Sunset,
+    /// Black and crimson with veins behind the windows.
+    Blood,
     /// The user's own theme, where Configure with AI puts the colors it makes. Dark or light by
     /// its colors.
     Custom,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Dark,
         Mode::Light,
         Mode::Abyss,
         Mode::Sunset,
+        Mode::Blood,
         Mode::Custom,
     ];
 
@@ -118,6 +163,7 @@ impl Mode {
             Mode::Light => "light",
             Mode::Abyss => "abyss",
             Mode::Sunset => "sunset",
+            Mode::Blood => "blood",
             Mode::Custom => "custom",
         }
     }
@@ -129,6 +175,7 @@ impl Mode {
             Mode::Light => crate::i18n::t().settings.theme_light,
             Mode::Abyss => crate::i18n::t().settings.theme_abyss,
             Mode::Sunset => crate::i18n::t().settings.theme_sunset,
+            Mode::Blood => crate::i18n::t().settings.theme_blood,
             Mode::Custom => crate::i18n::t().settings.theme_custom,
         }
     }
@@ -140,13 +187,14 @@ impl Mode {
             Mode::Light => "theme_light",
             Mode::Abyss => "theme_abyss",
             Mode::Sunset => "theme_sunset",
+            Mode::Blood => "theme_blood",
             Mode::Custom => "theme_custom",
         }
     }
 
     fn egui(self) -> Theme {
         match self {
-            Mode::Dark | Mode::Abyss | Mode::Custom => Theme::Dark,
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Theme::Dark,
             Mode::Light | Mode::Sunset => Theme::Light,
         }
     }
@@ -195,12 +243,14 @@ const ABYSS: &[(&str, &str)] = &[
     ("bg_row_selected", "#22d3c524"),
     ("bg_file", "#050e14"),
     ("bg_raised", "#0b1a22"),
+    ("bg_card", "#1a242a"),
     ("bg_hover", "#132a35"),
     ("bg_button", "#0b1a22"),
     ("bg_terminal", "#040c12"),
     ("border", "#9fe8f01f"),
     ("border_strong", "#2b5260"),
     ("border_light", "#7fa3ad"),
+    ("border_card", "#d9e8ec47"),
     ("text", "#d9e8ec"),
     ("text_muted", "#8ba6b0"),
     ("text_ignored", "#66808a"),
@@ -209,15 +259,75 @@ const ABYSS: &[(&str, &str)] = &[
     ("accent_hover", "#22c7bd"),
     ("ok", "#4fd8c0"),
     ("ok_bg", "#0d3a3a"),
+    ("indicator_ok", "#4fd8c0"),
+    ("indicator_spinner", "#4fd8c0"),
+    ("indicator_active", "#14a3a0"),
+    ("indicator_idle", "#8ba6b0"),
+    ("indicator_track", "#2b5260"),
     ("cache_fresh", "#5cc0b4"),
     ("whitespace", "#1f3640"),
     ("broadcast_bg", "#1b1830"),
     ("broadcast_border", "#54497f"),
 ];
 
+/// What Blood changes from the dark preset.
+const BLOOD: &[(&str, &str)] = &[
+    ("bg_app", "#0a0a0a"),
+    ("bg_sidebar", "#070707"),
+    ("bg_status", "#090909"),
+    ("bg_panel", "#141414"),
+    ("bg_window", "#0c0c0c"),
+    ("bg_selected", "#4b1a26"),
+    ("bg_row_selected", "#dc1c3924"),
+    ("bg_file", "#090909"),
+    ("bg_raised", "#191816"),
+    ("bg_card", "#1c1c1c"),
+    ("bg_hover", "#222222"),
+    ("bg_button", "#191816"),
+    ("bg_terminal", "#0a0a0a"),
+    ("border", "#262626"),
+    ("border_strong", "#505050"),
+    ("border_light", "#a8a195"),
+    ("border_card", "#f1f1f147"),
+    ("text", "#f2f2f2"),
+    ("text_muted", "#a2a2a2"),
+    ("text_ignored", "#686868"),
+    ("accent", "#dc1f3a"),
+    ("accent_fill", "#b81830"),
+    ("accent_hover", "#f23652"),
+    ("ok", "#9ccb7e"),
+    ("ok_bg", "#1f2e17"),
+    ("warn", "#d1bc8c"),
+    ("warn_bg", "#2b2416"),
+    ("danger", "#ff4258"),
+    ("indicator_ok", "#9ccb7e"),
+    ("indicator_spinner", "#9ccb7e"),
+    ("indicator_active", "#dc1f3a"),
+    ("indicator_warn", "#d1bc8c"),
+    ("indicator_danger", "#ff4258"),
+    ("indicator_idle", "#8a8a8a"),
+    ("indicator_track", "#505050"),
+    ("cache_fresh", "#9ccb7e"),
+    ("find_match", "#db203b38"),
+    ("find_current", "#ff4258"),
+    ("find_block", "#dd223c26"),
+    ("whitespace", "#343434"),
+    ("diff_add_bg", "#202e18"),
+    ("diff_del_bg", "#3b141c"),
+    ("broadcast_bg", "#1c1215"),
+    ("broadcast_border", "#5a2236"),
+    ("chart_orange", "#d1bc8c"),
+    ("chart_aqua", "#9ccb7e"),
+    ("chart_yellow", "#c08a9b"),
+    ("chart_magenta", "#ff4258"),
+    ("chart_green", "#86b36a"),
+    ("chart_violet", "#a8a195"),
+];
+
 /// What Sunset changes from the light preset: darker text, which lies right on the picture in the
 /// bars and the sidebar.
 const SUNSET: &[(&str, &str)] = &[
+    ("bg_card", "#ffffff"),
     ("text_muted", "#2b323b"),
     ("text_ignored", "#3a424c"),
     ("accent", "#02432f"),
@@ -249,7 +359,7 @@ macro_rules! palette {
             pub fn preset(mode: Mode) -> Palette {
                 let pick = |dark, light| {
                     let hex = match mode {
-                        Mode::Dark | Mode::Abyss | Mode::Custom => dark,
+                        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => dark,
                         Mode::Light | Mode::Sunset => light,
                     };
                     parse_hex(hex).unwrap_or(Color32::MAGENTA)
@@ -261,6 +371,7 @@ macro_rules! palette {
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
                     Mode::Sunset => (SUNSET, Some(background::BUILTIN_SUNSET)),
+                    Mode::Blood => (BLOOD, Some(background::BUILTIN_BLOOD)),
                     Mode::Dark | Mode::Light | Mode::Custom => (&[][..], None),
                 };
                 for (key, hex) in changes {
@@ -302,7 +413,8 @@ macro_rules! palette {
             /// `mode`'s block of settings.json: colors missing from `map` keep the preset's;
             /// unknown keys are ignored.
             pub fn parse(mode: Mode, map: &Map<String, Value>) -> Result<Palette, String> {
-                let mut palette = Palette::preset(mode);
+                let preset = Palette::preset(mode);
+                let mut palette = preset.clone();
                 let block = mode.block();
                 $(
                     if let Some(value) = map.get(stringify!($name)) {
@@ -314,6 +426,56 @@ macro_rules! palette {
                         })?;
                     }
                 )*
+                if !map.contains_key("bg_card") && palette.bg_window != preset.bg_window {
+                    let tint = if is_light(palette.bg_window) {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    };
+                    let [r, g, b, _] = tint.to_srgba_unmultiplied();
+                    palette.bg_card =
+                        palette.bg_window.blend(Color32::from_rgba_unmultiplied(r, g, b, 20));
+                }
+                // On dark themes an indicator the block leaves out follows its base color when
+                // the block recolors it, so recoloring `ok` or `accent` recolors the shapes too.
+                // Light themes keep the light preset's, as their base colors are the dark ones
+                // text needs.
+                let light = matches!(mode, Mode::Light | Mode::Sunset)
+                    || (mode == Mode::Custom && is_light(palette.bg_window));
+                if !light {
+                    for (key, base_key, base) in [
+                        ("indicator_ok", "ok", palette.ok),
+                        ("indicator_spinner", "ok", palette.ok),
+                        ("indicator_active", "accent", palette.accent),
+                        ("indicator_warn", "warn", palette.warn),
+                        ("indicator_danger", "danger", palette.danger),
+                        ("indicator_idle", "text_muted", palette.text_muted),
+                        ("indicator_track", "border_strong", palette.border_strong),
+                    ] {
+                        if !map.contains_key(key) && map.contains_key(base_key) {
+                            palette.set_color(key, base);
+                        }
+                    }
+                } else if mode == Mode::Custom {
+                    let light = Palette::preset(Mode::Light);
+                    for key in [
+                        "indicator_ok",
+                        "indicator_spinner",
+                        "indicator_active",
+                        "indicator_warn",
+                        "indicator_danger",
+                        "indicator_idle",
+                        "indicator_track",
+                    ] {
+                        if !map.contains_key(key) {
+                            palette.set_color(key, light.color(key).unwrap_or(Color32::MAGENTA));
+                        }
+                    }
+                }
+                if !map.contains_key("border_card") && palette.text != preset.text {
+                    let [r, g, b, _] = palette.text.to_srgba_unmultiplied();
+                    palette.border_card = Color32::from_rgba_unmultiplied(r, g, b, 0x47);
+                }
                 match map.get(BACKGROUND_KEY) {
                     None => {}
                     Some(Value::Null) => palette.background_image = None,
@@ -359,6 +521,9 @@ palette! {
     bg_file = "#131416", "#f3f4f6";
     /// Inputs, the message box, chips and popups.
     bg_raised = "#1d1e22", "#ffffff";
+    /// The result card at the end of a turn, and its files list.
+    #[allow(dead_code)] // Read through `card_fill`, not as a standalone palette helper.
+    bg_card = "#292a2d", "#e4e5e6";
     /// Hover fill, one step away from `bg_raised` and `bg_button`.
     bg_hover = "#26272c", "#dde1e6";
     /// Fill of a chip-like button at rest (dropdown triggers, toggles).
@@ -377,6 +542,8 @@ palette! {
     /// High-contrast outline of the user's message bubbles.
     #[allow(dead_code)] // Kept for user themes and docs after the bubbles dropped their outline.
     border_light = "#bfb9b9", "#9aa1ab";
+    /// The outline of the result card.
+    border_card = "#d6dae147", "#161a1f47";
     text = "#d6dae1", "#161a1f";
     text_muted = "#8a93a1", "#4a535e";
     /// Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`.
@@ -396,6 +563,21 @@ palette! {
     /// Muted fill behind warning-colored text (the Computer Use pill while on).
     warn_bg = "#3a2d0e", "#f5e6bf";
     danger = "#f85149", "#b81e28";
+    /// Status dots, spinners, rings, usage bars and the checks shield: a small shape needs a lighter color than
+    /// text does, or it reads as black on a light theme. Ready, passed or plenty left.
+    indicator_ok = "#34d399", "#059669";
+    /// Working session spinners (tabs, sidebar, and session loading).
+    indicator_spinner = "#34d399", "#059669";
+    /// At work: loading spinners, the dot of a streaming session and of an unsaved file.
+    indicator_active = "#059669", "#059669";
+    /// Waiting on you, or getting full.
+    indicator_warn = "#d29922", "#b7791f";
+    /// Failed, full or recording.
+    indicator_danger = "#f85149", "#d1383d";
+    /// Nothing going on.
+    indicator_idle = "#8a93a1", "#8a93a1";
+    /// The unfilled part of a ring.
+    indicator_track = "#3a3b41", "#c0c5cd";
     /// Prompt-cache "N min left" text: a muted jade readable on card fills.
     cache_fresh = "#4fae8e", "#196b4e";
     /// Find (Cmd+F) in files: every match (a faint tint), then the current word (jade, black text).
@@ -575,6 +757,9 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
 
 /// Applied once at startup; `refresh` then follows the configured preset.
 pub fn apply(ctx: &egui::Context) {
+    // Cmd+= and friends change the text size (`Action::ZoomIn`); egui's own page zoom would also
+    // answer Cmd++ and rescale everything.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.replace_widget_theme::<ButtonStyle>(ButtonLook);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -647,7 +832,7 @@ pub fn refresh(ctx: &egui::Context) {
 
 fn visuals(mode: Mode) -> Visuals {
     let mut v = match mode {
-        Mode::Dark | Mode::Abyss | Mode::Custom => Visuals::dark(),
+        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Visuals::dark(),
         Mode::Light | Mode::Sunset => Visuals::light(),
     };
     // Subpixel binning blurs vertical stems on 1x/fractional-DPI displays; snap glyphs instead.
@@ -696,7 +881,8 @@ fn visuals(mode: Mode) -> Visuals {
     v
 }
 
-/// Usage bar color: green (`ok`) at 0%, amber (`warn`) at 50%, red (`danger`) at 100%.
+/// Usage ring and bar color: `indicator_ok` at 0%, `indicator_warn` at 50%, `indicator_danger`
+/// at 100%.
 pub fn usage_color(fraction: f32) -> Color32 {
     fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
         let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -704,9 +890,9 @@ pub fn usage_color(fraction: f32) -> Color32 {
     }
     let f = fraction.clamp(0.0, 1.0);
     if f < 0.5 {
-        lerp(ok(), warn(), f * 2.0)
+        lerp(indicator_ok(), indicator_warn(), f * 2.0)
     } else {
-        lerp(warn(), danger(), (f - 0.5) * 2.0)
+        lerp(indicator_warn(), indicator_danger(), (f - 0.5) * 2.0)
     }
 }
 
@@ -756,7 +942,7 @@ pub fn terminal_color(color: vt100::Color, fg: bool) -> Color32 {
         vt100::Color::Default => terminal_bg(),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(i @ 0..=15) => match mode() {
-            Mode::Dark | Mode::Abyss | Mode::Custom => ANSI_DARK[usize::from(i)],
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => ANSI_DARK[usize::from(i)],
             Mode::Light | Mode::Sunset => ANSI_LIGHT[usize::from(i)],
         },
         // The 6×6×6 color cube.
@@ -994,6 +1180,43 @@ mod palette_tests {
     }
 
     #[test]
+    fn dark_indicators_are_their_base_colors_and_light_ones_are_lighter() {
+        for mode in [Mode::Dark, Mode::Abyss] {
+            let p = Palette::preset(mode);
+            assert_eq!(
+                [
+                    p.indicator_ok,
+                    p.indicator_spinner,
+                    p.indicator_active,
+                    p.indicator_warn
+                ],
+                [p.ok, p.ok, p.accent, p.warn]
+            );
+            assert_eq!(
+                [p.indicator_danger, p.indicator_idle, p.indicator_track],
+                [p.danger, p.text_muted, p.border_strong]
+            );
+        }
+        for mode in [Mode::Light, Mode::Sunset] {
+            let p = Palette::preset(mode);
+            assert!(luminance(p.indicator_ok) > luminance(p.ok));
+            assert!(luminance(p.indicator_spinner) > luminance(p.ok));
+            assert!(luminance(p.indicator_active) > luminance(p.accent));
+        }
+
+        let custom = |json: serde_json::Value| {
+            Palette::parse(Mode::Custom, json.as_object().unwrap()).unwrap()
+        };
+        let dark = custom(serde_json::json!({ "accent": "#112233" }));
+        assert_eq!(dark.indicator_active, dark.accent);
+        let light = custom(serde_json::json!({ "bg_window": "#ffffff", "accent": "#112233" }));
+        assert_eq!(
+            light.indicator_active,
+            Palette::preset(Mode::Light).indicator_active
+        );
+    }
+
+    #[test]
     fn the_default_palette_round_trips_through_its_settings_block() {
         for mode in Mode::ALL {
             let map: Map<String, Value> = Palette::default_entries(mode)
@@ -1004,9 +1227,10 @@ mod palette_tests {
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
             let preset = Palette::preset(mode);
-            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset);
+            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset | Mode::Blood);
             assert_eq!(preset.background_image.is_some(), pictured);
             assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
+            assert_eq!(Palette::parse(mode, &Map::new()).unwrap(), preset);
             assert!(luminance(preset.bg_sidebar) < luminance(preset.bg_window));
         }
         let p = Palette::default();
@@ -1091,6 +1315,7 @@ mod palette_tests {
             (Mode::Dark, ANSI_DARK),
             (Mode::Light, ANSI_LIGHT),
             (Mode::Abyss, ANSI_DARK),
+            (Mode::Blood, ANSI_DARK),
         ] {
             let bg = Palette::preset(mode).bg_file;
             // Black (0 and 8) is meant to sit close to the background.
@@ -1103,11 +1328,107 @@ mod palette_tests {
     }
 
     #[test]
+    fn card_surface_over_a_background_picture_keeps_text_and_status_colors_readable() {
+        let luminance = |c: Color32| {
+            0.2126 * linear_channel(c.r())
+                + 0.7152 * linear_channel(c.g())
+                + 0.0722 * linear_channel(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for mode in [
+            Mode::Dark,
+            Mode::Light,
+            Mode::Abyss,
+            Mode::Sunset,
+            Mode::Blood,
+        ] {
+            let p = Palette::preset(mode);
+            let fill = card_fill_for(&p, true);
+            let mut worst = [f32::MAX; 5];
+            for g in 0..=255u8 {
+                let pixel = Color32::from_rgb(g, g, g);
+                if contrast(pixel, p.text) < 4.5 || contrast(pixel, p.text_muted) < 3.0 {
+                    continue;
+                }
+                let over = pixel.blend(fill);
+                for (slot, fg) in
+                    worst
+                        .iter_mut()
+                        .zip([p.text, p.text_muted, p.ok, p.warn, p.danger])
+                {
+                    *slot = slot.min(contrast(fg, over));
+                }
+            }
+            assert!(
+                worst[0] >= 4.5 && worst[1] >= 4.5,
+                "{mode:?}: text {:.2} muted {:.2}",
+                worst[0],
+                worst[1]
+            );
+            for (label, ratio) in ["ok", "warn", "danger"].into_iter().zip(worst[2..].iter()) {
+                assert!(*ratio >= 4.0, "{mode:?}: {label} contrast {ratio:.2}");
+            }
+
+            let over = p.bg_window.blend(card_fill_for(&p, false));
+            let flat: Vec<f32> = [p.text, p.text_muted, p.ok, p.warn, p.danger]
+                .into_iter()
+                .map(|fg| contrast(fg, over))
+                .collect();
+            assert!(
+                flat[0] >= 4.5 && flat[1] >= 4.5,
+                "{mode:?} no picture: text {:.2} muted {:.2}",
+                flat[0],
+                flat[1]
+            );
+            for (label, ratio) in ["ok", "warn", "danger"].into_iter().zip(flat[2..].iter()) {
+                assert!(
+                    *ratio >= 4.0,
+                    "{mode:?} no picture: {label} contrast {ratio:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_partial_block_overrides_only_what_it_names() {
         let map = serde_json::json!({"bg_window": "#342c2c", "unknown": 1});
         let p = Palette::parse(Mode::Dark, map.as_object().unwrap()).unwrap();
         assert_eq!(p.bg_window, Color32::from_rgb(0x34, 0x2c, 0x2c));
         assert_eq!(p.bg_raised, Palette::default().bg_raised);
+    }
+
+    #[test]
+    fn saved_themes_get_card_fallbacks_and_explicit_values_win() {
+        let map = serde_json::json!({"bg_window": "#f7f8fa", "text": "#101114"});
+        let p = Palette::parse(Mode::Custom, map.as_object().unwrap()).unwrap();
+        assert_eq!(p.bg_card.to_srgba_unmultiplied()[3], 255);
+        assert!(is_light(p.bg_card));
+        assert_eq!(
+            p.border_card,
+            Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 0x47)
+        );
+
+        let map = serde_json::json!({
+            "bg_window": "#f7f8fa",
+            "bg_card": "#123456",
+            "text": "#101114",
+            "border_card": "#abcdef80",
+        });
+        let p = Palette::parse(Mode::Custom, map.as_object().unwrap()).unwrap();
+        assert_eq!(p.bg_card, Color32::from_rgb(0x12, 0x34, 0x56));
+        assert_eq!(
+            p.border_card,
+            Color32::from_rgba_unmultiplied(0xab, 0xcd, 0xef, 0x80)
+        );
+
+        let empty = serde_json::Map::new();
+        assert_eq!(
+            Palette::parse(Mode::Dark, &empty).unwrap(),
+            Palette::preset(Mode::Dark)
+        );
     }
 
     #[test]

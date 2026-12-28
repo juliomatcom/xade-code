@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use xade_core::{ComputerMcpSpec, SessionId};
+use xade_core::{McpSpec, SessionId};
 
 use crate::client::{Client, Reply};
 use crate::daemon::{run_bounded, Daemon};
@@ -352,11 +352,7 @@ impl ComputerController {
 
     /// Turns Computer Use on for a session and returns what its provider process needs. The same
     /// session gets the same answer, so enabling it again needs no new process.
-    pub fn enable(
-        &self,
-        session: SessionId,
-        settings: Settings,
-    ) -> Result<ComputerMcpSpec, ComputerError> {
+    pub fn enable(&self, session: SessionId, settings: Settings) -> Result<McpSpec, ComputerError> {
         let port = self.0.server_port()?;
         self.0.connect(&mut lock(&self.0.connection))?;
         let command =
@@ -367,7 +363,8 @@ impl ComputerController {
             entry.token = uuid::Uuid::new_v4().simple().to_string();
         }
         entry.settings = Some(settings);
-        Ok(ComputerMcpSpec {
+        Ok(McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command,
             args: vec![bridge::FLAG.to_string()],
             env: vec![

@@ -216,6 +216,18 @@ impl AgentProvider for AntigravityProvider {
         }
     }
 
+    fn supports_instructions(&self) -> bool {
+        true
+    }
+
+    fn instructions_apply_on_resume(&self) -> bool {
+        true
+    }
+
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
         // The server is wired into the handshake; turn this on by default once a real `agy` turn
         // shows that the tool appears and that Auto off asks before it runs.
@@ -346,6 +358,8 @@ mod tests {
                 auto_mode: false,
                 resume: None,
                 computer_use: None,
+                tools: None,
+                instructions: None,
             }),
             Err(ProviderError::NotInstalled)
         ));

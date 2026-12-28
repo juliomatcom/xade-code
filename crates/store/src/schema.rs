@@ -15,9 +15,48 @@ use xade_core::{
 use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+const MIGRATIONS: &[&str] = &[
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// Local reruns of check commands, one row per `(session_id, command)`.
+const V17: &str = "
+CREATE TABLE IF NOT EXISTS check_runs (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    command TEXT NOT NULL,
+    id TEXT NOT NULL,
+    exit_code INTEGER,
+    output TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    tree_print TEXT,
+    output_cut INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, command)
+);
+";
+
+/// The git branch of a local check run's folder, when known.
+const V18: &str = "
+ALTER TABLE check_runs ADD COLUMN branch TEXT;
+";
+
+/// Whether a message starts an autonomous turn (started by the provider without a user prompt).
+const V16: &str = "
+ALTER TABLE messages ADD COLUMN starts_turn INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The provider conversation that has received the session's top instructions.
+const V15: &str = "
+ALTER TABLE sessions ADD COLUMN instructed_session TEXT;
+";
+
+/// Checks on/off per session and the state its conversation last heard; older rows are on.
+const V14: &str = "
+ALTER TABLE sessions ADD COLUMN checks_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN checks_announced INTEGER NOT NULL DEFAULT 1;
+";
 
 /// Archived sessions and multi-sessions are hidden from default lists but stay searchable.
 const V13: &str = "
@@ -652,7 +691,6 @@ mod tests {
             .unwrap();
         assert!(!session);
         assert!(!multi);
-        assert_eq!(SCHEMA_VERSION, 13);
     }
 
     #[test]

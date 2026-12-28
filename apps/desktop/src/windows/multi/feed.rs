@@ -1,6 +1,7 @@
 //! The combined team feed.
 
 use super::*;
+use crate::chat::media::MediaCache;
 use crate::chat::rich::path_links::ChatLink;
 use crate::ui::selection_menu;
 use crate::workspace::find::ChatFind;
@@ -14,12 +15,17 @@ pub(crate) enum CombinedKind {
     MemberReply {
         handle: String,
         provider: ProviderId,
+        /// The member and where the message is in its transcript.
+        member: SessionId,
+        message: (usize, uuid::Uuid),
     },
     Broadcast {
         sender_handle: String,
         sender_provider: ProviderId,
         /// Empty for the whole team.
         targets: Vec<String>,
+        /// How the broadcast reached members that were mid-turn.
+        delivery: Option<xade_core::Delivery>,
     },
 }
 
@@ -118,12 +124,14 @@ pub(super) fn collect_combined_feed(
                 sender_handle,
                 sender_provider,
                 targets,
+                delivery,
             } => (
                 2,
                 CombinedKind::Broadcast {
                     sender_handle: sender_handle.clone(),
                     sender_provider: *sender_provider,
                     targets: targets.clone(),
+                    delivery: *delivery,
                 },
             ),
         };
@@ -147,7 +155,7 @@ pub(super) fn collect_combined_feed(
             .unwrap_or("agent")
             .to_string();
         let default_provider = member.session.provider_id;
-        for msg in &member.messages {
+        for (at, msg) in member.messages.iter().enumerate() {
             if msg.role != Role::Assistant {
                 continue;
             }
@@ -162,7 +170,7 @@ pub(super) fn collect_combined_feed(
                     let label = msg
                         .sender_handle
                         .clone()
-                        .unwrap_or_else(|| format!("#{handle}"));
+                        .unwrap_or_else(|| format!("@{handle}"));
                     entries.push(CombinedEntry {
                         id,
                         created_at: msg.created_at,
@@ -171,6 +179,8 @@ pub(super) fn collect_combined_feed(
                         kind: CombinedKind::MemberReply {
                             handle: label,
                             provider,
+                            member: *sid,
+                            message: (at, msg.id),
                         },
                         text: body,
                     });
@@ -187,16 +197,157 @@ pub(super) fn collect_combined_feed(
     entries
 }
 
+/// The finished turns of every member, and where their cards go in the feed, in time order.
+struct FeedCards {
+    plans: HashMap<SessionId, conversation::TurnPlans>,
+    /// When a card's turn ended, its member and its last message.
+    places: std::collections::VecDeque<(time::OffsetDateTime, SessionId, usize)>,
+}
+
+impl FeedCards {
+    fn new(
+        ids: &[SessionId],
+        members: &mut HashMap<SessionId, SessionVm>,
+        media: &MediaCache,
+    ) -> Self {
+        let mut plans = HashMap::new();
+        let mut places = Vec::new();
+        for id in ids {
+            let Some(m) = members.get_mut(id) else {
+                continue;
+            };
+            let busy = matches!(
+                m.status,
+                SessionStatus::Streaming | SessionStatus::NeedsApproval
+            );
+            let found = conversation::TurnPlans::new(
+                &m.messages,
+                busy && !m.pending_turn_start,
+                &m.cwd,
+                m.session.provider_id,
+                &m.turn_models,
+                media,
+                &mut conversation::TurnCaches {
+                    changes: &mut m.changes,
+                    result_cards: &mut m.result_cards,
+                    turn_files: &m.turn_files,
+                    running: &m.background_checks,
+                },
+            );
+            places.extend(
+                found
+                    .cards()
+                    .map(|turn| (m.messages[turn.end].created_at, *id, turn.end)),
+            );
+            plans.insert(*id, found);
+        }
+        places.sort_by_key(|(at, ..)| *at);
+        Self {
+            plans,
+            places: places.into(),
+        }
+    }
+
+    /// Takes the next card that belongs before a row from `until` (any, when `None`).
+    fn next(&mut self, until: Option<time::OffsetDateTime>) -> Option<(SessionId, usize)> {
+        let (at, ..) = self.places.front()?;
+        if until.is_some_and(|until| *at >= until) {
+            return None;
+        }
+        self.places.pop_front().map(|(_, id, end)| (id, end))
+    }
+
+    /// Draws a member's card; returns what was clicked in it.
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        rows: &mut scroll_list::Rows<'_>,
+        (id, end): (SessionId, usize),
+        members: &mut HashMap<SessionId, SessionVm>,
+        owner: ShaderOwner,
+        env: &Env,
+    ) -> Option<(SessionId, conversation::CardClick)> {
+        let m = members.get_mut(&id)?;
+        let busy = matches!(
+            m.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        );
+        let local_check_name = m.local_check.as_ref().map(|r| r.name.clone());
+        let can_ask_agent = m.status == SessionStatus::Idle
+            && m.running_checks.is_empty()
+            && m.local_check.is_none();
+        let active_checks: Vec<String> = m
+            .running_checks
+            .iter()
+            .cloned()
+            .chain(local_check_name.iter().cloned())
+            .collect();
+        let turn = conversation::TurnView {
+            messages: &m.messages,
+            plan: self.plans.get(&id)?.ending_at(end)?,
+            cwd: &m.cwd,
+            provider: m.session.provider_id,
+            reviewers: &m.reviewers,
+            provider_names: &m.provider_names,
+            review_running: m.review_running,
+            owner,
+            checks_enabled: m.session.checks_enabled,
+            busy,
+            running_checks: &active_checks,
+            local_check_name: local_check_name.as_deref(),
+            run_all: m.run_all.is_some(),
+            local_check_error: m.local_check_error.as_ref(),
+            can_ask_agent,
+            local_runs: &m.local_check_runs,
+            checks_loading: env.checks_loading,
+            workspace_last_edit: env.workspace_last_edit,
+            app_started_at: env.app_started_at,
+        };
+        let caches = conversation::TurnCaches {
+            changes: &mut m.changes,
+            result_cards: &mut m.result_cards,
+            turn_files: &m.turn_files,
+            running: &m.background_checks,
+        };
+        let click = turn.show(ui, rows, env.media, caches)?;
+        Some((id, click))
+    }
+
+    /// The turn plan of the message a reply came from.
+    fn plan(
+        &self,
+        entry: &CombinedEntry,
+        members: &HashMap<SessionId, SessionVm>,
+    ) -> Option<&conversation::TurnPlan> {
+        let CombinedKind::MemberReply {
+            member,
+            message: (at, id),
+            ..
+        } = &entry.kind
+        else {
+            return None;
+        };
+        // A rewound transcript no longer has it there until the feed is rebuilt.
+        (members.get(member)?.messages.get(*at)?.id == *id)
+            .then(|| self.plans.get(member)?.of_message(*at))?
+    }
+}
+
 pub(super) fn team_feed(
     ui: &mut egui::Ui,
     vm: &mut MultiSessionVm,
-    members: &HashMap<SessionId, SessionVm>,
+    members: &mut HashMap<SessionId, SessionVm>,
     md_cache: &mut CommonMarkCache,
-    media: &MediaCache,
+    env: &Env,
+    handles: &[String],
 ) -> Option<ChatLink> {
+    let media = env.media;
     let tw = &crate::i18n::t().windows;
     let now = std::time::Instant::now();
     let entries = combined_feed(vm, members);
+    let mut cards = FeedCards::new(&vm.member_ids, members, media);
+    let mut card_click = None;
+    let owner = ShaderOwner::Multi(vm.multi.id);
     let place = Place {
         workspace_id: vm.multi.workspace_id,
         cwd: vm.cwd.clone(),
@@ -249,6 +400,11 @@ pub(super) fn team_feed(
                     crate::chat::welcome::show(ui, &clis, tw.multi_team_ready);
                 }
                 for (i, entry) in entries.iter().enumerate() {
+                    while let Some(at) = cards.next(Some(entry.created_at)) {
+                        card_click = card_click
+                            .take()
+                            .or(cards.show(ui, &mut rows, at, members, owner, env));
+                    }
                     let lines = entry.text.len() as f32 / (width / 8.0).max(20.0);
                     let spec = RowSpec {
                         key: scroll_list::key(entry.id),
@@ -266,6 +422,7 @@ pub(super) fn team_feed(
                                 seen: 0,
                                 jump,
                             });
+                    let plan = cards.plan(entry, members);
                     let drawn = rows.row(ui, spec, |ui| {
                         let mut view = RichView {
                             md_cache: &mut *md_cache,
@@ -275,10 +432,13 @@ pub(super) fn team_feed(
                             cwd: &vm.cwd,
                             find: chat_find.as_mut(),
                             shader_owner: ShaderOwner::Multi(vm.multi.id),
+                            skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
+                            hide_checks: plan.is_some_and(|plan| plan.hide_checks),
                         };
+                        let pending = vm.pending_messages.contains(&entry.id);
                         let drawn = ui.scope(|ui| {
                             let chat = (&place, vm.multi.id);
-                            combined_entry_row(ui, &mut view, chat, entry)
+                            combined_entry_row(ui, &mut view, chat, entry, pending, env)
                         });
                         if open_file.is_none() {
                             open_file = drawn.inner;
@@ -294,6 +454,11 @@ pub(super) fn team_feed(
                         }
                     }
                     ui.add_space(8.0);
+                }
+                while let Some(at) = cards.next(None) {
+                    card_click = card_click
+                        .take()
+                        .or(cards.show(ui, &mut rows, at, members, owner, env));
                 }
                 // Show live streaming output or thinking state for busy members at the bottom.
                 for sid in &vm.member_ids {
@@ -318,7 +483,7 @@ pub(super) fn team_feed(
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format!("#{handle}"))
+                                    RichText::new(format!("@{handle}"))
                                         .small()
                                         .strong()
                                         .color(theme::text()),
@@ -351,6 +516,8 @@ pub(super) fn team_feed(
                                     cwd: &vm.cwd,
                                     find: None,
                                     shader_owner: ShaderOwner::Multi(vm.multi.id),
+                                    skip_media: &[],
+                                    hide_checks: false,
                                 };
                                 background::backed(ui, |ui| {
                                     view.live(ui, ("team_live", sid.0), &member.live_text);
@@ -380,6 +547,19 @@ pub(super) fn team_feed(
     vm.row_heights.after(&out);
     selection_menu::transcript(ui, out.inner_rect);
     scroll_nav::show(ui, &out, nav_id);
+    if let Some((id, click)) = card_click {
+        if let Some(m) = members.get_mut(&id) {
+            if click.shows_review() {
+                vm.active_tab = MultiTab::Member(id);
+            }
+            click.apply(m, ui.ctx());
+            session::flush_checks_actions(m, env);
+            if let Some(prompt) = session::take_fix_failed_draft(m) {
+                let handle = m.session.agent_handle.clone();
+                draft_fix_failed_for_member(vm, handles, handle.as_deref(), &prompt);
+            }
+        }
+    }
     open_file
 }
 
@@ -388,6 +568,8 @@ pub(super) fn combined_entry_row(
     view: &mut RichView<'_>,
     (place, multi_id): (&Place, MultiSessionId),
     entry: &CombinedEntry,
+    pending: bool,
+    env: &Env,
 ) -> Option<ChatLink> {
     let tw = &crate::i18n::t().windows;
     conversation::with_time(ui, entry.created_at, |ui| match &entry.kind {
@@ -402,13 +584,19 @@ pub(super) fn combined_entry_row(
                     .map_or_else(|| tw.multi_to_all.to_string(), |h| (tw.multi_to_handle)(h));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(to).small().strong().color(theme::accent()));
-                    if let Some(d) = delivery {
-                        let tc = &crate::i18n::t().chat;
-                        let (label, color) = match d {
-                            xade_core::Delivery::Queued => (tc.bubble_queued, theme::text_muted()),
-                            xade_core::Delivery::Steered => (tc.bubble_steering, theme::warn()),
-                        };
-                        ui.label(RichText::new(label).small().strong().color(color));
+                    if pending {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::ui::controls::queued_steer_pill(ui) {
+                                let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
+                                    multi_id,
+                                    message_id: entry.id,
+                                });
+                            }
+                        });
+                    } else if let Some(d) = delivery {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::ui::controls::delivery_badge(ui, *d);
+                        });
                     }
                 });
                 let find = view.find.as_deref_mut();
@@ -420,13 +608,16 @@ pub(super) fn combined_entry_row(
                     view.md_cache,
                     view.media,
                     view.cwd,
+                    view.shader_owner,
                     entry.id,
                     &entry.text,
                 );
                 clicked
             },
         ),
-        CombinedKind::MemberReply { handle, provider } => {
+        CombinedKind::MemberReply {
+            handle, provider, ..
+        } => {
             ui.horizontal_top(|ui| {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
@@ -449,6 +640,7 @@ pub(super) fn combined_entry_row(
             sender_handle,
             sender_provider,
             targets,
+            delivery,
         } => {
             // Subtle bluish bubble on the left, so model-to-model messages stand out from the
             // user's (right) while blending with the window background.
@@ -479,6 +671,24 @@ pub(super) fn combined_entry_row(
                             tw.multi_model_to_model,
                             theme::text_muted(),
                         );
+                        if pending {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::ui::controls::queued_steer_pill(ui) {
+                                        let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
+                                            multi_id,
+                                            message_id: entry.id,
+                                        });
+                                    }
+                                },
+                            );
+                        } else if let Some(d) = delivery {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| crate::ui::controls::delivery_badge(ui, *d),
+                            );
+                        }
                     });
                     ui.add_space(4.0);
                     view.message(ui, entry.id, &entry.text)
@@ -488,11 +698,11 @@ pub(super) fn combined_entry_row(
     })
 }
 
-/// `#a, #b` for a directed broadcast's targets.
+/// `@a, @b` for a directed broadcast's targets.
 pub(crate) fn handles_label(targets: &[String]) -> String {
     targets
         .iter()
-        .map(|h| format!("#{h}"))
+        .map(|h| format!("@{h}"))
         .collect::<Vec<_>>()
         .join(", ")
 }

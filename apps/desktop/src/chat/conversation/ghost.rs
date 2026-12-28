@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut egui::Ui, fading: &FadeOut<Message>, now: f64, s: Su
                 row(ui, |ui| match m.role {
                     Role::User => {
                         let _ = with_time(ui, m.created_at, |ui| {
-                            user_bubble(ui, md_cache, path_links, media, cwd, m, None)
+                            user_bubble(ui, md_cache, path_links, media, cwd, shader_owner, m, None)
                         });
                     }
                     Role::Assistant => {
@@ -64,6 +64,8 @@ pub(super) fn show(ui: &mut egui::Ui, fading: &FadeOut<Message>, now: f64, s: Su
                                     cwd,
                                     find: None,
                                     shader_owner,
+                                    skip_media: &[],
+                                    hide_checks: false,
                                 };
                                 let chat = Chat {
                                     place,

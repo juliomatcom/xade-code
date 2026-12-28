@@ -119,6 +119,7 @@ impl AgentProvider for Gated {
         Ok(SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         })
     }
 }
@@ -151,6 +152,7 @@ async fn env_with(
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     h.tx = tx;
     h.rx = rx;
@@ -532,6 +534,9 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: true,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -561,6 +566,7 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     let first = loop {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
@@ -598,6 +604,7 @@ async fn an_unreadable_schedules_file_is_reported_and_never_overwritten() {
         Some(h.forks.clone()),
         None,
         Some(schedules.clone()),
+        None,
     );
     h.tx = tx;
     h.rx = rx;

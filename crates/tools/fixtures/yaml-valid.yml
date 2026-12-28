@@ -1,0 +1,9 @@
+base: &base
+  a: 1
+one:
+  <<: *base
+  b: 2
+two:
+  <<: *base
+  <<: *base
+  c: 3

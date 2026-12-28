@@ -7,12 +7,12 @@ use super::*;
 #[test]
 fn handle_completion_and_target_prefix_stripping() {
     let handles = vec!["opus-1".into(), "sonnet-1".into(), "neon-1".into()];
-    assert_eq!(handle_completions("#", &handles), handles);
-    assert_eq!(handle_completions("#so", &handles), ["sonnet-1"]);
-    assert!(handle_completions("#opus-1: hi", &handles).is_empty());
+    assert_eq!(handle_completions("@", &handles), handles);
+    assert_eq!(handle_completions("@so", &handles), ["sonnet-1"]);
+    assert!(handle_completions("@opus-1: hi", &handles).is_empty());
     assert!(handle_completions("hello", &handles).is_empty());
 
-    let mut input = "#opus-1: plan feature x".to_string();
+    let mut input = "@opus-1: plan feature x".to_string();
     strip_target_prefix(&mut input, &handles);
     assert_eq!(input, "plan feature x");
 }
@@ -41,6 +41,11 @@ fn painted_members(
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -126,7 +131,7 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
             .unwrap_or_else(|| panic!("{needle} missing: {texts:?}"))
     };
     let team = at("Team");
-    let member = at("#opus-1");
+    let member = at("opus-1");
     assert!(
         team.max.x < member.min.x,
         "tab order changed: {team:?} {member:?}"
@@ -155,7 +160,7 @@ fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
     let texts = painted(MultiTab::Member(SessionId::new()), member());
     assert!(find(&texts, "Cache expired").is_some(), "{texts:?}");
     assert!(
-        find(&texts, "Cache expired for #opus-1").is_some(),
+        find(&texts, "Cache expired for @opus-1").is_some(),
         "{texts:?}"
     );
     let stats = find(&texts, "in 1.2k").unwrap();
@@ -167,7 +172,7 @@ fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
 
     let texts = painted(MultiTab::Team, member());
     assert!(
-        find(&texts, "Cache expired for #opus-1").is_some(),
+        find(&texts, "Cache expired for @opus-1").is_some(),
         "{texts:?}"
     );
     assert!(find(&texts, "in 1.2k").is_none(), "{texts:?}");
@@ -180,6 +185,11 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -331,6 +341,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec![],
+            delivery: None,
         },
         "zzbroadcast_ignore",
     ));
@@ -340,7 +351,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         "broadcast must not pull a scrolled-up reader down"
     );
 
-    // 3. Individual `#opus-1:` prompt while scrolled up jumps to the bottom and re-arms
+    // 3. Individual `@opus-1:` prompt while scrolled up jumps to the bottom and re-arms
     //    `stick_to_bottom` for the reply arriving 16ms later.
     vm.team_messages.push(team_msg(
         32,
@@ -354,7 +365,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
     step(&mut vm, &mut members, vec![], "zzindiv_prompt");
     assert!(
         visible(step(&mut vm, &mut members, vec![], "zzindiv_prompt")),
-        "individual #handle prompt jumps to bottom"
+        "individual @handle prompt jumps to bottom"
     );
     members
         .get_mut(&opus_id)
@@ -373,6 +384,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             is_error: false,
             provider_id: Some(ProviderId::Claude),
             sender_handle: None,
+            starts_turn: false,
             created_at: now + time::Duration::seconds(33),
         });
     step(&mut vm, &mut members, vec![], "zzindiv_reply");
@@ -502,6 +514,11 @@ fn bench_team_feed_3_members_150_messages() {
     let media = Default::default();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -521,7 +538,7 @@ fn bench_team_feed_3_members_150_messages() {
         for i in 0..150_usize {
             let text = if i % 3 == 0 {
                 format!(
-                    "{}\n\n<broadcast>\nupdate {i} from #{handle}\n</broadcast>",
+                    "{}\n\n<broadcast>\nupdate {i} from @{handle}\n</broadcast>",
                     crate::bench::reply(i)
                 )
             } else {
@@ -540,6 +557,7 @@ fn bench_team_feed_3_members_150_messages() {
                 is_error: false,
                 provider_id: Some(ProviderId::Claude),
                 sender_handle: None,
+                starts_turn: false,
                 created_at: now + time::Duration::seconds(i as i64),
             });
         }
@@ -590,7 +608,7 @@ fn the_team_feed_shows_a_row_for_a_member_with_only_a_live_rate() {
     let now = std::time::Instant::now();
     let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, now))));
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("#opus-1"), "{texts:?}");
+    assert!(has("@opus-1"), "{texts:?}");
     assert!(has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
     assert!(has("~130 tok/s"), "{texts:?}");
 }
@@ -604,8 +622,8 @@ fn two_members_writing_at_once_show_separate_live_rates() {
     b.live_text = "writing b".into();
     let texts = painted_members(MultiTab::Team, vec![a, b], Vec::new());
     let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("#opus-1"), "{texts:?}");
-    assert!(has("#sonnet-1"), "{texts:?}");
+    assert!(has("@opus-1"), "{texts:?}");
+    assert!(has("@sonnet-1"), "{texts:?}");
     assert!(has("~42 tok/s"), "{texts:?}");
     assert!(has("~195 tok/s"), "{texts:?}");
 }
@@ -647,6 +665,264 @@ fn the_team_feed_marks_prompts_that_were_queued_or_steered() {
     let count = |label: &str| texts.iter().filter(|(s, _)| s == label).count();
     assert_eq!(count(t.bubble_queued), 1, "{texts:?}");
     assert_eq!(count(t.bubble_steering), 1, "{texts:?}");
+}
+
+#[test]
+fn the_team_feed_marks_steered_broadcasts() {
+    use xade_core::Delivery;
+    let broadcast = |delivery| TeamMessageKind::Broadcast {
+        sender_handle: "opus-1".into(),
+        sender_provider: ProviderId::Claude,
+        targets: vec!["sonnet-1".into()],
+        delivery,
+    };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    let texts = painted_with(
+        MultiTab::Team,
+        member,
+        vec![
+            (broadcast(None), "plain broadcast"),
+            (broadcast(Some(Delivery::Steered)), "steered broadcast"),
+        ],
+    );
+    let t = &crate::i18n::EN.chat;
+    let count = |label: &str| texts.iter().filter(|(s, _)| s == label).count();
+    assert_eq!(count(t.bubble_steering), 1, "{texts:?}");
+    assert_eq!(count(t.bubble_queued), 0, "{texts:?}");
+}
+
+struct PillState {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    media: crate::chat::media::MediaCache,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+}
+
+fn team_user_message(delivery: Option<xade_core::Delivery>) -> TeamMessageKind {
+    TeamMessageKind::User {
+        target: None,
+        delivery,
+    }
+}
+
+fn team_broadcast_message(delivery: Option<xade_core::Delivery>) -> TeamMessageKind {
+    TeamMessageKind::Broadcast {
+        sender_handle: "opus-1".into(),
+        sender_provider: ProviderId::Claude,
+        targets: vec![],
+        delivery,
+    }
+}
+
+/// Builds a team window harness with `messages` in its feed and `pending` indices waiting.
+fn pill_harness(
+    messages: Vec<TeamMessageKind>,
+    pending: &[usize],
+) -> (egui_kittest::Harness<'static, PillState>, Vec<uuid::Uuid>) {
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    let sid = member.session.id;
+    let now = member.session.created_at;
+    let multi = MultiSession {
+        id: MultiSessionId::new(),
+        workspace_id: member.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let team_messages: Vec<TeamMessage> = messages
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| TeamMessage {
+            id: uuid::Uuid::new_v4(),
+            multi_session_id: multi.id,
+            seq: i as i64 + 1,
+            kind,
+            content_text: format!("message {i}"),
+            created_at: now + time::Duration::seconds(i as i64),
+        })
+        .collect();
+    let ids: Vec<uuid::Uuid> = team_messages.iter().map(|m| m.id).collect();
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], team_messages);
+    vm.pending_messages = pending.iter().map(|&i| ids[i]).collect();
+    let members = HashMap::from([(sid, member)]);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = PillState {
+        vm,
+        members,
+        cache: Default::default(),
+        media: Default::default(),
+        tx,
+        rx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, w: &mut PillState| {
+                ui.painter().rect_filled(
+                    ui.max_rect(),
+                    egui::CornerRadius::ZERO,
+                    crate::settings::background::body_fill(ui.ctx()),
+                );
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    checks_loading: false,
+                    bridge: &crate::app::Bridge::for_test(),
+                    take_local_prints: false,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: true,
+                    media: &w.media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    (h, ids)
+}
+
+#[test]
+fn pending_team_feed_messages_show_a_clickable_steer_pill() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use xade_core::Delivery;
+    let t = &crate::i18n::EN.chat;
+    let (mut h, ids) = pill_harness(
+        vec![
+            team_user_message(Some(Delivery::Queued)),
+            team_broadcast_message(Some(Delivery::Queued)),
+            team_user_message(Some(Delivery::Queued)),
+        ],
+        &[0, 1],
+    );
+    let buttons = |h: &egui_kittest::Harness<'static, PillState>| {
+        let mut rects: Vec<_> = h
+            .query_all_by_label(t.bubble_queued)
+            .filter(|node| node.accesskit_node().role() == Role::Button)
+            .map(|node| node.rect())
+            .collect();
+        rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        rects
+    };
+    let pills = buttons(&h);
+    assert_eq!(pills.len(), 2, "only waiting messages are pills");
+    let labels = h
+        .query_all_by_label(t.bubble_queued)
+        .filter(|node| node.accesskit_node().role() == Role::Label)
+        .count();
+    assert_eq!(
+        labels, 1,
+        "a delivered queued prompt keeps its static badge"
+    );
+
+    for (pill, id) in pills.iter().zip(&ids) {
+        h.hover_at(pill.center());
+        h.run_steps(1);
+        assert!(
+            h.query_by_label(t.composer_steer).is_some(),
+            "hover offers Steer"
+        );
+        h.get_by_label(t.composer_steer).click();
+        h.run_steps(1);
+        match h.state_mut().rx.try_recv().expect("click sends a steer") {
+            ManagerCmd::SteerTeamMessage {
+                multi_id,
+                message_id,
+            } => {
+                assert_eq!(message_id, *id);
+                assert_eq!(multi_id, h.state().vm.multi.id);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+}
+
+#[test]
+fn the_queued_steer_pill_keeps_the_bubble_header_still_on_hover() {
+    use egui_kittest::kittest::Queryable;
+    use xade_core::Delivery;
+    let t = &crate::i18n::EN.chat;
+    let tw = &crate::i18n::EN.windows;
+    let (mut h, _) = pill_harness(
+        vec![
+            team_user_message(Some(Delivery::Queued)),
+            team_broadcast_message(Some(Delivery::Queued)),
+        ],
+        &[0, 1],
+    );
+    let mut pills: Vec<_> = h
+        .query_all_by_label(t.bubble_queued)
+        .map(|node| node.rect())
+        .collect();
+    pills.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+    assert_eq!(pills.len(), 2);
+    let user_header = h.get_by_label(tw.multi_to_all).rect();
+    let broadcast_header = h.get_by_label(&(tw.multi_to_team)("opus-1")).rect();
+    for (pill, header) in pills.iter().zip([user_header, broadcast_header]) {
+        h.hover_at(pill.center());
+        h.run_steps(1);
+        let steered = h.get_by_label(t.composer_steer).rect();
+        assert_eq!(steered, *pill, "the pill keeps its size and place");
+        let now_header = if header == user_header {
+            h.get_by_label(tw.multi_to_all).rect()
+        } else {
+            h.get_by_label(&(tw.multi_to_team)("opus-1")).rect()
+        };
+        assert_eq!(now_header, header, "the bubble header does not move");
+    }
+}
+
+#[test]
+#[ignore = "writes queued steer pill screenshots when XADE_SHOT_DIR is set"]
+fn queued_steer_pill_screenshots() {
+    use egui_kittest::kittest::Queryable;
+    use xade_core::Delivery;
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let t = &crate::i18n::EN.chat;
+    for (name, mode) in [("dark", theme::Mode::Dark), ("light", theme::Mode::Light)] {
+        theme::set_palette(mode, theme::Palette::preset(mode));
+        let (mut h, _) = pill_harness(
+            vec![
+                team_user_message(Some(Delivery::Queued)),
+                team_broadcast_message(Some(Delivery::Queued)),
+            ],
+            &[0, 1],
+        );
+        crate::chat::conversation::card_cases::save_png(
+            &mut h,
+            &dir.join(format!("queued-steer-{name}-rest.png")),
+        );
+        let mut pills: Vec<_> = h
+            .query_all_by_label(t.bubble_queued)
+            .map(|node| node.rect())
+            .collect();
+        pills.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        h.hover_at(pills[0].center());
+        h.run_steps(1);
+        crate::chat::conversation::card_cases::save_png(
+            &mut h,
+            &dir.join(format!("queued-steer-{name}-hover.png")),
+        );
+    }
+    theme::set_palette(theme::Mode::Dark, theme::Palette::preset(theme::Mode::Dark));
 }
 
 /// The header's team controls over one member of a saved team, in a harness.
@@ -693,6 +969,11 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
             |ui, w: &mut TeamHeader| {
                 let env = Env {
                     presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    checks_loading: false,
+                    bridge: &crate::app::Bridge::for_test(),
+                    take_local_prints: false,
                     cmd_tx: &w.tx,
                     providers: &[],
                     fork_targets: &[],
@@ -796,7 +1077,7 @@ fn the_handle_popup_keeps_names_side_by_side_after_a_shorter_list() {
         .iter()
         .map(|(t, lines, _)| (t.clone(), *lines))
         .collect();
-    assert_eq!(texts, names.map(|n| (format!("#{n}"), 1)));
+    assert_eq!(texts, names.map(|n| (format!("@{n}"), 1)));
     assert!(
         rows.windows(2)
             .all(|w| w[0].2.y == w[1].2.y && w[0].2.x < w[1].2.x),
@@ -826,6 +1107,7 @@ fn team_cache_warning_lists_only_expired_idle_members() {
             created_at: at,
             provider_id: Some(ProviderId::Claude),
             sender_handle: None,
+            starts_turn: false,
         });
         m
     };
@@ -858,8 +1140,794 @@ fn team_cache_warning_lists_only_expired_idle_members() {
         (ids[3], closed),
     ]);
     let note = cache_expired_note(&vm, &members, now).expect("expired member warning");
-    assert!(note.contains("#opus-1"), "{note}");
-    assert!(!note.contains("#sonnet-1"), "{note}");
-    assert!(!note.contains("#haiku-1"), "{note}");
-    assert!(!note.contains("#neon-1"), "{note}");
+    assert!(note.contains("@opus-1"), "{note}");
+    assert!(!note.contains("@sonnet-1"), "{note}");
+    assert!(!note.contains("@haiku-1"), "{note}");
+    assert!(!note.contains("@neon-1"), "{note}");
+}
+
+struct TeamInput {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+}
+
+#[test]
+fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
+    use egui_kittest::kittest::Queryable;
+    let t = &crate::i18n::EN.chat;
+    let mut opus = crate::chat::composer::test_support::vm(String::new());
+    opus.session.agent_handle = Some("opus-1".into());
+    let mut sonnet = crate::chat::composer::test_support::vm(String::new());
+    sonnet.session.agent_handle = Some("sonnet-1".into());
+    let ids = vec![opus.session.id, sonnet.session.id];
+    let now = opus.session.created_at;
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: opus.session.workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
+    let members = HashMap::from([(opus.session.id, opus), (sonnet.session.id, sonnet)]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = TeamInput {
+        vm,
+        members,
+        cache: CommonMarkCache::default(),
+        tx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 600.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            move |ui, w: &mut TeamInput| {
+                let media = Default::default();
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: None,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    checks_loading: false,
+                    bridge: &crate::app::Bridge::for_test(),
+                    take_local_prints: false,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: false,
+                    media: &media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    assert!(h.query_by_label(t.checks_switch_on_tip).is_some());
+    h.get_by_label(t.checks_switch_on_tip).click();
+    h.run_steps(2);
+    assert!(h
+        .state()
+        .members
+        .values()
+        .all(|m| !m.session.checks_enabled));
+    assert!(h.query_by_label(t.checks_switch_off_tip).is_some());
+    let mut toggled = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let ManagerCmd::SetChecksEnabled { session_id, on } = cmd {
+            assert!(!on);
+            toggled.push(session_id);
+        }
+    }
+    toggled.sort_by_key(|id| id.0);
+    let mut expected = ids;
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(toggled, expected);
+}
+
+struct TeamCaseState {
+    vm: MultiSessionVm,
+    members: HashMap<SessionId, SessionVm>,
+    cache: CommonMarkCache,
+    media: crate::chat::media::MediaCache,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
+    tx: tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+    _rx: tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>,
+}
+
+fn team_case_harness(
+    member: SessionVm,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
+) -> egui_kittest::Harness<'static, TeamCaseState> {
+    team_case_harness_members(vec![member], None, workspace_last_edit)
+}
+
+fn team_case_harness_members(
+    member_vms: Vec<SessionVm>,
+    active_tab: Option<MultiTab>,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
+) -> egui_kittest::Harness<'static, TeamCaseState> {
+    use xade_core::MultiSession;
+    let (now, workspace_id) = member_vms
+        .first()
+        .map(|m| (m.session.created_at, m.session.workspace_id))
+        .expect("at least one member");
+    let multi = MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id,
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
+    let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids, Vec::new());
+    if let Some(tab) = active_tab {
+        vm.active_tab = tab;
+    }
+    let members = HashMap::from_iter(member_vms.into_iter().map(|m| (m.session.id, m)));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = TeamCaseState {
+        vm,
+        members,
+        cache: CommonMarkCache::default(),
+        media: Default::default(),
+        workspace_last_edit,
+        tx,
+        _rx: rx,
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([700.0, 900.0])
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            move |ui, w: &mut TeamCaseState| {
+                let env = Env {
+                    presnap: None,
+                    workspace_last_edit: w.workspace_last_edit,
+                    app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                    checks_loading: false,
+                    bridge: &crate::app::Bridge::for_test(),
+                    take_local_prints: false,
+                    cmd_tx: &w.tx,
+                    providers: &[],
+                    fork_targets: &[],
+                    send_mode: SendMode::Queue,
+                    send_on_enter: false,
+                    break_all: true,
+                    ide_context: None,
+                    focused: true,
+                    media: &w.media,
+                };
+                show(ui, &mut w.vm, &mut w.members, &mut w.cache, &env);
+            },
+            state,
+        );
+    h.run_steps(3);
+    h
+}
+
+fn load_team_media(h: &mut egui_kittest::Harness<'static, TeamCaseState>) {
+    for _ in 0..8 {
+        let jobs = h.state().media.take_jobs();
+        if jobs.is_empty() {
+            h.run_steps(1);
+            continue;
+        }
+        let ctx = h.ctx.clone();
+        let loaded: Vec<_> = jobs.into_iter().filter_map(|job| job.run()).collect();
+        for loaded in loaded {
+            h.state().media.on_loaded(&ctx, loaded);
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+#[ignore = "writes no-ghost card screenshots when XADE_SHOT_DIR is set"]
+fn no_ghost_card_screenshots_in_team_tab() {
+    use crate::chat::conversation::card_cases;
+    let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::settings::theme::set_palette(
+        crate::settings::theme::Mode::Dark,
+        crate::settings::theme::Palette::preset(crate::settings::theme::Mode::Dark),
+    );
+    let pictures = card_cases::Pictures::new();
+    for case in card_cases::CASES {
+        let mut member = crate::chat::composer::test_support::vm(String::new());
+        member.session.agent_handle = Some("opus-1".into());
+        if case.antigravity {
+            member.session.provider_id = ProviderId::Antigravity;
+        }
+        member.messages = card_cases::messages(case, &pictures);
+        member.status = SessionStatus::Idle;
+        card_cases::apply_shared(case, &mut member);
+        let mut h = team_case_harness(member, card_cases::workspace_last_edit(case));
+        if card_cases::loads_media(case) {
+            load_team_media(&mut h);
+        }
+        if case.shared_file {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(2);
+        }
+        card_cases::save_png(&mut h, &dir.join(format!("team-{}.png", case.name)));
+    }
+}
+
+#[test]
+fn no_ghost_cards_case_table_in_team_tab() {
+    use crate::chat::conversation::card_cases::{
+        self, Expect, GroupCase, Picture, CHECK_LABEL, CHECK_NAME,
+    };
+    use egui_kittest::kittest::Queryable;
+    let pictures = card_cases::Pictures::new();
+    let t = &crate::i18n::EN.chat;
+    for case in card_cases::CASES {
+        let mut member = crate::chat::composer::test_support::vm(String::new());
+        member.session.agent_handle = Some("opus-1".into());
+        if case.antigravity {
+            member.session.provider_id = ProviderId::Antigravity;
+        }
+        member.messages = card_cases::messages(case, &pictures);
+        member.status = SessionStatus::Idle;
+        card_cases::apply_shared(case, &mut member);
+        let mut h = team_case_harness(member, card_cases::workspace_last_edit(case));
+        if card_cases::loads_media(case) {
+            load_team_media(&mut h);
+        }
+        let count = |label: &str| h.query_all_by_label(label).count();
+        let has = |label: &str| count(label) > 0;
+        let count_has = |needle: &str| h.query_all_by_label_contains(needle).count();
+        let context = case.name;
+        assert!(!has("0 files"), "{context}: no 0 files");
+        assert!(!has("0 files changed"), "{context}: no 0 files changed");
+        let show_checks = count(t.result_show_checks_files);
+        let show_files = count(t.result_show_files);
+        // The Team composer carries its own checks switch.
+        let switches = count(t.checks_switch_on_tip) + count(t.checks_switch_off_tip);
+        let card_picture = has(t.rich_canvas_open_window);
+        let error = count_has("Could not load image") > 0;
+        let loading = has(t.rich_loading_image);
+        match case.expect {
+            Expect::Full {
+                picture,
+                checks,
+                off,
+            } => {
+                assert_eq!(show_checks, 1, "{context}: full card arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: files row");
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
+                assert_eq!(card_picture, picture, "{context}: card picture={picture}");
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                    assert!(!has("ready shot"), "{context}: no big picture");
+                } else {
+                    assert_eq!(
+                        count_has("ready shot") > 0,
+                        picture,
+                        "{context}: picture drawn={picture}"
+                    );
+                }
+                if case.group != GroupCase::None {
+                    assert!(!has("No checks reported"), "{context}: report present");
+                    match case.group {
+                        GroupCase::SixPassed => {
+                            assert!(has("6 passed"), "{context}: passed count")
+                        }
+                        GroupCase::OneFailedFivePassed => {
+                            assert!(has("1 failed"), "{context}: failed count");
+                            assert!(has("5 passed"), "{context}: passed count");
+                        }
+                        GroupCase::SixOutOfDate => {
+                            assert!(has("6 out of date"), "{context}: stale count")
+                        }
+                        GroupCase::ThreePassed => {
+                            assert!(has("3 passed"), "{context}: passed count")
+                        }
+                        GroupCase::FiveFailed => {
+                            assert!(has("5 failed"), "{context}: failed count")
+                        }
+                        GroupCase::None => {}
+                    }
+                } else if off {
+                    assert!(has("Checks off"), "{context}: checks off item");
+                    assert!(!has("No checks reported"), "{context}: no checks none");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks off hides rows");
+                } else if checks {
+                    assert_eq!(count_has(CHECK_LABEL), 1, "{context}: card check row");
+                    assert!(!has("No checks reported"), "{context}: report present");
+                } else {
+                    assert!(has("No checks reported"), "{context}: no report row");
+                    assert_eq!(count_has(CHECK_NAME), 0, "{context}: no check rows");
+                }
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                assert!(!loading, "{context}: card hides its loading picture");
+            }
+            Expect::DocsRow => {
+                assert_eq!(show_checks, 1, "{context}: thin row arrow");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 1, "{context}: thin row files count");
+                assert_eq!(count_has(CHECK_LABEL), 1, "{context}: thin row check");
+                assert_eq!(switches, 1, "{context}: docs row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: report present");
+            }
+            Expect::FilesRow => {
+                assert_eq!(show_files, 1, "{context}: files row arrow");
+                assert_eq!(show_checks, 0, "{context}: files row is not a checks row");
+                assert!(has("1 file changed"), "{context}: files row title");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert_eq!(switches, 1, "{context}: files row has no shield");
+                assert!(!card_picture, "{context}: no picture");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+            }
+            Expect::Nothing => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("1 file changed"), "{context}: no files title");
+                assert!(!has("2 files"), "{context}: no files title");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert_eq!(switches, 1, "{context}: only composer switch");
+                assert!(!card_picture, "{context}: no picture");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no loose chips");
+                assert_eq!(
+                    error,
+                    case.picture == Picture::Failed,
+                    "{context}: failed picture stays in the message"
+                );
+                if case.picture == Picture::Tiny {
+                    assert!(has("tiny shot"), "{context}: tiny picture stays in message");
+                }
+                if case.picture == Picture::Loading {
+                    assert!(loading, "{context}: loading stays in the message");
+                }
+            }
+            Expect::PictureOnly => {
+                assert!(card_picture, "{context}: picture-only card picture");
+                assert!(has("ready shot"), "{context}: picture-only image");
+                assert_eq!(show_checks + show_files, 0, "{context}: no row");
+                assert!(!has("1 file"), "{context}: no files label");
+                assert!(!has("No checks reported"), "{context}: no checks row");
+                assert_eq!(switches, 1, "{context}: no shield");
+                assert!(!has("Checks off"), "{context}: no off item");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: checks hidden");
+            }
+            Expect::ChipsOnly => {
+                assert_eq!(show_checks + show_files, 0, "{context}: no card");
+                assert_eq!(switches, 1, "{context}: only composer switch");
+                assert!(!has("No checks reported"), "{context}: no card row");
+                assert_eq!(count_has(CHECK_LABEL), 0, "{context}: chips not in a card");
+                assert!(
+                    count_has(CHECK_NAME) >= 1,
+                    "{context}: chips in the message"
+                );
+            }
+            Expect::OlderReported => {
+                assert_eq!(show_checks, 2, "{context}: thin row and full card arrows");
+                assert_eq!(show_files, 0, "{context}: no files-only arrow");
+                assert_eq!(count("1 file"), 2, "{context}: both rows list their file");
+                assert_eq!(
+                    count_has(CHECK_LABEL),
+                    1,
+                    "{context}: older row keeps its check"
+                );
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+                assert!(
+                    !has("1 file changed"),
+                    "{context}: older reported row is a thin row"
+                );
+            }
+            Expect::OlderFiles => {
+                assert_eq!(show_checks, 1, "{context}: newer full card arrow");
+                assert_eq!(show_files, 1, "{context}: older files row arrow");
+                assert_eq!(count("1 file"), 1, "{context}: newer full card files");
+                assert_eq!(count("1 file changed"), 1, "{context}: older files row");
+                assert_eq!(count_has(CHECK_NAME), 0, "{context}: no checks");
+                assert_eq!(switches, 1, "{context}: only the composer switches checks");
+                assert!(has("No checks reported"), "{context}: newer full card");
+                assert!(!card_picture, "{context}: no card picture");
+                assert!(
+                    has("ready shot"),
+                    "{context}: older picture back in message"
+                );
+            }
+        }
+        if case.shared_file {
+            h.get_by_label(t.result_show_checks_files).click();
+            h.run_steps(2);
+            assert!(
+                h.query_all_by_label("shared").count() > 0,
+                "{context}: shared tag in the file row"
+            );
+            assert!(
+                h.query_all_by_label("a.rs").count() > 0,
+                "{context}: shared file row shown"
+            );
+        }
+    }
+}
+
+/// Role, second, text, and a tool's name and payload.
+type Said = (
+    Role,
+    i64,
+    &'static str,
+    Option<(&'static str, &'static str)>,
+);
+
+/// The Team feed ends a member's finished turn with the same result card its own tab shows, right
+/// after its reply even when another member wrote later, and leaves no loose checks in the reply.
+#[test]
+fn the_team_feed_ends_a_members_turn_with_its_result_card() {
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let member = |handle: &str, turn: Vec<Said>| {
+        let mut vm = crate::chat::composer::test_support::vm(String::new());
+        vm.session.id = SessionId::new();
+        vm.session.provider_id = ProviderId::Antigravity;
+        vm.session.agent_handle = Some(handle.into());
+        vm.status = SessionStatus::Idle;
+        for (role, at, text, tool) in turn {
+            let mut m = crate::app::new_message(&vm, role, text.into(), None);
+            m.created_at = start + time::Duration::seconds(at);
+            if let Some((name, payload)) = tool {
+                m.tool_use_id = Some(name.into());
+                m.tool_payload_json = Some(payload.into());
+                m.tool_name = (role == Role::ToolCall).then(|| name.into());
+            }
+            vm.messages.push(m);
+        }
+        vm
+    };
+    let reply =
+        "Bumped the version.\n\n```checks\npass | changelog tests | Notes match | cargo test\n```";
+    let neon = || {
+        let mut vm = member(
+            "neon",
+            vec![
+                (Role::User, 0, "bump it", None),
+                (
+                    Role::ToolCall,
+                    1,
+                    "",
+                    Some(("run_command", r#"{"CommandLine":"cargo test"}"#)),
+                ),
+                (
+                    Role::ToolResult,
+                    2,
+                    "test result: ok. 8 passed; 0 failed",
+                    Some(("run_command", r#"{"exit_code":0}"#)),
+                ),
+                (Role::Assistant, 3, reply, None),
+            ],
+        );
+        let last = vm.messages.last().unwrap().id;
+        vm.turn_files.insert(
+            last,
+            crate::chat::turn_files::TurnChanges {
+                files: vec![crate::chat::turn_files::TurnFile {
+                    path: "/tmp/Cargo.toml".into(),
+                    added: 1,
+                    removed: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        vm
+    };
+    let opus = member(
+        "opus",
+        vec![
+            (Role::User, 4, "and you", None),
+            (Role::Assistant, 5, "Nothing to do.", None),
+        ],
+    );
+    let texts = painted_members(MultiTab::Team, vec![neon(), opus], Vec::new());
+    let y = |needle: &str| {
+        let found: Vec<f32> = texts
+            .iter()
+            .filter(|(t, _)| t.contains(needle))
+            .map(|(_, r)| r.min.y)
+            .collect();
+        assert_eq!(found.len(), 1, "{needle}: {texts:?}");
+        found[0]
+    };
+    let card = y("1 file");
+    assert!(y("Bumped the version") < card && card < y("Nothing to do"));
+    assert!((y("1 passed") - card).abs() < 20.0, "in the card");
+
+    // A reopened shell-only session no longer knows the files: its ran check still gets
+    // the full card without a files section.
+    let mut reopened = neon();
+    reopened.turn_files.clear();
+    let texts = painted_members(MultiTab::Team, vec![reopened], Vec::new());
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("Bumped the version."), "{texts:?}");
+    assert!(has("1 passed"), "{texts:?}");
+    assert!(
+        !has("changelog tests") && !has("1 file") && !has("0 files"),
+        "{texts:?}"
+    );
+
+    // Not before the turn is over.
+    let mut busy = neon();
+    busy.status = SessionStatus::Streaming;
+    let texts = painted_members(MultiTab::Team, vec![busy], Vec::new());
+    assert!(
+        !texts.iter().any(|(t, _)| t.contains("1 file")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_checks_only_reply_keeps_its_handle_above_the_card_in_the_team_feed() {
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = SessionId::new();
+    vm.session.provider_id = ProviderId::Claude;
+    vm.session.agent_handle = Some("neon".into());
+    vm.status = SessionStatus::Idle;
+    let mut add = |role, at, text: &str, tool: Option<(&str, &str)>| {
+        let mut m = crate::app::new_message(&vm, role, text.into(), None);
+        m.created_at = start + time::Duration::seconds(at);
+        if let Some((id, payload)) = tool {
+            m.tool_use_id = Some(id.into());
+            m.tool_payload_json = Some(payload.into());
+            m.tool_name = (role == Role::ToolCall).then(|| "Bash".into());
+        }
+        vm.messages.push(m);
+    };
+    add(Role::User, 0, "check", None);
+    add(
+        Role::ToolCall,
+        1,
+        "",
+        Some(("c1", r#"{"command":"cargo test"}"#)),
+    );
+    add(
+        Role::ToolResult,
+        2,
+        "test result: ok. 8 passed; 0 failed",
+        Some(("c1", r#"{"exit_code":0}"#)),
+    );
+    add(
+        Role::Assistant,
+        3,
+        "```checks\npass | changelog tests | Notes match | cargo test\n```",
+        None,
+    );
+    let texts = painted_members(MultiTab::Team, vec![vm], Vec::new());
+    let y = |needle: &str| {
+        let found: Vec<f32> = texts
+            .iter()
+            .filter(|(t, _)| t == needle)
+            .map(|(_, r)| r.min.y)
+            .collect();
+        assert_eq!(found.len(), 1, "{needle}: {texts:?}");
+        found[0]
+    };
+    let card = y("1 passed");
+    let handle = texts
+        .iter()
+        .filter(|(t, _)| t == "@neon")
+        .map(|(_, r)| r.min.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(handle.is_finite(), "@neon header: {texts:?}");
+    assert!(handle < card, "@neon above the card: {texts:?}");
+    assert!(
+        !texts.iter().any(|(t, _)| t.contains("changelog tests")),
+        "checks block hidden in the message: {texts:?}"
+    );
+}
+
+fn failed_checks_member(handle: &str) -> SessionVm {
+    let now = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(10);
+    let message = |id, role, text: &str| xade_core::Message {
+        id,
+        session_id: SessionId::new(),
+        seq: 0,
+        role,
+        content_text: text.into(),
+        thinking_text: None,
+        tool_name: None,
+        tool_use_id: None,
+        tool_payload_json: None,
+        is_error: false,
+        created_at: now,
+        provider_id: None,
+        sender_handle: None,
+        starts_turn: false,
+    };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some(handle.into());
+    member.status = SessionStatus::Idle;
+    member.messages = vec![
+        message(uuid::Uuid::new_v4(), Role::User, "go"),
+        message(
+            uuid::Uuid::new_v4(),
+            Role::Assistant,
+            "done\n\n```checks\nfail | tests | Tests | cargo test\n```",
+        ),
+    ];
+    member.local_check_error = Some(crate::app::local_check::LocalCheckError {
+        name: "tests".into(),
+        message: "Could not run tests: command not found".into(),
+        prompt: Some("Run this check".into()),
+    });
+    member
+}
+
+#[test]
+fn fix_failed_drafts_into_the_team_box_from_the_feed() {
+    use egui_kittest::kittest::Queryable;
+    let member = failed_checks_member("opus-1");
+    let sid = member.session.id;
+    let mut h = team_case_harness(member, None);
+    let show = crate::i18n::EN.chat.result_show_checks_files;
+    if h.query_by_label(show).is_some() {
+        h.get_by_label(show).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(crate::i18n::EN.chat.checks_fix_failed)
+        .click();
+    h.run_steps(2);
+    let vm = &h.state().vm;
+    assert!(
+        vm.input
+            .starts_with("@opus-1: Fix these failed checks:\n- tests: `cargo test`"),
+        "team box: {:?}",
+        vm.input
+    );
+    let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
+    assert!(h.ctx.memory(|m| m.has_focus(edit_id)), "composer focused");
+    assert_eq!(vm.sticky_to, None);
+    let member = h.state().members.get(&sid).unwrap();
+    assert!(member.fix_failed.is_none());
+    assert!(member.running_checks.is_empty(), "nothing is running");
+    assert!(member.local_check_error.is_some(), "the error stays");
+    assert!(h.state_mut()._rx.try_recv().is_err(), "nothing is sent");
+}
+
+#[test]
+fn fix_failed_drafts_in_a_member_tab_retargets_an_existing_draft() {
+    use egui_kittest::kittest::Queryable;
+    let opus = failed_checks_member("opus-1");
+    let opus_id = opus.session.id;
+    let mut sonnet = crate::chat::composer::test_support::vm(String::new());
+    sonnet.session.agent_handle = Some("sonnet-1".into());
+    sonnet.status = SessionStatus::Idle;
+    let mut h =
+        team_case_harness_members(vec![opus, sonnet], Some(MultiTab::Member(opus_id)), None);
+    h.state_mut().vm.input = "@sonnet-1: my draft".into();
+    h.state_mut().vm.sticky_to = Some("sonnet-1".into());
+    h.run_steps(2);
+    let show = crate::i18n::EN.chat.result_show_checks_files;
+    if h.query_by_label(show).is_some() {
+        h.get_by_label(show).click();
+        h.run_steps(2);
+    }
+    h.get_by_label(crate::i18n::EN.chat.checks_fix_failed)
+        .click();
+    h.run_steps(2);
+    let vm = &h.state().vm;
+    assert!(
+        vm.input
+            .starts_with("@opus-1: my draft\n\nFix these failed checks:\n- tests: `cargo test`"),
+        "team box: {:?}",
+        vm.input
+    );
+    let edit_id = egui::Id::unique(("multi_input", vm.multi.id));
+    assert!(h.ctx.memory(|m| m.has_focus(edit_id)), "composer focused");
+    assert_eq!(vm.sticky_to.as_deref(), Some("sonnet-1"));
+    let member = h.state().members.get(&opus_id).unwrap();
+    assert!(member.fix_failed.is_none());
+    assert!(member.running_checks.is_empty());
+    assert!(member.local_check_error.is_some());
+    assert!(h.state_mut()._rx.try_recv().is_err(), "nothing is sent");
+}
+
+#[test]
+fn fix_failed_draft_from_a_then_b_has_one_copy_addressed_to_b() {
+    let opus = failed_checks_member("opus-1");
+    let sonnet = failed_checks_member("sonnet-1");
+    let mut h = team_case_harness_members(vec![opus, sonnet], None, None);
+    let handles = vec!["opus-1".to_string(), "sonnet-1".to_string()];
+    let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+    draft_fix_failed_for_member(&mut h.state_mut().vm, &handles, Some("opus-1"), prompt);
+    draft_fix_failed_for_member(&mut h.state_mut().vm, &handles, Some("sonnet-1"), prompt);
+    assert_eq!(h.state().vm.input, format!("@sonnet-1: {prompt}"));
+    assert_eq!(h.state().vm.input.matches(prompt).count(), 1);
+    assert!(
+        h.state().vm.focus_input
+            || h.ctx
+                .memory(|m| m.has_focus(egui::Id::unique(("multi_input", h.state().vm.multi.id))))
+    );
+    assert!(h.state().vm.sticky_to.is_none());
+}
+
+#[test]
+fn clicking_a_check_row_opens_its_output_in_the_team_feed() {
+    use egui_kittest::kittest::Queryable;
+    let output = "test result: ok. 3 passed; 0 failed";
+    let m =
+        |role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>| xade_core::Message {
+            id: uuid::Uuid::new_v4(),
+            session_id: SessionId::new(),
+            seq: 0,
+            role,
+            content_text: text.into(),
+            thinking_text: None,
+            tool_name: tool.map(|t| t.0.to_string()),
+            tool_use_id: tool.map(|t| t.1.to_string()),
+            tool_payload_json: payload.map(str::to_string),
+            is_error: false,
+            created_at: time::OffsetDateTime::now_utc(),
+            provider_id: None,
+            sender_handle: None,
+            starts_turn: false,
+        };
+    let mut member = crate::chat::composer::test_support::vm(String::new());
+    member.session.agent_handle = Some("opus-1".into());
+    member.messages = vec![
+        m(Role::User, "go", None, None),
+        m(
+            Role::ToolCall,
+            "",
+            Some(("Edit", "e1")),
+            Some(r#"{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b"}"#),
+        ),
+        m(Role::ToolResult, "ok", Some(("Edit", "e1")), Some("{}")),
+        m(
+            Role::ToolCall,
+            "",
+            Some(("Bash", "c0")),
+            Some(r#"{"command":"cargo test"}"#),
+        ),
+        m(Role::ToolResult, output, Some(("Bash", "c0")), None),
+        m(
+            Role::Assistant,
+            "done\n\n```checks\npass | tests | Tests | cargo test\n```",
+            None,
+            None,
+        ),
+    ];
+    member.status = SessionStatus::Idle;
+    let mut h = team_case_harness(member, None);
+    h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+        .click();
+    h.run_steps(2);
+    h.get_by_label_contains("Passed  tests").click();
+    h.run_steps(2);
+    assert_eq!(
+        crate::chat::checks::take_open_scripts(&h.ctx),
+        vec![(
+            "output.txt".to_string(),
+            format!("$ cargo test\n\n{output}")
+        )]
+    );
 }

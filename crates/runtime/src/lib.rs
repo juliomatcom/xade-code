@@ -1,9 +1,11 @@
 //! Session manager and per-session actors between the UI and the providers.
 
+mod file_mentions;
 mod fork;
 mod fsutil;
 pub mod git;
 mod handoff;
+mod instructions;
 mod manager;
 mod memory;
 mod multi;
@@ -14,15 +16,16 @@ mod team;
 mod throwaway;
 mod transcript;
 pub mod turn_files;
+pub mod write_ledger;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tokio::sync::oneshot;
 use xade_core::{
-    ComputerMcpSpec, Delivery, Effort, MemoryOp, MemoryScope, Message, MultiMemberSpec,
-    MultiSession, MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam,
-    SavedTeamMember, ScheduleId, ScheduledTask, Session, SessionId, SessionStatus, TeamId,
-    TeamMessage, WorkspaceId,
+    Delivery, Effort, McpSpec, MemoryOp, MemoryScope, Message, MultiMemberSpec, MultiSession,
+    MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam, SavedTeamMember, ScheduleId,
+    ScheduledTask, Session, SessionId, SessionStatus, TeamId, TeamMessage, WorkspaceId,
 };
 use xade_store::WriterHandle;
 
@@ -34,8 +37,8 @@ pub use memory::{
     MemoryUpdate, Place as MemoryPlace, TeamRef,
 };
 pub use review::{
-    named_by_edit_calls, parse_review_suggested_prompt, parse_review_usage, ReviewUsage,
-    BUNDLED_DIFF_REVIEW_PROMPT, DIFF_REVIEW_TOOL,
+    parse_review_suggested_prompt, parse_review_usage, ReviewUsage, BUNDLED_DIFF_REVIEW_PROMPT,
+    DIFF_REVIEW_TOOL,
 };
 pub use schedule::{next_after, within_grace, ScheduleStore, ScheduleStoreError, GRACE_WINDOW};
 pub use team::{TeamStore, TeamStoreError};
@@ -93,11 +96,22 @@ pub enum ManagerCmd {
         session_id: SessionId,
         on: bool,
     },
+    /// Turns checks (tests, builds, linters) on or off for one session, persisted. A change
+    /// notifies the model once, with the next message it gets (yours or a teammate's).
+    SetChecksEnabled {
+        session_id: SessionId,
+        on: bool,
+    },
+    /// Runs one hidden check-only turn for the current changes without storing a user message,
+    /// so the result updates the current code card's checks.
+    RunChecks {
+        session_id: SessionId,
+    },
     /// Computer Use for a session; never stored. A process that does not have this spec yet is
     /// respawned with resume once idle; `None` applies to the next process only.
     SetComputerUse {
         session_id: SessionId,
-        spec: Option<ComputerMcpSpec>,
+        spec: Option<McpSpec>,
     },
     /// Applied at the next idle point with a resume respawn.
     SetModel {
@@ -183,9 +197,19 @@ pub enum ManagerCmd {
     /// prompt, after any hand-off: sessions created or woken from now on, never stored. `None`
     /// (the start value) adds nothing.
     SetPreamble(Option<String>),
+    /// The always-on checks report note a provider conversation that does not exist yet gets
+    /// after any rich-output note and before memory: sessions created or woken from now on, never
+    /// stored. `None` (the start value) adds nothing.
+    SetChecksPrompt(Option<String>),
+    /// Whether sessions and teams created from now on start with checks on. On at start.
+    SetChecksByDefault(bool),
     /// How many consecutive agent-to-agent broadcast hops a Multi-Session chains before it
-    /// pauses (at least 1; 20 until set). A team already past a lowered cap pauses at its next hop.
-    SetMaxBroadcastHops(u32),
+    /// pauses. `None` (the default) is no limit; `Some(n)` pauses after `n.max(1)` consecutive
+    /// hops. A team already past a lowered cap pauses at its next hop.
+    SetMaxBroadcastHops(Option<u32>),
+    /// Whether directed broadcasts may use `steer="true"` to reach a working teammate mid-turn.
+    /// Off at start.
+    SetTeamSteer(bool),
     /// Shared memory on or off, from now on: the note new provider conversations get, the memory
     /// tags in replies and `/remember`/`/forget`. On at start; nothing without a memory folder.
     SetMemoryEnabled(bool),
@@ -269,13 +293,19 @@ pub enum ManagerCmd {
     OpenMulti {
         multi_id: MultiSessionId,
     },
-    /// Sends a user message to a multi-session (`#handle: msg` targets one member; otherwise all).
+    /// Sends a user message to a multi-session (`@handle: msg` targets one member; otherwise all).
     /// Only user messages can steer (`steer: true`); broadcasts always queue.
     SendMulti {
         multi_id: MultiSessionId,
         text: String,
         steer: bool,
         context: Option<String>,
+    },
+    /// Steers one waiting Team feed message into the team now, even when
+    /// `team_send_while_running` is off/queue. Unknown ids are a no-op.
+    SteerTeamMessage {
+        multi_id: MultiSessionId,
+        message_id: uuid::Uuid,
     },
     /// Interrupts all running members of a multi-session and clears all pending queues.
     InterruptMultiAll {
@@ -330,6 +360,9 @@ pub enum TtftEvent {
 #[derive(Debug, Clone)]
 pub enum AppEventKind {
     Status(SessionStatus),
+    /// The provider started a turn on its own while idle (e.g. a finished background task or
+    /// subagent); the next assistant/tool message begins a new card turn.
+    AutonomousTurn,
     /// Every provider event except `Quota`, with the actor's persisted timestamp when the event
     /// created a stored message (`AssistantText`, `ToolUse`, `ToolResult`); deltas are never
     /// persisted.
@@ -341,6 +374,9 @@ pub enum AppEventKind {
     Ttft(TtftEvent),
     /// What a team member's finished turn changed in the working tree.
     TurnFiles(crate::turn_files::TurnChanges),
+    /// A team member turn's starting snapshot, so the window can record it if the app quits
+    /// mid-turn.
+    TurnBase(Arc<crate::turn_files::Snapshot>),
     SessionCreated(Session),
     /// A new session's row is now readable: its first message was stored.
     SessionStored,
@@ -447,6 +483,18 @@ pub enum AppEventKind {
         multi_id: MultiSessionId,
         message: TeamMessage,
     },
+    /// Team feed message ids still waiting to be delivered (held by their sender or queued on a
+    /// recipient); empty when nothing waits.
+    MultiPendingMessages {
+        multi_id: MultiSessionId,
+        ids: Vec<uuid::Uuid>,
+    },
+    /// A Team feed message's delivery changed (e.g. a waiting message was manually steered).
+    MultiTeamMessageDelivery {
+        multi_id: MultiSessionId,
+        message_id: uuid::Uuid,
+        delivery: Delivery,
+    },
     MultiRenamed {
         multi_id: MultiSessionId,
         title: String,
@@ -462,6 +510,8 @@ pub enum AppEventKind {
     },
     MultiDeleted {
         multi_id: MultiSessionId,
+        /// The member sessions whose rows and transcripts were deleted with it.
+        members: Vec<SessionId>,
     },
     /// A user prompt or delivered broadcast written by the runtime into a multi-session member.
     MemberMessage(Message),
@@ -481,6 +531,10 @@ pub enum AppEventKind {
     PermissionResolved {
         request_id: String,
         auto_enabled: bool,
+    },
+    /// A `SetAutoMode` was handled; windows mirror it on the session's Auto toggle.
+    AutoModeChanged {
+        on: bool,
     },
     /// What memory holds for a workspace: sent when one of its sessions is created or opened,
     /// and in reply to `ReadMemorySnapshot`. Global event.

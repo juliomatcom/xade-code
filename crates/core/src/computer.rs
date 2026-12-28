@@ -15,17 +15,19 @@ const DATA_RUN: usize = 512;
 
 /// The stdio MCP server a provider process is given.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComputerMcpSpec {
+pub struct McpSpec {
+    pub name: String,
     pub command: PathBuf,
     pub args: Vec<String>,
     /// Port, token and session of the bridge. Set as environment variables, never as arguments.
     pub env: Vec<(String, String)>,
 }
 
-impl fmt::Debug for ComputerMcpSpec {
+impl fmt::Debug for McpSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
-        f.debug_struct("ComputerMcpSpec")
+        f.debug_struct("McpSpec")
+            .field("name", &self.name)
             .field("command", &self.command)
             .field("args", &self.args)
             .field("env", &names)
@@ -201,7 +203,8 @@ mod tests {
 
     #[test]
     fn the_token_never_shows_in_debug_output() {
-        let spec = ComputerMcpSpec {
+        let spec = McpSpec {
+            name: SERVER_NAME.to_string(),
             command: "xade".into(),
             args: vec![],
             env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],

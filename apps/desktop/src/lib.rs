@@ -26,7 +26,7 @@ use xade_opencode::OpenCodeProvider;
 use xade_runtime::SessionManager;
 use xade_store::{StoreReader, StoreWriter};
 
-pub use crate::app::App;
+pub use crate::app::{set_snapshot_wait, App};
 pub use crate::ui::icons;
 
 /// Smallest main window that still fits the top bar without overlap.
@@ -41,9 +41,17 @@ fn data_dir() -> PathBuf {
 }
 
 const USAGE: &str = "Usage: xade [PATH]
+       xade check [--] <paths...>
+       xade fmt [--check] [--] <paths...>
 
 Opens PATH (a folder, or a file's folder) as a workspace in a new Xade Code window.
 With no PATH, opens Xade Code as usual.
+
+Commands:
+  check            Check Markdown, GitHub Actions, YAML, JSON, TOML and shell files
+  fmt [--check]    Format Markdown files; --check only lists files that need it
+
+A folder named check or fmt opens with ./check or ./fmt.
 
 Options:
   -h, --help       Print this help
@@ -117,6 +125,29 @@ pub fn run_tool_server() -> Option<i32> {
     (first == xade_computer::BRIDGE_FLAG).then(xade_computer::run_bridge)
 }
 
+/// Runs the read-only `xade_tools` stdio MCP server when invoked with `--mcp-tools`; its exit code.
+pub fn run_tools_server() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next()?;
+    if first != xade_core::MCP_TOOLS_FLAG {
+        return None;
+    }
+    let rest: Vec<std::ffi::OsString> = args.collect();
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    let mut errors = stderr.lock();
+    Some(xade_tools::mcp::run_cli(
+        &rest,
+        &mut input,
+        &mut output,
+        &mut errors,
+        xade_tools::mcp::DEFAULT_DEADLINE,
+    ))
+}
+
 /// Runs the sandbox shader child when invoked with `--sandbox`; its exit code.
 pub fn run_sandbox_child() -> Option<i32> {
     let first = std::env::args_os().nth(1)?;
@@ -130,6 +161,36 @@ pub fn run_sandbox_child() -> Option<i32> {
             1
         }
     })
+}
+
+/// Runs `xade check <paths...>` headlessly; its exit code.
+pub fn run_check_cli() -> Option<i32> {
+    let first = std::env::args_os().nth(1)?;
+    if first != "check" {
+        return None;
+    }
+    #[cfg(windows)]
+    attach_parent_console();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let result = xade_tools::cli::check(&root, &args);
+    result.print();
+    Some(result.code)
+}
+
+/// Runs `xade fmt [--check] <paths...>` headlessly; its exit code.
+pub fn run_fmt_cli() -> Option<i32> {
+    let first = std::env::args_os().nth(1)?;
+    if first != "fmt" {
+        return None;
+    }
+    #[cfg(windows)]
+    attach_parent_console();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let result = xade_tools::cli::fmt(&root, &args);
+    result.print();
+    Some(result.code)
 }
 
 /// Starts Xade Code: the command line, the data folder, logging, the backend and the window.
@@ -273,7 +334,9 @@ pub fn backend(
         tracing::info!(stopped, "stopped llama-server processes left by a crash");
     }
     let local = Arc::new(LocalProvider::new(store));
-    let (rt, mut launch) = backend_with(
+    // Capture once at startup, before a self-update can unlink the running executable.
+    let tools_exe = std::env::current_exe().ok();
+    let (rt, mut launch) = backend_with_exe(
         dir,
         vec![
             Arc::new(ClaudeProvider::new()),
@@ -284,16 +347,25 @@ pub fn backend(
             Arc::new(CopilotProvider::new()),
             local.clone(),
         ],
+        tools_exe,
     )?;
     launch.local = Some(local);
     Ok((rt, launch))
 }
 
 /// Like `backend`, over the given providers: the one place a model can be swapped, which the
-/// e2e tests use to run the whole app against a scripted provider.
+/// e2e tests use to run the whole app against a scripted provider. Tests pass no tools executable.
 pub fn backend_with(
     dir: &Path,
     providers: Vec<Arc<dyn AgentProvider>>,
+) -> Result<(tokio::runtime::Runtime, Launch), Box<dyn std::error::Error>> {
+    backend_with_exe(dir, providers, None)
+}
+
+fn backend_with_exe(
+    dir: &Path,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    tools_exe: Option<PathBuf>,
 ) -> Result<(tokio::runtime::Runtime, Launch), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     let db = dir.join("workspace.db");
@@ -303,6 +375,8 @@ pub fn backend_with(
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    // One cleanup per app start, off the UI thread; it logs failures and never blocks startup.
+    drop(rt.spawn_blocking(xade_core::instructions::cleanup_old));
     let (cmd_tx, event_rx) = {
         let _guard = rt.enter();
         SessionManager::start_with_memory(
@@ -311,6 +385,7 @@ pub fn backend_with(
             reader.clone(),
             dir.join("memory"),
             Some(dir.join("schedules.json")),
+            tools_exe,
         )
     };
     let launch = Launch {
@@ -370,6 +445,14 @@ mod tests {
     fn unknown_flags_and_extra_paths_are_errors() {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["a", "b"]).is_err());
+    }
+
+    #[test]
+    fn usage_lists_check_and_fmt() {
+        assert!(USAGE.contains("xade check"));
+        assert!(USAGE.contains("xade fmt"));
+        assert!(USAGE.contains("./check"));
+        assert!(USAGE.contains("./fmt"));
     }
 
     #[test]

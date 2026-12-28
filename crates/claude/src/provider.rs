@@ -259,7 +259,15 @@ impl AgentProvider for ClaudeProvider {
         Ok(())
     }
 
+    fn supports_instructions(&self) -> bool {
+        true
+    }
+
     fn supports_computer_use(&self) -> bool {
+        true
+    }
+
+    fn supports_tools(&self) -> bool {
         true
     }
 
@@ -418,5 +426,10 @@ mod tests {
             assert!(delete_transcript(&projects, bad).is_err(), "{bad:?}");
         }
         assert!(victim.exists());
+    }
+
+    #[test]
+    fn claude_supports_tools() {
+        assert!(ClaudeProvider::with_binary("claude".into()).supports_tools());
     }
 }

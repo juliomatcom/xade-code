@@ -25,15 +25,17 @@ use xade_core::{AgentProvider, MultiSessionId, ProviderId, SessionId, SessionSta
 use xade_runtime::ManagerCmd;
 
 use crate::agents::teams::modal::Tab;
-use crate::app::{App, SessionVm};
+use crate::app::{App, Bridge, SessionVm};
 use crate::chat::media::MediaCache;
 use crate::settings::config::SendMode;
 use crate::settings::{background, theme};
+use crate::ui::icons;
 use crate::windows::changes_review_window::{self, ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::database::{self, DatabaseVm};
 use crate::windows::git::{self as git_window, GitWindowVm};
 use crate::windows::guide::{self, GuideVm};
 use crate::windows::multi::{self, MultiSessionVm};
+use crate::windows::preview::{self, PreviewId, PreviewVm};
 use crate::windows::session;
 use crate::windows::usage::{self, UsageVm};
 use crate::workspace::diff::modal::{self, ModalAction};
@@ -80,6 +82,8 @@ pub enum WindowKind {
     /// What a repo's working tree, branches or pull request change, as a map of files; any number
     /// of them can be open.
     ChangesReview(ChangesReviewId),
+    /// A canvas or picture preview window; any number can be open and none are saved.
+    Preview(PreviewId),
 }
 
 impl WindowKind {
@@ -93,7 +97,8 @@ impl WindowKind {
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
-            | WindowKind::ChangesReview(_) => None,
+            | WindowKind::ChangesReview(_)
+            | WindowKind::Preview(_) => None,
         }
     }
 }
@@ -117,11 +122,16 @@ enum Taken {
     Usage(Box<UsageVm>),
     Git(Box<GitWindowVm>),
     ChangesReview(ChangesReviewId, Box<ChangesReviewWindowVm>),
+    Preview(PreviewId, Box<PreviewVm>),
 }
 
 /// What session views need from `App` while their `SessionVm` is borrowed out of it.
 pub struct Env<'a> {
     pub cmd_tx: &'a UnboundedSender<ManagerCmd>,
+    /// For background tasks the window starts itself, such as a local check.
+    pub bridge: &'a Bridge,
+    /// Whether a local check in this window should take working-tree prints.
+    pub take_local_prints: bool,
     pub providers: &'a [Arc<dyn AgentProvider>],
     /// Providers a session can be forked to: every available one.
     pub fork_targets: &'a [ProviderId],
@@ -136,6 +146,12 @@ pub struct Env<'a> {
     pub focused: bool,
     /// The pictures chat shows.
     pub media: &'a MediaCache,
+    /// The newest edit time seen in this window's workspace, when there has been one.
+    pub workspace_last_edit: Option<xade_proof::LastEdit>,
+    /// When this app process started; older checks read as stale.
+    pub app_started_at: time::OffsetDateTime,
+    /// Whether a restored printed pass is still waiting on the first tree print.
+    pub checks_loading: bool,
     /// Takes the working tree's snapshot before a turn's prompt goes out; `None` sends at once.
     pub presnap: Option<&'a crate::app::PreSnap>,
 }
@@ -143,9 +159,11 @@ pub struct Env<'a> {
 /// Builds the `Env` of a window from `App`'s fields, so the borrow stays on those fields and
 /// leaves the others (`md_cache`, the layout) free.
 macro_rules! env {
-    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr) => {
+    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr, $take_local_prints:expr) => {
         Env {
             cmd_tx: &$app.cmd_tx,
+            bridge: &$app.bridge,
+            take_local_prints: $take_local_prints,
             providers: &$app.providers,
             fork_targets: $fork_targets,
             send_mode: $app.config.send_while_running,
@@ -154,6 +172,9 @@ macro_rules! env {
             ide_context: $ide,
             focused: $focused,
             media: &$app.media,
+            workspace_last_edit: $ws_edit,
+            app_started_at: $app.app_started_at,
+            checks_loading: $checks_loading,
             presnap: Some($presnap),
         }
     };
@@ -176,22 +197,7 @@ fn paint_session_loading(ui: &mut egui::Ui, rect: egui::Rect) {
         egui::pos2(rect.center().x - spinner_side * 0.5, top),
         egui::vec2(spinner_side, spinner_side),
     );
-    let stroke_w = (spinner_side * 0.16).clamp(1.8, 2.5);
-    let radius = (spinner_side - stroke_w) * 0.5;
-    let time = painter.ctx().input(|i| i.time);
-    let start = (time * std::f64::consts::TAU) as f32;
-    let span = 250_f32.to_radians();
-    let points: Vec<egui::Pos2> = (0..=24)
-        .map(|i| {
-            let angle = start + span * i as f32 / 24.0;
-            spinner_rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(stroke_w, theme::ok()),
-    ));
-    painter.ctx().request_repaint();
+    crate::ui::paint_spinner_in(painter, spinner_rect, theme::indicator_spinner());
     painter.galley(
         egui::pos2(
             rect.center().x - galley.size().x * 0.5,
@@ -229,6 +235,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         TabIcon::Session {
                             status: vm.shown_status(),
+                            active: vm.is_active(),
                             provider: Some(vm.session.provider_id),
                         },
                         tw.session_close,
@@ -243,6 +250,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                             title,
                             TabIcon::Session {
                                 status: SessionStatus::Idle,
+                                active: false,
                                 provider: card.map(|card| card.provider_id),
                             },
                             tw.session_close,
@@ -258,6 +266,11 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                         },
                         TabIcon::Multi {
                             status: vm.aggregate_status(&app.sessions),
+                            active: vm.member_ids.iter().any(|sid| {
+                                app.sessions
+                                    .get(sid)
+                                    .is_some_and(crate::app::SessionVm::is_active)
+                            }),
                         },
                         tw.multi_close,
                     ),
@@ -271,20 +284,31 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                             title,
                             TabIcon::Multi {
                                 status: SessionStatus::Idle,
+                                active: false,
                             },
                             tw.multi_close,
                         )
                     }
                 },
                 WindowKind::Editor(id) => match app.editors.map.get(&id) {
-                    Some(vm) => (
-                        vm.title(),
-                        TabIcon::Editor { dirty: vm.dirty },
-                        tt.editor_close_file,
-                    ),
+                    Some(vm) => {
+                        let title = vm.title();
+                        let glyph = icons::for_file(&title);
+                        (
+                            title,
+                            TabIcon::Editor {
+                                dirty: vm.dirty,
+                                glyph,
+                            },
+                            tt.editor_close_file,
+                        )
+                    }
                     None => (
                         String::new(),
-                        TabIcon::Editor { dirty: false },
+                        TabIcon::Editor {
+                            dirty: false,
+                            glyph: icons::FILE,
+                        },
                         tt.editor_close_file,
                     ),
                 },
@@ -310,6 +334,15 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                     TabIcon::ChangesReview,
                     tw.pr_close,
                 ),
+                WindowKind::Preview(id) => {
+                    let title = app
+                        .previews
+                        .get(&id)
+                        .map(|vm| vm.content.title().trim().to_string())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| tw.preview_title.to_string());
+                    (title, TabIcon::Preview, tw.preview_close)
+                }
             };
             TabInfo {
                 kind,
@@ -393,12 +426,18 @@ fn splitters(app: &mut App, ctx: &egui::Context, area: Rect) -> bool {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
-    // A pane shows its active tab; a tab whose window is gone is not drawn.
+    // A pane shows its active tab; a tab whose window is gone is not drawn. A chat gets its tab
+    // before its history loads, so it is drawn (loading) without a window.
     let pane_ids: Vec<PaneId> = app
         .layout
         .panes
         .iter()
-        .filter(|p| p.active_tab().is_some_and(|k| app.window_exists(k)))
+        .filter(|p| {
+            p.active_tab().is_some_and(|k| {
+                matches!(k, WindowKind::Session(_) | WindowKind::MultiSession(_))
+                    || app.window_exists(k)
+            })
+        })
         .map(|p| p.id)
         .collect();
     if pane_ids.is_empty() {
@@ -562,6 +601,47 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             pane.window_rect,
         );
         let tab_infos = tab_infos(app, &tabs);
+        let pane_edit = match kind {
+            WindowKind::Session(id) => app
+                .sessions
+                .get(&id)
+                .and_then(|vm| app.workspace_last_edit_for(vm.session.workspace_id, &vm.cwd)),
+            WindowKind::MultiSession(id) => app
+                .multi_sessions
+                .get(&id)
+                .and_then(|vm| app.workspace_last_edit_for(vm.multi.workspace_id, &vm.cwd)),
+            _ => None,
+        };
+        let checks_loading = match kind {
+            WindowKind::Session(id) => app
+                .sessions
+                .get(&id)
+                .is_some_and(|vm| app.checks_loading_for(vm.session.workspace_id, &vm.cwd)),
+            WindowKind::MultiSession(id) => app
+                .multi_sessions
+                .get(&id)
+                .is_some_and(|vm| app.checks_loading_for(vm.multi.workspace_id, &vm.cwd)),
+            _ => false,
+        };
+        let take_local_prints = match kind {
+            WindowKind::Session(id) => app.sessions.get(&id).is_some_and(|vm| {
+                let root = crate::app::workspace_root_for(
+                    &app.home.workspaces,
+                    vm.session.workspace_id,
+                    &vm.cwd,
+                );
+                vm.cwd == root && !app.tree_print_timed_out(&root)
+            }),
+            WindowKind::MultiSession(id) => app.multi_sessions.get(&id).is_some_and(|vm| {
+                let root = crate::app::workspace_root_for(
+                    &app.home.workspaces,
+                    vm.multi.workspace_id,
+                    &vm.cwd,
+                );
+                vm.cwd == root && !app.tree_print_timed_out(&root)
+            }),
+            _ => false,
+        };
         let taken = if collapsed {
             None
         } else {
@@ -599,6 +679,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .changes_review_windows
                     .remove(&id)
                     .map(|vm| Taken::ChangesReview(id, Box::new(vm))),
+                WindowKind::Preview(id) => app
+                    .previews
+                    .remove(&id)
+                    .map(|vm| Taken::Preview(id, Box::new(vm))),
             }
         };
         let mut taken = taken;
@@ -614,7 +698,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             &fork_targets,
             ide_context.as_deref(),
             focused,
-            &presnap
+            &presnap,
+            pane_edit,
+            checks_loading,
+            take_local_prints
         );
         let is_maximized = app.layout.maximized_pane == Some(pane_id);
         let wid = pane_win_id(pane_id);
@@ -655,7 +742,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
-            | WindowKind::ChangesReview(_) => theme::bg_window(),
+            | WindowKind::ChangesReview(_)
+            | WindowKind::Preview(_) => theme::bg_window(),
             WindowKind::Editor(_) | WindowKind::Terminal(_) => theme::bg_file(),
         };
         // Files and diffs stay plain: code is colored for one flat color. A terminal shows as much
@@ -779,6 +867,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         };
                         out = changes_review_window::show(ui, vm, &view, &mut app.md_cache);
                     }
+                    Some(Taken::Preview(_, vm)) => {
+                        preview::show(ui, vm, env.media);
+                    }
                 }
             })
         }));
@@ -808,6 +899,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     (Some(Taken::Git(vm)), WindowKind::Git) => app.git_window = Some(*vm),
                     (Some(Taken::ChangesReview(id, vm)), _) => {
                         app.changes_review_windows.insert(id, *vm);
+                    }
+                    (Some(Taken::Preview(id, vm)), _) => {
+                        app.previews.insert(id, *vm);
                     }
                     _ => {}
                 }
@@ -949,7 +1043,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             &fork_targets,
                             ide_context.as_deref(),
                             focused,
-                            &presnap
+                            &presnap,
+                            pane_edit,
+                            checks_loading,
+                            take_local_prints
                         );
                         opens.extend(diff_modal_for(&ctx, id, vm, &env));
                     }
@@ -969,7 +1066,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     &fork_targets,
                                     ide_context.as_deref(),
                                     focused,
-                                    &presnap
+                                    &presnap,
+                                    pane_edit,
+                                    checks_loading,
+                                    take_local_prints
                                 );
                                 opens.extend(diff_modal_for(&ctx, sid, m, &env));
                             }
@@ -991,16 +1091,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(Taken::ChangesReview(id, vm)) => {
                 app.changes_review_windows.insert(id, *vm);
             }
+            Some(Taken::Preview(id, vm)) => {
+                app.previews.insert(id, *vm);
+            }
         }
     }
     for job in highlights {
         app.highlight_later(job);
     }
-    if let Some(e) = errors.pop() {
-        app.report(crate::app::errors::ErrorReport::new(
-            crate::i18n::t().workspace.workspace_reload_failed,
-            e,
-        ));
+    if let Some((title, e)) = errors.pop() {
+        app.report(crate::app::errors::ErrorReport::new(title, e));
     }
 
     for (pane_id, idx) in activations {

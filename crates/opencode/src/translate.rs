@@ -398,14 +398,30 @@ impl Translator {
         if status == "in_progress" {
             return;
         }
-        // The text so far was shown before this result.
-        self.flush(out);
+        // Text buffered here was written while the tool ran and may stop mid-word: it stays open.
         let Some(tool) = self.tools.get_mut(acp_id) else {
             return;
         };
         let output = tool_output(update);
-        let is_error = status != "completed";
-        let structured_json = (!is_error).then(|| tool.result_json(&output)).flatten();
+        let exit_code = update
+            .pointer("/rawOutput/metadata/exit")
+            .and_then(exit_code);
+        let is_error = tool_is_error(update);
+        let mut structured = if is_error {
+            None
+        } else {
+            tool.result_json(&output)
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        };
+        if let Some(code) = exit_code {
+            match &mut structured {
+                Some(Value::Object(obj)) => {
+                    obj.insert(xade_core::SHELL_EXIT_CODE_KEY.to_string(), json!(code));
+                }
+                _ => structured = Some(json!({ xade_core::SHELL_EXIT_CODE_KEY: code })),
+            }
+        }
+        let structured_json = structured.map(|v| v.to_string());
         tool.finished = true;
         // Only the id and the flag are needed from here on.
         tool.raw_input = Value::Null;
@@ -458,6 +474,27 @@ fn patch_mentions_location(files: &[patch::FilePatch], loc: &str) -> bool {
 
 fn chunk_text(update: &Value) -> Option<&str> {
     update.get("content")?.get("text")?.as_str()
+}
+
+/// A non-zero `rawOutput.metadata.exit` marks the command failed even when OpenCode says
+/// `completed`.
+fn tool_is_error(update: &Value) -> bool {
+    if let Some(code) = update
+        .pointer("/rawOutput/metadata/exit")
+        .and_then(exit_code)
+    {
+        return code != 0;
+    }
+    update
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "completed")
+}
+
+fn exit_code(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
 fn non_empty<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -588,6 +625,29 @@ mod tests {
         ev.extend(t.on_update(&running("c", input)));
         ev.extend(t.on_update(&done("c", "completed", content)));
         ev
+    }
+
+    #[test]
+    fn a_result_arriving_mid_sentence_does_not_split_the_text() {
+        let mut t = Translator::new();
+        t.on_update(&pending("c1", "bash", json!({})));
+        t.on_update(&running("c1", json!({"command": "ls"})));
+        t.on_update(&text("see file:///ho"));
+        let ev = t.on_update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                                       "status": "completed"}),
+        );
+        assert!(
+            matches!(&ev[..], [ProviderEvent::ToolResult { .. }]),
+            "{ev:?}"
+        );
+        t.on_update(&text("me/a.rs"));
+        assert_eq!(
+            t.flush_text(),
+            vec![ProviderEvent::AssistantText {
+                text: "see file:///home/a.rs".into()
+            }]
+        );
     }
 
     #[test]
@@ -922,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_flushed_before_a_thought_a_tool_and_a_result() {
+    fn text_is_flushed_before_a_thought_and_a_tool() {
         let mut t = Translator::new();
         let flushed = |ev: &[ProviderEvent], want: &str| matches!(ev.first(), Some(ProviderEvent::AssistantText { text }) if text == want);
         assert_eq!(
@@ -937,11 +997,6 @@ mod tests {
         assert!(flushed(
             &t.on_update(&running("c", json!({"command": "ls"}))),
             "bc"
-        ));
-        t.on_update(&text("d"));
-        assert!(flushed(
-            &t.on_update(&done("c", "completed", said("ok"))),
-            "d"
         ));
     }
 

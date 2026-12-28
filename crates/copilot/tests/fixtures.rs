@@ -365,13 +365,20 @@ fn allow_all_in_the_environment_skips_every_request_though_allow_all_reads_off()
         .filter(|t| t != "delta" && !t.starts_with("text:"))
         .collect();
     assert_eq!(steps, ["use:Bash", "result:ok", "turn:ok"]);
-    let Some(ProviderEvent::ToolResult { output, .. }) = ev
+    let Some(ProviderEvent::ToolResult {
+        output,
+        structured_json,
+        ..
+    }) = ev
         .iter()
         .find(|e| matches!(e, ProviderEvent::ToolResult { .. }))
     else {
         panic!("no result");
     };
     assert_eq!(output, "\n<shellId: 0 completed with exit code 0>");
+    let structured: Value =
+        serde_json::from_str(structured_json.as_deref().expect("json")).expect("json");
+    assert_eq!(structured[xade_core::SHELL_EXIT_CODE_KEY], 0);
     let u = usages(&ev)[0];
     assert_eq!(
         (u.input_tokens, u.output_tokens, u.cache_read_tokens),
@@ -525,6 +532,7 @@ fn an_edit_has_a_string_patch_input_a_diff_in_its_request_and_diff_blocks_in_its
     let s: Value = serde_json::from_str(structured_json.as_deref().expect("json")).expect("json");
     assert_eq!(s["content"][0]["oldText"], "hello\n");
     assert_eq!(s["content"][0]["newText"], "world\n");
+    assert!(s.get(xade_core::SHELL_EXIT_CODE_KEY).is_none());
     // The git diff in `rawOutput.detailedContent` becomes hunks, which the diff modal reads.
     assert_eq!(
         s["structuredPatch"],

@@ -333,7 +333,8 @@ fn rail(ui: &mut egui::Ui, state: &mut State, height: f32) {
                 let resp = ui.add(row);
                 if state.tab_has_error(tab) {
                     let at = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
-                    ui.painter().circle_filled(at, 3.0, theme::danger());
+                    ui.painter()
+                        .circle_filled(at, 3.0, theme::indicator_danger());
                     resp.clone()
                         .on_hover_text(crate::i18n::t().settings.sm_has_errors);
                 }

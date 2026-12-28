@@ -569,6 +569,7 @@ mod tests {
             Ok(SessionHandle {
                 commands: cmd_tx,
                 events: ev_rx,
+                instructions_delivered: false,
             })
         }
         fn delete_session(&self, psid: &str) -> Result<(), xade_core::ProviderError> {
@@ -598,6 +599,8 @@ mod tests {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
+            instructions: None,
         };
         let result = extract_capped(
             provider.clone(),

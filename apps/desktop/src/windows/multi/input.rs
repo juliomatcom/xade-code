@@ -55,7 +55,7 @@ pub(super) fn unified_composer(
         }
     }
 
-    // `#` handle autocomplete popup: keep visible while pointer is over the popup so clicks land
+    // `@` handle autocomplete popup: keep visible while pointer is over the popup so clicks land
     // before focus leaves `edit_id`; keyboard navigation stays strictly gated on `input_focused`.
     let completion_matches = if vm.handle_popup_dismissed {
         Vec::new()
@@ -89,7 +89,7 @@ pub(super) fn unified_composer(
             vm.handle_popup_rect = None;
         } else if pick {
             let chosen = completion_matches[vm.handle_popup_sel].clone();
-            vm.input = format!("#{chosen}: ");
+            vm.input = format!("@{chosen}: ");
             vm.focus_input = true;
             vm.handle_popup_rect = None;
         } else {
@@ -229,7 +229,7 @@ pub(super) fn unified_composer(
                         });
                     }
                 }
-                // An input with no message body yet (empty, or only a `#handle:` target prefix)
+                // An input with no message body yet (empty, or only a `@handle:` target prefix)
                 // offers the microphone where Send would be, busy members included: dictation
                 // only writes in the box, and Send is disabled without a body.
                 if voice.installed && !has_body {
@@ -298,6 +298,12 @@ pub(super) fn unified_composer(
         }
     };
     let box_width = input_box.response.rect.width();
+    let checks_on = !vm.member_ids.is_empty()
+        && vm
+            .member_ids
+            .iter()
+            .all(|sid| members.get(sid).is_some_and(|m| m.session.checks_enabled));
+    let mut toggle_checks = None;
     composer::controls_row(ui, box_width, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -318,7 +324,7 @@ pub(super) fn unified_composer(
             for h in handles {
                 let sel = effective_target.as_deref() == Some(h.as_str());
                 if ui
-                    .selectable_label(sel, RichText::new(format!("#{h}")).small())
+                    .selectable_label(sel, RichText::new(format!("@{h}")).small())
                     .clicked()
                 {
                     vm.sticky_to = Some(h.clone());
@@ -345,11 +351,23 @@ pub(super) fn unified_composer(
                     steer = alt_steer;
                 }
             }
+            toggle_checks = composer::checks_switch(ui, checks_on);
             if let Some((usage, working, rate, ttft)) = tab_usage {
                 composer::session_stats(ui, usage, working, rate, ttft);
             }
         });
     });
+    if let Some(on) = toggle_checks {
+        for &sid in &vm.member_ids {
+            if let Some(member) = members.get_mut(&sid) {
+                member.session.checks_enabled = on;
+            }
+            let _ = env.cmd_tx.send(ManagerCmd::SetChecksEnabled {
+                session_id: sid,
+                on,
+            });
+        }
+    }
 
     if do_send && target_alive && !attaching {
         let (inline_target, body) = parse_user_target(&vm.input, handles);
@@ -403,7 +421,7 @@ pub(super) fn unified_composer(
             let mut text = std::mem::take(&mut vm.input);
             if inline_target.is_none() {
                 if let Some(handle) = &target {
-                    text = format!("#{handle}: {text}");
+                    text = format!("@{handle}: {text}");
                 }
             }
             vm.attach_note = None;
@@ -430,7 +448,7 @@ pub(super) fn unified_composer(
     }
 }
 
-/// The `#handle` picker: a popup above the message box (like the `@` file picker), so opening
+/// The `@handle` picker: a popup above the message box (like the `#` file picker), so opening
 /// it never pushes the chat or the box around.
 pub(super) fn handle_popup(
     ui: &egui::Ui,
@@ -451,7 +469,7 @@ pub(super) fn handle_popup(
                 ui.horizontal_wrapped(|ui| {
                     for (idx, h) in matches.iter().enumerate() {
                         if ui
-                            .selectable_label(idx == vm.handle_popup_sel, format!("#{h}"))
+                            .selectable_label(idx == vm.handle_popup_sel, format!("@{h}"))
                             .clicked()
                         {
                             picked = Some(h.clone());
@@ -462,7 +480,7 @@ pub(super) fn handle_popup(
         });
     vm.handle_popup_rect = Some(area.response.rect);
     if let Some(h) = picked {
-        vm.input = format!("#{h}: ");
+        vm.input = format!("@{h}: ");
         vm.focus_input = true;
         vm.handle_popup_rect = None;
     }
@@ -493,7 +511,7 @@ pub(super) fn cache_expired_note(
                 .find(|m| m.role != Role::System)
                 .map_or(member.session.updated_at, |m| m.created_at);
             xade_core::cache_expired(last_active, now)
-                .then(|| format!("#{}", member.session.agent_handle.as_deref().unwrap_or("?")))
+                .then(|| format!("@{}", member.session.agent_handle.as_deref().unwrap_or("?")))
         })
         .collect();
     if handles.is_empty() {
@@ -506,7 +524,7 @@ pub(super) fn cache_expired_note(
 
 pub(super) fn handle_completions(input: &str, handles: &[String]) -> Vec<String> {
     let trimmed = input.trim_start();
-    let Some(rest) = trimmed.strip_prefix('#') else {
+    let Some(rest) = trimmed.strip_prefix('@') else {
         return Vec::new();
     };
     if rest.contains(':') || rest.contains(char::is_whitespace) {

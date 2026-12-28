@@ -63,20 +63,21 @@ impl App {
         } else {
             self.change_config(next);
         }
-        self.load_preamble(false);
-        self.send_max_broadcast_hops();
+        self.send_team_settings();
     }
 
-    /// Tells the manager how many broadcast hops a team may chain before it pauses.
-    pub(super) fn send_max_broadcast_hops(&self) {
+    /// Tells the manager team broadcast settings: the hop cap and mid-turn steering.
+    pub(super) fn send_team_settings(&self) {
         let _ = self.cmd_tx.send(ManagerCmd::SetMaxBroadcastHops(
             self.config.max_broadcast_hops,
         ));
+        let _ = self.cmd_tx.send(ManagerCmd::SetTeamSteer(
+            self.config.team_send_while_running == crate::settings::config::SendMode::Steer,
+        ));
     }
 
-    /// Reads the rich output note off the UI thread and sends it to the manager, `None` when
-    /// `rich_output_prompt` is off. `seed` first creates the missing default prompt files.
-    pub(super) fn load_preamble(&self, seed: bool) {
+    /// Creates the missing default prompt files off the UI thread.
+    pub(super) fn seed_default_prompts(&self) {
         let Some(dir) = self
             .config_watch
             .as_ref()
@@ -84,31 +85,18 @@ impl App {
         else {
             return;
         };
-        let path = self.config.rich_output_prompt.as_ref().map(|p| dir.join(p));
-        if seed {
-            // Sent at once, so a session created while the file is still being read has a note.
-            let bundled = path
-                .is_some()
-                .then(|| config::BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string());
-            let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(bundled));
-        } else if path.is_none() {
-            let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(None));
-            return;
-        }
-        let (cmd_tx, bridge) = (self.cmd_tx.clone(), self.bridge.clone());
-        self.rt.spawn_blocking(move || {
-            if seed {
-                config::ensure_default_prompts(&dir);
-            }
-            let preamble = path.and_then(|path| {
-                let (text, warning) = config::read_rich_output_prompt(&path);
-                if let Some(w) = warning {
-                    bridge.send(UiMsg::Warn(w));
-                }
-                text
-            });
-            let _ = cmd_tx.send(ManagerCmd::SetPreamble(preamble));
-        });
+        self.rt
+            .spawn_blocking(move || config::ensure_default_prompts(&dir));
+    }
+
+    /// Sends the built-in rich output and checks instructions to the manager once, at startup.
+    pub(super) fn send_core_instructions(&self) {
+        let _ = self.cmd_tx.send(ManagerCmd::SetPreamble(Some(
+            config::BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string(),
+        )));
+        let _ = self.cmd_tx.send(ManagerCmd::SetChecksPrompt(Some(
+            config::BUNDLED_CHECKS_PROMPT.trim().to_string(),
+        )));
     }
 
     /// Rewrites `settings.json` with the defaults; the watcher applies them within `POLL`.
@@ -274,10 +262,6 @@ impl App {
         if outcome.schedules_added > 0 {
             let _ = self.cmd_tx.send(ManagerCmd::ReloadSchedules);
         }
-        // A settings reload re-reads the rich output prompt too.
-        if outcome.prompt_files_added > 0 && !outcome.settings_replaced {
-            self.load_preamble(false);
-        }
         if let Some(prefs) = outcome.updated_review_prefs {
             self.review_prefs = prefs;
         }
@@ -313,7 +297,10 @@ impl App {
 
     /// The background picture `config`'s theme asks for.
     fn background_request(&self, config: &Config) -> Option<background::Request> {
-        let palette = config.palette();
+        self.palette_request(config.palette())
+    }
+
+    fn palette_request(&self, palette: &theme::Palette) -> Option<background::Request> {
         Some(background::Request {
             source: palette.background_image.clone()?,
             data_dir: self.review_prefs_path.parent()?.to_path_buf(),
@@ -321,6 +308,29 @@ impl App {
             text: palette.text,
             muted: palette.text_muted,
         })
+    }
+
+    /// The small picture for `palette`'s preview in the Theme menu, once loaded. The first ask
+    /// loads it off the UI thread; until it is ready (or if it cannot be had) the preview is the
+    /// palette alone.
+    pub(crate) fn theme_preview_picture(
+        &self,
+        ctx: &egui::Context,
+        palette: &theme::Palette,
+    ) -> Option<egui::TextureHandle> {
+        let request = self.palette_request(palette)?;
+        let key = background::preview_key(&request);
+        if let Some(texture) = background::preview(ctx, key) {
+            return Some(texture);
+        }
+        if background::preview_ask(ctx, key) {
+            let bridge = self.bridge.clone();
+            self.rt.spawn_blocking(move || {
+                let result = background::load_preview(&request);
+                bridge.send(UiMsg::ThemePreviewLoaded { key, result });
+            });
+        }
+        None
     }
 
     /// Loads the theme's background picture off the UI thread when it, or the colors it must suit,
@@ -458,6 +468,46 @@ impl App {
         });
     }
 
+    /// Steps the text size for a zoom shortcut; at the end of the range it does nothing.
+    pub fn zoom_font(&mut self, zoom: config::FontZoom) {
+        let size = zoom.apply(self.latest_config().font_size);
+        if size != self.latest_config().font_size {
+            self.set_font_size(size);
+        }
+    }
+
+    /// Applies the text `size` and records it in `settings.json` off the UI thread, changing only
+    /// the `font_size` key.
+    pub fn set_font_size(&mut self, size: f32) {
+        let old_disk = self.disk_config.font_size;
+        let next = {
+            let latest = self.latest_config();
+            (latest.font_size != size).then(|| Config {
+                font_size: size,
+                ..latest.clone()
+            })
+        };
+        self.disk_config.font_size = size;
+        let stripped = self.strip_ai_patch_key("font_size");
+        if let Some(next) = next {
+            self.change_config(next);
+        }
+        if old_disk == size && !stripped {
+            return;
+        }
+        let Some(path) = self.config_watch.as_ref().map(|w| w.path().to_path_buf()) else {
+            return;
+        };
+        let bridge = self.bridge.clone();
+        let saver = self.font_size_saver.clone();
+        saver.request(size);
+        self.rt.spawn_blocking(move || {
+            if let Err(e) = saver.save(&path) {
+                bridge.send(UiMsg::Warn((crate::i18n::t().app.font_size_not_saved)(&e)));
+            }
+        });
+    }
+
     /// Switches the interface to `language` (`None` follows the system) and records it in
     /// `settings.json` off the UI thread.
     pub fn set_language(&mut self, language: Option<crate::i18n::Locale>) {
@@ -532,8 +582,7 @@ impl App {
     pub fn save_settings(&mut self, next: Config) {
         self.note_disk_config(next.clone());
         self.change_config(next.clone());
-        self.load_preamble(false);
-        self.send_max_broadcast_hops();
+        self.send_team_settings();
         let Some(path) = self.settings_path() else {
             return;
         };

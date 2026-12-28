@@ -41,7 +41,18 @@ impl eframe::App for App {
     /// possibly twice; a repeat `ShutdownAll` returns at once. A window close has already
     /// waited behind the loading overlay; only a quit that skips it waits here, blocking.
     fn on_exit(&mut self) {
+        self.shut_down();
+        // Last: whatever asking did not end, including the children a CLI started itself.
+        xade_core::proc::kill_descendants();
+    }
+}
+
+impl App {
+    /// The orderly part of quitting: ends only what this app started. Tests close an app with
+    /// this, since the sweep in `on_exit` reaches the children of every app in the process.
+    pub fn shut_down(&mut self) {
         xade_core::proc::signal_shutdown();
+        self.cancel_local_checks();
         self.remote.exit(&self.rt);
         self.shutdown_voice();
         self.computer.controller.shutdown();
@@ -51,25 +62,97 @@ impl eframe::App for App {
             tracing::warn!(dirty, "exiting with unsaved editors");
         }
         if !self.quit.as_ref().is_some_and(|q| q.done) {
+            let quit_turns = self.take_quit_turns();
+            let store = self.rewind_store.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
-            if self.cmd_tx.send(ManagerCmd::ShutdownAll(tx)).is_ok() {
-                // The timer must be built inside the runtime; on this thread there is none.
-                let waited = self
-                    .rt
-                    .block_on(async { tokio::time::timeout(SHUTDOWN_LIMIT, rx).await });
-                if waited.is_err() {
+            let sent = self.cmd_tx.send(ManagerCmd::ShutdownAll(tx)).is_ok();
+            // The timer and the quit records must be built inside the runtime; on this thread
+            // there is none.
+            self.rt.block_on(async {
+                if sent && tokio::time::timeout(SHUTDOWN_LIMIT, rx).await.is_err() {
                     tracing::warn!("sessions did not shut down in time");
                 }
-            }
+                crate::app::rewind::save_quit_turns(quit_turns, store).await;
+            });
         }
         self.stop_local_servers();
         self.media.shaders.stop_all();
-        // Last: whatever asking did not end, including the children a CLI started itself.
-        xade_core::proc::kill_descendants();
+        self.media.canvases.shutdown();
     }
-}
 
-impl App {
+    /// The workspace root whose tree print the focused session or team shows, when it has one.
+    pub(super) fn shown_tree_print_root(&self) -> Option<PathBuf> {
+        if let Some(id) = self.focused_session() {
+            let vm = self.sessions.get(&id)?;
+            return vm.has_tree_print.then(|| {
+                workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd)
+            });
+        }
+        let mid = self.focused_multi_session()?;
+        let vm = self.multi_sessions.get(&mid)?;
+        let printed = vm
+            .member_ids
+            .iter()
+            .any(|sid| self.sessions.get(sid).is_some_and(|vm| vm.has_tree_print));
+        printed.then(|| workspace_root_for(&self.home.workspaces, vm.multi.workspace_id, &vm.cwd))
+    }
+
+    /// The first root still waiting on its first tree print, the focused root first, then the
+    /// other sessions with a stored print.
+    fn first_loading_tree_print_root(&self) -> Option<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(root) = self.shown_tree_print_root() {
+            roots.push(root);
+        }
+        for vm in self.sessions.values() {
+            if !vm.has_tree_print {
+                continue;
+            }
+            let root = workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots.into_iter().find(|root| self.tree_print_loading(root))
+    }
+
+    /// Takes a fresh tree print of `root` off the UI thread, one at a time per root.
+    pub(super) fn refresh_tree_print(&mut self, root: PathBuf, first: bool) {
+        if self.tree_print_timed_out(&root)
+            || !self
+                .tree_print_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(root.clone())
+        {
+            return;
+        }
+        let bridge = self.bridge.clone();
+        let timeouts = Arc::clone(&self.tree_print_timeouts);
+        self.rt.spawn(async move {
+            let started_at = OffsetDateTime::now_utc();
+            let at = match xade_proof::tree_print(&root).await {
+                Ok(print) => LastEdit {
+                    tree: Some((print, started_at)),
+                    ..Default::default()
+                },
+                Err(xade_proof::PrintError::TimedOut) => {
+                    // A slow first print at startup must not disable prints for the whole run;
+                    // the normal 5 s tick may retry and record a later timeout.
+                    if !first {
+                        timeouts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(root.clone());
+                    }
+                    LastEdit::default()
+                }
+                Err(xade_proof::PrintError::Unsupported) => LastEdit::default(),
+            };
+            bridge.send(UiMsg::TreePrintDone { root, at });
+        });
+    }
+
     /// Drains the bridge and runs timers; no painting here.
     pub(super) fn update(&mut self, ctx: &egui::Context) {
         if let Some(reason) = self.writer.take_failure() {
@@ -123,6 +206,11 @@ impl App {
         self.media.shaders.poll_workers(ctx);
         self.media.shaders.handle_escape(ctx);
         self.media.shaders.release_on_click_outside(ctx);
+        self.media.canvases.drain_live(ctx);
+        self.poll_pending_points(ctx);
+        self.media.canvases.live.handle_escape(ctx);
+        self.media.canvases.live.release_on_click_outside(ctx);
+        self.media.canvases.live.release_if_unfocused(ctx);
         self.guard_close(ctx);
         crate::workspace::tab_drag::cancel_on_escape(self, ctx);
         self.handle_shortcuts(ctx);
@@ -130,6 +218,7 @@ impl App {
         self.reload_config(ctx);
         self.tick_team_refreshes(ctx);
         self.check_editors(ctx, false);
+        self.tick_change_marks(ctx);
         self.poll_running();
         self.poll_provider_quota();
         self.poll_database(ctx);
@@ -138,6 +227,18 @@ impl App {
         self.finish_restore();
         self.refresh_tree();
         self.run_due_import();
+        // Start the first tree print without waiting for the 5 s git tick, one at a time.
+        if self
+            .tree_print_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            if let Some(root) = self.first_loading_tree_print_root() {
+                let first = !self.tree_print_tried.contains(&root);
+                self.refresh_tree_print(root, first);
+            }
+        }
         ctx.request_repaint_after(running::POLL);
         if let Some(changed) = self.home.search_changed_at {
             let wait = home::SEARCH_DEBOUNCE.saturating_sub(changed.elapsed());
@@ -173,6 +274,10 @@ impl App {
                             .collect();
                         for r in others {
                             self.refresh_git(r);
+                        }
+                        if let Some(root) = self.shown_tree_print_root() {
+                            let first = !self.tree_print_tried.contains(&root);
+                            self.refresh_tree_print(root, first);
                         }
                     }
                     self.refresh_git(d);
@@ -313,7 +418,11 @@ impl App {
                 View::Home => home::grid(self, ui),
                 View::Workspace => workspace::show(self, ui),
             });
+        self.drain_preview_requests();
         let ctx = ui.ctx().clone();
+        for (name, script) in crate::chat::checks::take_open_scripts(&ctx) {
+            self.open_script_in_new_window(name, script);
+        }
         // Read before any dialog draws this frame: a dialog closing on Esc must not let the AI
         // Settings panel's Esc handler close it too.
         let modal_open = ctx.memory(|m| m.top_modal_layer().is_some());
@@ -363,7 +472,148 @@ impl App {
         for action in self.media.shaders.take_actions() {
             self.apply_shader_action(action);
         }
+        for action in self.media.points.take_actions() {
+            self.apply_point_action(action);
+        }
         self.run_chat_jobs(&ctx);
+    }
+
+    /// Attaches a Point & Fix crop and drafts its description into its owner's composer. A live
+    /// canvas pick waits off the UI thread for its element details or the 150 ms timeout first.
+    pub(crate) fn apply_point_action(&mut self, action: crate::chat::point::PointAction) {
+        match action {
+            crate::chat::point::PointAction::Draft {
+                owner,
+                crop,
+                rect,
+                is_pin,
+                live_source,
+            } => {
+                if let Some(source_hash) = live_source {
+                    let card = crate::chat::canvas::live::LiveCardKey::new(owner, source_hash);
+                    let current = self.media.canvases.live.last_good(card);
+                    let matches = current.as_deref().is_some_and(|image| {
+                        crate::chat::point::matches_current_frame(image, &crop, rect, is_pin)
+                    });
+                    if !self.media.canvases.live.is_live(card) || !matches {
+                        self.apply_point_draft(owner, crop, rect, is_pin, None);
+                        return;
+                    }
+                    let ctx = self.bridge.ctx.clone();
+                    let pick = crate::chat::point::ElementPick {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        is_pin,
+                    };
+                    if let Some(reply) =
+                        self.media.canvases.live.element_at(card, pick, ctx.clone())
+                    {
+                        const WAIT: Duration = Duration::from_millis(150);
+                        let deadline = Instant::now() + WAIT;
+                        self.pending_points
+                            .push(crate::chat::point::PendingPoint::new(
+                                owner,
+                                crop,
+                                rect,
+                                is_pin,
+                                source_hash,
+                                reply,
+                                deadline,
+                            ));
+                        ctx.request_repaint_after(WAIT);
+                        return;
+                    }
+                }
+                self.apply_point_draft(owner, crop, rect, is_pin, None);
+            }
+        }
+    }
+
+    /// Applies one Point & Fix draft: the crop and text are inserted together, once.
+    fn apply_point_draft(
+        &mut self,
+        owner: ShaderOwner,
+        crop: std::sync::Arc<egui::ColorImage>,
+        rect: crate::chat::point::NormalizedRect,
+        is_pin: bool,
+        element: Option<crate::chat::point::PageElement>,
+    ) {
+        let Some(target) = shader_window(owner) else {
+            return;
+        };
+        self.attach_image_for(target, crop);
+        match target {
+            WindowKind::Session(id) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    crate::chat::point::append_point_draft(
+                        &mut vm.input,
+                        rect,
+                        is_pin,
+                        element.as_ref(),
+                    );
+                    vm.focus_input = true;
+                }
+            }
+            WindowKind::MultiSession(id) => {
+                if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                    crate::chat::point::append_point_draft(
+                        &mut vm.input,
+                        rect,
+                        is_pin,
+                        element.as_ref(),
+                    );
+                    vm.focus_input = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolves pending live canvas picks after their element reply or timeout. A late reply or a
+    /// pick whose chat/card closed meanwhile never touches the composer.
+    pub(super) fn poll_pending_points(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let pending = std::mem::take(&mut self.pending_points);
+        let mut keep = Vec::with_capacity(pending.len());
+        let mut earliest: Option<Instant> = None;
+        for mut point in pending {
+            let owner_open = match point.owner {
+                ShaderOwner::None => false,
+                ShaderOwner::Session(id) => self.sessions.contains_key(&id),
+                ShaderOwner::Multi(id) => self.multi_sessions.contains_key(&id),
+            };
+            if !owner_open {
+                continue;
+            }
+            let card = crate::chat::canvas::live::LiveCardKey::new(point.owner, point.source_hash);
+            if !self.media.canvases.live.is_live(card) {
+                self.apply_point_draft(point.owner, point.crop, point.rect, point.is_pin, None);
+                continue;
+            }
+            match point.poll(now) {
+                crate::chat::point::PendingPoll::Waiting => {
+                    let deadline = point.deadline();
+                    earliest = Some(earliest.map_or(deadline, |d| d.min(deadline)));
+                    keep.push(point);
+                }
+                crate::chat::point::PendingPoll::Done(element) => {
+                    self.apply_point_draft(
+                        point.owner,
+                        std::sync::Arc::clone(&point.crop),
+                        point.rect,
+                        point.is_pin,
+                        element,
+                    );
+                }
+                crate::chat::point::PendingPoll::Cancel => {}
+            }
+        }
+        self.pending_points = keep;
+        if let Some(deadline) = earliest {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
     }
 
     /// Attaches a captured shader frame or drafts a shader fix into its window's composer.
@@ -404,6 +654,9 @@ impl App {
     /// Runs the loads, browser opens and shader pauses the chats asked for this frame.
     pub(super) fn run_chat_jobs(&self, ctx: &egui::Context) {
         self.media.shaders.end_frame(ctx);
+        self.media.canvases.live.end_frame(ctx);
+        self.media.canvases.drain_live(ctx);
+        self.media.canvases.drain_snapshot_results(ctx);
         for job in self.media.canvases.take_jobs() {
             let bridge = self.bridge.clone();
             self.rt.spawn_blocking(move || {

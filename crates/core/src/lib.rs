@@ -1,9 +1,11 @@
 //! Domain types and the provider contract. No I/O, bar the `proc` OS shims for child processes.
 
+pub mod checks;
 pub mod computer;
 pub mod error;
 pub mod events;
 pub mod ids;
+pub mod instructions;
 pub mod memory;
 pub mod model;
 pub mod multi;
@@ -14,10 +16,16 @@ pub mod schedule;
 mod slug;
 pub mod team;
 pub mod token_rate;
+pub mod tools;
 
-pub use computer::ComputerMcpSpec;
+pub use computer::McpSpec;
 pub use error::{panic_message, unexpected_exit_message, ProviderError};
-pub use events::{ProviderEvent, SessionCommand};
+pub use events::{
+    background_end, check_branch, is_background_result, set_background_end, set_check_branch,
+    set_subagent_shell, set_tree_print, subagent_shell, tree_print, ProviderEvent, SessionCommand,
+    SubagentShell, TaskEnd, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, SHELL_EXIT_CODE_KEY,
+    SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_KEY, SUBAGENT_SHELL_MAX, TREE_PRINT_KEY,
+};
 pub use ids::{MultiSessionId, ProviderId, ScheduleId, SessionId, TeamId, WorkspaceId};
 pub use memory::{
     apply_memory_op, extract_memory_tags, format_memory_preamble, parse_memory_entries,
@@ -25,9 +33,9 @@ pub use memory::{
     MemoryOp, MemoryRejectReason, MemoryScope, MemorySegment, MemorySlashCmd, MemoryTag,
 };
 pub use model::{
-    cache_expired, Delivery, Effort, ImportedMessage, ImportedSession, Message, ModelOption,
-    QuotaGroup, QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session, SessionOrigin,
-    SessionStatus, SpawnConfig, UsageTotals, Workspace, CACHE_TTL_SECS,
+    cache_expired, Delivery, Effort, ImportedMessage, ImportedSession, LocalCheckRun, Message,
+    ModelOption, QuotaGroup, QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session,
+    SessionOrigin, SessionStatus, SpawnConfig, TurnModel, UsageTotals, Workspace, CACHE_TTL_SECS,
 };
 pub use multi::{
     assign_handles, assign_named_handles, extract_broadcasts, is_handle_char, parse_user_target,
@@ -45,3 +53,7 @@ pub use team::{
     SavedTeam, SavedTeamMember, TeamInstructions, TeamValidationError,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
+pub use tools::{
+    check_command, check_tool_names, is_check_tool, sanitize_text, CHECK_TOOL_NAME, MCP_TOOLS_FLAG,
+    SERVER_INSTRUCTIONS, TOOLS_MCP_SERVER_NAME,
+};

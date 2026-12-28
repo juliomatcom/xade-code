@@ -44,6 +44,14 @@ pub struct SystemFrame {
     pub estimated_tokens: Option<u64>,
     #[serde(default)]
     pub tasks: Option<Vec<BackgroundTask>>,
+    /// The tool call a task frame is about.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Set on a task that belongs to a subagent, not to the session.
+    #[serde(default)]
+    pub owned_by_subagent: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

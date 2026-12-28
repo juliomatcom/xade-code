@@ -1,0 +1,12 @@
+{"dir":"meta","frame":{"synthetic":true}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[]}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"m1","name":"call_mcp_tool","rawInput":{"Arguments":{"paths":["README.md",1]},"ServerName":"xade_tools","ToolName":"xade_check"},"status":"pending"}}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"m1","name":"call_mcp_tool","rawInput":{"Arguments":{"paths":["README.md",1]},"ServerName":"xade_tools","ToolName":"xade_check"},"status":"pending"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]},"id":"1"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"m1","name":"call_mcp_tool","status":"completed","rawOutput":{"output":"Report as: xade check README.md\nxade-check: ok files=1"}}}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}}
+{"dir":"out","frame":{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{}}}}

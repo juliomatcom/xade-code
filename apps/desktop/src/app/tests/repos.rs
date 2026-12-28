@@ -229,6 +229,7 @@ fn dirty(files: &[&Path]) -> GitState {
         changed: files.iter().map(|p| p.to_path_buf()).collect(),
         files: Vec::new(),
         files_truncated: false,
+        head_oid: None,
     }
 }
 

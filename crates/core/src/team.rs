@@ -82,9 +82,9 @@ pub fn team_memory_filename(name: &str, id: TeamId) -> String {
     format!("{TEAM_MEMORY_PREFIX}{}.md", team_dir_name(name, id))
 }
 
-/// A team's `instructions.md` in parts: the text before the first `[#handle]` line is for every
-/// member, and each `[#handle]` line opens a block for that member alone. A file without such a
-/// line is all common.
+/// A team's `instructions.md` in parts: the text before the first `[@handle]` line is for every
+/// member, and each `[@handle]` (or old `[#handle]`) line opens a block for that member alone. A
+/// file without such a line is all common.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TeamInstructions {
     pub common: String,
@@ -92,9 +92,13 @@ pub struct TeamInstructions {
     pub members: Vec<(String, String)>,
 }
 
-/// The handle of a line that is exactly `[#handle]` (trailing whitespace aside).
+/// The handle of a line that is exactly `[@handle]` or `[#handle]` (trailing whitespace aside).
 fn section_marker(line: &str) -> Option<&str> {
-    let handle = line.trim_end().strip_prefix("[#")?.strip_suffix(']')?;
+    let rest = line.trim_end();
+    let handle = rest
+        .strip_prefix("[@")
+        .or_else(|| rest.strip_prefix("[#"))?
+        .strip_suffix(']')?;
     (!handle.is_empty() && handle.chars().all(is_handle_char)).then_some(handle)
 }
 
@@ -178,7 +182,7 @@ pub fn join_team_instructions(parts: &TeamInstructions) -> String {
             .members
             .iter()
             .filter(|(_, block)| !block.trim().is_empty())
-            .map(|(handle, block)| format!("[#{handle}]\n{}", block.trim())),
+            .map(|(handle, block)| format!("[@{handle}]\n{}", block.trim())),
     );
     let last = pieces.len().saturating_sub(1);
     for (i, piece) in pieces.iter_mut().enumerate() {
@@ -212,7 +216,7 @@ pub fn format_team_instructions(
             .iter()
             .find(|(h, _)| h.eq_ignore_ascii_case(handle))
             .filter(|(_, block)| !block.is_empty())
-            .map(|(_, block)| format!("Only for you (#{handle}):\n{block}"))
+            .map(|(_, block)| format!("Only for you (@{handle}):\n{block}"))
     });
     (common, own)
 }
@@ -286,17 +290,17 @@ mod tests {
 
     #[test]
     fn blank_instructions_add_nothing() {
-        for blank in ["", "  \n\t\n", "\n[#a-1]\n  \n"] {
+        for blank in ["", "  \n\t\n", "\n[@a-1]\n  \n", "\n[#a-1]\n  \n"] {
             assert_eq!(format_team_instructions(blank, Some("a-1")), (None, None));
         }
         // A file without blocks is all common, and sent as it always was.
-        let old = "\n#opus-1 leads.\n";
+        let old = "\n@opus-1 leads.\n";
         assert!(split_team_instructions(old).members.is_empty());
         for handle in [None, Some("opus-1")] {
             assert_eq!(
                 format_team_instructions(old, handle),
                 (
-                    Some("[Team Instructions]\n#opus-1 leads.\n[End Team Instructions]".into()),
+                    Some("[Team Instructions]\n@opus-1 leads.\n[End Team Instructions]".into()),
                     None
                 )
             );
@@ -305,12 +309,12 @@ mod tests {
 
     #[test]
     fn each_member_reads_the_common_part_and_only_its_own_block() {
-        let raw = "Be brief.\n\n[#lead]\nReview.\n\n[#dev]\nImplement.\n";
+        let raw = "Be brief.\n\n[@lead]\nReview.\n\n[@dev]\nImplement.\n";
         assert_eq!(
             format_team_instructions(raw, Some("LEAD")),
             (
                 Some("[Team Instructions]\nBe brief.\n[End Team Instructions]".into()),
-                Some("Only for you (#LEAD):\nReview.".into())
+                Some("Only for you (@LEAD):\nReview.".into())
             )
         );
         assert_eq!(
@@ -321,8 +325,32 @@ mod tests {
             )
         );
         assert_eq!(
-            format_team_instructions("[#dev]\nImplement.", Some("dev")),
-            (None, Some("Only for you (#dev):\nImplement.".into()))
+            format_team_instructions("[@dev]\nImplement.", Some("dev")),
+            (None, Some("Only for you (@dev):\nImplement.".into()))
+        );
+    }
+
+    #[test]
+    fn old_hash_markers_read_and_join_back_as_at() {
+        let old = "Be brief.\n\n[#lead]\nReview.\n\n[#dev]\nImplement.\n";
+        let parts = split_team_instructions(old);
+        assert_eq!(
+            parts.members,
+            [
+                ("lead".into(), "Review.".into()),
+                ("dev".into(), "Implement.".into())
+            ]
+        );
+        assert_eq!(
+            format_team_instructions(old, Some("lead")),
+            (
+                Some("[Team Instructions]\nBe brief.\n[End Team Instructions]".into()),
+                Some("Only for you (@lead):\nReview.".into())
+            )
+        );
+        assert_eq!(
+            join_team_instructions(&parts),
+            "Be brief.\n\n[@lead]\nReview.\n\n[@dev]\nImplement."
         );
     }
 
@@ -338,11 +366,11 @@ mod tests {
         let raw = join_team_instructions(&parts);
         assert_eq!(
             raw,
-            "Everyone: be brief.\n\n[#lead]\nReview.\n\nThen merge.\n\n[#dev]\nImplement."
+            "Everyone: be brief.\n\n[@lead]\nReview.\n\nThen merge.\n\n[@dev]\nImplement."
         );
         assert_eq!(split_team_instructions(&raw), parts);
         // Blank blocks are left out; a repeated handle is one block.
-        let messy = "[#dev]\nA\n[#lead]\n\n[#DEV]\nB\n";
+        let messy = "[@dev]\nA\n[@lead]\n\n[@DEV]\nB\n";
         let read = split_team_instructions(messy);
         assert_eq!(
             read.members,
@@ -351,7 +379,7 @@ mod tests {
                 ("lead".into(), String::new())
             ]
         );
-        assert_eq!(join_team_instructions(&read), "[#dev]\nA\n\nB");
+        assert_eq!(join_team_instructions(&read), "[@dev]\nA\n\nB");
     }
 
     #[test]
@@ -378,7 +406,7 @@ mod tests {
         };
         assert_eq!(
             join_team_instructions(&longer),
-            "````\ncode\n````\n\n[#lead]\nSecret."
+            "````\ncode\n````\n\n[@lead]\nSecret."
         );
 
         // The last part is left as typed.
@@ -393,17 +421,17 @@ mod tests {
         };
         assert_eq!(
             join_team_instructions(&last_member),
-            "All.\n\n[#lead]\n```\ncode"
+            "All.\n\n[@lead]\n```\ncode"
         );
     }
 
     #[test]
     fn a_marker_in_a_code_block_or_with_more_on_its_line_is_text() {
-        let raw = "Use:\n```\n[#dev]\n```\n[#dev] leads\n [#x]\n[#a b]\n[#dev]  \nmine";
+        let raw = "Use:\n```\n[@dev]\n```\n[@dev] leads\n [@x]\n[@a b]\n[@dev]  \nmine";
         let read = split_team_instructions(raw);
         assert_eq!(
             read.common,
-            "Use:\n```\n[#dev]\n```\n[#dev] leads\n [#x]\n[#a b]"
+            "Use:\n```\n[@dev]\n```\n[@dev] leads\n [@x]\n[@a b]"
         );
         assert_eq!(read.members, [("dev".into(), "mine".into())]);
     }

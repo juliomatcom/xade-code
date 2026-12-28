@@ -6,7 +6,7 @@ import { activeLocale, href, LOCALE_LABEL, LOCALE_NAME, LOCALE_TAGS, LOCALES, pa
 // Legal name shown in the footer.
 const OWNER = "Julio César Martín Cabrera";
 export const REPO = "https://github.com/juliomatcom/xade-code";
-const X_PROFILE = "https://x.com/xadecode";
+export const X_PROFILE = "https://x.com/xadecode";
 export const RELEASES = `${REPO}/releases/latest`;
 export const INSTALL = `curl -fsSL https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.sh | sh`;
 export const INSTALL_WIN = `irm https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.ps1 | iex`;
@@ -258,6 +258,17 @@ function useFeatureMenuItems() {
       icon: <TeamsIcon className="size-4 shrink-0 text-jade" />,
     },
     {
+      href: href("/evaluation-and-proof/"),
+      title: t("layout.header.proof"),
+      desc: t("layout.featuresMenu.proof"),
+      icon: (
+        <svg viewBox="0 0 16 16" className="size-4 shrink-0 text-jade" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8 1.8 13.2 4v3.8c0 3.3-2.2 5.4-5.2 6.4-3-1-5.2-3.1-5.2-6.4V4L8 1.8z" />
+          <path d="m5.8 8.1 1.5 1.5 3-3.2" />
+        </svg>
+      ),
+    },
+    {
       href: href("/local-ai/"),
       title: t("layout.header.localAi"),
       desc: t("layout.featuresMenu.localAi"),
@@ -288,16 +299,6 @@ function useFeatureMenuItems() {
         <svg viewBox="0 0 16 16" className="size-4 shrink-0 text-jade" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.6" />
           <path d="M8 4.8V8l2.2 1.4" />
-        </svg>
-      ),
-    },
-    {
-      href: href("/computer-use/"),
-      title: t("layout.header.computerUse"),
-      desc: t("layout.featuresMenu.computerUse"),
-      icon: (
-        <svg viewBox="0 0 16 16" className="size-4 shrink-0 text-jade" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3.5 2.5l9 4.5-4 1.5-1.5 4-3.5-10z" />
         </svg>
       ),
     },
@@ -375,7 +376,7 @@ function FeaturesMenu({ className }: { className: string }) {
           <div className="my-1 border-t border-edge/80" />
           <a
             role="menuitem"
-            href={href("/t3-code-alternative/")}
+            href={href("/xade-vs-t3-vs-orca/")}
             onClick={() => setOpen(false)}
             className="flex items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-slab hover:text-white"
           >
@@ -526,15 +527,15 @@ export function Footer() {
             <h2 className="text-sm font-semibold text-white">{t("layout.nav.product")}</h2>
             <ul className="mt-4 space-y-3 text-sm text-slate-400">
               <li><a href={href("/teams/")} className="hover:text-white">{t("layout.footer.teams")}</a></li>
+              <li><a href={href("/evaluation-and-proof/")} className="hover:text-white">{t("layout.footer.proof")}</a></li>
               <li><a href={href("/local-ai/")} className="hover:text-white">{t("layout.footer.localAi")}</a></li>
-              <li><a href={href("/computer-use/")} className="hover:text-white">{t("layout.footer.computerUse")}</a></li>
               <li><a href={href("/rewind/")} className="hover:text-white">{t("layout.footer.rewind")}</a></li>
               <li><a href={href("/schedules/")} className="hover:text-white">{t("layout.footer.schedules")}</a></li>
               <li><a href={href("/shared-memory/")} className="hover:text-white">{t("layout.footer.sharedMemory")}</a></li>
               <li><a href={href("/#why")} className="hover:text-white">{t("layout.footer.why")}</a></li>
               <li><a href={href("/#install")} className="hover:text-white">{t("layout.footer.install")}</a></li>
               <li><a href={href("/#faq")} className="hover:text-white">{t("layout.footer.faq")}</a></li>
-              <li><a href={href("/t3-code-alternative/")} className="hover:text-white">{t("layout.footer.t3")}</a></li>
+              <li><a href={href("/xade-vs-t3-vs-orca/")} className="hover:text-white">{t("layout.footer.t3")}</a></li>
             </ul>
           </nav>
           <nav aria-label={t("layout.nav.project")}>

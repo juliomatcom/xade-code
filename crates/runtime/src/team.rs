@@ -463,7 +463,7 @@ mod tests {
         let memory = MemoryStore::new(root.path().join("memory"));
         let source = store.save(&team("QA")).unwrap();
         store
-            .write_instructions(source.id, "#opus-1 leads", None)
+            .write_instructions(source.id, "@opus-1 leads", None)
             .unwrap();
         assert!(remember(&memory, &place(&source, root.path())));
 
@@ -471,7 +471,7 @@ mod tests {
         assert_ne!(copy.id, source.id);
         assert_eq!(copy.name, "QA copy");
         assert_eq!(copy.members, source.members);
-        assert_eq!(store.read_instructions(copy.id).unwrap().0, "#opus-1 leads");
+        assert_eq!(store.read_instructions(copy.id).unwrap().0, "@opus-1 leads");
         let entries = |team: &SavedTeam| {
             memory
                 .snapshot(&place(team, root.path()))

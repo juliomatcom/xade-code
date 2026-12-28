@@ -110,6 +110,7 @@ fn background_screenshot() {
     std::fs::create_dir_all(&dir).unwrap();
     for (name, theme) in [
         ("abyss", egui::Theme::Dark),
+        ("blood", egui::Theme::Dark),
         ("dark", egui::Theme::Dark),
         ("light", egui::Theme::Light),
         ("sunset", egui::Theme::Light),
@@ -121,7 +122,7 @@ fn background_screenshot() {
             &format!(r#"{{"theme_mode":"{name}"}}"#),
             |_| {},
         );
-        // Abyss and Sunset ship with a picture.
+        // Abyss, Sunset and Blood ship with a picture.
         if name == "dark" {
             open_config(&mut x, Some(CONFIG_BACKGROUND_PROMPT));
             x.wait_for("the background reply", |ui| {
@@ -164,7 +165,7 @@ fn background_screenshot() {
         x.wait_for("the Multi-Session window", |ui| {
             ui.query_by_label(w.multi_tab_team).is_some()
         });
-        x.write_where(w.multi_tab_team, "#fake-model-1: TRIGGER_BROADCAST");
+        x.write_where(w.multi_tab_team, "-model-1: TRIGGER_BROADCAST");
         x.press(Modifiers::COMMAND, Key::Enter);
         x.wait_for("the team's replies", |ui| {
             ui.query_by_label_contains("Received team broadcast!")

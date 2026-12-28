@@ -1,19 +1,37 @@
 WEBVTT
 
-00:00.000 --> 00:08.100 line:84%
+00:00.000 --> 00:05.730 line:84%
+Ask for a water effect
+
+00:05.730 --> 00:16.200 line:84%
+Run the live shader and play with it
+
+00:16.200 --> 00:24.530 line:84%
 Start a saved multi-model team
 
-00:08.100 --> 00:14.800 line:84%
-Brief the team lead in one shared workspace
+00:24.530 --> 00:29.100 line:84%
+Put the team beside your other session
 
-00:14.800 --> 00:20.400 line:84%
-The lead plans and hands off tasks to teammates
+00:29.100 --> 00:41.170 line:84%
+Brief the team lead by voice
 
-00:20.400 --> 00:36.300 line:84%
-All three agents work in parallel
+00:41.170 --> 00:49.870 line:84%
+The lead plans and hands off the work
 
-00:36.300 --> 00:43.130 line:84%
-A teammate runs tests to verify the change
+00:49.870 --> 01:05.730 line:84%
+Teammates work in parallel
 
-00:43.130 --> 00:52.830 line:84%
-The team reports back and the lead wraps up
+01:05.730 --> 01:12.570 line:84%
+Watch one teammate run its tests
+
+01:12.570 --> 01:19.500 line:84%
+The team reports and the lead wraps up
+
+01:19.500 --> 01:37.100 line:84%
+Ask for one more change, tested and committed
+
+01:37.100 --> 01:50.770 line:84%
+Try it in a live checkout preview
+
+01:50.770 --> 01:58.170 line:84%
+Every check passed

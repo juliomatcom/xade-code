@@ -47,12 +47,14 @@ pub(crate) fn bubble<R>(
     .inner
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn user_bubble(
     ui: &mut egui::Ui,
     cache: &mut CommonMarkCache,
     links: &mut PathLinks,
     media: &crate::chat::media::MediaCache,
     cwd: &Path,
+    owner: crate::chat::shader::ShaderOwner,
     m: &Message,
     find: Option<&mut crate::workspace::find::ChatFind>,
 ) -> Option<ChatLink> {
@@ -67,21 +69,7 @@ pub(super) fn user_bubble(
         theme::glass(theme::bg_hover()),
         egui::Stroke::NONE,
         |ui| {
-            if let Some(sender) = &m.sender_handle {
-                ui.label(
-                    RichText::new((t.bubble_broadcast_from)(sender))
-                        .small()
-                        .strong()
-                        .color(theme::accent()),
-                );
-            }
-            if let Some(d) = Delivery::of(m) {
-                let (label, color) = match d {
-                    Delivery::Queued => (t.bubble_queued, theme::text_muted()),
-                    Delivery::Steered => (t.bubble_steering, theme::warn()),
-                };
-                ui.label(RichText::new(label).small().strong().color(color));
-            }
+            let delivery = Delivery::of(m);
             let shown = if long && !open {
                 let cut = m
                     .content_text
@@ -92,7 +80,33 @@ pub(super) fn user_bubble(
             } else {
                 m.content_text.as_str()
             };
-            let clicked = links.markdown(ui, cache, cwd, m.id, shown, find);
+            let clicked = if let Some(sender) = &m.sender_handle {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new((t.bubble_broadcast_from)(sender))
+                            .small()
+                            .strong()
+                            .color(theme::accent()),
+                    );
+                    if let Some(d) = delivery {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::ui::controls::delivery_badge(ui, d)
+                        });
+                    }
+                });
+                links.markdown(ui, cache, cwd, m.id, shown, find)
+            } else if let Some(d) = delivery {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                    crate::ui::controls::delivery_badge(ui, d);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        links.markdown(ui, cache, cwd, m.id, shown, find)
+                    })
+                    .inner
+                })
+                .inner
+            } else {
+                links.markdown(ui, cache, cwd, m.id, shown, find)
+            };
             if long {
                 let label = if open {
                     t.bubble_show_less.to_string()
@@ -108,6 +122,7 @@ pub(super) fn user_bubble(
                 cache,
                 media,
                 cwd,
+                owner,
                 m.id,
                 &m.content_text,
             );
@@ -157,6 +172,7 @@ pub(super) fn render_multi_assistant(
             xade_core::TextSegment::Broadcast {
                 targets,
                 content: body,
+                ..
             } => {
                 // The label shows who actually received it, including a self-only message
                 // addressed to its sender.
@@ -267,6 +283,14 @@ pub(super) fn suggested_prompt_card(ui: &mut egui::Ui, m: &Message) -> Option<St
 /// Side of the CLI mark beside a message.
 pub(crate) const AVATAR: f32 = 20.0;
 
+/// The column a mark takes beside a reply or a turn card, `height` tall: the mark's width, and a
+/// pixel more before what it signs.
+pub(crate) fn mark_column(ui: &mut egui::Ui, height: f32) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(AVATAR, height), egui::Sense::hover());
+    ui.add_space(1.0);
+    rect
+}
+
 /// The assistant avatar beside `body`, which draws the text.
 pub(super) fn assistant(
     ui: &mut egui::Ui,
@@ -274,7 +298,7 @@ pub(super) fn assistant(
     body: impl FnOnce(&mut egui::Ui) -> Option<ChatLink>,
 ) -> Option<ChatLink> {
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(AVATAR), egui::Sense::hover());
+        let rect = mark_column(ui, AVATAR);
         if let Some(tex) = cli_symbol(ui.ctx(), provider) {
             egui::Image::new(&tex).paint_at(ui, rect);
         }

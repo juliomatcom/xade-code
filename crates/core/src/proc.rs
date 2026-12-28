@@ -1,11 +1,97 @@
 //! The few OS differences in how a vendor CLI child is started, killed and probed: process
 //! groups and signals on Unix, creation flags and `taskkill` on Windows.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Creates the per-user folder `<temp dir>/<name>-<uid>` (0700) on unix, `<temp dir>/<name>`
+/// elsewhere. `None` when it cannot be made private: it is a link or belongs to someone else.
+pub fn private_temp_dir(name: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let dir = std::env::temp_dir().join(format!("{name}-{uid}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.is_dir() || meta.uid() != uid {
+            return None;
+        }
+        if meta.mode() & 0o077 != 0
+            && std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).is_err()
+        {
+            return None;
+        }
+        Some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join(name);
+        match std::fs::DirBuilder::new().recursive(true).create(&dir) {
+            Ok(()) => Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Some(dir),
+            Err(_) => None,
+        }
+    }
+}
+
+/// Creates or replaces `path` as a private file (0600 on unix), creating its parent folder private.
+pub fn write_private_file(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(path)?.write_all(text.as_bytes())
+}
+
+/// Like [`write_private_file`], but writes a unique sibling temp file and renames it into place so
+/// a reader never sees a truncated file. Changing readers see either the old or the new content.
+pub fn write_private_file_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    let result = file
+        .open(&temp)
+        .and_then(|mut f| f.write_all(text.as_bytes()));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    match std::fs::rename(&temp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(e)
+        }
+    }
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut dirs = std::fs::DirBuilder::new();
+    dirs.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+    dirs.create(dir)
+}
 
 /// Starts the child as the leader of its own group (Unix) or process group without a console
 /// window (Windows), so [`kill_group`] reaches everything it spawned.
@@ -78,6 +164,89 @@ impl LeadGroup for Command {
 pub fn spawn_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Spawns a child with a command/response pipe on fds 3 and 4 (Chromium's
+/// `--remote-debugging-pipe`). Returns the child, the parent's command writer and response
+/// reader. Fails on platforms without Unix fd passing.
+#[cfg(unix)]
+pub fn spawn_with_debug_pipe(
+    mut cmd: Command,
+) -> std::io::Result<(std::process::Child, std::fs::File, std::fs::File)> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let _guard = spawn_guard();
+    let cloexec = |fd: i32| -> std::io::Result<()> {
+        // SAFETY: plain fcntl on a descriptor the process owns.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    let pair = || -> std::io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [-1i32; 2];
+        // SAFETY: the array holds two slots that `pipe` fills on success.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        cloexec(read.as_raw_fd())?;
+        cloexec(write.as_raw_fd())?;
+        Ok((read, write))
+    };
+    let (cmd_read, cmd_write) = pair()?;
+    let (resp_read, resp_write) = pair()?;
+
+    // Move child ends to fds >= 10 before dup2 puts them at 3/4, so they cannot collide
+    // with each other or keep close-on-exec set.
+    let high_cmd = unsafe { libc::fcntl(cmd_read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if high_cmd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let high_cmd = unsafe { OwnedFd::from_raw_fd(high_cmd) };
+    let high_resp = unsafe { libc::fcntl(resp_write.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    if high_resp < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let high_resp = unsafe { OwnedFd::from_raw_fd(high_resp) };
+    let (high_cmd_raw, high_resp_raw) = (high_cmd.as_raw_fd(), high_resp.as_raw_fd());
+    drop(cmd_read);
+    drop(resp_write);
+
+    let parent_write = std::fs::File::from(cmd_write);
+    let parent_read = std::fs::File::from(resp_read);
+    // SAFETY: the closure runs between fork and exec and only calls dup2/fcntl and
+    // last_os_error/from_raw_os_error, which are async-signal-safe.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
+            if libc::dup2(high_cmd_raw, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::dup2(high_resp_raw, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(3, libc::F_SETFD, 0) < 0 || libc::fcntl(4, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    drop(high_cmd);
+    drop(high_resp);
+    Ok((child, parent_write, parent_read))
+}
+
+/// Spawns a child with a debugging pipe; unsupported outside Unix.
+#[cfg(not(unix))]
+pub fn spawn_with_debug_pipe(
+    _cmd: Command,
+) -> std::io::Result<(std::process::Child, std::fs::File, std::fs::File)> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "debugging pipe is Unix-only",
+    ))
 }
 
 /// Makes `child` die with this process on Windows, by placing it in a job object that kills its

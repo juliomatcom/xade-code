@@ -11,8 +11,7 @@ use xade_core::{Delivery, Message, ProviderId, Role, SessionId, SessionStatus};
 use crate::agents::memory::card::{self, Chat};
 use crate::agents::memory::{Place, SharedMemory};
 use crate::app::SessionVm;
-use crate::chat::changes_summary;
-use crate::chat::media::MediaCache;
+use crate::chat::media::{MediaCache, MediaKey};
 use crate::chat::rich::message::RichView;
 use crate::chat::rich::path_links::{ChatLink, PathLinks};
 use crate::chat::rich::tool_card::{self, CardStatus};
@@ -23,27 +22,36 @@ use crate::ui::scroll_nav;
 use crate::ui::selection_menu;
 use crate::ui::working;
 use crate::workspace::find::ChatFind;
+use xade_proof::LastEdit;
 
 mod bubble;
+#[cfg(test)]
+pub(crate) mod card_cases;
 mod errors;
 mod ghost;
 mod symbols;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod turn_card;
 
 pub(crate) use bubble::*;
 pub(crate) use errors::*;
 pub(crate) use symbols::*;
 pub use transcript::*;
+pub(crate) use turn_card::*;
 
 /// Draws the transcript; returns a file link the user clicked.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     vm: &mut SessionVm,
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
     team_handles: &[String],
+    workspace_last_edit: Option<LastEdit>,
+    app_started_at: time::OffsetDateTime,
+    checks_loading: bool,
 ) -> Option<ChatLink> {
     let t = &crate::i18n::t().chat;
     let mark_target = match vm.session.multi_session_id {
@@ -53,6 +61,7 @@ pub fn show(
     let find_mark = crate::workspace::find::mark(ui.ctx(), mark_target);
     let session_id = vm.session.id;
     let provider = vm.session.provider_id;
+    let checks_enabled = vm.session.checks_enabled;
     let vm_multi = vm.session.multi_session_id.is_some();
     let multi_id = vm.session.multi_session_id;
     let shader_owner = multi_id
@@ -66,10 +75,8 @@ pub fn show(
     };
     let mut review = None;
     let mut open = None;
-    let mut changes_review = None;
-    let mut turn_review: Option<(uuid::Uuid, usize)> = None;
-    let mut review_pick = None;
     let mut use_prompt: Option<String> = None;
+    let mut card_click = CardClick::default();
     let rewindable = vm.rewindable();
     let mut rewind_click: Option<uuid::Uuid> = None;
     // Erased messages fade out on egui's clock; with animations off they go at once.
@@ -90,15 +97,25 @@ pub fn show(
         path_links,
         rich_blocks,
         changes,
+        result_cards,
         turn_files,
+        background_checks,
+        running_checks,
+        local_check,
+        local_check_error,
+        local_check_runs,
+        run_all,
+        turn_models,
         live_text,
         thinking_tokens,
         status_text,
         status,
+        pending_turn_start,
         background,
         pending_permission,
         error,
         scroll_to_end,
+        scroll_to_message,
         transcript,
         row_heights,
         reviewers,
@@ -107,16 +124,35 @@ pub fn show(
         rewind,
         ..
     } = &mut *vm;
-    // The card's review button: any provider while none is reviewing.
-    let review_with: &[(ProviderId, &'static str)] = match review_running {
-        None => reviewers,
-        Some(_) => &[],
-    };
+    let scroll_review = scroll_to_message.take();
     transcript.sync(messages);
     let transcript = &*transcript;
     let busy = matches!(
         status,
         SessionStatus::Streaming | SessionStatus::NeedsApproval
+    );
+    let local_check_name = local_check.as_ref().map(|running| running.name.clone());
+    let can_ask_agent =
+        *status == SessionStatus::Idle && running_checks.is_empty() && local_check.is_none();
+    let active_checks: Vec<String> = running_checks
+        .iter()
+        .cloned()
+        .chain(local_check_name.iter().cloned())
+        .collect();
+    let plan_busy = busy && !*pending_turn_start;
+    let plans = TurnPlans::new(
+        messages,
+        plan_busy,
+        cwd,
+        provider,
+        turn_models,
+        media,
+        &mut TurnCaches {
+            changes,
+            result_cards,
+            turn_files,
+            running: background_checks,
+        },
     );
     // Scrolls to the current match once per step.
     let jump = find_mark
@@ -153,14 +189,14 @@ pub fn show(
                 ui.set_width(ui.available_width());
                 let width = ui.available_width();
                 let mut rows = row_heights.begin(ui, content_top.y, viewport);
-                let mut turn_start = 0;
                 for (i, m) in messages.iter().enumerate() {
-                    if m.role == Role::User {
-                        turn_start = i;
-                    }
                     let run = transcript.run_of[i].as_ref();
                     // A group is drawn once, with its first call.
-                    let draw = run.is_none_or(|(a, _)| *a == i);
+                    let draw = run.is_none_or(|(a, _)| *a == i)
+                        && !(m.role == Role::Assistant
+                            && plans
+                                .of_message(i)
+                                .is_some_and(|plan| plan.hidden_message == Some(m.id)));
                     if draw {
                         // The current message marks its own matches as it draws.
                         let mut chat_find =
@@ -177,7 +213,7 @@ pub fn show(
                         let spec = RowSpec {
                             key: scroll_list::key((m.id, "message")),
                             estimate: estimate(m, run.is_some(), width),
-                            force: current == Some(i),
+                            force: current == Some(i) || scroll_review == Some(m.id),
                         };
                         let drawn = rows.row(ui, spec, |ui| {
                             row(ui, |ui| match m.role {
@@ -209,6 +245,7 @@ pub fn show(
                                                 path_links,
                                                 media,
                                                 cwd,
+                                                shader_owner,
                                                 m,
                                                 chat_find.as_mut(),
                                             )
@@ -227,6 +264,11 @@ pub fn show(
                                             if is_diff_review(m) {
                                                 review_header(ui, m, provider_names);
                                             }
+                                            let plan = plans.of_message(i);
+                                            let skip_media: &[MediaKey] = plan
+                                                .map_or(&[], |plan| plan.suppress_media.as_slice());
+                                            let hide_checks =
+                                                plan.is_some_and(|plan| plan.hide_checks);
                                             let mut view = RichView {
                                                 md_cache,
                                                 links: path_links,
@@ -235,6 +277,8 @@ pub fn show(
                                                 cwd,
                                                 find: chat_find.as_mut(),
                                                 shader_owner,
+                                                skip_media,
+                                                hide_checks,
                                             };
                                             let chat = Chat {
                                                 place: &place,
@@ -287,6 +331,11 @@ pub fn show(
                                 Role::ToolResult => {}
                             })
                         });
+                        if scroll_review == Some(m.id) {
+                            if let Some(rect) = drawn {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            }
+                        }
                         if let (Some(f), Some(rect)) = (&chat_find, drawn) {
                             // Only the current message is tinted, not every one that matches.
                             ui.painter()
@@ -309,65 +358,36 @@ pub fn show(
                     }
                     // A finished turn ends before the next user message, or at the last one once idle.
                     // A guest's review follows its turn without ending or splitting it.
-                    let ends = !is_diff_review(m)
-                        && messages[i + 1..]
-                            .iter()
-                            .find(|n| !is_diff_review(n))
-                            .map_or(!busy, |n| n.role == Role::User);
-                    if ends {
-                        // What the working tree shows (Bash edits included) beats what the
-                        // edit tools reported; the latter is all a reopened session has.
-                        let tree = turn_files.get(&m.id).filter(|c| !c.files.is_empty());
-                        let spec = RowSpec {
-                            key: scroll_list::key((m.id, "changes")),
-                            estimate: 34.0,
-                            force: false,
+                    if let Some(plan) = plans.ending_at(i) {
+                        let turn = TurnView {
+                            messages,
+                            plan,
+                            cwd,
+                            provider,
+                            reviewers,
+                            provider_names,
+                            review_running: *review_running,
+                            owner: shader_owner,
+                            checks_enabled,
+                            busy,
+                            running_checks: &active_checks,
+                            local_check_name: local_check_name.as_deref(),
+                            run_all: run_all.is_some(),
+                            local_check_error: local_check_error.as_ref(),
+                            can_ask_agent,
+                            local_runs: local_check_runs,
+                            checks_loading,
+                            workspace_last_edit,
+                            app_started_at,
                         };
-                        if let Some(c) = tree {
-                            rows.row(ui, spec, |ui| {
-                                row(ui, |ui| {
-                                    let list: Vec<changes_summary::FileChange> = c
-                                        .files
-                                        .iter()
-                                        .map(changes_summary::FileChange::from)
-                                        .collect();
-                                    let source = changes_summary::Source::Tree;
-                                    let card = changes_summary::show_with_review(
-                                        ui,
-                                        m.id,
-                                        cwd,
-                                        &list,
-                                        source,
-                                        review_with,
-                                    );
-                                    review_pick = review_pick.take().or(card.review);
-                                    if let Some(n) = card.file {
-                                        turn_review = Some((m.id, n));
-                                    }
-                                })
-                            });
-                            ui.add_space(6.0);
-                        } else {
-                            let files = changes.get(&messages[turn_start..=i], cwd);
-                            if !files.is_empty() {
-                                rows.row(ui, spec, |ui| {
-                                    row(ui, |ui| {
-                                        let card = changes_summary::show_with_review(
-                                            ui,
-                                            m.id,
-                                            cwd,
-                                            files,
-                                            changes_summary::Source::Edits,
-                                            review_with,
-                                        );
-                                        review_pick = review_pick.take().or(card.review);
-                                        if let Some(n) = card.file {
-                                            changes_review = Some(files[n].calls.clone());
-                                        }
-                                    })
-                                });
-                                ui.add_space(6.0);
-                            }
+                        let caches = TurnCaches {
+                            changes,
+                            result_cards,
+                            turn_files,
+                            running: background_checks,
+                        };
+                        if let Some(click) = turn.show(ui, &mut rows, media, caches) {
+                            card_click = click;
                         }
                     }
                 }
@@ -398,6 +418,8 @@ pub fn show(
                                 cwd,
                                 find: None,
                                 shader_owner,
+                                skip_media: &[],
+                                hide_checks: false,
                             };
                             view.live(ui, session_id.0, live_text);
                             None
@@ -450,11 +472,14 @@ pub fn show(
                     let width = spinner + ui.spacing().item_spacing.x + galley.size().x;
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                        ui.add(egui::Spinner::new().size(spinner).color(theme::warn()));
+                        crate::ui::spinner_in(ui, spinner, theme::indicator_warn());
                         ui.label(text);
                     });
                 }
-                rows.end(ui, jump || nav.top || nav.bottom || *scroll_to_end);
+                rows.end(
+                    ui,
+                    jump || nav.top || nav.bottom || *scroll_to_end || scroll_review.is_some(),
+                );
             });
         // After a send: land on the end, which also re-arms `stick_to_bottom`.
         nav.jump_top(ui, content_top);
@@ -465,9 +490,6 @@ pub fn show(
     vm.row_heights.after(&out);
     selection_menu::transcript(ui, out.inner_rect);
     scroll_nav::show(ui, &out, nav_id);
-    if review_pick.is_some() {
-        vm.review_pick = review_pick;
-    }
     if let Some(prompt) = use_prompt {
         vm.input = prompt;
         vm.focus_input = true;
@@ -475,14 +497,9 @@ pub fn show(
     if let Some(id) = review {
         vm.open_diff(&id);
     }
+    card_click.apply(vm, ui.ctx());
     if rewind_click.is_some() {
         vm.rewind.clicked = rewind_click;
-    }
-    if let Some((anchor, n)) = turn_review {
-        vm.open_turn_file(anchor, n);
-    }
-    if let Some(calls) = changes_review {
-        vm.open_changes(&calls);
     }
     open
 }

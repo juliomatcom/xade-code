@@ -23,11 +23,15 @@ fn is_text(s: Setting) -> bool {
             | Setting::TerminalTransparency
             | Setting::SendOnEnter
             | Setting::SendWhileRunning
+            | Setting::TeamSendWhileRunning
             | Setting::InputBreakAll
             | Setting::SharedMemory
+            | Setting::ChecksByDefault
+            | Setting::ChecksVessels
             | Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
+            | Setting::FormatMarkdownOnSave
             | Setting::DisabledTools
             | Setting::PortMapping
     )
@@ -69,18 +73,12 @@ impl Draft {
         );
         put("font_family", cfg.font_family.clone().unwrap_or_default());
         put("code_font_family", cfg.code_font_family.clone());
-        put("max_broadcast_hops", cfg.max_broadcast_hops.to_string());
-        put("editor.tab_size", cfg.tab_size.to_string());
         put(
-            "rich_output_prompt",
-            path(
-                cfg.rich_output_prompt
-                    .as_deref()
-                    .unwrap_or(std::path::Path::new(
-                        config::DEFAULT_RICH_OUTPUT_PROMPT_FILE,
-                    )),
-            ),
+            "max_broadcast_hops",
+            cfg.max_broadcast_hops
+                .map_or_else(String::new, |n| n.to_string()),
         );
+        put("editor.tab_size", cfg.tab_size.to_string());
         put("fork_handoff_prompt", path(&cfg.fork_handoff_prompt));
         put("fork_resume_prompt", path(&cfg.fork_resume_prompt));
         put("diff_review_prompt", path(&cfg.diff_review_prompt));
@@ -172,23 +170,16 @@ impl Draft {
         self.errors.is_empty() && self.clash.is_none()
     }
 
-    pub fn rich_on(&self) -> bool {
-        self.cfg.rich_output_prompt.is_some()
-    }
-
     /// The value a buffer stands for in settings.json; `None` leaves a blank shortcut out, so the
     /// default applies.
     fn value(&self, id: &str, text: &str) -> Option<Value> {
         Some(match id {
+            "max_broadcast_hops" if text.trim().is_empty() => Value::Null,
             "max_broadcast_hops" | "editor.tab_size" | "remote.udp_port" => text
                 .trim()
                 .parse::<u64>()
                 .map_or_else(|_| Value::from(text), Value::from),
             "font_family" | "code_font_family" if text.trim().is_empty() => Value::Null,
-            "rich_output_prompt" if !self.rich_on() => Value::Null,
-            "rich_output_prompt" if text.trim().is_empty() => {
-                Value::from(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE)
-            }
             _ if id.starts_with("shortcuts.") && text.trim().is_empty() => return None,
             _ => Value::from(text),
         })
@@ -280,14 +271,17 @@ impl Draft {
             Setting::TerminalTransparency => a.terminal_transparency == b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter == b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running == b.send_while_running,
+            Setting::TeamSendWhileRunning => a.team_send_while_running == b.team_send_while_running,
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
             Setting::SharedMemory => a.shared_memory == b.shared_memory,
+            Setting::ChecksByDefault => a.checks_by_default == b.checks_by_default,
+            Setting::ChecksVessels => a.checks_vessels == b.checks_vessels,
             Setting::WordWrap => a.word_wrap == b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace == b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
+            Setting::FormatMarkdownOnSave => a.format_markdown_on_save == b.format_markdown_on_save,
             Setting::DisabledTools => a.local_ai_disabled_tools == b.local_ai_disabled_tools,
             Setting::PortMapping => a.remote_port_mapping == b.remote_port_mapping,
-            Setting::RichOutputPrompt => self.rich_on() == d.rich_on() && text(),
             _ => text(),
         }
     }
@@ -304,17 +298,19 @@ impl Draft {
             Setting::TerminalTransparency => a.terminal_transparency = b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter = b.send_on_enter,
             Setting::SendWhileRunning => a.send_while_running = b.send_while_running,
+            Setting::TeamSendWhileRunning => a.team_send_while_running = b.team_send_while_running,
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
             Setting::SharedMemory => a.shared_memory = b.shared_memory,
+            Setting::ChecksByDefault => a.checks_by_default = b.checks_by_default,
+            Setting::ChecksVessels => a.checks_vessels = b.checks_vessels,
             Setting::WordWrap => a.word_wrap = b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace = b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,
+            Setting::FormatMarkdownOnSave => {
+                a.format_markdown_on_save = b.format_markdown_on_save;
+            }
             Setting::DisabledTools => a.local_ai_disabled_tools = b.local_ai_disabled_tools.clone(),
             Setting::PortMapping => a.remote_port_mapping = b.remote_port_mapping,
-            Setting::RichOutputPrompt => {
-                a.rich_output_prompt = b.rich_output_prompt.clone();
-                self.reset_text(s.key(), d);
-            }
             _ => {
                 debug_assert!(is_text(s));
                 self.reset_text(s.key(), d);

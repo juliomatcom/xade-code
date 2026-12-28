@@ -111,7 +111,7 @@ fn the_tree_menu_renames_a_file_and_asks_before_deleting() {
             .any(|n| {
                 n.accesskit_node()
                     .value()
-                    .is_some_and(|v| v.contains("@old.txt"))
+                    .is_some_and(|v| v.contains("#old.txt"))
             })
     });
 
@@ -358,4 +358,136 @@ fn a_file_link_with_a_line_opens_the_file_at_that_line() {
         (-6000.0..-1500.0).contains(&top),
         "the text was not scrolled to line 250: its top is at {top}"
     );
+}
+
+/// A file with a git conflict block shows Accept buttons on it: Accept incoming keeps that side in
+/// the buffer (unsaved, the file on disk untouched), and Cmd+Z brings the block back.
+#[test]
+fn a_conflict_block_resolves_with_one_click_and_undoes() {
+    let conflict = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\nb\n";
+    let mut x = Xade::start(&[("merge.txt", conflict)], [1280.0, 800.0]);
+    let t = &xade::i18n::EN.workspace;
+
+    x.open_files();
+    x.wait_for("the file's row", |ui| {
+        ui.query_by_role_and_label(egui::accesskit::Role::TreeItem, "merge.txt")
+            .is_some()
+    });
+    x.ui.get_by_role_and_label(egui::accesskit::Role::TreeItem, "merge.txt")
+        .click();
+    x.wait_for("the conflict buttons", |ui| {
+        ui.query_by_label(t.editor_accept_incoming).is_some()
+    });
+    assert!(x.ui.query_by_label(&(t.editor_conflicts)(1)).is_some());
+    let file_text = |x: &Xade| {
+        x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .filter_map(|n| n.accesskit_node().value())
+            .find(|v| v.starts_with("a\n"))
+            .expect("the file's text")
+    };
+
+    x.ui.get_by_label(t.editor_accept_incoming).click();
+    x.settle();
+    assert_eq!(file_text(&x), "a\ntheirs\nb\n");
+    assert!(
+        x.ui.query_by_label("merge.txt \u{25CF}").is_some(),
+        "the file is not marked unsaved"
+    );
+    assert!(x.ui.query_by_label(t.editor_accept_incoming).is_none());
+    assert_eq!(x.read_file("merge.txt").as_deref(), Some(conflict));
+
+    x.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file_text(&x), conflict);
+    assert!(x.ui.query_by_label(t.editor_accept_incoming).is_some());
+}
+
+/// An unformatted Markdown file opened in a file window: Format rewrites the buffer, marks it
+/// unsaved without writing disk, and one undo restores the text.
+#[test]
+fn formatting_a_markdown_file_marks_it_dirty_and_undoes_with_one_step() {
+    let unformatted = "#  Title\n\nIntro    text here\n";
+    let formatted = "# Title\n\nIntro text here\n";
+    let mut x = Xade::start(&[("notes.md", unformatted)], [1280.0, 800.0]);
+    let t = &xade::i18n::EN.workspace;
+
+    x.open_files();
+    x.wait_for("the markdown file's row", |ui| {
+        ui.query_by_role_and_label(egui::accesskit::Role::TreeItem, "notes.md")
+            .is_some()
+    });
+    x.ui.get_by_role_and_label(egui::accesskit::Role::TreeItem, "notes.md")
+        .click();
+    // The first markdown file compiles two-face's grammar off-thread.
+    x.wait_up_to(
+        Duration::from_secs(30),
+        "the editor with the file's text",
+        |ui| {
+            ui.query_by_value(unformatted).is_some() && ui.query_by_label(t.editor_format).is_some()
+        },
+    );
+    assert!(
+        x.ui.query_by_label("notes.md \u{25CF}").is_none(),
+        "a fresh file is clean"
+    );
+
+    x.ui.get_by_label(t.editor_format).click();
+    x.wait_for("the formatted text marked unsaved", |ui| {
+        ui.query_by_value(formatted).is_some() && ui.query_by_label("notes.md \u{25CF}").is_some()
+    });
+    assert_eq!(
+        x.read_file("notes.md").as_deref(),
+        Some(unformatted),
+        "Format never saves the file"
+    );
+
+    x.press(Modifiers::COMMAND, Key::Z);
+    x.wait_for("one undo restores the previous text", |ui| {
+        ui.query_by_value(unformatted).is_some()
+    });
+    assert_eq!(x.read_file("notes.md").as_deref(), Some(unformatted));
+}
+
+/// Saving formats the lines typed and no others; with the setting off the text stays as typed.
+#[test]
+fn saving_markdown_formats_the_lines_typed_unless_turned_off() {
+    let before = "#  Title\n\nOld    line\n";
+    for (settings, last) in [
+        ("{}", "New words"),
+        (
+            r#"{"editor":{"format_markdown_on_save":false}}"#,
+            "New    words",
+        ),
+    ] {
+        let mut x = Xade::start_with_settings([1280.0, 800.0], settings);
+        let t = &xade::i18n::EN.workspace;
+        x.write_file("notes.md", before.as_bytes());
+        x.open_files();
+        x.wait_for("the markdown file's row", |ui| {
+            ui.query_by_role_and_label(egui::accesskit::Role::TreeItem, "notes.md")
+                .is_some()
+        });
+        x.ui.get_by_role_and_label(egui::accesskit::Role::TreeItem, "notes.md")
+            .click();
+        x.wait_up_to(
+            Duration::from_secs(30),
+            "the editor with the file's text",
+            |ui| {
+                ui.query_by_value(before).is_some() && ui.query_by_label(t.editor_format).is_some()
+            },
+        );
+        x.ui.get_by_value(before).click();
+        x.settle();
+        x.press(Modifiers::COMMAND, Key::End);
+        x.type_text("\nNew    words");
+        x.settle();
+        x.press(Modifiers::COMMAND, Key::S);
+        let end = if last == "New words" { "\n" } else { "" };
+        let saved = format!("{before}\n{last}{end}");
+        x.wait_until("the saved file", |x| {
+            x.read_file("notes.md").as_deref() == Some(saved.as_str())
+        });
+        x.wait_for("the editor clean with the same text", |ui| {
+            ui.query_by_value(&saved).is_some() && ui.query_by_label("notes.md \u{25CF}").is_none()
+        });
+    }
 }

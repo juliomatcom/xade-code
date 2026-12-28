@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::chat::rewind_store::{MessageRef, RewindStore, StoredTurn};
-use crate::chat::turn_files::{apply_rewind, RewindPlan, RewindReport, TurnChanges};
+use crate::chat::turn_files::{apply_rewind, RewindPlan, RewindReport, Snapshot, TurnChanges};
 
 /// Rewind bookkeeping of one session.
 #[derive(Default)]
@@ -77,8 +77,19 @@ pub struct PreSnap {
 /// own once it starts, so a big repo never delays a send noticeably.
 const SNAPSHOT_WAIT: Duration = Duration::from_millis(300);
 
+static SNAPSHOT_WAIT_OVERRIDE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+/// Replaces `SNAPSHOT_WAIT` for this process (tests): a model that answers at once ends its turn
+/// before the later snapshot, so on a slow machine the turn could never be rewound.
+pub fn set_snapshot_wait(wait: Duration) {
+    let _ = SNAPSHOT_WAIT_OVERRIDE.set(wait);
+}
+
 /// The longest a queued prompt waits for the ended turn's comparison before going out anyway.
 const COMPARE_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest quitting spends comparing and recording running turns.
+const QUIT_SAVE_LIMIT: Duration = Duration::from_secs(2);
 
 /// Sends `cmd` once the working tree has been snapshotted, so a fast edit cannot beat the
 /// snapshot; while it waits, the session reads as busy.
@@ -96,7 +107,8 @@ pub fn send_after_snapshot(
         vm.session.id,
     );
     pre.rt.spawn(async move {
-        let snap = tokio::time::timeout(SNAPSHOT_WAIT, crate::chat::turn_files::snapshot(&dir));
+        let wait = *SNAPSHOT_WAIT_OVERRIDE.get().unwrap_or(&SNAPSHOT_WAIT);
+        let snap = tokio::time::timeout(wait, crate::chat::turn_files::snapshot(&dir));
         if let Ok(base) = snap.await {
             bridge.send(UiMsg::TurnBase {
                 session,
@@ -110,7 +122,13 @@ pub fn send_after_snapshot(
 
 /// A turn ended (finished, failed or stopped): compares the tree with the snapshot its start took,
 /// and answers with `UiMsg::TurnFiles`. Without a snapshot the turn is logged as untracked.
-pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc<RewindStore>) {
+pub fn finish_turn(
+    vm: &mut SessionVm,
+    rt: &Handle,
+    bridge: &Bridge,
+    store: &Arc<RewindStore>,
+    recorder: crate::remote::TurnRecorder,
+) {
     vm.turn_snapshotting = false;
     let prompt_id = vm.rewind.turn_prompt.take();
     let base = vm.turn_base.take();
@@ -124,8 +142,9 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
             rt.spawn(async move {
                 // A comparison that panics or hangs must not strand the queued prompts waiting
                 // on it: the turn is logged as untracked and they go out without a base.
-                let job =
-                    tokio::spawn(async move { crate::chat::turn_files::since(&base, &dir).await });
+                let job = tokio::spawn(async move {
+                    crate::chat::turn_files::since_owned(&base, &dir, session).await
+                });
                 let done = tokio::time::timeout(COMPARE_WAIT, job).await;
                 let (files, next_base) = match done {
                     Ok(Ok(diff)) => (Some(diff.files), diff.next),
@@ -155,6 +174,7 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
                 })
                 .await
                 .unwrap_or_else(|_| Some(StoredTurn::gap(prompt_id, end_seq)));
+                recorder.send(session, prompt_id);
                 bridge.send(UiMsg::TurnFiles {
                     session,
                     anchor,
@@ -168,33 +188,137 @@ pub fn finish_turn(vm: &mut SessionVm, rt: &Handle, bridge: &Bridge, store: &Arc
             let gap = StoredTurn::gap(prompt_id, end_seq);
             let session = vm.session.id;
             let saved = gap.clone();
-            rt.spawn_blocking(move || store.append(session, &saved));
+            rt.spawn_blocking(move || {
+                store.append(session, &saved);
+                recorder.send(session, prompt_id);
+            });
             vm.rewind.log.push(gap);
         }
         _ => {}
     }
 }
 
-/// Drops from the turn's changes the files the session's own edit tool calls do not name: the
-/// working tree also moves under other sessions in the same folder. The rewind store keeps the
-/// full list; only what is shown, and what a review is scoped to, is narrowed.
-pub fn keep_own_files(vm: &SessionVm, anchor: uuid::Uuid, changes: &mut TurnChanges) {
-    let Some(end) = vm.messages.iter().position(|m| m.id == anchor) else {
+/// A running turn whose starting snapshot the window holds when the app quits.
+pub(super) struct QuitTurn {
+    pub(super) session: SessionId,
+    pub(super) cwd: PathBuf,
+    pub(super) prompt_id: uuid::Uuid,
+    pub(super) end_seq: i64,
+    pub(super) base: Arc<Snapshot>,
+    /// Single chats record a gap when the comparison fails or times out, and an empty turn when
+    /// it finds nothing; members need neither.
+    pub(super) single: bool,
+}
+
+impl App {
+    /// Collects the running turns that can be recorded at quit, before the sessions stop.
+    pub(super) fn take_quit_turns(&mut self) -> Vec<QuitTurn> {
+        let mut turns = Vec::new();
+        for (&session, vm) in self.sessions.iter_mut() {
+            let base = vm.turn_base.take();
+            let selected = vm.rewind.turn_prompt.take();
+            let member = vm.session.multi_session_id.is_some();
+            let prompt_id = if member {
+                vm.messages
+                    .iter()
+                    .rev()
+                    .find(|m| crate::chat::conversation::starts_turn(m))
+                    .map(|m| m.id)
+            } else {
+                selected
+            };
+            let (Some(base), Some(prompt_id)) = (base, prompt_id) else {
+                continue;
+            };
+            turns.push(QuitTurn {
+                session,
+                cwd: vm.cwd.clone(),
+                prompt_id,
+                end_seq: vm.messages.iter().map(|m| m.seq).max().unwrap_or(0),
+                base,
+                single: !member,
+            });
+        }
+        turns
+    }
+}
+
+/// Compares and records the turns that were running when the app quit.
+pub(super) async fn save_quit_turns(turns: Vec<QuitTurn>, store: Arc<RewindStore>) {
+    save_quit_turns_within(turns, store, QUIT_SAVE_LIMIT).await;
+}
+
+pub(super) async fn save_quit_turns_within(
+    turns: Vec<QuitTurn>,
+    store: Arc<RewindStore>,
+    limit: Duration,
+) {
+    if turns.is_empty() {
         return;
-    };
-    let start = changes
-        .prompt_id
-        .and_then(|id| vm.messages[..=end].iter().position(|m| m.id == id))
-        .or_else(|| {
-            vm.messages[..=end]
-                .iter()
-                .rposition(|m| m.role == xade_core::Role::User)
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut set = tokio::task::JoinSet::new();
+    for (i, job) in turns.iter().enumerate() {
+        let (base, cwd, session) = (job.base.clone(), job.cwd.clone(), job.session);
+        set.spawn(async move {
+            let diff = crate::chat::turn_files::since_owned(&base, &cwd, session).await;
+            (i, diff.files)
+        });
+    }
+    let mut diffs: Vec<Option<Vec<crate::chat::turn_files::TurnFile>>> =
+        (0..turns.len()).map(|_| None).collect();
+    while !set.is_empty() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, set.join_next()).await {
+            Ok(Some(Ok((i, files)))) => diffs[i] = Some(files),
+            Ok(Some(Err(_))) => {}
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    set.abort_all();
+    let mut writes = Vec::new();
+    let mut gaps = Vec::new();
+    for (i, diff) in diffs.into_iter().enumerate() {
+        let job = &turns[i];
+        match diff {
+            Some(files) if !files.is_empty() || job.single => {
+                writes.push((job.session, Some(job.prompt_id), job.end_seq, files));
+            }
+            Some(_) => {}
+            None if job.single => {
+                gaps.push((
+                    job.session,
+                    StoredTurn::gap(Some(job.prompt_id), job.end_seq),
+                ));
+            }
+            None => {}
+        }
+    }
+    if !writes.is_empty() {
+        let store = store.clone();
+        let record = tokio::task::spawn_blocking(move || {
+            for (session, prompt_id, end_seq, files) in writes {
+                store.record_turn(session, prompt_id, end_seq, &files);
+            }
+        });
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !left.is_zero() {
+            let _ = tokio::time::timeout(left, record).await;
+        }
+    }
+    if !gaps.is_empty() {
+        let store = store.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (session, gap) in gaps {
+                store.append(session, &gap);
+            }
         })
-        .unwrap_or(0);
-    let paths: Vec<std::path::PathBuf> = changes.files.iter().map(|f| f.path.clone()).collect();
-    let mut own =
-        xade_runtime::named_by_edit_calls(&vm.messages[start..=end], &vm.cwd, &paths).into_iter();
-    changes.files.retain(|_| own.next().unwrap_or(false));
+        .await;
+    }
 }
 
 /// Sends the oldest queued message as a turn of its own. `base` is the snapshot the previous
@@ -220,7 +344,7 @@ pub fn send_queued(
     };
     match base {
         Some(base) => {
-            vm.turn_base = Some(base);
+            vm.turn_base = Some(Arc::new(base));
             vm.turn_snapshotting = true;
             let _ = cmd_tx.send(cmd);
         }
@@ -288,14 +412,12 @@ impl App {
     }
 
     /// Reads a reopened session's turn log off the UI thread; `UiMsg::RewindLogLoaded` brings it
-    /// back. Only single sessions started in Xade Code have one.
+    /// back. Only single sessions and team members started in Xade Code have one.
     pub(super) fn load_rewind_log(&self, id: SessionId) {
         let Some(vm) = self.sessions.get(&id) else {
             return;
         };
-        if vm.session.origin != xade_core::SessionOrigin::Xade
-            || vm.session.multi_session_id.is_some()
-        {
+        if vm.session.origin != xade_core::SessionOrigin::Xade {
             return;
         }
         let refs: Vec<MessageRef> = vm
@@ -310,7 +432,12 @@ impl App {
         let (store, bridge) = (self.rewind_store.clone(), self.bridge.clone());
         self.rt.spawn_blocking(move || {
             let log = store.open_session(id, &refs);
-            bridge.send(UiMsg::RewindLogLoaded { session: id, log });
+            let turn_files = store.turn_changes(id, &log);
+            bridge.send(UiMsg::RewindLogLoaded {
+                session: id,
+                log,
+                turn_files,
+            });
         });
     }
 
@@ -338,7 +465,12 @@ impl App {
     }
 
     /// The saved log arrived: it goes underneath the turns this run already recorded.
-    pub(super) fn on_rewind_log_loaded(&mut self, id: SessionId, mut log: Vec<StoredTurn>) {
+    pub(super) fn on_rewind_log_loaded(
+        &mut self,
+        id: SessionId,
+        mut log: Vec<StoredTurn>,
+        turn_files: Vec<(uuid::Uuid, TurnChanges)>,
+    ) {
         let Some(vm) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -353,6 +485,16 @@ impl App {
             }
         }
         vm.rewind.log = log;
+        let live: HashSet<uuid::Uuid> = vm
+            .turn_files
+            .values()
+            .filter_map(|changes| changes.prompt_id)
+            .collect();
+        for (prompt_id, changes) in turn_files {
+            if !live.contains(&prompt_id) {
+                vm.turn_files.insert(prompt_id, changes);
+            }
+        }
     }
 
     pub(super) fn on_rewind_planned(&mut self, pending: PendingRewind) {
@@ -452,6 +594,10 @@ impl App {
             return;
         }
         self.rewinding.insert(id);
+        if let Some(vm) = self.sessions.get_mut(&id) {
+            vm.cancel_local_check();
+            vm.local_check_error = None;
+        }
         let _ = self.cmd_tx.send(ManagerCmd::RewindSession {
             session_id: id,
             from_message_id: message_id,
@@ -468,6 +614,8 @@ impl App {
             return;
         };
         let kept: HashSet<uuid::Uuid> = messages.iter().map(|m| m.id).collect();
+        let retained_models =
+            crate::chat::conversation::retained_turn_models(&vm.messages, &kept, &vm.turn_models);
         // The last few user and assistant messages fade out; the view lands on the end after.
         let erased: Vec<&Message> = vm
             .messages
@@ -504,7 +652,17 @@ impl App {
         if messages.is_empty() {
             vm.sent_model.clear();
         }
+        vm.cancel_local_check();
+        vm.local_check_runs.clear();
+        vm.local_check_error = None;
+        vm.turn_models = retained_models;
+        vm.result_cards = Default::default();
         vm.session.provider_session_id = None;
+        vm.has_tree_print = messages.iter().any(|m| {
+            m.role == Role::ToolResult
+                && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
+        });
+        vm.check_state = xade_proof::CheckState::replay(&messages, vm.session.provider_id, &vm.cwd);
         vm.messages = messages;
         vm.changes = Default::default();
         vm.pending_permission = None;

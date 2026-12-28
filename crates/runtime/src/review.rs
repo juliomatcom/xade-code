@@ -13,6 +13,7 @@ use uuid::Uuid;
 use xade_core::{
     AgentProvider, Effort, Message, ProviderId, Role, SessionId, SpawnConfig, UsageTotals,
 };
+use xade_proof::{is_edit_tool, payload_paths};
 use xade_store::{StoreReader, WriterHandle};
 
 use crate::git::{git_working_tree_diff_for, DiffError};
@@ -263,6 +264,8 @@ impl ReviewJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
+            instructions: None,
         };
         let throwaway = Throwaway {
             provider: reviewer,
@@ -372,6 +375,8 @@ impl AskJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
+            instructions: None,
         };
         let throwaway = Throwaway {
             provider: id,
@@ -452,6 +457,7 @@ pub(crate) fn guest_message(
         created_at: OffsetDateTime::now_utc(),
         provider_id: Some(reviewer),
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -567,107 +573,12 @@ pub(crate) fn edit_call_paths(tool: &str, payload: &str, cwd: &Path) -> Vec<Path
         .collect()
 }
 
-/// For each of `paths` (absolute, or relative to `cwd`): whether a successful edit tool call in
-/// `messages` names it. The same reading of tool calls the review's scope uses, so a caller can
-/// keep only what the session itself edited.
-pub fn named_by_edit_calls(messages: &[Message], cwd: &Path, paths: &[PathBuf]) -> Vec<bool> {
-    let canon = |p: &Path| {
-        let abs = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        };
-        canonicalize_lenient(&abs).unwrap_or(abs)
-    };
-    let edited: HashSet<PathBuf> = session_edited_files(messages, cwd)
+/// The files a tool call's input names, whatever the tool: absolute, links resolved.
+pub(crate) fn call_paths(payload: &str, cwd: &Path) -> Vec<PathBuf> {
+    payload_paths(payload)
         .iter()
-        .map(|rel| canon(rel))
-        .collect();
-    paths.iter().map(|p| edited.contains(&canon(p))).collect()
-}
-
-pub(crate) fn is_edit_tool(tool: &str) -> bool {
-    matches!(
-        tool.trim().to_ascii_lowercase().as_str(),
-        "edit"
-            | "multiedit"
-            | "write"
-            | "notebookedit"
-            | "edit_file"
-            | "write_file"
-            | "apply_patch"
-    )
-}
-
-/// The files an edit call's payload names: the usual path keys, the keys of a `changes` map or
-/// the `path`s of its entries (Codex), and the file headers of any patch text inside it
-/// (`apply_patch`, `diff --git`). A payload that is not JSON is read as patch text.
-fn payload_paths(payload: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    match serde_json::from_str::<serde_json::Value>(payload) {
-        Ok(val) => {
-            if let Some(obj) = val.as_object() {
-                const KEYS: &[&str] = &["file_path", "notebook_path", "path", "target_file"];
-                for key in KEYS {
-                    if let Some(s) = obj.get(*key).and_then(serde_json::Value::as_str) {
-                        out.push(s.to_string());
-                    }
-                }
-                match obj.get("changes") {
-                    Some(serde_json::Value::Object(changes)) => out.extend(changes.keys().cloned()),
-                    Some(serde_json::Value::Array(changes)) => {
-                        out.extend(changes.iter().filter_map(|c| {
-                            match c {
-                                serde_json::Value::String(s) => Some(s.clone()),
-                                c => c
-                                    .get("path")
-                                    .or_else(|| c.get("file_path"))
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(String::from),
-                            }
-                        }));
-                    }
-                    _ => {}
-                }
-            }
-            patch_paths_in(&val, &mut out);
-        }
-        Err(_) => patch_header_paths(payload, &mut out),
-    }
-    out.retain(|p| !p.trim().is_empty());
-    out
-}
-
-/// Patch headers in every string of `val`.
-fn patch_paths_in(val: &serde_json::Value, out: &mut Vec<String>) {
-    match val {
-        serde_json::Value::String(s) => patch_header_paths(s, out),
-        serde_json::Value::Array(items) => items.iter().for_each(|v| patch_paths_in(v, out)),
-        serde_json::Value::Object(map) => map.values().for_each(|v| patch_paths_in(v, out)),
-        _ => {}
-    }
-}
-
-/// The paths named by the file headers of a patch: `*** Update/Add/Delete File:` and
-/// `*** Move to:` (apply_patch), and both sides of `diff --git a/old b/new`.
-fn patch_header_paths(text: &str, out: &mut Vec<String>) {
-    const MARKERS: &[&str] = &[
-        "*** Update File:",
-        "*** Add File:",
-        "*** Delete File:",
-        "*** Move to:",
-    ];
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(path) = MARKERS.iter().find_map(|m| line.strip_prefix(m)) {
-            out.push(path.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix("diff --git a/") {
-            if let Some((old, new)) = rest.rsplit_once(" b/") {
-                out.push(old.to_string());
-                out.push(new.to_string());
-            }
-        }
-    }
+        .filter_map(|raw| canonicalize_lenient(&cwd.join(raw)))
+        .collect()
 }
 
 /// `p` made absolute-canonical even when its tail no longer exists (a deleted file or folder):
@@ -968,38 +879,10 @@ mod tests {
     }
 
     #[test]
-    fn only_paths_named_by_successful_edit_calls_are_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let call = |id: &str, name: &str, payload: &str| {
-            let mut m = user("");
-            m.role = Role::ToolCall;
-            m.tool_name = Some(name.into());
-            m.tool_use_id = Some(id.into());
-            m.tool_payload_json = Some(payload.into());
-            m
-        };
-        let mut failed = user("");
-        failed.role = Role::ToolResult;
-        failed.tool_use_id = Some("2".into());
-        failed.is_error = true;
-        let messages = vec![
-            call("1", "Edit", r#"{"file_path":"mine.rs"}"#),
-            call("2", "Edit", r#"{"file_path":"failed.rs"}"#),
-            call("3", "Read", r#"{"file_path":"read.rs"}"#),
-            call("4", "Bash", r#"{"command":"echo x > bash.rs"}"#),
-            failed,
-        ];
-        let paths = [
-            dir.path().join("mine.rs"),
-            dir.path().join("failed.rs"),
-            dir.path().join("read.rs"),
-            dir.path().join("bash.rs"),
-            dir.path().join("other_session.rs"),
-            PathBuf::from("mine.rs"),
-        ];
+    fn an_antigravity_edit_payload_names_its_path() {
         assert_eq!(
-            named_by_edit_calls(&messages, dir.path(), &paths),
-            [true, false, false, false, false, true]
+            payload_paths(r#"{"Path":"/r/a.rs","Target":"x","Replacement":"y"}"#),
+            ["/r/a.rs"]
         );
     }
 

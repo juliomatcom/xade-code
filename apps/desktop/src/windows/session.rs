@@ -31,7 +31,7 @@ pub struct ViewOut {
     pub reveal_in_explorer: Option<std::path::PathBuf>,
     /// The attach button was clicked: pick files to mention.
     pub attach: bool,
-    /// The `@` popup needs the folder's file list built.
+    /// The `#` popup needs the folder's file list built.
     pub index_files: bool,
     /// A clipboard image to save and mention.
     pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
@@ -100,14 +100,129 @@ pub fn show(
                 let clis = [vm.session.provider_id];
                 crate::chat::welcome::show(ui, &clis, &(t.welcome_single)(name));
             } else {
-                out.open_file = conversation::show(ui, vm, md_cache, env.media, &[])
+                out.open_file = conversation::show(
+                    ui,
+                    vm,
+                    md_cache,
+                    env.media,
+                    &[],
+                    env.workspace_last_edit,
+                    env.app_started_at,
+                    env.checks_loading,
+                )
             }
         });
     if let Some(reviewer) = vm.review_pick.take() {
         out.review = Some(reviewer);
     }
-    subagent_window(ui.ctx(), vm, md_cache, env.media);
+    flush_checks_actions(vm, env);
+    flush_fix_failed_draft(vm);
+    subagent_window(
+        ui.ctx(),
+        vm,
+        md_cache,
+        env.media,
+        env.workspace_last_edit,
+        env.app_started_at,
+        env.checks_loading,
+    );
+    flush_checks_actions(vm, env);
+    flush_fix_failed_draft(vm);
     out
+}
+
+/// Sends the checks actions the result card asked for while drawing.
+pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
+    if let Some(on) = vm.checks_changed.take() {
+        let _ = env.cmd_tx.send(ManagerCmd::SetChecksEnabled {
+            session_id: vm.session.id,
+            on,
+        });
+    }
+    if std::mem::take(&mut vm.run_checks) {
+        let _ = env.cmd_tx.send(ManagerCmd::RunChecks {
+            session_id: vm.session.id,
+        });
+    }
+    if let Some(request) = vm.run_local_check.take() {
+        let busy = matches!(
+            vm.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        );
+        if !busy && vm.running_checks.is_empty() && vm.local_check.is_none() {
+            vm.local_check_error = None;
+            vm.attach_note = None;
+            let running = crate::app::local_check::start(
+                env.bridge.clone(),
+                vm.session.id,
+                vm.cwd.clone(),
+                env.take_local_prints,
+                request,
+            );
+            vm.local_check = Some(running);
+        } else {
+            vm.run_all = None;
+        }
+    }
+    if let Some((text, names)) = vm.ask_agent.take() {
+        if vm.status != SessionStatus::Idle
+            || !vm.running_checks.is_empty()
+            || vm.local_check.is_some()
+        {
+            return;
+        }
+        if let Some(multi_id) = vm.session.multi_session_id {
+            let Some(handle) = vm.session.agent_handle.clone() else {
+                return;
+            };
+            let _ = env.cmd_tx.send(ManagerCmd::SendMulti {
+                multi_id,
+                text: format!("@{handle}: {text}"),
+                steer: false,
+                context: env.ide_context.map(str::to_string),
+            });
+            vm.running_checks = names;
+        } else {
+            if vm.rewind.sending || vm.rewind.busy {
+                return;
+            }
+            composer::send_now(vm, env, text, None);
+            vm.running_checks = names;
+            vm.scroll_to_end = true;
+        }
+    }
+}
+
+/// Appends a drafted prompt to a composer on its own paragraph and focuses it; an already
+/// present prompt only takes focus.
+pub(crate) fn draft_fix_failed(input: &mut String, focus_input: &mut bool, prompt: &str) {
+    if !input.contains(prompt) {
+        crate::ui::selection_menu::start_paragraph(input);
+        input.push_str(prompt);
+    }
+    *focus_input = true;
+}
+
+/// Applies the card's pending Fix failed draft to its own single-session composer; dropped
+/// while a rewind is changing the transcript.
+pub(crate) fn flush_fix_failed_draft(vm: &mut SessionVm) {
+    let Some(prompt) = vm.fix_failed.take() else {
+        return;
+    };
+    if vm.rewind.sending || vm.rewind.busy {
+        return;
+    }
+    draft_fix_failed(&mut vm.input, &mut vm.focus_input, &prompt);
+}
+
+/// Takes a team member card's pending Fix failed draft; dropped while a rewind is changing the
+/// member's transcript.
+pub(crate) fn take_fix_failed_draft(vm: &mut SessionVm) -> Option<String> {
+    let prompt = vm.fix_failed.take()?;
+    if vm.rewind.sending || vm.rewind.busy {
+        return None;
+    }
+    Some(prompt)
 }
 
 /// Width kept free after the model name for the multi button and its gap.
@@ -423,7 +538,7 @@ pub(crate) fn review_menu_button(
 ) -> Option<ProviderId> {
     let t = &crate::i18n::t().windows;
     let mut chosen = None;
-    let button = egui::Button::new(icons::with(icons::DIFF_REVIEW, t.menu_review_changes));
+    let button = egui::Button::new(icons::with(icons::CHANGES_REVIEW, t.menu_review_changes));
     let resp = egui::containers::menu::MenuButton::from_button(button)
         .ui(ui, |ui| {
             chosen = review_targets_menu(ui, targets.iter().copied());
@@ -444,7 +559,7 @@ fn review_button(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) -> Option<Provide
     let mut chosen = None;
     let resp = ui
         .add_enabled_ui(why_not.is_none(), |ui| {
-            let button = controls::icon_button(ui, icons::DIFF_REVIEW);
+            let button = controls::icon_button(ui, icons::CHANGES_REVIEW);
             let resp = egui::containers::menu::MenuButton::from_button(button)
                 .ui(ui, |ui| {
                     let names = env.fork_targets.iter().map(|id| {
@@ -457,7 +572,7 @@ fn review_button(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) -> Option<Provide
                     chosen = review_targets_menu(ui, names);
                 })
                 .0;
-            controls::paint_button_glyph(ui, &resp, icons::DIFF_REVIEW);
+            controls::paint_button_glyph(ui, &resp, icons::CHANGES_REVIEW);
             resp
         })
         .inner;
@@ -501,7 +616,7 @@ fn review_menu_item(
     let resp = ui
         .add_enabled_ui(why_not.is_none(), |ui| {
             ui.menu_button(
-                icons::with(icons::DIFF_REVIEW, t.menu_review_changes),
+                icons::with(icons::CHANGES_REVIEW, t.menu_review_changes),
                 |ui| {
                     let names = env.fork_targets.iter().map(|id| {
                         let found = env.providers.iter().find(|p| p.id() == *id);
@@ -616,17 +731,24 @@ fn fork_strips(ui: &mut egui::Ui, vm: &SessionVm) -> bool {
 pub(crate) fn status_dot(ui: &mut egui::Ui, status: &SessionStatus) {
     let t = &crate::i18n::t().windows;
     let (color, tip) = match status {
-        SessionStatus::Idle => (theme::text_muted(), t.session_status_idle.to_string()),
-        SessionStatus::Streaming => (theme::accent(), t.session_status_streaming.to_string()),
-        SessionStatus::NeedsApproval => {
-            (theme::warn(), t.session_status_needs_approval.to_string())
-        }
+        SessionStatus::Idle => (theme::indicator_idle(), t.session_status_idle.to_string()),
+        SessionStatus::Streaming => (
+            theme::indicator_active(),
+            t.session_status_streaming.to_string(),
+        ),
+        SessionStatus::NeedsApproval => (
+            theme::indicator_warn(),
+            t.session_status_needs_approval.to_string(),
+        ),
         SessionStatus::Error(e) => (
-            theme::danger(),
+            theme::indicator_danger(),
             (t.session_status_error)(&conversation::error_summary(e)),
         ),
-        SessionStatus::Starting => (theme::text_muted(), t.session_status_starting.to_string()),
-        SessionStatus::Closed => (theme::text_muted(), t.session_status_closed.to_string()),
+        SessionStatus::Starting => (
+            theme::indicator_idle(),
+            t.session_status_starting.to_string(),
+        ),
+        SessionStatus::Closed => (theme::indicator_idle(), t.session_status_closed.to_string()),
     };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -743,6 +865,9 @@ fn subagent_window(
     vm: &mut SessionVm,
     md_cache: &mut CommonMarkCache,
     media: &MediaCache,
+    workspace_last_edit: Option<xade_proof::LastEdit>,
+    app_started_at: time::OffsetDateTime,
+    checks_loading: bool,
 ) {
     if !vm.view_subagents {
         return;
@@ -762,8 +887,324 @@ fn subagent_window(
             );
             ui.separator();
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
-            conversation::show(ui, vm, md_cache, media, &[]);
+            conversation::show(
+                ui,
+                vm,
+                md_cache,
+                media,
+                &[],
+                workspace_last_edit,
+                app_started_at,
+                checks_loading,
+            );
             std::mem::swap(&mut vm.messages, &mut vm.subagent_msgs);
         });
     vm.view_subagents = open && vm.view_subagents;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::chat::composer::test_support;
+    use crate::chat::media::MediaCache;
+    use crate::settings::config::SendMode;
+    use crate::workspace::Env;
+    use time::OffsetDateTime;
+    use xade_core::{MultiSessionId, Role, SessionStatus};
+    use xade_runtime::ManagerCmd;
+
+    fn env<'a>(
+        tx: &'a tokio::sync::mpsc::UnboundedSender<ManagerCmd>,
+        media: &'a MediaCache,
+    ) -> Env<'a> {
+        let bridge: &'static crate::app::Bridge =
+            Box::leak(Box::new(crate::app::Bridge::for_test()));
+        Env {
+            presnap: None,
+            workspace_last_edit: None,
+            app_started_at: OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge,
+            take_local_prints: false,
+            cmd_tx: tx,
+            providers: &[],
+            fork_targets: &[],
+            send_mode: SendMode::Queue,
+            send_on_enter: false,
+            break_all: true,
+            ide_context: Some("ctx"),
+            focused: false,
+            media,
+        }
+    }
+
+    #[test]
+    fn a_local_check_starts_while_the_session_is_starting_or_error() {
+        for status in [SessionStatus::Starting, SessionStatus::Error("boom".into())] {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let media = MediaCache::default();
+            let env = env(&tx, &media);
+            let mut vm = test_support::vm(String::new());
+            vm.status = status.clone();
+            vm.run_local_check = Some(crate::app::local_check::LocalCheckRequest {
+                name: "tests".into(),
+                command: "echo hi".into(),
+                was_failed: false,
+            });
+            flush_checks_actions(&mut vm, &env);
+            assert!(
+                vm.local_check.is_some(),
+                "a local check starts in {status:?}"
+            );
+            vm.cancel_local_check();
+            assert!(vm.local_check.is_none());
+        }
+    }
+
+    #[test]
+    fn starting_a_local_check_clears_the_card_error_and_keeps_vm_error() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm(String::new());
+        vm.error = Some("api error".into());
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        });
+        vm.run_local_check = Some(crate::app::local_check::LocalCheckRequest {
+            name: "tests".into(),
+            command: "echo hi".into(),
+            was_failed: false,
+        });
+        flush_checks_actions(&mut vm, &env);
+        assert!(vm.local_check_error.is_none());
+        assert_eq!(vm.error.as_deref(), Some("api error"));
+        assert!(vm.local_check.is_some());
+        vm.cancel_local_check();
+    }
+
+    #[test]
+    fn sending_a_prompt_clears_the_card_error() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm(String::new());
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some("Run this check".into()),
+        });
+        crate::chat::composer::send_now(&mut vm, &env, "run it again".into(), None);
+        assert!(vm.local_check_error.is_none());
+    }
+
+    #[test]
+    fn ask_agent_sends_one_visible_message_and_keeps_the_draft() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("my draft".into());
+        let text = "Run this check:\n- tests: `cargo test`";
+        let names = vec!["tests".to_string()];
+        vm.ask_agent = Some((text.into(), names.clone()));
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.running_checks, names);
+        assert_eq!(vm.input, "my draft");
+        assert!(vm.scroll_to_end);
+        let user: Vec<_> = vm
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .collect();
+        assert_eq!(user.len(), 1);
+        assert_eq!(user[0].content_text, text);
+        let sent = rx.try_recv().expect("one Send");
+        match sent {
+            ManagerCmd::Send {
+                message_id,
+                session_id,
+                text: sent_text,
+                delivery,
+                context,
+            } => {
+                assert_eq!(message_id, Some(user[0].id));
+                assert_eq!(session_id, vm.session.id);
+                assert_eq!(sent_text, text);
+                assert_eq!(delivery, None);
+                assert_eq!(context.as_deref(), Some("ctx"));
+            }
+            _ => panic!("not Send"),
+        }
+        assert!(rx.try_recv().is_err(), "only one command");
+
+        // Another Run or Ask agent while the triggered checks run is dropped.
+        vm.ask_agent = Some(("run".into(), vec!["build".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert!(vm.ask_agent.is_none(), "a second request is dropped");
+        assert_eq!(vm.running_checks, names, "the first names stay");
+        assert!(rx.try_recv().is_err(), "a second request sends nothing");
+    }
+
+    #[test]
+    fn ask_agent_targets_one_member_with_send_multi_and_keeps_at_names_in_the_body() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        let multi_id = MultiSessionId::new();
+        vm.session.multi_session_id = Some(multi_id);
+        vm.session.agent_handle = Some("opus-1".into());
+        let text = "Run this check:\n- tests: `cargo test @name`";
+        let names = vec!["tests".to_string()];
+        vm.ask_agent = Some((text.into(), names.clone()));
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.input, "draft");
+        assert_eq!(vm.running_checks, names);
+        let sent = rx.try_recv().expect("one SendMulti");
+        match sent {
+            ManagerCmd::SendMulti {
+                multi_id: sent_id,
+                text: sent_text,
+                steer,
+                context,
+            } => {
+                assert_eq!(sent_id, multi_id);
+                assert_eq!(sent_text, format!("@opus-1: {text}"));
+                assert!(!steer);
+                assert_eq!(context.as_deref(), Some("ctx"));
+            }
+            _ => panic!("not SendMulti"),
+        }
+        assert!(rx.try_recv().is_err(), "no separate Send");
+        assert!(
+            vm.messages.is_empty(),
+            "the manager owns the visible message"
+        );
+    }
+
+    #[test]
+    fn ask_agent_sends_nothing_while_busy_or_without_a_member_handle() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.status = SessionStatus::Streaming;
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert_eq!(vm.input, "draft");
+        assert!(vm.ask_agent.is_none(), "the request is dropped");
+        assert!(vm.running_checks.is_empty(), "a skipped send sets no names");
+        assert!(rx.try_recv().is_err(), "busy sends nothing");
+
+        vm.status = SessionStatus::Idle;
+        vm.session.multi_session_id = Some(MultiSessionId::new());
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "no handle sends nothing");
+        assert!(vm.running_checks.is_empty(), "no handle sets no names");
+        assert!(vm.input.is_empty() || vm.input == "draft");
+    }
+
+    #[test]
+    fn ask_agent_sends_nothing_while_rewind_is_sending() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.rewind.sending = true;
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "rewind sending sends nothing");
+        assert_eq!(vm.input, "draft");
+        assert!(vm.messages.is_empty());
+        assert!(vm.ask_agent.is_none());
+        assert!(vm.running_checks.is_empty());
+    }
+
+    #[test]
+    fn ask_agent_sends_nothing_while_rewind_is_busy() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let media = MediaCache::default();
+        let env = env(&tx, &media);
+        let mut vm = test_support::vm("draft".into());
+        vm.rewind.busy = true;
+        vm.ask_agent = Some(("run".into(), vec!["tests".into()]));
+        flush_checks_actions(&mut vm, &env);
+        assert!(rx.try_recv().is_err(), "rewind busy sends nothing");
+        assert_eq!(vm.input, "draft");
+        assert!(vm.messages.is_empty());
+        assert!(vm.ask_agent.is_none());
+        assert!(vm.running_checks.is_empty());
+    }
+
+    #[test]
+    fn fix_failed_drafts_into_an_empty_composer_without_sending() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ManagerCmd>();
+        let mut vm = test_support::vm(String::new());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests (exit code 127)".into(),
+            prompt: Some(prompt.into()),
+        });
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, prompt);
+        assert!(vm.focus_input, "the composer takes focus");
+        assert!(vm.running_checks.is_empty(), "nothing was sent to spin");
+        assert!(vm.messages.is_empty());
+        assert!(rx.try_recv().is_err(), "no command was sent");
+        assert!(
+            vm.local_check_error.is_some(),
+            "the local check error stays"
+        );
+    }
+
+    #[test]
+    fn fix_failed_keeps_the_existing_draft_above_the_prompt() {
+        let mut vm = test_support::vm("my draft".into());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.local_check_error = Some(crate::app::local_check::LocalCheckError {
+            name: "tests".into(),
+            message: "Could not run tests".into(),
+            prompt: Some(prompt.into()),
+        });
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, format!("my draft\n\n{prompt}"));
+        assert!(vm.focus_input);
+        assert!(vm.local_check_error.is_some());
+    }
+
+    #[test]
+    fn fix_failed_double_click_focuses_without_duplicating_the_prompt() {
+        let mut vm = test_support::vm("my draft".into());
+        let prompt = "Fix these failed checks:\n- tests: `cargo test`\n\nRun them again.";
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        let once = vm.input.clone();
+        vm.focus_input = false;
+        vm.fix_failed = Some(prompt.into());
+        flush_fix_failed_draft(&mut vm);
+        assert_eq!(vm.input, once);
+        assert_eq!(vm.input.matches(prompt).count(), 1);
+        assert!(vm.focus_input);
+    }
+
+    #[test]
+    fn fix_failed_drops_the_draft_while_rewind_is_sending_or_busy() {
+        for (sending, busy) in [(true, false), (false, true)] {
+            let mut vm = test_support::vm("draft".into());
+            vm.rewind.sending = sending;
+            vm.rewind.busy = busy;
+            vm.fix_failed = Some("fix".into());
+            flush_fix_failed_draft(&mut vm);
+            assert_eq!(vm.input, "draft");
+            assert!(!vm.focus_input);
+            assert!(vm.fix_failed.is_none());
+        }
+    }
 }

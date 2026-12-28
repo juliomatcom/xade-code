@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -12,23 +12,28 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_broadcasts, extract_memory_tags, format_team_instructions, AgentProvider,
-    ComputerMcpSpec, Delivery, Effort, Message, ProviderEvent, Role, Session, SessionCommand,
-    SessionHandle, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TokenMeter,
+    extract_broadcasts, extract_memory_tags, is_background_result, set_subagent_shell,
+    AgentProvider, Delivery, Effort, McpSpec, Message, ProviderEvent, Role, Session,
+    SessionCommand, SessionHandle, SessionId, SessionStatus, SpawnConfig, SubagentShell, TaskEnd,
+    TokenMeter, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_MAX,
 };
 use xade_store::{WriteOp, WriterHandle};
 
+use crate::git;
+use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    format_broadcast_prompt, team_member_identity, MemberSignal, MemberSnapshot, PendingBroadcast,
-    PendingUserMsg, WaveSnapshot,
+    format_broadcast_prompt, MemberSignal, MemberSnapshot, PendingBroadcast, PendingUserMsg,
+    WaveSnapshot,
 };
 use crate::review::{
-    edit_call_paths, guest_message, guest_review_context, is_edit_tool, GuestReview,
+    call_paths, edit_call_paths, guest_message, guest_review_context, GuestReview,
 };
-use crate::team::{TeamStore, TeamStoreError};
+use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
+use crate::write_ledger::ledger;
 use crate::{AppEvent, AppEventKind, TtftEvent};
+use xade_proof::{is_edit_tool, is_shell_tool, shell_command};
 
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
 pub(crate) enum ScheduledSignal {
@@ -47,6 +52,7 @@ pub(crate) enum ActorCmd {
     /// Team user prompt tagged with manager dispatch sequence and interrupt epoch so races with
     /// `NeedsApproval` or stale `Idle` signals never drop or reorder prompts.
     SendTeamUser {
+        team_message_id: Uuid,
         text: String,
         delivery: Option<Delivery>,
         context: Option<String>,
@@ -54,13 +60,17 @@ pub(crate) enum ActorCmd {
         epoch: u64,
         snapshot: WaveSnapshot,
     },
-    /// One or more coalesced team broadcasts. Never steers: deferred back if the actor is not Idle.
+    /// One or more coalesced team broadcasts. `steer` delivers into a running turn; a
+    /// non-steering broadcast is deferred back if the actor is not Idle. `steer_enabled` adds
+    /// the steer syntax reminder to the broadcast prompt header.
     SendBroadcast {
         batch: Vec<PendingBroadcast>,
         status_summary: String,
         dispatch_seq: u64,
         epoch: u64,
         snapshot: WaveSnapshot,
+        steer: bool,
+        steer_enabled: bool,
     },
     Interrupt,
     Respond {
@@ -70,7 +80,10 @@ pub(crate) enum ActorCmd {
         updated_input: Option<String>,
     },
     SetAutoMode(bool),
-    SetComputerUse(Option<ComputerMcpSpec>),
+    SetChecksEnabled(bool),
+    /// One hidden check-only turn; no user message is stored.
+    RunChecks,
+    SetComputerUse(Option<McpSpec>),
     SetModel(String),
     SetEffort(Effort),
     Rename(String),
@@ -96,6 +109,8 @@ enum TurnBase {
 pub(crate) struct Actor {
     session: Session,
     cwd: PathBuf,
+    /// The repo root around `cwd`, once a turn has started.
+    repo: Option<PathBuf>,
     provider: Arc<dyn AgentProvider>,
     meter: Option<TokenMeter>,
     meter_epoch: tokio::time::Instant,
@@ -113,21 +128,53 @@ pub(crate) struct Actor {
     /// Auto changed on a provider that needs a new process for it.
     pending_auto: bool,
     /// What the next process gets.
-    computer_use: Option<ComputerMcpSpec>,
+    computer_use: Option<McpSpec>,
+    /// The built-in tools server for every process of this session, when supported.
+    tools: Option<McpSpec>,
     /// What the running process was started with.
-    computer_attached: Option<ComputerMcpSpec>,
+    computer_attached: Option<McpSpec>,
     /// Calls of the `computer` tool awaiting their result, which is cleaned before storing.
     computer_calls: HashSet<String>,
+    /// Tool calls whose background command the running process has not reported the end of.
+    background_tasks: HashSet<String>,
+    /// Open shell calls inside subagents, by child tool id: (parent id, command, unix millis).
+    subagent_shell_calls: HashMap<String, (String, String, i64)>,
+    /// Finished subagent shell runs, by parent tool id.
+    subagent_shell_runs: HashMap<String, Vec<SubagentShell>>,
+    /// Calls whose subagent runs cannot prove anything here (isolated or another folder).
+    isolated_calls: HashSet<String>,
     last_error: Option<String>,
     /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
     /// only.
     handoff: Option<String>,
-    /// Shared team rules and roster for a team member's first prompt.
-    team_shared: Option<String>,
-    /// The rich-output note (manager preamble) for a fresh provider conversation.
-    rich_output: Option<String>,
-    /// Whether this provider conversation started fresh (not resumed or imported).
-    fresh: bool,
+    /// The checks state in a prompt the provider has not answered yet; it becomes
+    /// `session.checks_announced` with the first output, and is dropped when none comes.
+    checks_sent: Option<bool>,
+    /// Top instructions assembled before the last spawn.
+    instructions: Option<String>,
+    /// Fixed top-instruction inputs, for the fresh gather before the first prompt.
+    instructions_fixed: Fixed,
+    /// Whether the current spawn delivered top instructions through the provider channel.
+    instructions_delivered: bool,
+    /// Whether the current spawn resumed an existing provider conversation.
+    instructions_resumed: bool,
+    /// Top-instruction text sent with an unanswered prompt (prepended or via the channel);
+    /// becomes `session.instructed_session` on the first answer and is dropped without output.
+    instructions_sent: Option<String>,
+    /// The current spawn's required prompt instructions were confirmed by output.
+    spawn_instructions_done: bool,
+    /// After a fallback respawn, later spawns of this actor also skip the instruction channel.
+    skip_instruction_channel: bool,
+    /// Whether the current spawn has produced any provider output.
+    spawn_output_seen: bool,
+    /// Stop/Close/Shutdown or a planned respawn prevents a startup fallback for this spawn.
+    spawn_retry_blocked: bool,
+    /// Prompts sent to the current child with no output yet, in order, for a startup retry.
+    pending_prompts: VecDeque<String>,
+    /// A startup error held back until we know whether the process exits and the retry works.
+    pending_error_event: Option<(String, OffsetDateTime)>,
+    /// Top-instruction read errors already shown to the user in this actor.
+    instructions_errors: HashSet<String>,
     /// The hand-off sent and not yet seen processed (no assistant output since). Put back when
     /// the turn ends first (stopped during the handshake, errored), so it is not lost.
     handoff_sent: Option<String>,
@@ -160,8 +207,8 @@ pub(crate) struct Actor {
     /// so the finalizing `AssistantText` persists above the steer in SQLite.
     pre_steer_slots: VecDeque<(i64, OffsetDateTime)>,
     memory: Option<Memory>,
-    /// True once the first prompt's team instructions and memory have been considered.
-    first_context_added: bool,
+    /// Whether the fresh gather before a session's first prompt has run.
+    first_prompt_gathered: bool,
     teams: Option<TeamStore>,
     saved_team: Option<TeamRef>,
     /// The running turn started with the user's own prompt, not a teammate's broadcast or the
@@ -182,6 +229,9 @@ pub(crate) struct Actor {
     scheduled: Option<UnboundedSender<ScheduledSignal>>,
     /// The scheduled run's prompt was sent, so the next idle or error is its turn ending.
     scheduled_sent: bool,
+    /// A provider-started turn is in flight and its first persisted message has not been marked
+    /// as starting that turn yet.
+    pending_turn_start: bool,
 }
 
 impl Actor {
@@ -194,7 +244,8 @@ impl Actor {
         handle: SessionHandle,
         next_seq: i64,
     ) -> Self {
-        let fresh = session.provider_session_id.is_none() && session.origin == SessionOrigin::Xade;
+        let instructions_delivered = handle.instructions_delivered;
+        let instructions_resumed = session.provider_session_id.is_some();
         let meter = provider
             .token_counting(&session.model_id)
             .map(TokenMeter::new);
@@ -202,6 +253,7 @@ impl Actor {
         Self {
             session,
             cwd,
+            repo: None,
             provider,
             meter,
             meter_epoch,
@@ -221,13 +273,28 @@ impl Actor {
             pending_effort: None,
             pending_auto: false,
             computer_use: None,
+            tools: None,
             computer_attached: None,
             computer_calls: HashSet::new(),
+            background_tasks: HashSet::new(),
+            subagent_shell_calls: HashMap::new(),
+            subagent_shell_runs: HashMap::new(),
+            isolated_calls: HashSet::new(),
             last_error: None,
             handoff: None,
-            team_shared: None,
-            rich_output: None,
-            fresh,
+            checks_sent: None,
+            instructions: None,
+            instructions_fixed: Fixed::default(),
+            instructions_delivered,
+            instructions_resumed,
+            instructions_sent: None,
+            spawn_instructions_done: false,
+            skip_instruction_channel: false,
+            spawn_output_seen: false,
+            spawn_retry_blocked: false,
+            pending_prompts: VecDeque::new(),
+            pending_error_event: None,
+            instructions_errors: HashSet::new(),
             handoff_sent: None,
             unstored: false,
             announce_stored: false,
@@ -237,7 +304,7 @@ impl Actor {
             has_live_text: false,
             pre_steer_slots: VecDeque::new(),
             memory: None,
-            first_context_added: false,
+            first_prompt_gathered: false,
             teams: None,
             saved_team: None,
             human_turn: false,
@@ -247,6 +314,7 @@ impl Actor {
             guest_reviews_sent: Vec::new(),
             scheduled: None,
             scheduled_sent: false,
+            pending_turn_start: false,
         }
     }
 
@@ -268,16 +336,32 @@ impl Actor {
         self
     }
 
-    /// Shared team rules and roster for a team member's first prompt.
-    pub(crate) fn with_team_shared(mut self, shared: Option<String>) -> Self {
-        self.team_shared = shared;
+    /// The top-instruction text, fixed inputs and how the spawn delivered them.
+    pub(crate) fn with_top_instructions(mut self, top: Top) -> Self {
+        self.instructions = top.text;
+        self.instructions_fixed = top.fixed;
+        self.instructions_delivered = top.delivered;
+        self.instructions_resumed = top.resumed;
+        self.instructions_errors.extend(top.reported_errors);
         self
     }
 
-    /// The rich-output note for a fresh provider conversation.
-    pub(crate) fn with_rich_output(mut self, preamble: Option<String>) -> Self {
-        self.rich_output = preamble;
-        self
+    fn spawn_instructions(&self) -> Option<String> {
+        if self.skip_instruction_channel {
+            return None;
+        }
+        self.provider
+            .supports_instructions()
+            .then(|| self.instructions.clone())
+            .flatten()
+    }
+
+    /// A failed spawn before any output can be retried once without the instruction channel.
+    fn can_retry_spawn_without_instructions(&self) -> bool {
+        self.instructions_delivered
+            && !self.spawn_output_seen
+            && !self.spawn_retry_blocked
+            && !self.skip_instruction_channel
     }
 
     /// Reviews that arrived while the session was dormant, for the first prompt.
@@ -293,9 +377,15 @@ impl Actor {
     }
 
     /// The spec the process handed to `new` was started with.
-    pub(crate) fn with_computer_use(mut self, spec: Option<ComputerMcpSpec>) -> Self {
+    pub(crate) fn with_computer_use(mut self, spec: Option<McpSpec>) -> Self {
         self.computer_use.clone_from(&spec);
         self.computer_attached = spec;
+        self
+    }
+
+    /// The built-in tools server for this session's processes.
+    pub(crate) fn with_tools(mut self, tools: Option<McpSpec>) -> Self {
+        self.tools = tools;
         self
     }
 
@@ -355,6 +445,7 @@ impl Actor {
                 break;
             }
         }
+        ledger().end_turn(self.session.id, false, SystemTime::now());
         // Whatever ended the session (close, the provider exiting or failing to restart): a
         // review still waiting for the turn to end has nowhere to go.
         self.fail_guest_reviews("The session ended before the review could be added.");
@@ -377,81 +468,6 @@ impl Actor {
             cwd: self.cwd.clone(),
             team: self.saved_team.clone(),
         }
-    }
-
-    /// Builds the first-prompt context for a provider conversation that does not exist yet.
-    /// Team members put the byte-identical shared prefix first (memory, common instructions,
-    /// team rules and roster, rich output), then the member-specific tail (identity, own block),
-    /// then history; standalone sessions keep their history, rich output and memory order.
-    /// Called once, so a resumed conversation is never told anything new.
-    async fn add_first_context(&mut self) {
-        if std::mem::replace(&mut self.first_context_added, true) {
-            return;
-        }
-        if !self.fresh {
-            return;
-        }
-        let mut memory = None;
-        if let Some(store) = self.memory.as_ref().filter(|m| m.is_enabled()) {
-            match store.note(self.place()).await {
-                Ok(note) => memory = Some(note),
-                Err(e) => self.emit(AppEventKind::Error(e)),
-            }
-        }
-        let rich_output = self.rich_output.take();
-        if self.team_shared.is_some() {
-            let (common, member) = self.team_instructions().await;
-            let handle = self.session.agent_handle.as_deref().unwrap_or("assistant");
-            let identity = team_member_identity(handle);
-            let shared = self.team_shared.take();
-            let history = self.handoff.take();
-            self.handoff = Self::join_context([
-                memory,
-                common,
-                shared,
-                rich_output,
-                Some(identity),
-                member,
-                history,
-            ]);
-        } else {
-            let history = self.handoff.take();
-            self.handoff = Self::join_context([history, rich_output, memory]);
-        }
-    }
-
-    /// The saved team's common `[Team Instructions]` block and this member's own block (found by
-    /// its handle), whether shared memory is on or not.
-    async fn team_instructions(&self) -> (Option<String>, Option<String>) {
-        let Some((teams, id)) = self
-            .teams
-            .clone()
-            .zip(self.saved_team.as_ref().map(|t| t.id))
-        else {
-            return (None, None);
-        };
-        let handle = self.session.agent_handle.clone();
-        let error = match tokio::task::spawn_blocking(move || teams.read_instructions(id)).await {
-            Ok(Ok((text, _))) => return format_team_instructions(&text, handle.as_deref()),
-            // Deleted since: the session is a one-off now.
-            Ok(Err(TeamStoreError::NotFound)) => return (None, None),
-            Ok(Err(e)) => e.to_string(),
-            Err(e) => e.to_string(),
-        };
-        self.emit(AppEventKind::Error(format!(
-            "Could not read the team instructions: {error}"
-        )));
-        (None, None)
-    }
-
-    fn join_context(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
-        let body = parts
-            .into_iter()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        (!body.is_empty()).then_some(body)
     }
 
     /// Writes the reply's memory tags that need no approval; the others wait in the message for
@@ -506,10 +522,23 @@ impl Actor {
     }
 
     fn set_status(&mut self, status: SessionStatus) {
+        let now = SystemTime::now();
         if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
             self.clear_team_turn();
         }
         self.status = status.clone();
+        match &status {
+            SessionStatus::Streaming => {
+                self.repo = git::repo_root(&self.cwd);
+                if let Some(root) = self.repo.as_deref() {
+                    ledger().begin_turn(self.session.id, root, now);
+                }
+            }
+            SessionStatus::Idle => {
+                ledger().end_turn(self.session.id, self.background > 0, now);
+            }
+            _ => {}
+        }
         if let Some(tx) = &self.status_tx {
             tx.send_replace(status.clone());
         }
@@ -567,6 +596,9 @@ impl Actor {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         }
@@ -599,6 +631,7 @@ impl Actor {
             created_at,
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 
@@ -617,6 +650,13 @@ impl Actor {
         }
     }
 
+    /// Sends a prompt to the current child and remembers it until any output arrives, for the
+    /// one startup retry without the instruction channel.
+    fn send_prompt(&mut self, prompt: String) {
+        self.pending_prompts.push_back(prompt.clone());
+        self.command(SessionCommand::SendPrompt(prompt));
+    }
+
     /// Returns false when the actor should end.
     async fn on_cmd(&mut self, cmd: ActorCmd) -> bool {
         match cmd {
@@ -631,6 +671,7 @@ impl Actor {
                     .await;
             }
             ActorCmd::SendTeamUser {
+                team_message_id,
                 text,
                 delivery,
                 context,
@@ -649,7 +690,11 @@ impl Actor {
                                 generation: *generation,
                                 session_id: self.session.id,
                                 epoch,
-                                msg: PendingUserMsg { text, context },
+                                msg: PendingUserMsg {
+                                    team_message_id,
+                                    text,
+                                    context,
+                                },
                             });
                         }
                     } else {
@@ -670,10 +715,29 @@ impl Actor {
                 dispatch_seq,
                 epoch,
                 snapshot,
+                steer,
+                steer_enabled,
             } => {
                 self.dispatch_seq = dispatch_seq;
-                // Broadcasts strictly queue and never steer: if a turn started before this arrived,
-                // hand the batch back to the manager to re-queue at the front.
+                if self.status == SessionStatus::Streaming && steer {
+                    // A steered broadcast lands inside the running turn: no new turn, no TTFT
+                    // restart, and it never counts as the human's turn.
+                    self.reserve_pre_steer_slot();
+                    let (sender_handle, display_text, prompt_text) =
+                        format_broadcast_prompt(&batch, &status_summary, true, steer_enabled);
+                    let mut msg = self.insert_message(Role::User, display_text);
+                    msg.sender_handle = Some(sender_handle);
+                    msg.tool_name = Some(Delivery::Steered.tag().to_string());
+                    self.emit(AppEventKind::MemberMessage(msg.clone()));
+                    self.store_message(msg);
+                    self.mark_sent_if_changed();
+                    self.human_turn = false;
+                    let prompt = self.build_prompt(None, prompt_text, true).await;
+                    self.send_prompt(prompt);
+                    return true;
+                }
+                // Broadcasts queue and steer only into a running turn: if a turn started before
+                // this arrived, hand the batch back to the manager to re-queue at the front.
                 if self.status != SessionStatus::Idle {
                     if let (Some((tx, generation)), Some(multi_id)) =
                         (&self.team, self.session.multi_session_id)
@@ -692,18 +756,20 @@ impl Actor {
                 self.emit(AppEventKind::Ttft(TtftEvent::Started));
                 self.start_team_turn(snapshot).await;
                 let (sender_handle, display_text, prompt_text) =
-                    format_broadcast_prompt(&batch, &status_summary);
+                    format_broadcast_prompt(&batch, &status_summary, false, steer_enabled);
                 let mut msg = self.insert_message(Role::User, display_text);
                 msg.sender_handle = Some(sender_handle);
                 self.emit(AppEventKind::MemberMessage(msg.clone()));
                 self.store_message(msg);
                 self.mark_sent_if_changed();
                 self.human_turn = false;
+                self.pending_turn_start = false;
                 self.set_status(SessionStatus::Streaming);
-                let prompt = self.build_prompt(None, prompt_text).await;
-                self.command(SessionCommand::SendPrompt(prompt));
+                let prompt = self.build_prompt(None, prompt_text, true).await;
+                self.send_prompt(prompt);
             }
             ActorCmd::Interrupt => {
+                self.spawn_retry_blocked = true;
                 if self.ttft_start.take().is_some() {
                     self.emit(AppEventKind::Ttft(TtftEvent::Cancelled));
                 }
@@ -717,6 +783,10 @@ impl Actor {
                 enable_auto,
                 updated_input,
             } => {
+                let now = SystemTime::now();
+                if allow {
+                    ledger().release(self.session.id, now);
+                }
                 if allow && enable_auto {
                     self.set_auto(true);
                 }
@@ -733,6 +803,23 @@ impl Actor {
             ActorCmd::SetAutoMode(on) => {
                 self.set_auto(on);
                 return self.apply_pending().await;
+            }
+            ActorCmd::SetChecksEnabled(on) => {
+                if self.session.checks_enabled != on {
+                    self.session.checks_enabled = on;
+                    let mut op = self.update();
+                    if let WriteOp::UpdateSession { checks_enabled, .. } = &mut op {
+                        *checks_enabled = Some(on);
+                    }
+                    self.write(op);
+                }
+            }
+            ActorCmd::RunChecks => {
+                if self.status != SessionStatus::Idle {
+                    self.emit(AppEventKind::Error("session is busy".into()));
+                    return true;
+                }
+                self.dispatch_run_checks().await;
             }
             ActorCmd::SetComputerUse(spec) => {
                 self.computer_use = spec;
@@ -776,17 +863,31 @@ impl Actor {
                 self.store_guest_reviews();
             }
             ActorCmd::Close => {
+                self.spawn_retry_blocked = true;
                 self.shutdown_child().await;
                 self.set_status(SessionStatus::Closed);
                 return false;
             }
             ActorCmd::Shutdown => {
+                self.spawn_retry_blocked = true;
                 self.shutdown_child().await;
                 self.clear_team_turn();
                 return false;
             }
         }
         true
+    }
+
+    /// Reserves a slot ahead of a steered prompt so the streaming assistant text persists above
+    /// it once finalized.
+    fn reserve_pre_steer_slot(&mut self) {
+        if self.has_live_text {
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.pre_steer_slots
+                .push_back((seq, OffsetDateTime::now_utc()));
+            self.has_live_text = false;
+        }
     }
 
     async fn dispatch_user_send(
@@ -812,15 +913,7 @@ impl Actor {
                 self.write(op);
             }
         }
-        if self.has_live_text {
-            // Reserve a slot ahead of the steered user prompt so the streaming assistant text
-            // persists above it once finalized.
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            self.pre_steer_slots
-                .push_back((seq, OffsetDateTime::now_utc()));
-            self.has_live_text = false;
-        }
+        self.reserve_pre_steer_slot();
         let mut msg = self.insert_message(Role::User, text.clone());
         if let Some(id) = message_id {
             msg.id = id;
@@ -842,10 +935,67 @@ impl Actor {
         }
         if self.status != SessionStatus::Streaming {
             self.human_turn = self.scheduled.is_none();
+            self.pending_turn_start = false;
             self.set_status(SessionStatus::Streaming);
         }
-        let prompt = self.build_prompt(context, text).await;
-        self.command(SessionCommand::SendPrompt(prompt));
+        let prompt_text = crate::file_mentions::expand_file_mentions(&text, &self.cwd);
+        let prompt = self.build_prompt(context, prompt_text, true).await;
+        self.send_prompt(prompt);
+    }
+
+    /// The provider answered, so the current conversation has received the top instructions.
+    fn confirm_instructions(&mut self) {
+        let Some(text) = self.instructions_sent.take() else {
+            return;
+        };
+        self.spawn_instructions_done = true;
+        let Some(id) = self.session.provider_session_id.clone() else {
+            self.instructions_sent = Some(text);
+            return;
+        };
+        if self.session.instructed_session.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.session.instructed_session = Some(id.clone());
+        let mut op = self.update();
+        if let WriteOp::UpdateSession {
+            instructed_session, ..
+        } = &mut op
+        {
+            *instructed_session = Some(id);
+        }
+        self.write(op);
+    }
+
+    /// The provider answered, so its conversation now knows the checks state it was sent.
+    fn confirm_checks_notice(&mut self) {
+        let Some(on) = self.checks_sent.take() else {
+            return;
+        };
+        self.session.checks_announced = on;
+        let mut op = self.update();
+        if let WriteOp::UpdateSession {
+            checks_announced, ..
+        } = &mut op
+        {
+            *checks_announced = Some(on);
+        }
+        self.write(op);
+    }
+
+    /// Sends a hidden one-shot check request; no user message is stored or shown, so the reply
+    /// extends the current turn and updates its result card's checks.
+    async fn dispatch_run_checks(&mut self) {
+        self.ttft_start = Some(tokio::time::Instant::now());
+        self.emit(AppEventKind::Ttft(TtftEvent::Started));
+        self.human_turn = false;
+        self.pending_turn_start = false;
+        self.set_status(SessionStatus::Streaming);
+        self.mark_sent_if_changed();
+        let prompt = self
+            .build_prompt(None, RUN_CHECKS_ONCE.to_string(), false)
+            .await;
+        self.send_prompt(prompt);
     }
 
     /// Stores the waiting diff reviews, if the session is idle.
@@ -915,6 +1065,7 @@ impl Actor {
             })
             .await
             .clone();
+        let announced = base.clone();
         let in_repo = base.is_some() || crate::git::is_inside_repo(&self.cwd);
         let turn = if in_repo {
             TurnBase::Repo(base)
@@ -922,6 +1073,9 @@ impl Actor {
             TurnBase::OutsideRepo
         };
         self.turn_base = Some(turn);
+        if let Some(base) = announced {
+            self.emit(AppEventKind::TurnBase(base));
+        }
         self.turn_broadcast = false;
         self.turn_used_bash = false;
         self.turn_edits.clear();
@@ -945,7 +1099,12 @@ impl Actor {
             .unwrap_or_else(|| "agent".to_string());
         let changes = match turn {
             TurnBase::Repo(Some(base)) => {
-                match timeout(Duration::from_secs(1), turn_files::since(&base, &self.cwd)).await {
+                match timeout(
+                    Duration::from_secs(1),
+                    turn_files::since_owned(&base, &self.cwd, self.session.id),
+                )
+                .await
+                {
                     Ok(diff) => {
                         let digest = if had_broadcast && !diff.commit_range_skipped {
                             let entries: Vec<(char, String)> = diff
@@ -1014,12 +1173,116 @@ impl Actor {
         });
     }
 
-    async fn build_prompt(&mut self, context: Option<String>, text: String) -> String {
+    /// Reports each distinct instruction read error once per actor.
+    fn emit_instruction_errors(&mut self, errors: Vec<String>) {
+        for error in errors {
+            if self.instructions_errors.insert(error.clone()) {
+                self.emit(AppEventKind::Error(error));
+            }
+        }
+    }
+
+    /// Reads the memory and team files once more before a conversation's first prompt, so a
+    /// change since creation lands. If the spawn used the channel, respawn with the new text;
+    /// otherwise the new text simply goes in the prompt.
+    async fn refresh_first_prompt_instructions(&mut self) {
+        let (gathered, errors) = instructions::gather(
+            self.instructions_fixed.clone(),
+            self.memory.clone(),
+            self.place(),
+            self.teams.clone(),
+            self.saved_team.clone(),
+            self.session.agent_handle.clone(),
+        )
+        .await;
+        self.emit_instruction_errors(errors);
+        if gathered == self.instructions {
+            return;
+        }
+        self.instructions = gathered;
+        if self.instructions_delivered {
+            self.respawn_with_instructions().await;
+        }
+    }
+
+    /// Respawns the fresh process with the current top instructions after a first-prompt
+    /// gather changed them through the channel.
+    async fn respawn_with_instructions(&mut self) {
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let instructions = self.spawn_instructions();
+        let cfg = SpawnConfig {
+            cwd: self.cwd.clone(),
+            model_id: self.session.model_id.clone(),
+            effort: self.session.effort,
+            auto_mode: self.session.auto_mode,
+            resume,
+            computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
+            instructions,
+        };
+        match self.provider.spawn(cfg) {
+            Ok(new) => {
+                let delivered = new.instructions_delivered;
+                let old = std::mem::replace(&mut self.handle, new);
+                self.instructions_delivered = delivered;
+                self.instructions_resumed = resumed;
+                self.spawn_instructions_done = false;
+                self.spawn_output_seen = false;
+                self.spawn_retry_blocked = false;
+                self.pending_error_event = None;
+                self.last_error = None;
+                self.computer_attached.clone_from(&self.computer_use);
+                stop_handle(old).await;
+            }
+            Err(e) => {
+                self.instructions_delivered = false;
+                self.emit(AppEventKind::Error(e.to_string()));
+            }
+        }
+    }
+
+    async fn build_prompt(
+        &mut self,
+        context: Option<String>,
+        text: String,
+        notice: bool,
+    ) -> String {
         // A CLI reads a slash command only at the very start: the hand-off waits for the next one.
         if context.is_none() && is_slash_command(&text) {
             return text;
         }
-        self.add_first_context().await;
+        if !self.first_prompt_gathered && self.session.provider_session_id.is_none() {
+            self.first_prompt_gathered = true;
+            self.refresh_first_prompt_instructions().await;
+        }
+        let has_receipt = self
+            .session
+            .provider_session_id
+            .as_deref()
+            .is_some_and(|id| self.session.instructed_session.as_deref() == Some(id));
+        let mut instructions_prompt = None;
+        if let Some(top) = self.instructions.clone() {
+            if self.provider.supports_instructions() {
+                if !self.instructions_delivered {
+                    // The spawn did not deliver through the channel: put the text in the first
+                    // real prompt of this spawn, receipt or not.
+                    if !self.spawn_instructions_done && self.instructions_sent.is_none() {
+                        self.instructions_sent = Some(top.clone());
+                        instructions_prompt = Some(top);
+                    }
+                } else if !has_receipt && self.instructions_sent.is_none() {
+                    self.instructions_sent = Some(top.clone());
+                    if self.instructions_resumed && !self.provider.instructions_apply_on_resume() {
+                        instructions_prompt = Some(top);
+                    }
+                }
+            } else if !has_receipt && self.instructions_sent.is_none() {
+                // First-message providers (Grok, Copilot) keep the per-conversation receipt.
+                self.instructions_sent = Some(top.clone());
+                instructions_prompt = Some(top);
+            }
+        }
         let handoff = self.handoff.take();
         if handoff.is_some() {
             self.handoff_sent.clone_from(&handoff);
@@ -1028,17 +1291,29 @@ impl Actor {
         let taken = std::mem::take(&mut self.pending_guest_reviews);
         let reviews = guest_review_context(&taken);
         self.guest_reviews_sent.extend(taken);
-        match (handoff, reviews, context) {
-            (None, None, None) => text,
-            (handoff, reviews, context) => [handoff, reviews, context, Some(text)]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("\n"),
+        // Tell the model the current checks state only after it changed or started off.
+        let on = self.session.checks_enabled;
+        let heard = self.checks_sent.unwrap_or(self.session.checks_announced);
+        let checks = (notice && on != heard).then(|| {
+            self.checks_sent = Some(on);
+            checks_notice(on)
+        });
+        match (instructions_prompt, handoff, reviews, context, checks) {
+            (None, None, None, None, None) => text,
+            (instructions, handoff, reviews, context, checks) => {
+                [instructions, handoff, reviews, context, checks, Some(text)]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
         }
     }
 
     fn set_auto(&mut self, on: bool) {
+        if on {
+            ledger().release(self.session.id, SystemTime::now());
+        }
         let built_for_one = self.provider.respawn_on_auto_change()
             || self.computer_attached.is_some() && self.provider.computer_use_follows_auto();
         if self.session.auto_mode != on && built_for_one {
@@ -1053,8 +1328,47 @@ impl Actor {
         self.write(op);
     }
 
-    /// Returns false when the actor should end.
+    /// Returns false when the actor should end. Holds a startup error `TurnComplete` briefly
+    /// so an error-then-exit provider can take the retry path without losing the prompt.
     async fn on_event(&mut self, ev: ProviderEvent) -> bool {
+        let mut ev = ev;
+        loop {
+            let hold = matches!(&ev, ProviderEvent::TurnComplete { is_error: true, .. })
+                && self.can_retry_spawn_without_instructions();
+            if !hold {
+                return self.process_event(ev).await;
+            }
+            let next = timeout(Duration::from_millis(250), self.handle.events.recv()).await;
+            match next {
+                Ok(Some(ProviderEvent::Exited { code })) => {
+                    // Drop the held error TurnComplete; Exited takes the startup retry path.
+                    ev = ProviderEvent::Exited { code };
+                }
+                Ok(Some(next)) => {
+                    if !self.process_event(ev).await {
+                        return false;
+                    }
+                    ev = next;
+                }
+                Ok(None) => {
+                    if !self.process_event(ev).await {
+                        return false;
+                    }
+                    self.set_status(SessionStatus::Error("provider stopped".into()));
+                    return false;
+                }
+                Err(_) => return self.process_event(ev).await,
+            }
+        }
+    }
+
+    async fn process_event(&mut self, mut ev: ProviderEvent) -> bool {
+        // A buffered error is real if the process keeps going after it.
+        if !matches!(&ev, ProviderEvent::Error(_) | ProviderEvent::Exited { .. }) {
+            if let Some((msg, at)) = self.pending_error_event.take() {
+                self.emit(AppEventKind::Provider(ProviderEvent::Error(msg), at));
+            }
+        }
         // The CLI can start a turn on its own (a finished background task or subagent), with no
         // prompt from us: output while idle means the session is working.
         if self.status == SessionStatus::Idle
@@ -1068,11 +1382,25 @@ impl Actor {
             )
         {
             self.human_turn = false;
+            self.pending_turn_start = true;
+            self.emit(AppEventKind::AutonomousTurn);
             self.set_status(SessionStatus::Streaming);
+        }
+        if matches!(
+            &ev,
+            ProviderEvent::TextDelta(_)
+                | ProviderEvent::ToolInputDelta(_)
+                | ProviderEvent::ThinkingProgress { .. }
+                | ProviderEvent::AssistantText { .. }
+                | ProviderEvent::ToolUse { .. }
+                | ProviderEvent::PermissionRequest { .. }
+        ) {
+            self.spawn_output_seen = true;
+            self.pending_prompts.clear();
         }
         // The provider answering means it processed the prompt, hand-off included.
         if matches!(
-            ev,
+            &ev,
             ProviderEvent::TextDelta(_)
                 | ProviderEvent::ToolInputDelta(_)
                 | ProviderEvent::ThinkingProgress { .. }
@@ -1081,6 +1409,8 @@ impl Actor {
         ) {
             self.handoff_sent = None;
             self.guest_reviews_sent.clear();
+            self.confirm_instructions();
+            self.confirm_checks_notice();
         }
         // TTFT ends at the first output of the turn.
         let first_output = match &ev {
@@ -1099,6 +1429,19 @@ impl Actor {
                         .duration_since(start)
                         .as_secs_f32(),
                 )));
+            }
+        }
+        if let ProviderEvent::ToolResult {
+            tool_use_id,
+            structured_json,
+            ..
+        } = &mut ev
+        {
+            if result_has_worktree_path(structured_json.as_deref()) {
+                self.subagent_shell_runs.remove(tool_use_id);
+                self.isolated_calls.insert(tool_use_id.clone());
+            } else if let Some(runs) = self.subagent_shell_runs.remove(tool_use_id) {
+                set_subagent_shell(structured_json, &runs);
             }
         }
         let mut event_at = OffsetDateTime::now_utc();
@@ -1142,12 +1485,13 @@ impl Actor {
             }
             ProviderEvent::AssistantText { text } => {
                 self.has_live_text = false;
-                let m = match self.pre_steer_slots.pop_front() {
+                let mut m = match self.pre_steer_slots.pop_front() {
                     Some((seq, created_at)) => {
                         self.message_at(Role::Assistant, text.clone(), seq, created_at)
                     }
                     None => self.insert_message(Role::Assistant, text.clone()),
                 };
+                m.starts_turn = std::mem::take(&mut self.pending_turn_start);
                 event_at = m.created_at;
                 self.store_message(m);
                 if self.team.is_some() && !extract_broadcasts(text).is_empty() {
@@ -1178,6 +1522,23 @@ impl Actor {
                 name,
                 input_json,
             } => {
+                let now = SystemTime::now();
+                if !is_shell_tool(name)
+                    && (payload_has_non_null(input_json, "isolation")
+                        || payload_has_non_null(input_json, "cwd"))
+                {
+                    self.isolated_calls.insert(tool_use_id.clone());
+                }
+                if let Some(root) = self.repo.as_deref() {
+                    ledger().begin_call(
+                        self.session.id,
+                        root,
+                        tool_use_id,
+                        call_paths(input_json, &self.cwd),
+                        None,
+                        now,
+                    );
+                }
                 self.reset_meter();
                 if self.team.is_some() {
                     if name.eq_ignore_ascii_case("bash") {
@@ -1189,6 +1550,7 @@ impl Actor {
                     }
                 }
                 let mut m = self.insert_message(Role::ToolCall, String::new());
+                m.starts_turn = std::mem::take(&mut self.pending_turn_start);
                 event_at = m.created_at;
                 m.tool_name = Some(name.clone());
                 m.tool_use_id = Some(tool_use_id.clone());
@@ -1207,6 +1569,8 @@ impl Actor {
                 is_error,
                 structured_json,
             } => {
+                let now = SystemTime::now();
+                ledger().end_call(self.session.id, tool_use_id, !is_error, now);
                 self.reset_meter();
                 if self.team.is_some() {
                     if let Some((tool, payload)) = self.turn_edit_calls.remove(tool_use_id) {
@@ -1228,6 +1592,9 @@ impl Actor {
                 } else {
                     (output.clone(), structured_json.clone())
                 };
+                if is_background_result(payload.as_deref()) {
+                    self.background_tasks.insert(tool_use_id.clone());
+                }
                 let mut m = self.insert_message(Role::ToolResult, text);
                 event_at = m.created_at;
                 m.tool_use_id = Some(tool_use_id.clone());
@@ -1235,7 +1602,8 @@ impl Actor {
                 m.is_error = *is_error;
                 self.store_message(m);
             }
-            ProviderEvent::PermissionRequest { .. } => {
+            ProviderEvent::PermissionRequest { tool_use_id, .. } => {
+                ledger().hold(self.session.id, tool_use_id);
                 self.reset_meter();
                 self.emit(AppEventKind::Provider(ev, event_at));
                 self.set_status(SessionStatus::NeedsApproval);
@@ -1243,6 +1611,10 @@ impl Actor {
             }
             ProviderEvent::TurnComplete { usage, .. } => {
                 self.ttft_start = None;
+                self.pending_turn_start = false;
+                self.subagent_shell_calls.clear();
+                self.subagent_shell_runs.clear();
+                self.isolated_calls.clear();
                 self.reset_meter();
                 self.has_live_text = false;
                 self.pre_steer_slots.clear();
@@ -1252,6 +1624,11 @@ impl Actor {
                     back.append(&mut self.pending_guest_reviews);
                     self.pending_guest_reviews = back;
                 }
+                self.checks_sent = None;
+                self.instructions_sent = None;
+                self.pending_prompts.clear();
+                // The process answered; a later exit is its normal error, never a startup retry.
+                self.spawn_retry_blocked = true;
                 if let Some(h) = self.handoff_sent.take() {
                     // The turn ended without any output: the provider may never have seen it.
                     self.handoff = Some(h);
@@ -1277,14 +1654,35 @@ impl Actor {
                 self.reset_meter();
                 tracing::warn!(session = %self.session.id.0, %msg, "provider error");
                 self.last_error = Some(msg.clone());
+                if self.can_retry_spawn_without_instructions() {
+                    self.pending_error_event = Some((msg.clone(), event_at));
+                    return true;
+                }
             }
             ProviderEvent::Exited { code } => {
-                self.ttft_start = None;
-                self.reset_meter();
+                self.pending_turn_start = false;
                 let msg = self
                     .last_error
                     .take()
                     .unwrap_or_else(|| format!("provider exited (code {code:?})"));
+                if self.can_retry_spawn_without_instructions() {
+                    self.pending_error_event = None;
+                    tracing::warn!(
+                        session = %self.session.id.0,
+                        error = %msg,
+                        "provider exited before any output; retrying without top instructions in the channel"
+                    );
+                    if self.retry_spawn_without_instructions().await.is_ok() {
+                        self.resend_pending_prompts();
+                        return true;
+                    }
+                }
+                self.ttft_start = None;
+                self.reset_meter();
+                self.background_tasks.clear();
+                if let Some((err, at)) = self.pending_error_event.take() {
+                    self.emit(AppEventKind::Provider(ProviderEvent::Error(err), at));
+                }
                 self.emit(AppEventKind::Provider(ev, event_at));
                 self.set_status(SessionStatus::Error(msg));
                 return false;
@@ -1300,10 +1698,14 @@ impl Actor {
                 return true;
             }
             ProviderEvent::BackgroundAgents { running } => {
+                let now = SystemTime::now();
                 if *running == self.background {
                     return true;
                 }
                 self.background = *running;
+                if self.background == 0 && self.status == SessionStatus::Idle {
+                    ledger().end_turn(self.session.id, false, now);
+                }
                 if let (Some((tx, generation)), Some(multi_id)) =
                     (&self.team, self.session.multi_session_id)
                 {
@@ -1316,7 +1718,100 @@ impl Actor {
                 }
             }
             ProviderEvent::ThinkingProgress { .. } => self.reset_meter(),
-            ProviderEvent::Status(_) | ProviderEvent::Subagent { .. } => {}
+            ProviderEvent::TaskEnded { tool_use_id, end } => {
+                self.background_tasks.remove(tool_use_id);
+                self.save_task_end(tool_use_id.clone(), *end);
+            }
+            ProviderEvent::Subagent {
+                parent_tool_use_id,
+                event,
+            } => {
+                let now = SystemTime::now();
+                match event.as_ref() {
+                    ProviderEvent::ToolUse {
+                        tool_use_id,
+                        name,
+                        input_json,
+                    } => {
+                        if let Some(root) = self.repo.as_deref() {
+                            ledger().begin_call(
+                                self.session.id,
+                                root,
+                                tool_use_id,
+                                call_paths(input_json, &self.cwd),
+                                Some(parent_tool_use_id.as_str()),
+                                now,
+                            );
+                        }
+                        if !is_shell_tool(name) {
+                            if payload_has_non_null(input_json, "isolation")
+                                || payload_has_non_null(input_json, "cwd")
+                                || self.isolated_calls.contains(parent_tool_use_id)
+                            {
+                                self.isolated_calls.insert(tool_use_id.clone());
+                            }
+                        } else if !self.isolated_calls.contains(parent_tool_use_id) {
+                            if let Ok(payload) =
+                                serde_json::from_str::<serde_json::Value>(input_json)
+                            {
+                                let background = payload
+                                    .get("run_in_background")
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(true);
+                                if !background {
+                                    if let Some(command) = shell_command(&payload) {
+                                        self.subagent_shell_calls.insert(
+                                            tool_use_id.clone(),
+                                            (
+                                                parent_tool_use_id.clone(),
+                                                command.to_string(),
+                                                now_millis(),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ProviderEvent::ToolResult {
+                        tool_use_id,
+                        output,
+                        is_error,
+                        structured_json,
+                    } => {
+                        ledger().end_call(self.session.id, tool_use_id, !is_error, now);
+                        if let Some((parent, command, started_at)) =
+                            self.subagent_shell_calls.remove(tool_use_id)
+                        {
+                            if !is_background_result(structured_json.as_deref()) {
+                                let (output, cut) = tail_output(output, SUBAGENT_OUTPUT_MAX);
+                                let runs = self.subagent_shell_runs.entry(parent).or_default();
+                                runs.push(SubagentShell {
+                                    command,
+                                    started_at,
+                                    is_error: *is_error,
+                                    output,
+                                    cut,
+                                });
+                                limit_subagent_runs(runs);
+                            }
+                        }
+                        if result_has_worktree_path(structured_json.as_deref()) {
+                            self.subagent_shell_runs.remove(tool_use_id);
+                            self.isolated_calls.insert(tool_use_id.clone());
+                        } else if let Some(nested) = self.subagent_shell_runs.remove(tool_use_id) {
+                            let runs = self
+                                .subagent_shell_runs
+                                .entry(parent_tool_use_id.clone())
+                                .or_default();
+                            runs.extend(nested);
+                            limit_subagent_runs(runs);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ProviderEvent::Status(_) => {}
         }
         self.emit(AppEventKind::Provider(ev, event_at));
         true
@@ -1341,7 +1836,19 @@ impl Actor {
             .unwrap_or_else(|| self.session.model_id.clone());
         let effort = self.pending_effort.take().unwrap_or(self.session.effort);
         self.background = 0;
+        let (gathered, errors) = instructions::gather(
+            self.instructions_fixed.clone(),
+            self.memory.clone(),
+            self.place(),
+            self.teams.clone(),
+            self.saved_team.clone(),
+            self.session.agent_handle.clone(),
+        )
+        .await;
+        self.emit_instruction_errors(errors);
+        self.instructions = gathered;
         self.shutdown_child().await;
+        self.stop_background_tasks();
         self.session.model_id = model_id.clone();
         self.session.effort = effort;
         let mut op = self.update();
@@ -1355,17 +1862,29 @@ impl Actor {
             *e = Some(effort);
         }
         self.write(op);
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let instructions = self.spawn_instructions();
         let cfg = SpawnConfig {
             cwd: self.cwd.clone(),
             model_id,
             effort,
             auto_mode: self.session.auto_mode,
-            resume: self.session.provider_session_id.clone(),
+            resume,
             computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
+            instructions,
         };
         self.computer_attached.clone_from(&self.computer_use);
         match self.provider.spawn(cfg) {
             Ok(h) => {
+                self.instructions_delivered = h.instructions_delivered;
+                self.instructions_resumed = resumed;
+                self.spawn_instructions_done = false;
+                self.spawn_output_seen = false;
+                self.spawn_retry_blocked = false;
+                self.pending_error_event = None;
+                self.last_error = None;
                 self.handle = h;
                 true
             }
@@ -1373,6 +1892,86 @@ impl Actor {
                 self.set_status(SessionStatus::Error(e.to_string()));
                 false
             }
+        }
+    }
+
+    fn save_task_end(&self, tool_use_id: String, end: TaskEnd) {
+        self.write(WriteOp::SetBackgroundEnd {
+            session_id: self.session.id,
+            tool_use_id,
+            end,
+        });
+    }
+
+    /// The replaced child took its background commands with it, and its own reports of that
+    /// were dropped while it shut down.
+    fn stop_background_tasks(&mut self) {
+        self.subagent_shell_calls.clear();
+        self.subagent_shell_runs.clear();
+        self.isolated_calls.clear();
+        for tool_use_id in std::mem::take(&mut self.background_tasks) {
+            let end = TaskEnd::Stopped;
+            self.save_task_end(tool_use_id.clone(), end);
+            self.emit(AppEventKind::Provider(
+                ProviderEvent::TaskEnded { tool_use_id, end },
+                OffsetDateTime::now_utc(),
+            ));
+        }
+    }
+
+    /// Starts one replacement process without the top-instruction channel after a child died
+    /// before any output. Later spawns of this actor skip the channel too.
+    async fn retry_spawn_without_instructions(&mut self) -> Result<(), String> {
+        self.skip_instruction_channel = true;
+        let resume = self.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let cfg = SpawnConfig {
+            cwd: self.cwd.clone(),
+            model_id: self.session.model_id.clone(),
+            effort: self.session.effort,
+            auto_mode: self.session.auto_mode,
+            resume,
+            computer_use: self.computer_use.clone(),
+            tools: self.tools.clone(),
+            instructions: None,
+        };
+        let handle = self.provider.spawn(cfg).map_err(|e| e.to_string())?;
+        self.handle = handle;
+        self.instructions_delivered = false;
+        self.instructions_resumed = resumed;
+        self.spawn_instructions_done = false;
+        self.spawn_output_seen = false;
+        self.spawn_retry_blocked = false;
+        self.pending_error_event = None;
+        self.last_error = None;
+        self.computer_attached.clone_from(&self.computer_use);
+        Ok(())
+    }
+
+    /// Replays the exact unanswered prompts to the replacement child, adding the top
+    /// instructions in front of the first real prompt when this spawn needs them and they are
+    /// not already present there.
+    fn resend_pending_prompts(&mut self) {
+        let prompts: Vec<String> = self.pending_prompts.drain(..).collect();
+        if prompts.is_empty() {
+            return;
+        }
+        let mut needs_instructions = if self.provider.supports_instructions() {
+            true
+        } else {
+            !instructions::has_receipt(&self.session)
+        };
+        for mut prompt in prompts {
+            if needs_instructions && !is_slash_command(&prompt) {
+                if let Some(top) = self.instructions.as_deref() {
+                    if !prompt.starts_with(top) {
+                        prompt = format!("{top}\n{prompt}");
+                    }
+                    self.instructions_sent = Some(top.to_string());
+                }
+                needs_instructions = false;
+            }
+            self.command(SessionCommand::SendPrompt(prompt));
         }
     }
 
@@ -1390,6 +1989,67 @@ impl Actor {
         .await;
     }
 }
+
+fn now_millis() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+fn payload_has_non_null(input_json: &str, key: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input_json)
+        .ok()
+        .and_then(|input| input.get(key).cloned())
+        .is_some_and(|value| !value.is_null())
+}
+
+fn result_has_worktree_path(structured_json: Option<&str>) -> bool {
+    structured_json
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|value| value.get("worktreePath").cloned())
+        .is_some_and(|path| !path.is_null())
+}
+
+fn tail_output(output: &str, max: usize) -> (String, bool) {
+    if output.len() <= max {
+        return (output.to_string(), false);
+    }
+    let mut at = output.len() - max;
+    while at < output.len() && !output.is_char_boundary(at) {
+        at += 1;
+    }
+    (output[at..].to_string(), true)
+}
+
+fn limit_subagent_runs(runs: &mut Vec<SubagentShell>) {
+    if runs.len() > SUBAGENT_SHELL_MAX {
+        let drop = runs.len() - SUBAGENT_SHELL_MAX;
+        runs.drain(..drop);
+    }
+}
+
+/// Asks a replaced child to stop and waits (bounded) for its `Exited`.
+async fn stop_handle(mut handle: SessionHandle) {
+    let _ = handle.commands.send(SessionCommand::Shutdown);
+    let _ = timeout(Duration::from_secs(8), async {
+        while let Some(ev) = handle.events.recv().await {
+            if matches!(ev, ProviderEvent::Exited { .. }) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+/// One-line checks state, sent once with the next message after a change.
+fn checks_notice(on: bool) -> String {
+    if on {
+        "[Xade: checks are now on]".to_string()
+    } else {
+        "[Xade: checks are now off]".to_string()
+    }
+}
+
+/// One-shot check request from the result card, overriding checks off for this turn only.
+const RUN_CHECKS_ONCE: &str = "[Xade: run the smallest relevant checks for the current changes once, even if checks are off. End this reply with a ```checks block of what you actually ran this turn using pass/fail/skip rows (not `off`); checks stay off afterwards.]";
 
 /// `/name` or `/plugin:name` first, as opposed to a message that starts with a path.
 fn is_slash_command(text: &str) -> bool {
@@ -1467,6 +2127,9 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1481,6 +2144,7 @@ mod tests {
         let handle = SessionHandle {
             commands: cmd_tx,
             events: ev_rx,
+            instructions_delivered: false,
         };
         let mut actor = Actor::new(
             session,
@@ -1551,6 +2215,177 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn steered_broadcast_persists_below_streaming_text_and_clears_human_turn() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor
+            .on_cmd(ActorCmd::Send("initial".into(), None, None, None))
+            .await;
+        assert!(actor.human_turn);
+        actor
+            .on_event(ProviderEvent::TextDelta("before steer".into()))
+            .await;
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "adjust the current work".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: String::new(),
+                dispatch_seq: 1,
+                epoch: 0,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert!(!actor.human_turn);
+        assert!(actor.ttft_start.is_none());
+        let mut steered_msg = None;
+        while let Ok(ev) = out_rx.try_recv() {
+            if let AppEventKind::MemberMessage(m) = ev.kind {
+                steered_msg = Some(m);
+            }
+        }
+        assert_eq!(
+            steered_msg.and_then(|m| m.tool_name),
+            Some(Delivery::Steered.tag().to_string())
+        );
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "before steer".into(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "after steer".into(),
+            })
+            .await;
+        actor.on_event(turn_complete()).await;
+        crate::flush(&actor.writer).await;
+        let (_, msgs) = reader.load_session(sid).await.unwrap();
+        let summary: Vec<(Role, &str)> = msgs
+            .iter()
+            .map(|m| (m.role, m.content_text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Role::User, "initial"),
+                (Role::Assistant, "before steer"),
+                (Role::User, "adjust the current work"),
+                (Role::Assistant, "after steer"),
+            ]
+        );
+        assert!(msgs[1].seq < msgs[2].seq);
+        assert_eq!(msgs[2].tool_name.as_deref(), Some(Delivery::Steered.tag()));
+        assert_eq!(msgs[2].sender_handle.as_deref(), Some("peer"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn idle_actor_steered_broadcast_starts_a_normal_turn() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "after finish".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: "peer".into(),
+                dispatch_seq: 1,
+                epoch: 0,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert_eq!(actor.status, SessionStatus::Streaming);
+        assert!(actor.ttft_start.is_some());
+        assert!(actor
+            .pending_prompts
+            .back()
+            .is_some_and(|p| p.starts_with("[Team broadcast |")));
+        let mut messages = Vec::new();
+        while let Ok(ev) = out_rx.try_recv() {
+            if let AppEventKind::MemberMessage(m) = ev.kind {
+                messages.push(m);
+            }
+        }
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tool_name, None);
+        crate::flush(&actor.writer).await;
+        let (_, stored) = reader.load_session(sid).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].role, Role::User);
+        assert_eq!(stored[0].tool_name, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn needs_approval_actor_defers_steered_broadcast_without_storing() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor.status = SessionStatus::NeedsApproval;
+        let (team_tx, mut team_rx) = mpsc::unbounded_channel();
+        actor.team = Some((team_tx, 3));
+        actor.session.multi_session_id = Some(xade_core::MultiSessionId::new());
+        let snapshot = crate::multi::wave_snapshot();
+        snapshot.set(None).unwrap();
+        let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
+            sender_handle: "peer".into(),
+            targets: Vec::new(),
+            content: "wait for approval".into(),
+            digest: None,
+        }];
+        actor
+            .on_cmd(ActorCmd::SendBroadcast {
+                batch,
+                status_summary: "peer".into(),
+                dispatch_seq: 1,
+                epoch: 7,
+                snapshot,
+                steer: true,
+                steer_enabled: true,
+            })
+            .await;
+        assert_eq!(actor.status, SessionStatus::NeedsApproval);
+        assert!(actor.ttft_start.is_none());
+        let signal = team_rx.try_recv().expect("deferred signal");
+        assert!(
+            matches!(
+                signal,
+                MemberSignal::BroadcastDeferred {
+                    epoch: 7,
+                    batch,
+                    ..
+                } if batch.len() == 1 && batch[0].content == "wait for approval"
+            ),
+            "unexpected signal"
+        );
+        while let Ok(ev) = out_rx.try_recv() {
+            assert!(!matches!(ev.kind, AppEventKind::MemberMessage(_)));
+        }
+        crate::flush(&actor.writer).await;
+        assert!(reader.load_session(sid).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     struct FakeProvider {
         spawns: std::sync::Mutex<usize>,
     }
@@ -1578,7 +2413,11 @@ mod tests {
                 }
             }
         });
-        SessionHandle { commands, events }
+        SessionHandle {
+            commands,
+            events,
+            instructions_delivered: false,
+        }
     }
 
     impl AgentProvider for FakeProvider {
@@ -1663,6 +2502,9 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1692,6 +2534,547 @@ mod tests {
             is_error: false,
             interrupted: false,
         }
+    }
+
+    fn sub_tool(parent: &str, id: &str, name: &str, input: &str) -> ProviderEvent {
+        ProviderEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(ProviderEvent::ToolUse {
+                tool_use_id: id.into(),
+                name: name.into(),
+                input_json: input.into(),
+            }),
+        }
+    }
+
+    fn sub_result(
+        parent: &str,
+        id: &str,
+        output: &str,
+        is_error: bool,
+        structured: Option<&str>,
+    ) -> ProviderEvent {
+        ProviderEvent::Subagent {
+            parent_tool_use_id: parent.into(),
+            event: Box::new(ProviderEvent::ToolResult {
+                tool_use_id: id.into(),
+                output: output.into(),
+                is_error,
+                structured_json: structured.map(str::to_string),
+            }),
+        }
+    }
+
+    async fn provider_results(
+        out_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    ) -> Vec<(String, Option<String>)> {
+        let mut results = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            if let AppEventKind::Provider(
+                ProviderEvent::ToolResult {
+                    tool_use_id,
+                    structured_json,
+                    ..
+                },
+                _,
+            ) = e.kind
+            {
+                results.push((tool_use_id, structured_json));
+            }
+        }
+        results
+    }
+
+    async fn stored_payload(
+        actor: &Actor,
+        reader: &StoreReader,
+        tool_use_id: &str,
+    ) -> Option<String> {
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(actor.session.id).await.unwrap();
+        messages
+            .iter()
+            .find(|m| m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id))
+            .and_then(|m| m.tool_payload_json.clone())
+    }
+
+    #[tokio::test]
+    async fn foreground_subagent_shell_runs_reach_the_stored_row_and_emitted_result() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "task-1".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "task-1",
+                "sh-1",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result(
+                "task-1",
+                "sh-1",
+                "test result: ok. 5 passed; 0 failed",
+                false,
+                None,
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "task-1".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, emitted_payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "task-1")
+            .expect("emitted result");
+        let runs = xade_core::subagent_shell(emitted_payload.as_deref());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].command, "cargo test");
+        assert_eq!(runs[0].output, "test result: ok. 5 passed; 0 failed");
+        assert!(!runs[0].is_error && !runs[0].cut && runs[0].started_at > 0);
+
+        let stored = stored_payload(&actor, &reader, "task-1")
+            .await
+            .expect("stored payload");
+        assert_eq!(xade_core::subagent_shell(Some(&stored)), runs);
+        actor.on_event(turn_complete()).await;
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn nested_subagent_shell_runs_reach_the_top_level_result() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool("outer", "inner-task", "Task", "{}"))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "inner-task",
+                "sh-nested",
+                "Bash",
+                r#"{"command":"cargo fmt --check"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner-task", "sh-nested", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result("outer", "inner-task", "done", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].command, "cargo fmt --check");
+        let stored = stored_payload(&actor, &reader, "outer")
+            .await
+            .expect("stored outer payload");
+        assert_eq!(xade_core::subagent_shell(Some(&stored)), runs);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn isolated_and_other_folder_subagent_runs_are_not_recorded() {
+        for (parent, input) in [
+            ("task-iso", r#"{"isolation":"worktree"}"#),
+            ("task-cwd", r#"{"cwd":"/tmp/other"}"#),
+        ] {
+            let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+            actor
+                .on_event(ProviderEvent::ToolUse {
+                    tool_use_id: parent.into(),
+                    name: "Task".into(),
+                    input_json: input.into(),
+                })
+                .await;
+            assert!(actor.isolated_calls.contains(parent));
+            actor
+                .on_event(sub_tool(
+                    parent,
+                    "sh-1",
+                    "Bash",
+                    r#"{"command":"cargo test"}"#,
+                ))
+                .await;
+            actor
+                .on_event(sub_result(parent, "sh-1", "ok", false, None))
+                .await;
+            actor
+                .on_event(ProviderEvent::ToolResult {
+                    tool_use_id: parent.into(),
+                    output: "done".into(),
+                    is_error: false,
+                    structured_json: None,
+                })
+                .await;
+            let emitted = provider_results(&mut out_rx).await;
+            let (_, payload) = emitted
+                .iter()
+                .find(|(id, _)| id == parent)
+                .expect("emitted result");
+            assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+            let stored = stored_payload(&actor, &reader, parent).await;
+            assert!(xade_core::subagent_shell(stored.as_deref()).is_empty());
+            drop(actor);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_nested_isolated_subagent_does_not_take_its_siblings_runs() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "outer".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "inner",
+                "Task",
+                r#"{"isolation":"worktree"}"#,
+            ))
+            .await;
+        assert!(actor.isolated_calls.contains("inner"));
+        actor
+            .on_event(sub_tool(
+                "inner",
+                "sh-inner",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner", "sh-inner", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result("outer", "inner", "done", false, None))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "sh-sibling",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("outer", "sh-sibling", "ok", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].command, "cargo build");
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worktree_path_results_drop_their_subagent_runs() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "outer".into(),
+                name: "Task".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        actor
+            .on_event(sub_tool(
+                "outer",
+                "sh-1",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("outer", "sh-1", "ok", false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: Some(r#"{"worktreePath":"/tmp/wt"}"#.into()),
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted result");
+        let value: serde_json::Value =
+            serde_json::from_str(payload.as_deref().expect("payload")).unwrap();
+        assert_eq!(value["worktreePath"], "/tmp/wt");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        let stored = stored_payload(&actor, &reader, "outer")
+            .await
+            .expect("stored payload");
+        assert!(xade_core::subagent_shell(Some(&stored)).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool("outer", "inner", "Task", "{}"))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "inner",
+                "sh-inner",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("inner", "sh-inner", "ok", false, None))
+            .await;
+        actor
+            .on_event(sub_result(
+                "outer",
+                "inner",
+                "done",
+                false,
+                Some(r#"{"worktreePath":"/tmp/wt"}"#),
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "outer".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "outer")
+            .expect("emitted outer result");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn background_subagent_shell_runs_are_skipped() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "bg-call",
+                "Bash",
+                r#"{"command":"cargo test","run_in_background":true}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "bg-result",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result(
+                "parent",
+                "bg-result",
+                "launched",
+                false,
+                Some(r#"{"backgroundTaskId":"b1"}"#),
+            ))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "parent".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "parent")
+            .expect("emitted parent result");
+        assert!(xade_core::subagent_shell(payload.as_deref()).is_empty());
+        let stored = stored_payload(&actor, &reader, "parent").await;
+        assert!(xade_core::subagent_shell(stored.as_deref()).is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn subagent_shell_runs_keep_the_newest_ten_and_cut_long_multibyte_output() {
+        let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
+        for i in 0..12 {
+            let id = format!("sh-{i}");
+            actor
+                .on_event(sub_tool(
+                    "parent",
+                    &id,
+                    "Bash",
+                    &format!(r#"{{"command":"echo {i}"}}"#),
+                ))
+                .await;
+            actor
+                .on_event(sub_result("parent", &id, "ok", false, None))
+                .await;
+        }
+        let long = "€".repeat(2000);
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "sh-long",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "sh-long", &long, false, None))
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "parent".into(),
+                output: "done".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        let (_, payload) = emitted
+            .iter()
+            .find(|(id, _)| id == "parent")
+            .expect("emitted parent result");
+        let runs = xade_core::subagent_shell(payload.as_deref());
+        assert_eq!(runs.len(), 10);
+        assert_eq!(runs[0].command, "echo 3");
+        assert_eq!(runs.last().unwrap().command, "cargo test");
+        let cut = runs.last().unwrap();
+        assert!(cut.cut);
+        assert!(cut.output.len() <= xade_core::SUBAGENT_OUTPUT_MAX);
+        assert!(cut.output.starts_with('€'));
+        assert!(cut.output.chars().all(|c| c == '€'));
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn subagent_shell_maps_clear_on_turn_complete_and_child_replacement() {
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "open-sh",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "done-sh",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "done-sh", "ok", false, None))
+            .await;
+        assert!(!actor.subagent_shell_calls.is_empty());
+        assert!(!actor.subagent_shell_runs.is_empty());
+        actor.on_event(turn_complete()).await;
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "open-sh",
+                "Bash",
+                r#"{"command":"cargo test"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_tool(
+                "parent",
+                "done-sh",
+                "Bash",
+                r#"{"command":"cargo build"}"#,
+            ))
+            .await;
+        actor
+            .on_event(sub_result("parent", "done-sh", "ok", false, None))
+            .await;
+        assert!(!actor.subagent_shell_calls.is_empty());
+        assert!(!actor.subagent_shell_runs.is_empty());
+        actor.stop_background_tasks();
+        assert!(actor.subagent_shell_calls.is_empty());
+        assert!(actor.subagent_shell_runs.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_result_without_subagent_runs_keeps_its_json_unchanged() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let original = r#"{"content":[1],"k":2}"#.to_string();
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "plain".into(),
+                output: "ok".into(),
+                is_error: false,
+                structured_json: Some(original.clone()),
+            })
+            .await;
+        let emitted = provider_results(&mut out_rx).await;
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].1.as_deref(), Some(original.as_str()));
+        let stored = stored_payload(&actor, &reader, "plain").await;
+        assert_eq!(stored.as_deref(), Some(original.as_str()));
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1733,6 +3116,75 @@ mod tests {
         assert_eq!(provider.spawns(), 0);
         actor.on_event(turn_complete()).await;
         assert_eq!(provider.spawns(), 1);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn run_in_background(actor: &mut Actor, tool_use_id: &str) {
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                output: String::new(),
+                is_error: false,
+                structured_json: Some(r#"{"backgroundTaskId":"b1"}"#.into()),
+            })
+            .await;
+    }
+
+    /// The ends emitted so far, and those stored on the session's results.
+    async fn task_ends(
+        actor: &Actor,
+        out_rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        reader: &StoreReader,
+    ) -> (Vec<(String, TaskEnd)>, Vec<String>) {
+        let mut emitted = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            if let AppEventKind::Provider(ProviderEvent::TaskEnded { tool_use_id, end }, _) = e.kind
+            {
+                emitted.push((tool_use_id, end));
+            }
+        }
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(actor.session.id).await.unwrap();
+        let stored = messages
+            .iter()
+            .filter_map(|m| {
+                let payload: serde_json::Value =
+                    serde_json::from_str(m.tool_payload_json.as_deref()?).ok()?;
+                let end = payload.get(xade_core::BACKGROUND_END_KEY)?.as_str()?;
+                Some(end.to_string())
+            })
+            .collect();
+        (emitted, stored)
+    }
+
+    #[tokio::test]
+    async fn a_background_end_is_saved_and_emitted() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        run_in_background(&mut actor, "call-1").await;
+        actor
+            .on_event(ProviderEvent::TaskEnded {
+                tool_use_id: "call-1".into(),
+                end: TaskEnd::Failed,
+            })
+            .await;
+        let (emitted, stored) = task_ends(&actor, &mut out_rx, &reader).await;
+        assert_eq!(emitted, [("call-1".to_string(), TaskEnd::Failed)]);
+        assert_eq!(stored, ["failed"]);
+        assert!(actor.background_tasks.is_empty());
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_respawn_stops_the_running_background_commands() {
+        let (mut actor, provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        run_in_background(&mut actor, "call-1").await;
+        actor.on_cmd(ActorCmd::SetModel("other".into())).await;
+        assert_eq!(provider.spawns(), 1);
+        let (emitted, stored) = task_ends(&actor, &mut out_rx, &reader).await;
+        assert_eq!(emitted, [("call-1".to_string(), TaskEnd::Stopped)]);
+        assert_eq!(stored, ["stopped"]);
         drop(actor);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1909,6 +3361,46 @@ mod tests {
             drop(actor);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_marks_first_persisted_message_after_text_delta() {
+        let (mut actor, _provider, mut out_rx, reader, dir) = actor_with_fake().await;
+        let sid = actor.session.id;
+        actor
+            .on_event(ProviderEvent::TextDelta("streaming".into()))
+            .await;
+        let mut order = Vec::new();
+        while let Ok(e) = out_rx.try_recv() {
+            match e.kind {
+                AppEventKind::AutonomousTurn => order.push("autonomous"),
+                AppEventKind::Status(SessionStatus::Streaming) => order.push("streaming"),
+                AppEventKind::Provider(ProviderEvent::TextDelta(_), _) => order.push("delta"),
+                _ => {}
+            }
+        }
+        assert_eq!(order, ["autonomous", "streaming", "delta"]);
+
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "done".into(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::AssistantText {
+                text: "more".into(),
+            })
+            .await;
+        crate::flush(&actor.writer).await;
+        let (_, messages) = reader.load_session(sid).await.unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].starts_turn, "the first message starts the turn");
+        assert!(
+            !messages[1].starts_turn,
+            "later messages in the same turn do not start it"
+        );
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn ttft_events(out_rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> Vec<TtftEvent> {
@@ -2171,6 +3663,7 @@ mod tests {
     async fn ttft_is_measured_for_a_first_turn_started_by_a_broadcast() {
         let (mut actor, _provider, mut out_rx, _reader, dir) = actor_with_fake().await;
         let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "hello".into(),
@@ -2185,6 +3678,8 @@ mod tests {
                 dispatch_seq: 1,
                 epoch: 0,
                 snapshot,
+                steer: false,
+                steer_enabled: false,
             })
             .await;
         assert!(actor.ttft_start.is_some());
@@ -2273,5 +3768,87 @@ mod tests {
             drop(actor);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[tokio::test]
+    async fn a_tools_call_owns_the_file_it_writes() {
+        use crate::write_ledger::Owner;
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let root = crate::git::repo_root(&dir).unwrap();
+        let file = root.join("edited.txt");
+        let me = actor.session.id;
+        let other = SessionId::new();
+        let since = SystemTime::now();
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "call-1".into(),
+                name: "Edit".into(),
+                input_json: serde_json::json!({ "file_path": file }).to_string(),
+            })
+            .await;
+        std::fs::write(&file, "new").unwrap();
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "call-1".into(),
+                output: "ok".into(),
+                is_error: false,
+                structured_json: None,
+            })
+            .await;
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Own);
+        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Other);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_denied_permission_leaves_no_window() {
+        use crate::write_ledger::Owner;
+        let (mut actor, _provider, _out_rx, _reader, dir) = actor_with_fake().await;
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let root = crate::git::repo_root(&dir).unwrap();
+        let file = root.join("denied.txt");
+        let me = actor.session.id;
+        let other = SessionId::new();
+        let since = SystemTime::now();
+        actor
+            .on_event(ProviderEvent::ToolUse {
+                tool_use_id: "call-1".into(),
+                name: "Edit".into(),
+                input_json: serde_json::json!({ "file_path": file }).to_string(),
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::PermissionRequest {
+                request_id: "request-1".into(),
+                tool_use_id: "call-1".into(),
+                tool_name: "Edit".into(),
+                input_json: "{}".into(),
+            })
+            .await;
+        ledger().begin_turn(other, &root, SystemTime::now());
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Unknown);
+        actor
+            .on_cmd(ActorCmd::Respond {
+                request_id: "request-1".into(),
+                allow: false,
+                enable_auto: false,
+                updated_input: None,
+            })
+            .await;
+        actor
+            .on_event(ProviderEvent::ToolResult {
+                tool_use_id: "call-1".into(),
+                output: "denied".into(),
+                is_error: true,
+                structured_json: None,
+            })
+            .await;
+        assert_eq!(ledger().owner(me, &root, &file, since), Owner::Unknown);
+        assert_eq!(ledger().owner(other, &root, &file, since), Owner::Unknown);
+        drop(actor);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

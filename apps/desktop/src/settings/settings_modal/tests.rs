@@ -77,7 +77,8 @@ fn the_default_draft_is_valid_and_builds_the_default_config() {
 #[test]
 fn a_draft_of_any_config_builds_that_config() {
     let cfg = Config::parse(
-        r##"{"font_size": 15.5, "send_while_running": "steer", "rich_output_prompt": null,
+        r##"{"font_size": 15.5, "send_while_running": "steer",
+        "team_send_while_running": "steer",
         "terminal_shell": "/bin/zsh", "remote": {"worker_url": ""},
         "voice": {"cli_path": "/x/whisper-cli", "language": "es"},
         "theme_light": {"accent": "#010203"}, "shortcuts": {"new_session": "cmd+alt+n"}}"##,
@@ -97,12 +98,12 @@ fn reset_puts_a_setting_back_and_the_changed_mark_follows() {
     draft.cfg.send_while_running = SendMode::Steer;
     draft.cfg.local_ai_disabled_tools.push("x".into());
     *draft.text_mut("editor.tab_size") = "8".into();
-    draft.cfg.rich_output_prompt = None;
+    draft.cfg.checks_by_default = false;
     for s in [
         Setting::SendWhileRunning,
         Setting::DisabledTools,
         Setting::TabSize,
-        Setting::RichOutputPrompt,
+        Setting::ChecksByDefault,
     ] {
         assert!(!draft.same(s, &defaults), "{s:?} changed");
         draft.reset(s, &defaults);
@@ -133,30 +134,27 @@ fn colors_and_shortcuts_reset_one_at_a_time_or_a_whole_preset() {
 }
 
 #[test]
+fn team_send_while_running_draft_round_trips_and_resets() {
+    let defaults = Draft::from_config(&Config::default());
+    let mut draft = Draft::from_config(&Config::default());
+    draft.cfg.team_send_while_running = SendMode::Steer;
+    assert!(!draft.same(Setting::TeamSendWhileRunning, &defaults));
+    assert_eq!(
+        draft.build().unwrap().team_send_while_running,
+        SendMode::Steer
+    );
+    draft.reset(Setting::TeamSendWhileRunning, &defaults);
+    assert!(draft.same(Setting::TeamSendWhileRunning, &defaults));
+    assert_eq!(draft.build().unwrap(), Config::default());
+}
+
+#[test]
 fn a_blank_shortcut_leaves_the_default_and_a_blank_font_is_the_default_font() {
     let mut draft = Draft::from_config(&Config::default());
     *draft.text_mut("shortcuts.new_file") = String::new();
     *draft.text_mut("font_family") = "  ".into();
     let cfg = draft.build().unwrap();
     assert_eq!(cfg, Config::default());
-}
-
-#[test]
-fn the_rich_output_note_is_off_when_unchecked_and_defaults_when_blank() {
-    let mut draft = Draft::from_config(&Config::default());
-    draft.cfg.rich_output_prompt = None;
-    assert_eq!(draft.build().unwrap().rich_output_prompt, None);
-    draft.cfg.rich_output_prompt = Some("x.md".into());
-    *draft.text_mut("rich_output_prompt") = "mine.md".into();
-    assert_eq!(
-        draft.build().unwrap().rich_output_prompt,
-        Some("mine.md".into())
-    );
-    *draft.text_mut("rich_output_prompt") = String::new();
-    assert_eq!(
-        draft.build().unwrap().rich_output_prompt,
-        Some(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE.into())
-    );
 }
 
 #[test]
@@ -167,6 +165,7 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         ("editor.tab_size", "two"),
         ("remote.udp_port", "80"),
         ("remote.udp_port", "70000"),
+        ("max_broadcast_hops", "0"),
         ("max_broadcast_hops", "1001"),
         ("voice.language", "English"),
         ("voice.model", ""),
@@ -181,6 +180,7 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         assert!(draft.error(id).is_none(), "{id} fixed");
     }
     for (id, good) in [
+        ("max_broadcast_hops", "5"),
         ("editor.tab_size", "8"),
         ("remote.udp_port", "0"),
         ("remote.udp_port", "47832"),
@@ -191,6 +191,22 @@ fn numbers_and_text_fields_report_what_settings_json_would() {
         draft.recheck();
         assert!(draft.error(id).is_none(), "{id}={good:?}");
     }
+}
+
+#[test]
+fn blank_broadcast_hops_turns_the_limit_off_and_a_number_sets_it() {
+    let mut draft = Draft::from_config(&Config {
+        max_broadcast_hops: Some(5),
+        ..Config::default()
+    });
+    assert_eq!(draft.text("max_broadcast_hops"), "5");
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, Some(5));
+    *draft.text_mut("max_broadcast_hops") = String::new();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, None);
+    *draft.text_mut("max_broadcast_hops") = "   ".into();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, None);
+    *draft.text_mut("max_broadcast_hops") = "5".into();
+    assert_eq!(draft.build().unwrap().max_broadcast_hops, Some(5));
 }
 
 #[test]
@@ -560,6 +576,42 @@ fn the_voice_setup_stands_in_for_the_model_and_language_rows_when_searching() {
         let shown = |want: &str| texts.iter().any(|(s, _)| s == want);
         assert!(shown(v.engine_title), "{query}");
     }
+}
+
+#[test]
+fn no_vessel_gpu_shows_the_toggle_off_and_disabled_and_keeps_the_saved_setting() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    crate::chat::vessel::set_gpu_available(false);
+    let draft = Draft::from_config(&Config {
+        checks_vessels: true,
+        ..Config::default()
+    });
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(crate::settings::theme::apply)
+        .build_ui_state(
+            |ui, draft: &mut Draft| {
+                rows::checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
+            },
+            draft,
+        );
+    h.run_steps(1);
+    let checkbox = h.get_by_role(egui::accesskit::Role::CheckBox);
+    assert!(
+        checkbox.accesskit_node().is_disabled(),
+        "the toggle is disabled"
+    );
+    assert_eq!(
+        checkbox.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False),
+        "the toggle shows off while the saved value is true"
+    );
+    assert!(h.state().cfg.checks_vessels, "saved value is untouched");
+    h.state_mut().cfg.show_fps = true;
+    assert!(
+        h.state_mut().build().unwrap().checks_vessels,
+        "saving another setting keeps checks_vessels true"
+    );
+    crate::chat::vessel::set_gpu_available(true);
 }
 
 #[test]

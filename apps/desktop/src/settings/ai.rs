@@ -15,6 +15,7 @@ pub const VISUAL_KEYS: &[&str] = &[
     "theme_light",
     "theme_abyss",
     "theme_sunset",
+    "theme_blood",
     "theme_custom",
     "theme_mode",
     "font_family",
@@ -102,7 +103,7 @@ pub struct TurnSummary {
 const BACKGROUND_RULES: &str = "\
 - `background_image` in a theme block is the picture behind windows. In a reply it can be: \
 `\"search:<2 to 4 English words>\"` for a photo or artwork from the internet (Xade searches openly licensed images and downloads one; never invent an image address; for a dark theme add a word such as night or dark), \
-a complete `<svg ...>` string you draw yourself, a web address or file path the user gave you, `\"builtin:abyss\"` (dark jellyfish), `\"builtin:sunset\"` (soft sunset glow in a blue sky), or null for a plain color.\n\
+a complete `<svg ...>` string you draw yourself, a web address or file path the user gave you, `\"builtin:abyss\"` (dark jellyfish), `\"builtin:sunset\"` (soft sunset glow in a blue sky), `\"builtin:blood\"` (crimson veins on black), or null for a plain color.\n\
 - Set `background_image` when the user asks for a background, and with every whole new theme unless they want it plain. Use a search when they want a photo, a real subject or something from the internet; otherwise draw an SVG in the theme's own colors.\n\
 - A drawn background is `viewBox=\\\"0 0 1600 1000\\\"` with `preserveAspectRatio=\\\"xMidYMid slice\\\"`, fills the whole canvas, uses gradients, blur and simple shapes, has no text, scripts or external images, and stays under 6000 characters. Keep it calm, and close to `bg_window` near the bottom, where the message box is.\n\
 - Xade itself dims the picture so text stays readable; do not promise how bright it looks, and do not repeat the image credit, which Xade adds to the note.\n\
@@ -135,7 +136,7 @@ pub fn build_prompt(
     );
     out.push_str("- `null` is a literal value (for example a key whose default is null), never a delete instruction.\n");
     out.push_str(
-        "- Colors and `background_image` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss and Sunset Light stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
+        "- Colors and `background_image` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light and Blood stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
     );
     out.push_str(
         "- Code syntax highlighting uses fixed themes per mode; it is not configurable.\n",
@@ -367,6 +368,7 @@ const TEXT_BACKGROUNDS: &[&str] = &[
     "bg_window",
     "bg_file",
     "bg_raised",
+    "bg_card",
     "bg_button",
 ];
 const ACCENT_BACKGROUNDS: &[&str] = &["accent", "accent_fill", "danger"];
@@ -675,6 +677,18 @@ mod tests {
     }
 
     #[test]
+    fn contrast_rejects_a_bg_card_that_matches_text() {
+        let mut cfg = Config::default();
+        cfg.theme.bg_card = cfg.theme.text;
+        let patch: Map<String, Value> = serde_json::json!({"theme": {"bg_card": "#d6dae1"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let err = check_contrast(&cfg, &patch).unwrap_err();
+        assert!(err.contains("theme.bg_card"), "{err}");
+    }
+
+    #[test]
     fn contrast_checks_only_touched_pairs() {
         let mut cfg = Config::default();
         // An unrelated weak pair in the user's theme: black text on a black canvas.
@@ -971,25 +985,23 @@ mod tests {
             assert!(err.contains(needle), "{bad}: {err}");
         }
         // Scalar nulls stay literal values.
-        let scalar_null: Map<String, Value> = serde_json::from_str(
-            r#"{"terminal_shell":null,"rich_output_prompt":null,"voice":{"cli_path":null}}"#,
-        )
-        .unwrap();
+        let scalar_null: Map<String, Value> =
+            serde_json::from_str(r#"{"terminal_shell":null,"voice":{"cli_path":null}}"#).unwrap();
         assert_eq!(validate_keys(&scalar_null, &schema), Ok(()));
     }
 
     #[test]
     fn merge_patch_preserves_nulls_and_untouched_siblings() {
         let mut base: Map<String, Value> = serde_json::from_str(
-            r##"{"rich_output_prompt":"prompts/r.md","editor":{"insert_spaces":true,"tab_size":2},"theme":{"bg_app":"#111111","text":"#ffffff"}}"##,
+            r##"{"terminal_shell":"/bin/zsh","editor":{"insert_spaces":true,"tab_size":2},"theme":{"bg_app":"#111111","text":"#ffffff"}}"##,
         )
         .unwrap();
         let patch: Map<String, Value> = serde_json::from_str(
-            r##"{"rich_output_prompt":null,"editor":{"tab_size":4},"theme":{"bg_app":"#222222"}}"##,
+            r##"{"terminal_shell":null,"editor":{"tab_size":4},"theme":{"bg_app":"#222222"}}"##,
         )
         .unwrap();
         merge_patch(&mut base, &patch);
-        assert_eq!(base.get("rich_output_prompt"), Some(&Value::Null));
+        assert_eq!(base.get("terminal_shell"), Some(&Value::Null));
         assert_eq!(base["editor"]["insert_spaces"], Value::Bool(true));
         assert_eq!(base["editor"]["tab_size"], Value::from(4));
         assert_eq!(base["theme"]["bg_app"], Value::from("#222222"));

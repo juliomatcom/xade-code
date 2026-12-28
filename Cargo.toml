@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/acp", "crates/claude", "crates/antigravity", "crates/codex", "crates/opencode", "crates/grok", "crates/copilot", "crates/local", "crates/computer", "crates/remote", "crates/sandbox", "crates/store", "crates/runtime", "apps/desktop"]
+members = ["crates/core", "crates/acp", "crates/claude", "crates/antigravity", "crates/codex", "crates/opencode", "crates/grok", "crates/copilot", "crates/local", "crates/computer", "crates/remote", "crates/sandbox", "crates/store", "crates/proof", "crates/runtime", "crates/tools", "apps/desktop"]
 
 [workspace.package]
 edition = "2021"
@@ -13,6 +13,20 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Keep dev builds responsive when syntax highlighting runs syntect's regex engine.
+[profile.dev.package.syntect]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
 
 # One codegen unit and thin LTO: faster code across crates in the shipped binary.
 [profile.release]

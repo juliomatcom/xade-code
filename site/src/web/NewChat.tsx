@@ -106,7 +106,7 @@ export function NewChat(props: {
                 </span>
                 <span className="launch-main">
                   <span>{team.name}</span>
-                  <span className="muted small">{team.handles.map((h) => `#${h}`).join(" · ")}</span>
+                  <span className="muted small">{team.handles.map((h) => `@${h}`).join(" · ")}</span>
                 </span>
               </button>
             ))}

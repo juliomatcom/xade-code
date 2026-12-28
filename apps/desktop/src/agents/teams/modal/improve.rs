@@ -88,7 +88,7 @@ pub(super) fn unfenced(text: &str) -> String {
 
 /// The whole prompt: the base text, the handles and the instructions as the user wrote them.
 pub(super) fn improve_prompt(base: &str, handles: &[String], current: &str) -> String {
-    let tagged: Vec<String> = handles.iter().map(|h| format!("#{h}")).collect();
+    let tagged: Vec<String> = handles.iter().map(|h| format!("@{h}")).collect();
     format!(
         "{}\n\nThe team's members, by handle: {}\n\nThe instructions to improve:\n<instructions>\n{}\n</instructions>\n",
         base.trim(),
@@ -451,7 +451,7 @@ mod tests {
         let prompt = improve_prompt("Improve it.\n", &handles(), "  lead plans, rest build \n");
         let order = [
             "Improve it.",
-            "#lead, #m-1",
+            "@lead, @m-1",
             "<instructions>\nlead plans, rest build\n</instructions>",
         ];
         let at: Vec<usize> = order
@@ -470,7 +470,7 @@ mod tests {
         let before = doc.text(&handles);
         replace(
             &mut doc,
-            "Work as one.\n\n[#m-1]\nBuild and report.",
+            "Work as one.\n\n[@m-1]\nBuild and report.",
             &handles,
         );
         assert_eq!(doc.common, "Work as one.");

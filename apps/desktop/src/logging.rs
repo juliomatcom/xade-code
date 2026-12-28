@@ -3,10 +3,9 @@
 //! Logs never hold prompt or message text above `debug`, so the tail is safe to paste.
 
 use std::backtrace::Backtrace;
-use std::io::{Read, Seek, SeekFrom};
+use std::cell::RefCell;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::thread::ThreadId;
 
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
@@ -108,19 +107,14 @@ pub fn open_dir(dir: &Path) {
     crate::workspace::diff::modal::spawn_detached(cmd);
 }
 
-/// The last panic and the thread it happened on, so the frame guard can attach its backtrace.
-static LAST_PANIC: Mutex<Option<(ThreadId, String)>> = Mutex::new(None);
+thread_local! {
+    /// This thread's last panic, so the frame guard can attach its backtrace.
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 /// The backtrace text of the last panic on this thread, once.
 pub fn take_panic_details() -> Option<String> {
-    let mut last = LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner());
-    match last.take() {
-        Some((thread, text)) if thread == std::thread::current().id() => Some(text),
-        other => {
-            *last = other;
-            None
-        }
-    }
+    LAST_PANIC.with(RefCell::take)
 }
 
 /// Logs every panic (any thread) with a backtrace and writes `crash-<unix time>.txt` into
@@ -146,10 +140,17 @@ pub fn install_panic_hook(dir: PathBuf) {
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         );
-        if let Err(e) = std::fs::write(dir.join(format!("crash-{secs}.txt")), file) {
+        // Appended: a second panic in the same second must not replace the first.
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("crash-{secs}.txt")))
+            .and_then(|mut f| f.write_all(file.as_bytes()));
+        if let Err(e) = written {
             tracing::error!(error = %e, "could not write the crash file");
         }
-        *LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner()) = Some((thread.id(), text));
+        // Fails only while the thread shuts down, when nothing can read it any more.
+        let _ = LAST_PANIC.try_with(|last| last.replace(Some(text)));
         default(info);
     }));
 }
@@ -176,7 +177,7 @@ mod tests {
 
     #[test]
     fn panic_details_are_taken_once_and_only_on_the_same_thread() {
-        *LAST_PANIC.lock().unwrap() = Some((std::thread::current().id(), "x".into()));
+        LAST_PANIC.set(Some("x".into()));
         let other = std::thread::spawn(take_panic_details).join().unwrap();
         assert!(other.is_none(), "another thread must not take it");
         assert_eq!(take_panic_details().as_deref(), Some("x"));
@@ -199,7 +200,7 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap())
             .find(|t| t.contains("hook test panic"))
             .expect("a crash file with the panic");
-        assert!(crash.starts_with("Xade Code ") && crash.contains(std::env::consts::OS));
+        assert!(crash.contains("Xade Code ") && crash.contains(std::env::consts::OS));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

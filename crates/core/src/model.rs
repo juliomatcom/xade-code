@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::computer::ComputerMcpSpec;
+use crate::computer::McpSpec;
 use crate::ids::{MultiSessionId, ProviderId, SessionId, WorkspaceId};
 use crate::schedule::ScheduleStatus;
 
@@ -110,6 +110,31 @@ impl UsageTotals {
     }
 }
 
+/// The model that produced one completed turn, as stored in `turn_usage`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnModel {
+    pub provider_id: ProviderId,
+    pub model_id: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// The latest run of a check command that Xade ran itself, kept outside the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCheckRun {
+    pub id: String,
+    pub session_id: SessionId,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub started_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
+    pub tree_print: Option<String>,
+    /// Whether the command output was cut, keeping only the tail.
+    pub output_cut: bool,
+    /// The git branch of the folder the check ran in, when known.
+    pub branch: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
@@ -126,6 +151,17 @@ pub struct Session {
     pub sent_model_id: String,
     pub sent_effort: Effort,
     pub auto_mode: bool,
+    /// Checks (tests, builds, linters) run and report in this session.
+    #[serde(default = "checks_default")]
+    pub checks_enabled: bool,
+    /// The checks state the provider conversation last confirmed hearing (a new one starts as on).
+    /// A difference from `checks_enabled` goes out as one line with the next message.
+    #[serde(default = "checks_default")]
+    pub checks_announced: bool,
+    /// The `provider_session_id` that has received the top instructions. Compared with the
+    /// current id: a new, replaced, rewound or refreshed conversation has none.
+    #[serde(default)]
+    pub instructed_session: Option<String>,
     pub usage: UsageTotals,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
@@ -139,6 +175,10 @@ pub struct Session {
     /// Hidden from default session listings while remaining searchable.
     #[serde(default)]
     pub archived: bool,
+}
+
+fn checks_default() -> bool {
+    true
 }
 
 impl Session {
@@ -217,6 +257,10 @@ pub struct Message {
     /// Team handle of the teammate that broadcast this message, when delivered into a member
     /// session; `None` for normal user/assistant/tool messages.
     pub sender_handle: Option<String>,
+    /// Whether this message begins an autonomous turn (started by the provider without a user
+    /// prompt); `false` for normal messages.
+    #[serde(default)]
+    pub starts_turn: bool,
 }
 
 /// A message read from a provider's own history; the runtime assigns ids and `seq`.
@@ -289,7 +333,11 @@ pub struct SpawnConfig {
     /// `provider_session_id` to resume.
     pub resume: Option<String>,
     /// The `computer` tool, only for a session with Computer Use enabled.
-    pub computer_use: Option<ComputerMcpSpec>,
+    pub computer_use: Option<McpSpec>,
+    /// The built-in read-only `xade_tools` server, when the provider supports it.
+    pub tools: Option<McpSpec>,
+    /// Always-on top instructions delivered through the provider's own instruction channel.
+    pub instructions: Option<String>,
 }
 
 #[cfg(test)]

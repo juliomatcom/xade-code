@@ -2,6 +2,7 @@
 //! that owns the child and its stdin, speaks JSON-RPC 2.0 and turns what comes back into
 //! `ProviderEvent`s.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -17,8 +18,8 @@ use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle,
-    SpawnConfig, UsageTotals,
+    Effort, McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    UsageTotals,
 };
 
 use crate::rpc::{self, Incoming, RpcError};
@@ -46,11 +47,14 @@ pub fn spawn_session(
 ) -> Result<SessionHandle, ProviderError> {
     let mut command = Command::new(binary);
     command.arg("app-server");
-    if let Some(spec) = &cfg.computer_use {
-        command
-            .arg("-c")
-            .arg(mcp_override(spec, cfg.auto_mode))
-            .envs(spec.env.iter().map(|(k, v)| (k, v)));
+    for value in mcp_overrides(&cfg) {
+        command.arg("-c").arg(value);
+    }
+    for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        command.envs(spec.env.iter().map(|(k, v)| (k, v)));
     }
     let mut child = command
         .current_dir(&cfg.cwd)
@@ -73,6 +77,7 @@ pub fn spawn_session(
     let (line_tx, line_rx) = mpsc::unbounded_channel();
     let stderr_tail: StderrTail = Arc::default();
 
+    let instructions_delivered = cfg.instructions.is_some();
     let reader = tokio::spawn(read_stdout(stdout, line_tx));
     let err_reader = tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
     tokio::spawn(run(
@@ -90,6 +95,7 @@ pub fn spawn_session(
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 
@@ -140,20 +146,35 @@ async fn read_stderr(stderr: ChildStderr, tail: StderrTail) {
 
 // ---- pure helpers -------------------------------------------------------------------------
 
-/// Xade Code's `computer` server as a config override (the value is TOML; JSON strings and arrays
-/// are valid TOML). `env_vars` forwards the variables, so the token is not an argument.
-///
-/// The approval mode is fixed for the process: with `approvalPolicy: "never"` (Auto on) Codex
-/// refuses a tool that needs approval, so it is only asked for with Auto off.
-fn mcp_override(spec: &ComputerMcpSpec, auto: bool) -> String {
+/// An MCP server as a Codex config override (the value is TOML; JSON strings and arrays are valid
+/// TOML). `env_vars` forwards the variables, so tokens are not arguments.
+fn mcp_override(spec: &McpSpec, approval_mode: &str) -> String {
     let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
     format!(
-        "mcp_servers.{SERVER_NAME}={{command={},args={},env_vars={},default_tools_approval_mode={}}}",
+        "mcp_servers.{}={{command={},args={},env_vars={},default_tools_approval_mode={}}}",
+        spec.name,
         json!(spec.command.to_string_lossy()),
         json!(spec.args),
         json!(names),
-        json!(if auto { "approve" } else { "prompt" }),
+        json!(approval_mode),
     )
+}
+
+/// The `-c` overrides this process starts with: Computer Use follows Auto (with
+/// `approvalPolicy: "never"` Codex refuses a tool that needs approval, so it is only prompted for
+/// with Auto off), while the read-only `xade_tools` server is always approved.
+fn mcp_overrides(cfg: &SpawnConfig) -> Vec<String> {
+    let mut overrides = Vec::new();
+    if let Some(spec) = &cfg.computer_use {
+        overrides.push(mcp_override(
+            spec,
+            if cfg.auto_mode { "approve" } else { "prompt" },
+        ));
+    }
+    if let Some(spec) = &cfg.tools {
+        overrides.push(mcp_override(spec, "approve"));
+    }
+    overrides
 }
 
 fn approval_policy(auto: bool) -> &'static str {
@@ -221,10 +242,61 @@ fn thread_error(err: &RpcError, resuming: bool) -> String {
 
 enum Pending {
     Initialize,
-    Thread,
+    ConfigRead { ours: String },
+    Thread { with_instructions: bool },
     StartTurn,
     Steer { text: String },
     Interrupt,
+}
+
+/// Whether a Codex fact means the model answered, so fallback instructions already landed.
+fn is_output_event(ev: &ProviderEvent) -> bool {
+    match ev {
+        ProviderEvent::TextDelta(text) | ProviderEvent::ToolInputDelta(text) => !text.is_empty(),
+        ProviderEvent::AssistantText { text } => !text.is_empty(),
+        ProviderEvent::ThinkingProgress { .. } | ProviderEvent::ToolUse { .. } => true,
+        _ => false,
+    }
+}
+
+/// `/name` or `/plugin:name` first, as opposed to a message that starts with a path.
+fn is_slash_command(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+/// User developer instructions after `config/read` with ours (never replacing theirs). An error
+/// or unusable shape returns the reason, meaning ours must fall back to the first turn prompt.
+fn developer_instructions_from_config(
+    result: &Result<Value, RpcError>,
+    ours: &str,
+) -> Result<String, String> {
+    let value = result.as_ref().map_err(|e| e.message.clone())?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| "config/read result is not an object".to_string())?;
+    let config = root
+        .get("config")
+        .ok_or_else(|| "config/read result has no config".to_string())?
+        .as_object()
+        .ok_or_else(|| "config is not an object".to_string())?;
+    match config.get("developer_instructions") {
+        None | Some(Value::Null) => Ok(ours.to_string()),
+        Some(Value::String(user)) if user.trim().is_empty() => Ok(ours.to_string()),
+        Some(Value::String(user)) => Ok(format!("{user}\n\n{ours}")),
+        Some(_) => Err("developer_instructions is not a string".to_string()),
+    }
+}
+
+fn rejects_developer_instructions(err: &RpcError) -> bool {
+    let lower = err.message.to_lowercase();
+    err.code == -32602
+        || lower.contains("developerinstructions")
+        || lower.contains("developer_instructions")
+        || lower.contains("developer instructions")
+        || lower.contains("unknown field")
+        || lower.contains("invalid params")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -260,6 +332,14 @@ struct Agent {
     /// Approval requests shown to the user, by `id_key(&id)`.
     permissions: HashMap<String, Approval>,
     translator: Translator,
+    /// The native Channel failed; prepend our text to the first real turn prompt.
+    fallback_delivery: bool,
+    /// A prompt carrying the fallback text was sent.
+    fallback_in_prompt: Cell<bool>,
+    /// The model has emitted output, so the fallback text reached it.
+    instructions_answered: Cell<bool>,
+    /// The thread request was already retried once without `developerInstructions`.
+    thread_retry_used: bool,
 }
 
 impl Agent {
@@ -286,11 +366,43 @@ impl Agent {
             interrupt_pending: false,
             permissions: HashMap::new(),
             translator: Translator::new(),
+            fallback_delivery: false,
+            fallback_in_prompt: Cell::new(false),
+            instructions_answered: Cell::new(false),
+            thread_retry_used: false,
         }
     }
 
     fn emit(&self, ev: ProviderEvent) {
+        if is_output_event(&ev) && self.fallback_in_prompt.get() {
+            self.instructions_answered.set(true);
+        }
         let _ = self.events.send(ev);
+    }
+
+    /// The native channel could not carry the text; keep it for the first turn prompt.
+    fn activate_fallback(&mut self) {
+        self.fallback_delivery = self.cfg.instructions.is_some();
+    }
+
+    /// Prepends the top text to a new turn prompt when the native channel failed, unless the
+    /// prompt already carries it.
+    fn fallback_prompt(&self, text: String) -> String {
+        if !self.fallback_delivery || self.instructions_answered.get() {
+            return text;
+        }
+        let Some(ours) = self.cfg.instructions.as_deref() else {
+            return text;
+        };
+        if is_slash_command(&text) {
+            return text;
+        }
+        self.fallback_in_prompt.set(true);
+        if text.starts_with(ours) {
+            text
+        } else {
+            format!("{ours}\n{text}")
+        }
     }
 
     fn emit_all(&self, evs: Vec<ProviderEvent>) {
@@ -437,6 +549,21 @@ impl Agent {
 
     async fn begin_thread(&mut self) {
         self.phase = Phase::StartingThread;
+        if let Some(ours) = self.cfg.instructions.clone() {
+            let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
+            let cwd = cwd.to_string_lossy().into_owned();
+            self.request(
+                "config/read",
+                json!({"cwd": cwd}),
+                Pending::ConfigRead { ours },
+            )
+            .await;
+            return;
+        }
+        self.send_thread_request(None).await;
+    }
+
+    async fn send_thread_request(&mut self, developer_instructions: Option<String>) {
         let cwd = std::path::absolute(&self.cfg.cwd).unwrap_or_else(|_| self.cfg.cwd.clone());
         let cwd = cwd.to_string_lossy().into_owned();
         let mut params = json!({
@@ -447,14 +574,19 @@ impl Agent {
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
         }
+        let with_instructions = developer_instructions.is_some();
+        if let Some(instructions) = developer_instructions {
+            params["developerInstructions"] = json!(instructions);
+        }
+        let pending = Pending::Thread { with_instructions };
         match self.cfg.resume.clone() {
             Some(tid) => {
                 params["threadId"] = json!(tid);
                 params["excludeTurns"] = json!(true);
-                self.request("thread/resume", params, Pending::Thread).await;
+                self.request("thread/resume", params, pending).await;
             }
             None => {
-                self.request("thread/start", params, Pending::Thread).await;
+                self.request("thread/start", params, pending).await;
             }
         }
     }
@@ -491,6 +623,7 @@ impl Agent {
         let Some(tid) = self.thread_id.clone() else {
             return;
         };
+        let text = self.fallback_prompt(text);
         self.turn_starting = true;
         self.interrupted = false;
         self.interrupt_pending = false;
@@ -623,11 +756,38 @@ impl Agent {
                     self.fail(msg);
                 }
             },
-            Pending::Thread => match result {
+            Pending::ConfigRead { ours } => {
+                let developer = match developer_instructions_from_config(&result, &ours) {
+                    Ok(merged) => Some(merged),
+                    Err(why) => {
+                        tracing::warn!(
+                            error = %why,
+                            "Codex config/read unusable; sending Xade instructions in the prompt instead"
+                        );
+                        self.activate_fallback();
+                        None
+                    }
+                };
+                self.send_thread_request(developer).await;
+            }
+            Pending::Thread { with_instructions } => match result {
                 Ok(r) => self.on_thread_ready(&r).await,
                 Err(e) => {
-                    let msg = thread_error(&e, self.cfg.resume.is_some());
-                    self.fail(msg);
+                    if with_instructions
+                        && !self.thread_retry_used
+                        && rejects_developer_instructions(&e)
+                    {
+                        self.thread_retry_used = true;
+                        self.activate_fallback();
+                        tracing::warn!(
+                            error = %e.message,
+                            "Codex rejected developerInstructions; retrying the thread once without them"
+                        );
+                        self.send_thread_request(None).await;
+                    } else {
+                        let msg = thread_error(&e, self.cfg.resume.is_some());
+                        self.fail(msg);
+                    }
                 }
             },
             Pending::StartTurn => match result {
@@ -842,16 +1002,17 @@ mod tests {
 
     #[test]
     fn computer_use_is_a_config_override_whose_approval_follows_auto() {
-        let spec = ComputerMcpSpec {
+        let spec = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: r"C:\Program Files\Xade Code\xade.exe".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
         };
         assert_eq!(
-            mcp_override(&spec, false),
+            mcp_override(&spec, "prompt"),
             r#"mcp_servers.xade_computer={command="C:\\Program Files\\Xade Code\\xade.exe",args=["--mcp-computer"],env_vars=["XADE_COMPUTER_TOKEN"],default_tools_approval_mode="prompt"}"#
         );
-        let auto = mcp_override(&spec, true);
+        let auto = mcp_override(&spec, "approve");
         assert!(auto.ends_with(r#"default_tools_approval_mode="approve"}"#));
         assert!(!auto.contains("secret"));
         let theirs =
@@ -860,6 +1021,65 @@ mod tests {
             "mcpServer/elicitation/request",
             &theirs
         ));
+    }
+
+    #[test]
+    fn mcp_overrides_cover_zero_one_or_both_servers_and_tools_is_always_approved() {
+        let base = SpawnConfig {
+            cwd: ".".into(),
+            model_id: String::new(),
+            effort: Effort::Default,
+            auto_mode: false,
+            resume: None,
+            computer_use: None,
+            tools: None,
+            instructions: None,
+        };
+        assert!(mcp_overrides(&base).is_empty());
+
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_TOKEN".into(), "secret".into())],
+        };
+        let tools = McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+
+        let mut tools_only = base.clone();
+        tools_only.tools = Some(tools.clone());
+        for auto in [false, true] {
+            tools_only.auto_mode = auto;
+            let overrides = mcp_overrides(&tools_only);
+            assert_eq!(overrides.len(), 1);
+            assert!(overrides[0].starts_with("mcp_servers.xade_tools={"));
+            assert!(overrides[0].ends_with("default_tools_approval_mode=\"approve\"}"));
+        }
+
+        let mut computer_only = base.clone();
+        computer_only.computer_use = Some(computer.clone());
+        assert!(mcp_overrides(&computer_only)[0].ends_with("approval_mode=\"prompt\"}"));
+        computer_only.auto_mode = true;
+        assert!(mcp_overrides(&computer_only)[0].ends_with("approval_mode=\"approve\"}"));
+
+        let mut both = base;
+        both.computer_use = Some(computer);
+        both.tools = Some(tools);
+        let overrides = mcp_overrides(&both);
+        assert_eq!(overrides.len(), 2);
+        assert!(overrides[0].starts_with("mcp_servers.xade_computer="));
+        assert!(overrides[0].ends_with("approval_mode=\"prompt\"}"));
+        assert!(overrides[1].starts_with("mcp_servers.xade_tools="));
+        assert!(overrides[1].ends_with("approval_mode=\"approve\"}"));
+        both.auto_mode = true;
+        let overrides = mcp_overrides(&both);
+        assert!(overrides
+            .iter()
+            .all(|o| o.ends_with("approval_mode=\"approve\"}")));
     }
 
     #[test]

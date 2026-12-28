@@ -46,6 +46,15 @@ impl App {
                 .auto_target()
                 .is_some_and(|id| self.sessions.contains_key(&id)),
             Action::ToggleVoice => self.voice_toggle_enabled(),
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                let zoom = match action {
+                    Action::ZoomIn => config::FontZoom::In,
+                    Action::ZoomOut => config::FontZoom::Out,
+                    _ => config::FontZoom::Reset,
+                };
+                let size = self.latest_config().font_size;
+                zoom.apply(size) != size
+            }
             _ => true,
         }
     }
@@ -59,6 +68,35 @@ impl App {
                 MultiTab::Team => None,
             }
         })
+    }
+
+    /// The sessions the checks switch covers: the focused one, or every member of the focused team.
+    pub(crate) fn checks_targets(&self) -> Vec<SessionId> {
+        if let Some(id) = self.focused_session() {
+            return vec![id];
+        }
+        self.focused_multi_session()
+            .and_then(|mid| self.multi_sessions.get(&mid))
+            .map(|vm| vm.member_ids.clone())
+            .unwrap_or_default()
+    }
+
+    /// Flips the checks switch of `checks_targets`; a team with any member off turns all on.
+    pub(crate) fn toggle_checks(&mut self) {
+        let targets = self.checks_targets();
+        let on = !targets.iter().all(|id| {
+            self.sessions
+                .get(id)
+                .is_some_and(|vm| vm.session.checks_enabled)
+        });
+        for session_id in targets {
+            if let Some(vm) = self.sessions.get_mut(&session_id) {
+                vm.session.checks_enabled = on;
+            }
+            let _ = self
+                .cmd_tx
+                .send(ManagerCmd::SetChecksEnabled { session_id, on });
+        }
     }
 
     /// Runs one shortcut. Actions that need a focused session do nothing without one.
@@ -204,6 +242,9 @@ impl App {
                 let _ = self.writer.send(WriteOp::Poison);
             }
             Action::OpenSettings => self.open_settings(),
+            Action::ZoomIn => self.zoom_font(config::FontZoom::In),
+            Action::ZoomOut => self.zoom_font(config::FontZoom::Out),
+            Action::ZoomReset => self.zoom_font(config::FontZoom::Reset),
             // Handled by the composer and the modals themselves.
             Action::Send | Action::SendOther | Action::CloseModal => {}
         }
@@ -390,6 +431,11 @@ impl App {
                 }
             }
             (_, AppEventKind::Git { dir, state }) => {
+                if let GitState::Repo { head_oid, .. } = &state {
+                    for vm in self.editors.map.values_mut() {
+                        vm.marks.head_seen(&dir, head_oid.as_deref());
+                    }
+                }
                 let not_a_repo = state == GitState::NotARepo;
                 self.git.insert(dir.clone(), state);
                 self.rebuild_git_changed();
@@ -412,7 +458,22 @@ impl App {
                         .with_details(details),
                 );
             }
+            (Some(id), AppEventKind::Error(msg)) if self.abandoned.remove(&Saved::Session(id)) => {
+                tracing::warn!(session = %id.0, error = %msg, "a session closed while loading failed to open");
+            }
             (id, AppEventKind::Error(msg)) => {
+                match id {
+                    Some(id) => {
+                        if let Some(vm) = self.sessions.get_mut(&id) {
+                            vm.running_checks.clear();
+                        }
+                    }
+                    None => {
+                        for vm in self.sessions.values_mut() {
+                            vm.running_checks.clear();
+                        }
+                    }
+                }
                 if let Some(modal) = self.teams_modal.as_mut() {
                     modal.on_error();
                 }
@@ -424,6 +485,12 @@ impl App {
                     Some(id) => {
                         let title = if self.opening.remove(&id) {
                             tracing::warn!(session = %id.0, "session could not be opened");
+                            self.background.remove(&id);
+                            // No history is coming: its tab would load for ever.
+                            let tab = WindowKind::Session(id);
+                            if !self.sessions.contains_key(&id) && self.layout.contains_kind(tab) {
+                                self.drop_window(tab);
+                            }
                             t.err_open_session
                         } else {
                             t.err_generic
@@ -472,6 +539,8 @@ impl App {
                 self.save_windows();
                 self.refresh_cards();
             }
+            (Some(_), AppEventKind::SessionOpened { session, .. })
+                if self.abandoned.remove(&Saved::Session(session.id)) => {}
             (Some(_), AppEventKind::SessionOpened { session, messages }) => {
                 self.restoring.remove(&Saved::Session(session.id));
                 let id = session.id;
@@ -479,10 +548,13 @@ impl App {
                 self.unstored.remove(&id);
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
+                self.load_local_check_runs(id);
+                self.load_turn_models(id);
                 self.media.refresh_files();
                 self.refresh_workspaces();
             }
             (Some(id), AppEventKind::Status(status)) => {
+                let recorder = self.remote.turn_recorder();
                 // The turn is over: the computer is free for another session.
                 if matches!(
                     status,
@@ -502,7 +574,11 @@ impl App {
                         if let Some(vm) = self.sessions.get_mut(&id) {
                             vm.status = SessionStatus::Closed;
                             vm.background = 0;
+                            vm.stop_background();
+                            vm.running_checks.clear();
+                            vm.cancel_local_check();
                             vm.computer_on = false;
+                            vm.turn_base = None;
                         }
                         self.computer.forget(id);
                         return;
@@ -533,12 +609,16 @@ impl App {
                     ) {
                         vm.rewind.sending = false;
                     }
+                    let previous = vm.status.clone();
                     let was_busy = matches!(
-                        vm.status,
+                        previous,
                         SessionStatus::Starting
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
                     );
+                    if status == SessionStatus::Streaming && !was_busy {
+                        vm.local_check_error = None;
+                    }
                     if vm.status == SessionStatus::Idle
                         && status == SessionStatus::Streaming
                         && !matches!(vm.ttft, Some(TtftState::Waiting(_)))
@@ -547,11 +627,29 @@ impl App {
                         vm.token_rate = None;
                     }
                     vm.status = status;
+                    if matches!(vm.status, SessionStatus::Error(_))
+                        || (vm.status == SessionStatus::Idle
+                            && matches!(
+                                previous,
+                                SessionStatus::Streaming | SessionStatus::NeedsApproval
+                            ))
+                    {
+                        vm.running_checks.clear();
+                    }
                     if matches!(vm.status, SessionStatus::Idle | SessionStatus::Error(_)) {
                         vm.hold_metrics_at_turn_end();
                     }
                     if matches!(vm.status, SessionStatus::Closed | SessionStatus::Error(_)) {
                         vm.background = 0;
+                        vm.stop_background();
+                    }
+                    if vm.session.multi_session_id.is_some()
+                        && matches!(
+                            vm.status,
+                            SessionStatus::Idle | SessionStatus::Closed | SessionStatus::Error(_)
+                        )
+                    {
+                        vm.turn_base = None;
                     }
                     // A turn that ends in failure, or without its `TurnComplete`, still changed
                     // files: compare them like any other. Team members get TurnFiles from the
@@ -561,7 +659,13 @@ impl App {
                             || (vm.status == SessionStatus::Idle && was_busy))
                             && vm.rewind.turn_prompt.is_some()
                         {
-                            crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                            crate::app::finish_turn(
+                                vm,
+                                &self.rt,
+                                &self.bridge,
+                                &self.rewind_store,
+                                recorder,
+                            );
                         } else if matches!(vm.status, SessionStatus::Error(_)) {
                             vm.turn_snapshotting = false;
                             vm.turn_base = None;
@@ -586,15 +690,52 @@ impl App {
                     }
                 }
             }
-            (Some(id), AppEventKind::TurnFiles(changes)) => {
+            (Some(id), AppEventKind::TurnFiles(mut changes)) => {
+                let recorder = self.remote.turn_recorder();
                 if let Some(vm) = self.sessions.get_mut(&id) {
+                    if vm.session.multi_session_id.is_some() {
+                        vm.turn_base = None;
+                    }
+                    let root =
+                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
+                    let prompt_id = vm
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| crate::chat::conversation::starts_turn(m))
+                        .map(|m| m.id);
+                    changes.prompt_id = prompt_id;
+                    let recording =
+                        !changes.untracked && prompt_id.is_some() && !changes.files.is_empty();
+                    if recording {
+                        let files = changes.files.clone();
+                        let end_seq = vm.messages.iter().map(|m| m.seq).max().unwrap_or(0);
+                        let session_id = vm.session.id;
+                        let store = self.rewind_store.clone();
+                        self.rt.spawn_blocking(move || {
+                            store.record_turn(session_id, prompt_id, end_seq, &files);
+                            recorder.send(session_id, prompt_id);
+                        });
+                    } else {
+                        recorder.send(vm.session.id, prompt_id);
+                    }
                     if let Some(anchor) = vm.messages.last().map(|m| m.id) {
-                        let mut changes = changes;
-                        crate::app::rewind::keep_own_files(vm, anchor, &mut changes);
+                        changes.drop_others();
                         if !changes.files.is_empty() {
                             vm.turn_files.insert(anchor, changes);
                         }
                     }
+                }
+            }
+            (Some(id), AppEventKind::TurnBase(base)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.turn_base = Some(base);
+                }
+            }
+            (Some(id), AppEventKind::AutonomousTurn) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.pending_turn_start = true;
                 }
             }
             (Some(id), AppEventKind::Provider(p, at)) => self.on_provider_event_at(id, p, at),
@@ -603,8 +744,12 @@ impl App {
                     // Only a new user prompt jumps to the end; broadcasts and replies follow `stick_to_bottom`.
                     vm.scroll_to_end |= msg.role == Role::User && msg.sender_handle.is_none();
                     if msg.role == Role::User {
+                        if xade_core::Delivery::of(&msg) != Some(xade_core::Delivery::Steered) {
+                            vm.pending_turn_start = false;
+                        }
                         flush_live_before_steer(vm);
                         mark_sent(vm);
+                        vm.local_check_error = None;
                     }
                     vm.messages.push(msg);
                     vm.error = None;
@@ -628,11 +773,17 @@ impl App {
                         created_at: time::OffsetDateTime::now_utc(),
                         provider_id: None,
                         sender_handle: None,
+                        starts_turn: false,
                     });
                 }
             }
             (Some(id), AppEventKind::UserMessage { message }) => {
                 if let Some(vm) = self.sessions.get_mut(&id) {
+                    if message.role == Role::User
+                        && xade_core::Delivery::of(&message) != Some(xade_core::Delivery::Steered)
+                    {
+                        vm.pending_turn_start = false;
+                    }
                     // A prompt typed in this window is already shown under the same id.
                     if vm.messages.iter().any(|m| m.id == message.id) {
                         return;
@@ -640,6 +791,9 @@ impl App {
                     vm.scroll_to_end = true;
                     flush_live_before_steer(vm);
                     mark_sent(vm);
+                    if message.role == Role::User {
+                        vm.local_check_error = None;
+                    }
                     vm.messages.push(message);
                     vm.error = None;
                 }
@@ -670,6 +824,11 @@ impl App {
                     }
                 }
             }
+            (Some(id), AppEventKind::AutoModeChanged { on }) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.session.auto_mode = on;
+                }
+            }
             (_, AppEventKind::MultiCreated { multi, members }) => {
                 let pairs = members.into_iter().map(|s| (s, Vec::new())).collect();
                 self.insert_multi_vm(multi, pairs, Vec::new());
@@ -690,6 +849,10 @@ impl App {
                 self.refresh_workspaces();
                 self.refresh_cards();
             }
+            (_, AppEventKind::MultiOpened { multi, .. })
+                if self.abandoned.remove(&Saved::MultiSession(multi.id)) => {}
+            (_, AppEventKind::MultiOpenFailed { multi_id, .. })
+                if self.abandoned.remove(&Saved::MultiSession(multi_id)) => {}
             (
                 _,
                 AppEventKind::MultiOpened {
@@ -699,7 +862,14 @@ impl App {
                 },
             ) => {
                 self.restoring.remove(&Saved::MultiSession(multi.id));
+                let member_ids: Vec<SessionId> =
+                    members.iter().map(|(session, _)| session.id).collect();
                 self.insert_multi_vm(multi, members, team_messages);
+                for sid in member_ids {
+                    self.load_rewind_log(sid);
+                    self.load_local_check_runs(sid);
+                    self.load_turn_models(sid);
+                }
                 self.media.refresh_files();
                 self.refresh_workspaces();
             }
@@ -725,6 +895,33 @@ impl App {
                     mvm.team_messages.push(message);
                 }
                 self.refresh_cards();
+            }
+            (_, AppEventKind::MultiPendingMessages { multi_id, ids }) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
+                    mvm.pending_messages = ids.into_iter().collect();
+                    mvm.feed.invalidate();
+                }
+            }
+            (
+                _,
+                AppEventKind::MultiTeamMessageDelivery {
+                    multi_id,
+                    message_id,
+                    delivery,
+                },
+            ) => {
+                if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
+                    if let Some(message) = mvm.team_messages.iter_mut().find(|m| m.id == message_id)
+                    {
+                        match &mut message.kind {
+                            TeamMessageKind::User { delivery: d, .. }
+                            | TeamMessageKind::Broadcast { delivery: d, .. } => {
+                                *d = Some(delivery);
+                            }
+                        }
+                    }
+                    mvm.feed.invalidate();
+                }
             }
             (_, AppEventKind::MultiRenamed { multi_id, title }) => {
                 if let Some(mvm) = self.multi_sessions.get_mut(&multi_id) {
@@ -826,7 +1023,15 @@ impl App {
                 self.memory.lock().on_rejected(refusal, window);
             }
             (_, AppEventKind::MultiClosed { multi_id }) => self.drop_multi_session(multi_id),
-            (_, AppEventKind::MultiDeleted { multi_id }) => {
+            (_, AppEventKind::MultiDeleted { multi_id, members }) => {
+                if !members.is_empty() {
+                    let store = self.rewind_store.clone();
+                    self.rt.spawn_blocking(move || {
+                        for member in members {
+                            store.delete(member);
+                        }
+                    });
+                }
                 self.drop_multi_session(multi_id);
                 self.refresh_cards();
                 self.refresh_workspaces();
@@ -849,15 +1054,18 @@ impl App {
         let Some(vm) = self.sessions.get_mut(&id) else {
             return;
         };
+        let turn_recorder = self.remote.turn_recorder();
         let dir = vm.cwd.clone();
         let active_repo = vm.active_repo.clone();
         let workspace_id = vm.session.workspace_id;
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
         let mut touched = None;
         let mut refresh_git = false;
         let mut refresh_cards = false;
         let provider = vm.session.provider_id;
         let mut quota_stale = false;
         let mut invalidate_multi = None;
+        let mut note_edit: Option<time::OffsetDateTime> = None;
         match ev {
             ProviderEvent::TextDelta(t) => {
                 vm.thinking_tokens = None;
@@ -874,6 +1082,7 @@ impl App {
                 vm.live_text.clear();
                 vm.thinking_tokens = None;
                 vm.status_text = None;
+                let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let updated = vm.pre_steer_assistant.pop_front().is_some_and(|target| {
                     let Some(m) = vm.messages.iter_mut().find(|m| m.id == target) else {
                         return false;
@@ -884,10 +1093,13 @@ impl App {
                         m.created_at = at;
                         invalidate_multi = vm.session.multi_session_id;
                     }
+                    m.starts_turn |= starts_turn;
                     true
                 });
                 if !updated {
-                    let m = super::session_vm::new_message_at(vm, Role::Assistant, text, None, at);
+                    let mut m =
+                        super::session_vm::new_message_at(vm, Role::Assistant, text, None, at);
+                    m.starts_turn = starts_turn;
                     vm.messages.push(m);
                 }
             }
@@ -899,6 +1111,41 @@ impl App {
                 vm.live_text.clear();
                 vm.thinking_tokens = None;
                 vm.status_text = None;
+                let timed_out = self
+                    .tree_print_timeouts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&root);
+                let spawn_print = dir == root
+                    && !timed_out
+                    && xade_proof::check_command(&name, &input_json).is_some_and(|command| {
+                        let target = xade_proof::tool_check_dir(
+                            provider,
+                            &name,
+                            &input_json,
+                            &command,
+                            &dir,
+                            &vm.check_state,
+                        );
+                        !xade_proof::is_foreign_dir(&target, &dir)
+                    });
+                if spawn_print {
+                    let cwd = dir.clone();
+                    let print_root = root.clone();
+                    let timeouts = Arc::clone(&self.tree_print_timeouts);
+                    let handle = self.rt.spawn(async move {
+                        let result = xade_proof::tree_print(&cwd).await;
+                        if matches!(result, Err(xade_proof::PrintError::TimedOut)) {
+                            timeouts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(print_root);
+                        }
+                        result
+                    });
+                    vm.prints.insert(tool_use_id.clone(), handle);
+                }
+                let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let mut m = super::session_vm::new_message_at(
                     vm,
                     Role::ToolCall,
@@ -906,6 +1153,7 @@ impl App {
                     Some(tool_use_id),
                     at,
                 );
+                m.starts_turn = starts_turn;
                 m.tool_name = Some(name);
                 m.tool_payload_json = Some(input_json);
                 vm.messages.push(m);
@@ -916,8 +1164,116 @@ impl App {
                 is_error,
                 structured_json,
             } => {
+                let call = vm.messages.iter().rev().find(|c| {
+                    c.role == Role::ToolCall
+                        && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                });
+                let code_change = !is_error
+                    && call
+                        .and_then(|c| c.tool_name.as_deref())
+                        .is_some_and(is_code_change);
+                let branch_target = call.and_then(|call| {
+                    let tool = call.tool_name.as_deref()?;
+                    let payload = call.tool_payload_json.as_deref().unwrap_or_default();
+                    let command = if xade_core::is_check_tool(tool) {
+                        xade_proof::check_command(tool, payload)?
+                    } else if xade_proof::is_shell_tool(tool) {
+                        let (command, _) = xade_proof::call_command(tool, payload)?;
+                        xade_proof::is_check(&command).then_some(command)?
+                    } else {
+                        return None;
+                    };
+                    let xade_proof::CheckDir::Known(target) = xade_proof::tool_check_dir(
+                        provider,
+                        tool,
+                        payload,
+                        &command,
+                        &dir,
+                        &vm.check_state,
+                    ) else {
+                        return None;
+                    };
+                    Some(target)
+                });
+                if let Some(target) = branch_target {
+                    let cwd = dir.clone();
+                    let session = id;
+                    let tool_id = tool_use_id.clone();
+                    let bridge = self.bridge.clone();
+                    self.rt.spawn(async move {
+                        let branch = xade_runtime::git::branch_for_dir(&cwd, &target).await;
+                        bridge.send(UiMsg::CheckBranch {
+                            session,
+                            tool_use_id: tool_id,
+                            branch,
+                        });
+                    });
+                }
+                if let Some(call) = call {
+                    if let Some(tool) = call.tool_name.as_deref() {
+                        vm.check_state.observe_tool_result(
+                            provider,
+                            tool,
+                            call.tool_payload_json.as_deref().unwrap_or_default(),
+                            &output,
+                            is_error,
+                            structured_json.as_deref(),
+                            &dir,
+                        );
+                    }
+                }
                 if !is_error {
                     touched = vm.touched_path(&tool_use_id);
+                }
+                let background_result = xade_core::is_background_result(structured_json.as_deref());
+                if background_result {
+                    vm.background_started(tool_use_id.clone());
+                }
+                if let Some(handle) = vm.prints.remove(&tool_use_id) {
+                    if background_result {
+                        if !handle.is_finished() {
+                            handle.abort();
+                        }
+                    } else {
+                        let late = !handle.is_finished();
+                        let call_started_at = vm
+                            .messages
+                            .iter()
+                            .rev()
+                            .find(|m| {
+                                m.role == Role::ToolCall
+                                    && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                            })
+                            .map_or(at, |m| m.created_at);
+                        let session = id;
+                        let tool_id = tool_use_id.clone();
+                        let print_root = root.clone();
+                        let cwd = dir.clone();
+                        let bridge = self.bridge.clone();
+                        self.rt.spawn(async move {
+                            // A late "before" print still has its own timeout and is awaited.
+                            let before = match handle.await {
+                                Ok(result) => result,
+                                Err(_) => Err(xade_proof::PrintError::Unsupported),
+                            };
+                            let taken_at = OffsetDateTime::now_utc();
+                            let after = if matches!(before, Err(xade_proof::PrintError::TimedOut)) {
+                                Err(xade_proof::PrintError::TimedOut)
+                            } else {
+                                xade_proof::tree_print(&cwd).await
+                            };
+                            bridge.send(UiMsg::CheckPrint {
+                                session,
+                                tool_use_id: tool_id,
+                                root: print_root,
+                                taken_at,
+                                call_started_at,
+                                late,
+                                before,
+                                after,
+                            });
+                        });
+                    }
                 }
                 let mut m = super::session_vm::new_message_at(
                     vm,
@@ -929,6 +1285,9 @@ impl App {
                 m.tool_payload_json = structured_json;
                 m.is_error = is_error;
                 vm.messages.push(m);
+                if code_change {
+                    note_edit = Some(at);
+                }
                 refresh_git = true;
                 // An agent edit may have changed an open file.
                 self.request_editor_check();
@@ -954,10 +1313,24 @@ impl App {
                     is_error,
                     structured_json,
                 } => {
+                    let code_change = !is_error
+                        && vm
+                            .subagent_msgs
+                            .iter()
+                            .rev()
+                            .find(|c| {
+                                c.role == Role::ToolCall
+                                    && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                            })
+                            .and_then(|c| c.tool_name.as_deref())
+                            .is_some_and(is_code_change);
                     let mut m = new_message(vm, Role::ToolResult, output, Some(tool_use_id));
                     m.tool_payload_json = structured_json;
                     m.is_error = is_error;
                     vm.subagent_msgs.push(m);
+                    if code_change {
+                        note_edit = Some(at);
+                    }
                 }
                 _ => {}
             },
@@ -996,11 +1369,19 @@ impl App {
                 }
             }
             ProviderEvent::TurnComplete { usage, .. } => {
+                vm.pending_turn_start = false;
+                vm.clear_prints();
                 // The turn may have redrawn a picture the chat shows.
                 self.media.refresh_files();
                 quota_stale = true;
                 if vm.session.multi_session_id.is_none() {
-                    crate::app::finish_turn(vm, &self.rt, &self.bridge, &self.rewind_store);
+                    crate::app::finish_turn(
+                        vm,
+                        &self.rt,
+                        &self.bridge,
+                        &self.rewind_store,
+                        turn_recorder,
+                    );
                 }
                 vm.subagent_msgs.clear();
                 vm.view_subagents = false;
@@ -1010,6 +1391,13 @@ impl App {
                 vm.thinking_tokens = None;
                 vm.hold_metrics_at_turn_end();
                 vm.status_text = None;
+                if !vm.sent_model.is_empty() {
+                    vm.turn_models.push(xade_core::TurnModel {
+                        provider_id: vm.session.provider_id,
+                        model_id: vm.sent_model.clone(),
+                        created_at: at,
+                    });
+                }
                 vm.session.usage.accumulate(&usage);
                 refresh_git = true;
                 refresh_cards = true;
@@ -1020,10 +1408,15 @@ impl App {
                 vm.error = Some(e);
             }
             ProviderEvent::Exited { .. } => {
+                vm.pending_turn_start = false;
                 vm.status_text = None;
                 vm.hold_metrics_at_turn_end();
+                vm.stop_background();
             }
             ProviderEvent::BackgroundAgents { running } => vm.background = running,
+            ProviderEvent::TaskEnded { tool_use_id, end } => {
+                vm.background_ended(&tool_use_id, end);
+            }
             ProviderEvent::Started {
                 provider_session_id,
                 ..
@@ -1035,6 +1428,10 @@ impl App {
             if let Some(multi) = self.multi_sessions.get_mut(&mid) {
                 multi.feed.invalidate();
             }
+        }
+        if let Some(at) = note_edit {
+            let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
+            self.note_workspace_edit(root, at);
         }
         if let Some(path) = touched {
             // The path may be in a nested repo or submodule: look it up, never above `dir`.
@@ -1059,6 +1456,37 @@ impl App {
         if quota_stale {
             // The turn used some: ask again at the next frame, unless an ask is out.
             self.quota_checked.remove(&provider);
+        }
+    }
+}
+
+impl App {
+    /// Reads a session's completed-turn models off the UI thread.
+    pub(crate) fn load_turn_models(&self, id: SessionId) {
+        let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
+        self.rt.spawn(async move {
+            match reader.turn_models(id).await {
+                Ok(models) => bridge.send(UiMsg::TurnModels {
+                    session: id,
+                    models,
+                }),
+                Err(error) => tracing::warn!(error = %error, "could not read turn models"),
+            }
+        });
+    }
+
+    pub(super) fn on_turn_models(&mut self, session: SessionId, models: Vec<xade_core::TurnModel>) {
+        let multi = {
+            let Some(vm) = self.sessions.get_mut(&session) else {
+                return;
+            };
+            vm.turn_models = models;
+            vm.session.multi_session_id
+        };
+        if let Some(mid) = multi {
+            if let Some(mvm) = self.multi_sessions.get_mut(&mid) {
+                mvm.feed.invalidate();
+            }
         }
     }
 }

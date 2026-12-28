@@ -287,6 +287,9 @@ impl App {
                         model_id: None,
                         effort: None,
                         auto_mode: None,
+                        checks_enabled: None,
+                        checks_announced: None,
+                        instructed_session: None,
                         preview_snippet: None,
                         usage: None,
                     });
@@ -602,6 +605,7 @@ impl App {
     /// Opens a stored multi-session and focuses its composite window.
     pub fn open_multi_session(&mut self, id: MultiSessionId) {
         self.background_multi.remove(&id);
+        self.abandoned.remove(&Saved::MultiSession(id));
         if !self.multi_sessions.contains_key(&id) {
             let _ = self.cmd_tx.send(ManagerCmd::OpenMulti { multi_id: id });
         }
@@ -610,6 +614,7 @@ impl App {
 
     /// Opens a stored multi-session as a window without leaving Home.
     pub fn open_multi_session_background(&mut self, id: MultiSessionId) {
+        self.abandoned.remove(&Saved::MultiSession(id));
         if self.multi_sessions.contains_key(&id) {
             self.add_window(WindowKind::MultiSession(id));
         } else if self.background_multi.insert(id) {
@@ -619,6 +624,9 @@ impl App {
 
     pub fn close_multi_session(&mut self, id: MultiSessionId) {
         let _ = self.cmd_tx.send(ManagerCmd::CloseMulti { multi_id: id });
+        if !self.multi_sessions.contains_key(&id) {
+            self.abandon(Saved::MultiSession(id));
+        }
         self.drop_multi_session(id);
     }
 
@@ -629,13 +637,23 @@ impl App {
             .map(|vm| vm.member_ids.clone())
             .unwrap_or_default();
         self.media.shaders.stop_owner(ShaderOwner::Multi(id));
+        self.media.canvases.live.stop_owner(ShaderOwner::Multi(id));
+        self.close_previews_for_owner(ShaderOwner::Multi(id));
         for sid in member_ids {
             self.media.shaders.stop_owner(ShaderOwner::Session(sid));
+            self.media
+                .canvases
+                .live
+                .stop_owner(ShaderOwner::Session(sid));
+            self.close_previews_for_owner(ShaderOwner::Session(sid));
         }
         self.background_multi.remove(&id);
         self.restoring.remove(&Saved::MultiSession(id));
         if let Some(vm) = self.multi_sessions.remove(&id) {
             for sid in vm.member_ids {
+                if let Some(member) = self.sessions.get_mut(&sid) {
+                    member.cancel_local_check();
+                }
                 self.sessions.remove(&sid);
             }
         }
@@ -732,6 +750,7 @@ impl App {
             return;
         }
         self.background.remove(&id);
+        self.abandoned.remove(&Saved::Session(id));
         if !self.is_live(id) {
             self.opening.insert(id);
             let _ = self.cmd_tx.send(ManagerCmd::Open { session_id: id });
@@ -744,6 +763,7 @@ impl App {
         if self.blocked_by_provider(id) {
             return;
         }
+        self.abandoned.remove(&Saved::Session(id));
         if self.is_live(id) {
             self.add_window(WindowKind::Session(id));
         } else if self.background.insert(id) {
@@ -781,11 +801,17 @@ impl App {
         } else {
             session.sent_effort
         };
+        let has_tree_print = messages.iter().any(|m| {
+            m.role == Role::ToolResult
+                && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
+        });
+        let check_state = xade_proof::CheckState::replay(&messages, session.provider_id, &cwd);
         SessionVm {
             cwd,
             active_repo: None,
             session,
             status,
+            pending_turn_start: false,
             background: 0,
             queued: Default::default(),
             messages,
@@ -802,11 +828,27 @@ impl App {
             rich_blocks: RichBlocksCache::default(),
             diff: None,
             changes: Default::default(),
+            result_cards: Default::default(),
+            check_state,
             turn_base: None,
             turn_snapshotting: false,
             rewind: Default::default(),
+            checks_changed: None,
+            run_checks: false,
+            fix_failed: None,
+            ask_agent: None,
+            local_check: None,
+            run_local_check: None,
+            run_all: None,
+            local_check_runs: Vec::new(),
+            local_check_error: None,
+            turn_models: Vec::new(),
             computer_on: false,
             computer_waits: false,
+            background_checks: Default::default(),
+            running_checks: Vec::new(),
+            prints: Default::default(),
+            has_tree_print,
             turn_files: Default::default(),
             sent_model,
             sent_effort,
@@ -825,6 +867,7 @@ impl App {
             provider_names: Vec::new(),
             renaming: None,
             scroll_to_end: false,
+            scroll_to_message: None,
             transcript: Default::default(),
             row_heights: Default::default(),
         }

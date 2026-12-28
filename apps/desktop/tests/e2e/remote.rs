@@ -254,6 +254,78 @@ fn a_phone_pairs_lists_sessions_and_drives_them() {
                 if *request_id == request.request_id)
         })
     });
+    x.wait_until("Auto echoed to the phone", |_| {
+        events(&phone, &single.id).iter().any(|e| {
+            matches!(
+                e,
+                RemoteDelta::AutoModeChanged {
+                    member_id: None,
+                    auto_mode: true
+                }
+            )
+        })
+    });
+
+    // Phone-to-desktop: turning Auto off from the phone updates the desktop toggle and echoes.
+    phone.send(&ClientMsg::SetAutoMode {
+        session_id: single.id.clone(),
+        on: false,
+    });
+    x.wait_for("Auto off on the desktop", |ui| {
+        ui.query_all_by_label_contains(i18n::EN.chat.composer_auto_off)
+            .next()
+            .is_some()
+    });
+    x.wait_until("Auto off echoed to the phone", |_| {
+        events(&phone, &single.id).iter().any(|e| {
+            matches!(
+                e,
+                RemoteDelta::AutoModeChanged {
+                    member_id: None,
+                    auto_mode: false
+                }
+            )
+        })
+    });
+    assert!(
+        !x.ui
+            .state()
+            .sessions
+            .iter()
+            .find(|(id, _)| id.0.to_string() == single.id)
+            .expect("the open single session")
+            .1
+            .session
+            .auto_mode
+    );
+
+    // Desktop-to-phone: tapping the desktop Auto pill turns it back on and tells the phone.
+    // The Remote modal sits over the chat, so close it first.
+    x.ui.get_by_label(i18n::EN.app.dialog_close).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::AUTO, i18n::EN.chat.composer_auto_off))
+        .click();
+    x.settle();
+    x.wait_for("Auto on the desktop again", |ui| {
+        ui.query_all_by_label_contains(i18n::EN.chat.composer_auto_on)
+            .next()
+            .is_some()
+    });
+    x.wait_until("Auto on echoed to the phone", |_| {
+        events(&phone, &single.id)
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    RemoteDelta::AutoModeChanged {
+                        member_id: None,
+                        auto_mode: true
+                    }
+                )
+            })
+            .count()
+            >= 2
+    });
 
     // A held turn is interrupted from the phone.
     phone.send(&ClientMsg::Send {

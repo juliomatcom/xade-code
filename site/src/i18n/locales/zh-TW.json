@@ -1,16 +1,16 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
-      "description": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。",
-      "ogTitle": "Xade Code | 用多模型 AI 團隊寫程式。開放、免費、獨立",
-      "ogDescription": "Xade Code 提供開放、免費且獨立的多模型 AI 團隊。在一個原生 Rust 應用程式中統籌 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot。"
+      "title": "Xade Code | 與多模型 AI 團隊一起寫程式。內建評估與實證。",
+      "description": "不受廠商綁定的 AI 軟體工廠。在單一原生 Rust 應用中協作 Claude Code、Codex、Antigravity、OpenCode、Grok、Copilot 與本地 AI，並內建評估與實證。",
+      "ogTitle": "Xade Code | 與多模型 AI 團隊一起寫程式。內建評估與實證。",
+      "ogDescription": "不受廠商綁定的 AI 軟體工廠。內建評估與實證。使用你原有的訂閱，並可從手機接續掌控。"
     },
-    "t3": {
-      "title": "T3 Code 替代方案：Xade Code，原生且小 10 倍以上",
-      "description": "試試 Xade Code，原生的 T3 Code 替代方案：同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。macOS 與 Linux 免費。",
-      "ogTitle": "T3 Code 替代方案：Xade Code",
-      "ogDescription": "同一個聊天室內的模型團隊，下載檔案小 10 倍以上，不用 Electron，零遙測。免費且原始碼可用（MITNC-1.0）。"
+    "compare": {
+      "title": "T3 Code 替代方案：Xade vs T3 Code vs Orca 效能比較",
+      "description": "T3 Code 與 Orca 替代方案效能實測：Xade Code 啟動快 2.4 倍、閒置記憶體少用 2.2 倍，安裝檔比 T3 Code 小 9.2 倍。",
+      "ogTitle": "Xade Code vs T3 Code vs Orca：效能比較",
+      "ogDescription": "三款程式開發代理應用程式的啟動速度、記憶體、CPU 與大小，於同一台 Mac 上實測。"
     },
     "memory": {
       "title": "Xade Code 共享記憶：供你的代理共用的記憶",
@@ -42,12 +42,6 @@
       "ogTitle": "服務條款 — Xade Code",
       "ogDescription": "使用 Xade Code 與 xadecode.com 的基本條款：MITNC-1.0 原始碼可用授權、商標、第三方 CLI，以及依現狀提供的免責聲明。"
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "讓 Xade Code 中的程式代理看見並控制你自己桌面上的應用程式，不需要 VM 或 Docker。以工作階段為單位，預設關閉，並提供核准機制與停止快捷鍵。目前以 macOS 為先；Windows 與 Linux（X11）為預覽版。",
-      "ogTitle": "Computer Use：你的代理，你的桌面",
-      "ogDescription": "為單一工作階段開啟後，你的程式代理就能讀取視窗、點擊並在應用程式中輸入，而你隨時可以按下停止按鈕。"
-    },
     "rewind": {
       "title": "Xade Code Rewind：將程式碼時光倒流至任意回合",
       "description": "將你的工作樹精準回溯到任意代理回合之前的狀態。Rewind 只還原該檢查點之後修改的檔案——不碰你其他未提交的工作——並乾淨重置代理。",
@@ -56,15 +50,21 @@
     },
     "schedules": {
       "title": "Xade Code 排程任務：讓代理在你離開時持續運作",
-      "description": "排程一則提示，讓它執行一次、每隔幾分鐘、每天或在指定的平日執行。Xade Code 會以你選擇的模型在背景執行，並將結果保留在 Home 上，成為可開啟並接續對話的一般聊天。",
+      "description": "排程一則提示，讓它執行一次、每隔幾分鐘、每天或在指定的平日執行。Xade Code 會以你選擇的模型在背景執行，並將結果保留在 Sessions 中，成為可開啟並接續對話的一般聊天。",
       "ogTitle": "Xade Code 排程任務：讓代理在你離開時持續運作",
-      "ogDescription": "排程代理提示在背景無人值守地執行。在 Home 讀取結果，然後繼續對話。"
+      "ogDescription": "排程代理提示在背景無人值守地執行。在 Sessions 讀取結果，然後繼續對話。"
     },
     "web": {
       "title": "Xade Code Remote：從手機控制 Xade Code | Xade Code",
       "description": "透過 Wi-Fi 或行動數據，從手機或瀏覽器控制你的 Xade Code 工作階段，使用直接加密的點對點連線。無需帳號。",
       "ogTitle": "Xade Code Remote：從手機控制 Xade Code",
       "ogDescription": "在手機上列出、閱讀並操控你的 Xade Code 工作階段。直接且加密，無需帳號。"
+    },
+    "proof": {
+      "title": "評估與實證 | 代理口說無憑，Xade 拿出實證 — Xade Code",
+      "description": "為程式代理內建評估與實證。每次回合結束都會產出精簡結果卡：獨立驗證的檢查、精確的異動檔案、可點選標記的即時視覺預覽，以及一鍵跨模型審查。",
+      "ogTitle": "代理口說無憑，Xade 拿出實證 — Xade Code 評估與實證",
+      "ogDescription": "每次代理回合結束都附帶已驗證檢查、精確檔案差異、可點選修正的即時視覺預覽與一鍵跨模型審查。"
     }
   },
   "layout": {
@@ -79,6 +79,8 @@
     },
     "header": {
       "teams": "代理團隊",
+      "rewind": "Rewind",
+      "schedules": "Schedules",
       "localAi": "本機 AI",
       "why": "為何選擇 Xade Code",
       "install": "安裝",
@@ -87,22 +89,22 @@
       "downloadTitle": "下載 Xade Code",
       "closeMenu": "關閉選單",
       "openMenu": "開啟選單",
-      "computerUse": "Computer Use",
-      "rewind": "Rewind",
-      "schedules": "Schedules",
       "features": "亮點功能",
-      "remote": "遠端"
+      "remote": "遠端",
+      "proof": "評估與實證"
     },
     "footer": {
       "tagline": "多模型 AI 團隊。在同一個視窗中統籌多個程式代理。原生 Rust、開放、免費且獨立。",
       "viewOnGithub": "在 GitHub 上查看",
       "teams": "團隊",
+      "rewind": "Rewind",
+      "schedules": "排程任務",
       "localAi": "本機 AI",
       "sharedMemory": "共享記憶",
       "why": "為何選擇 Xade Code",
       "install": "安裝",
       "faq": "常見問題",
-      "t3": "T3 Code 替代方案",
+      "t3": "Xade vs T3 Code vs Orca",
       "github": "GitHub",
       "releases": "發行版",
       "reportIssue": "回報議題",
@@ -111,25 +113,23 @@
       "license": "MITNC-1.0 授權",
       "rights": "© {{year}} {{owner}}。保留所有權利。",
       "licenseNote": "Xade Code 原始碼以 <license>MITNC-1.0 授權</license> 釋出。Xade Code 與 Xade Code 標誌為 {{owner}} 的商標；本授權不授予名稱或標誌的使用權。",
-      "computerUse": "Computer Use",
       "x": "X",
-      "rewind": "Rewind",
-      "schedules": "排程任務"
+      "proof": "評估與實證"
     },
     "featuresMenu": {
       "teams": "多個模型，同一視窗、同一工作資料夾",
       "localAi": "在本機執行開放 GGUF 模型，無需 API 金鑰",
       "rewind": "將你的工作樹時光倒流至任意回合",
       "schedules": "依排程在背景執行代理提示",
-      "computerUse": "讓代理檢視並操作桌面應用程式",
-      "sharedMemory": "跨所有供應商共用的持久化筆記"
+      "sharedMemory": "跨所有供應商共用的持久化筆記",
+      "proof": "每回合皆附驗證檢查、精確差異與即時視覺實證"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "開放、免費且獨立",
       "title": "用多模型 <gradient>AI 團隊</gradient> 寫程式",
-      "subtitle": "自備訂閱。在同一處統籌你的程式代理。打造屬於你、不綁定供應商的 AI 軟體工廠。也能用手機接續工作。",
+      "subtitle": "不受廠商綁定的 AI 軟體工廠。內建評估與實證。使用你原有的訂閱，並可從手機接續掌控。",
       "installIn": "在 {{os}} 上安裝",
       "installXade": "安裝 Xade Code",
       "installTip": "一行指令，幾秒內完成安裝。",
@@ -147,25 +147,30 @@
       "choose": "選擇投影片",
       "play": "播放",
       "pause": "暫停",
+      "intro": {
+        "label": "介紹",
+        "alt": "Xade Code 介紹影片。水晶吉祥物抓出模型聲稱「All tests pass」背後的失敗檢查並讓它修好，接著比較 Xade、T3 Code 與 Orca 的熱啟動、閒置記憶體、串流時的 CPU 用量和下載大小",
+        "link": "查看完整基準測試"
+      },
       "multi": {
-        "label": "Multi-Session",
-        "alt": "Xade Code 示範：由 #neon-1（Antigravity）、#opus-1（Claude Code）與 #v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段同時修正一則緩慢的查詢"
+        "label": "Demo",
+        "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段執行即時水波著色器。最後呈現即時結帳預覽，以及四項檢查全部通過的卡片"
       },
       "terminals": {
         "label": "終端機",
         "alt": "Xade Code 的四個並排視窗：剛修改完結帳功能的 Claude Code 工作階段，旁邊是三個分別執行測試、開發伺服器與 git 的終端機"
       },
-      "home": {
-        "label": "首頁",
-        "alt": "Xade Code 首頁檢視：可搜尋的工作階段格狀排列，包含附有成員代號的 Multi-Session 卡片，並顯示狀態與提示快取計時器"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Xade Code Computer Use 示範：在工作階段中啟用桌面控制，於背景向聊天視窗發佈版本訊息，同時保持 Stop 橫條可見"
-      },
       "usage": {
         "label": "用量",
         "alt": "Xade Code 用量視窗的總覽分頁：最近 30 天的費用、Token、快取讀取、提示與活躍天數，並附有依供應商與工作區分類的圖表"
+      },
+      "anywhere": {
+        "label": "隨處可用",
+        "alt": "iPhone 上的 Xade Code Remote Relay 與桌面應用程式並列：執行中的工作階段、已通過的檢查，以及附有核准與拒絕按鈕的權限請求"
+      },
+      "sessions": {
+        "label": "工作階段",
+        "alt": "Xade Code 首頁檢視：可搜尋的工作階段格狀排列，包含附有成員代號的 Multi-Session 卡片，並顯示狀態與提示快取計時器"
       }
     },
     "scroll": {
@@ -179,24 +184,18 @@
       "rendered": "算繪"
     },
     "charts": {
-      "region": "Xade Code 與 T3 Code 比較",
+      "region": "Xade Code、T3 Code 與 Orca 比較",
       "choose": "選擇圖表",
       "lowerIsBetter": "數值越低越好",
-      "sourceXade": "Xade Code 發行版",
-      "sourceT3": "T3 Code 發行版",
       "memory": {
         "tab": "記憶體與 CPU",
-        "title": "閒置時記憶體少 2.6 倍",
-        "idleMemory": "閒置記憶體",
-        "idleMemoryDetail": "範圍：Xade Code 136–311，T3 Code 622–809",
-        "idleCpu": "閒置 CPU，佔一個核心的比例",
-        "idleCpuDetail": "範圍：Xade Code 0.48–0.77，T3 Code 0.71–2.47",
-        "footnote": "由 Xade Code 作者於 {{measured}} 測量：Xade Code 0.10.0 與 T3 Code（Beta）0.1.13，於 Apple M5 Pro（18 核心 CPU）、48 GB RAM、macOS 27.2 上執行。取 3 次執行的中位數。記憶體為啟動後 60 秒所有應用程式行程的實體佔用量；CPU 則計算之後 60 秒。其他應用程式保持開啟。Xade Code 保留了較多歷史紀錄（10,408 則訊息，對比 2,319 則），且視窗大小略有不同。未測量啟動時間。"
+        "title": "閒置時記憶體比 T3 Code 少 {{times}} 倍",
+        "footnote": "由 Xade Code 作者於 {{measured}} 測得：Xade Code 0.61.0、T3 Code 0.1.18 與 Orca 1.4.323，搭配 Apple M5 Pro、48 GB RAM、macOS 27.2，歷史紀錄為空。記憶體為所有應用程式行程的實體佔用量，不含代理 CLI。"
       },
       "size": {
-        "tab": "下載大小",
-        "title": "下載檔案小 10 倍以上",
-        "footnote": "桌面應用程式下載檔：Xade Code 0.10.0，以及各平台最小的 T3 Code 0.1.13 桌面套件（macOS 為 .zip，Linux 為 .deb）。1 MB 為 1,000,000 位元組。檢查日期：{{measured}}。"
+        "tab": "大小",
+        "title": "下載檔比 T3 Code 小 {{times}} 倍",
+        "footnote": "相同版本的 macOS arm64 發行版下載檔與安裝後的應用程式，於 {{measured}} 檢查。下載大小以 MB（1,000,000 位元組）計，安裝大小以 MiB 計。"
       }
     },
     "why": {
@@ -216,8 +215,12 @@
           "desc": "當你遇到速率限制，或想聽取第二意見時，可將工作階段分支到另一個供應商。新的代理會從工作摘要開始，無需離開工作區。"
         },
         "free": {
-          "title": "100% 免費、本機且原始碼可用",
-          "desc": "採用 MITNC-1.0 授權，零遙測、無需 Xade Code 帳號，也沒有付費牆。工作階段紀錄、已儲存的團隊與記憶都以 SQLite 與純 Markdown 檔案形式，保存在你的電腦上。"
+          "title": "100% 免費、原生且不受廠商綁定",
+          "desc": "MITNC-1.0 授權、零遙測、免註冊 Xade Code 帳號。直接驅動你已安裝的官方 CLI，登入狀態、規則、團隊與紀錄全留在你的電腦上。"
+        },
+        "proof": {
+          "title": "內建評估與實證",
+          "desc": "檢查只有在 Xade 親眼見證通過時才亮綠燈。每回合結束即呈現精確異動檔案、可點選修正的即時畫面，以及一鍵跨模型審查。"
         }
       }
     },
@@ -252,21 +255,17 @@
         "title": "Git 一目了然",
         "desc": "分支與變更檔案數量會持續顯示在底部列。"
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "讓工作階段讀取、點擊並在桌面的其他應用程式中輸入，並提供核准機制與停止快捷鍵。目前先支援 macOS。"
-      },
       "rewind": {
         "title": "Rewind（時光倒流）",
         "desc": "將工作樹回溯到任意回合之前的狀態。只會還原這些回合修改的檔案，你其他未提交的編輯完整保留。"
       },
       "schedules": {
         "title": "排程任務",
-        "desc": "執行一則提示一次、每隔幾分鐘、每天或指定的平日。它在背景執行，結果會以一般聊天的形式等待在 Home。"
+        "desc": "執行一則提示一次、每隔幾分鐘、每天或指定的平日。它在背景執行，結果會以一般聊天的形式等待在 Sessions。"
       },
       "direct": {
         "title": "團隊直接訊息",
-        "desc": "在 Multi-Session 中，模型可以訊息整個團隊，或透過 #代號 只訊息一位隊友。"
+        "desc": "在 Multi-Session 中，模型可以訊息整個團隊，或透過 @代號 只訊息一位隊友。"
       },
       "voice": {
         "title": "語音輸入",
@@ -275,6 +274,10 @@
       "usage": {
         "title": "用量紀錄",
         "desc": "依供應商、模型與工作區查看 Token、快取讀取、提示與估算費用，範圍從最近 7 天到一整年。全部在你的電腦上計算。"
+      },
+      "proof": {
+        "title": "評估與實證",
+        "desc": "代理口說無憑，Xade 拿出實證：獨立驗證的檢查、每回合精確檔案清單、支援點選標記修正的即時畫面與一鍵跨模型審查，全在一張結果卡中。"
       }
     },
     "accountSafety": {
@@ -326,11 +329,15 @@
     },
     "faq": {
       "title": "常見問題",
-      "t3": "從 T3 Code 轉換而來？<t3>看看 Xade Code 作為 T3 Code 替代方案的比較</t3>。",
+      "t3": "從 T3 Code 或 Orca 轉過來？<t3>查看完整基準測試</t3>。",
       "items": {
         "what": {
           "q": "什麼是 Xade Code？",
           "a": "Xade Code 是以 Rust 撰寫的快速原生桌面應用程式，讓一組 AI 程式代理在同一個視窗中協作：它們彼此溝通，共同規劃、建置與審查，而你負責主導。你也可以並排執行多個工作階段。名稱唸作「zade」。"
+        },
+        "remote": {
+          "q": "我可以用手機控制 Xade Code 嗎？",
+          "a": "可以。Remote Relay 讓手機或任何瀏覽器列出你的工作階段、即時讀取串流內容、送出提示、停止當前回合並核准權限。開啟 xadecode.com/remote，掃描 Xade Code 顯示的 QR 碼，並在兩個畫面上確認相同的 4 位數代碼。透過 Wi-Fi 或行動數據配對，無需複製任何內容。工作階段會經過直接的加密點對點連線；只有加密的連線設定會經過 Xade Code 的中繼。"
         },
         "free": {
           "q": "Xade Code 免費嗎？需要訂閱嗎？",
@@ -338,7 +345,7 @@
         },
         "t3": {
           "q": "Xade Code 與 T3 Code（t3.codes）相比如何？",
-          "a": "Xade Code 將來自 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 的模型團隊，放在同一個聊天室與同一個資料夾中。它是原生 Rust 應用程式，沒有 Electron，也沒有 Node 執行環境，其 macOS 下載檔為 {{xade}} MB，比 T3 Code 的 {{t3}} MB 小 10 倍以上。Xade Code 不傳送任何遙測資料，而 T3 Code 的使用遙測預設為開啟（截至 2026 年 11 月）。"
+          "a": "Xade Code 在同一個聊天視窗與資料夾中，整合 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 的模型團隊。它是原生 Rust 應用程式，不使用 Electron 或 Node 執行環境；macOS 下載檔為 {{xade}} MB，T3 Code 則為 {{t3}} MB，小 {{times}} 倍。"
         },
         "multiVsT3": {
           "q": "Multi-Session 與 T3 Code 有何不同？",
@@ -362,11 +369,11 @@
         },
         "multi": {
           "q": "什麼是 Multi-Session？",
-          "a": "Multi-Session 是在同一視窗中工作的模型團隊，於同一個資料夾中協作。你可以對全部成員發訊息，或透過其 #handle 指定單一成員，它們會透過廣播彼此傳遞規劃與結果。成員於啟動時選定，除非你關閉，否則每位成員的自動模式都是開啟的。"
+          "a": "Multi-Session 是在同一視窗中工作的模型團隊，於同一個資料夾中協作。你可以對全部成員發訊息，或透過其 @handle 指定單一成員，它們會透過廣播彼此傳遞規劃與結果。成員於啟動時選定，除非你關閉，否則每位成員的自動模式都是開啟的。"
         },
         "broadcasts": {
           "q": "Multi-Session 中的模型能看到彼此寫的所有內容嗎？",
-          "a": "不能。模型的一般回覆只會顯示給你。隊友只會收到該模型標記為廣播的內容，並會在團隊動態中醒目標示。連續 12 輪廣播後，傳遞會暫停，直到你恢復或傳送訊息為止。"
+          "a": "不能。模型的一般回覆只會顯示給你。隊友只會收到該模型標記為廣播的內容，並會在團隊動態中醒目標示。廣播輪數預設沒有上限；在 settings.json 中設定 max_broadcast_hops，即可在連續指定輪數後暫停傳遞。"
         },
         "keys": {
           "q": "我需要 API 金鑰嗎？",
@@ -383,10 +390,6 @@
         "review": {
           "q": "我可以審查代理所做的變更嗎？",
           "a": "可以。每項變更在套用前都會先以並排差異比對顯示。你可以依工作階段開啟或關閉自動核准，並隨時請另一位可用的代理進行隔離的唯讀差異審查，無需建立永久團隊。"
-        },
-        "remote": {
-          "q": "我可以用手機控制 Xade Code 嗎？",
-          "a": "可以。Remote Relay 讓手機或任何瀏覽器列出你的工作階段、即時讀取串流內容、送出提示、停止當前回合並核准權限。開啟 xadecode.com/remote，掃描 Xade Code 顯示的 QR 碼，並在兩個畫面上確認相同的 4 位數代碼。透過 Wi-Fi 或行動數據配對，無需複製任何內容。工作階段會經過直接的加密點對點連線；只有加密的連線設定會經過 Xade Code 的中繼。"
         }
       }
     },
@@ -396,114 +399,27 @@
       "text": "Xade Code 採用 MITNC-1.0 授權，以 Rust 撰寫。歡迎閱讀程式碼、回報議題，或送出 Pull Request。",
       "viewOnGithub": "在 GitHub 上查看",
       "reportIssue": "回報議題"
-    }
-  },
-  "t3": {
-    "headingStart": "Xade Code：T3 Code 替代方案",
-    "headingEnd": "為模型團隊而生",
-    "intro": "T3 Code 讓每個代理各自擁有一個討論串，而 Xade Code 則將多個模型放在同一個聊天室與同一個資料夾中，讓它們彼此交接工作。它是原生 Rust 應用程式，沒有 Electron、沒有 Node 執行環境，也沒有遙測。",
-    "switchCta": "從 T3 Code 切換",
-    "viewGithub": "在 GitHub 上查看",
-    "stats": {
-      "download": "Xade Code macOS 下載檔，比 T3 Code 小 10 倍以上",
-      "electron": "Xade Code 中的 Electron",
-      "telemetry": "Xade Code 中的遙測"
     },
-    "reasonsTitle": "為何試用 Xade Code",
-    "reasons": {
-      "team": {
-        "title": "打造模型團隊",
-        "text": "Claude、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot 在同一個對話與同一個資料夾中工作。可一次訊息給全部，或以 #代號 將任務交給其中一位。它們會把計畫、程式碼與測試結果互相交接，可交給整個團隊，也可直接交給某個 #代號，而同一個動態會顯示每一則回覆。"
+    "proof": {
+      "eyebrow": "評估與實證",
+      "title": "代理口說無憑。Xade 拿出實證。",
+      "text": "每個代理都會說「測試全過」。Xade 幫你查證。每次回合結束都匯總在一張結果卡中：只有 Xade 親眼確認通過的檢查才會亮綠燈、只列出該回合實際改動的檔案、附上可點選標記修正的即時畫面，還能一鍵請其他模型審查。",
+      "cta": "了解評估與實證"
+    },
+    "thanks": {
+      "title": "感謝下載 Xade Code！",
+      "retry": "如果下載沒有開始，請<retry>點此</retry>。",
+      "close": "關閉",
+      "star": {
+        "title": "為專案加星",
+        "desc": "Xade Code 免費且公開開發。一顆星能讓更多人發現它。",
+        "cta": "在 GitHub 加星"
       },
-      "small": {
-        "title": "小巧的原生應用程式",
-        "text": "Xade Code 是以 Rust 撰寫的原生程式，在 GPU 上算繪。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器。macOS 下載檔為 {{mac}}，Linux x86_64 下載檔為 {{linux}}。"
-      },
-      "telemetry": {
-        "title": "無遙測",
-        "text": "Xade Code 不傳送任何遙測資料。工作階段紀錄保存在你電腦上的本機 SQLite 檔案中。"
-      },
-      "screen": {
-        "title": "畫面上的一切",
-        "text": "每個開啟的工作階段都會自動平鋪成格狀，讓你一次看到全部。"
-      },
-      "diff": {
-        "title": "落地前審查差異",
-        "text": "關閉自動模式時，每個程式碼變更都會以並排差異顯示。開啟自動模式時，可事後檢視，也可請任何其他代理對你的工作樹進行一鍵唯讀審查，或將對話回溯到較早的訊息，並只還原那些回合所變更的檔案。"
-      },
-      "switch": {
-        "title": "遇到限制時切換供應商",
-        "text": "遇到限制？將工作階段分支到另一個供應商。完成工作的代理會撰寫狀態摘要，新的代理則從該摘要接續。"
+      "follow": {
+        "title": "在 X 追蹤我們",
+        "desc": "版本發布、公告與使用技巧。",
+        "cta": "在 X 追蹤"
       }
-    },
-    "appAlt": "Xade Code 在同一視窗中執行多模型團隊，旁邊是單一程式代理工作階段",
-    "compareTitle": "Xade Code 與 T3 Code 比較",
-    "table": {
-      "xade": "Xade Code",
-      "t3": "T3 Code"
-    },
-    "rows": {
-      "models": {
-        "topic": "同時使用多個模型",
-        "xade": "同一個聊天室、同一個資料夾。可同時對所有模型發訊息，或以 #handle 指定單一模型",
-        "t3": "每個代理在各自的討論串中運作"
-      },
-      "size": {
-        "topic": "下載大小",
-        "xade": "macOS {{mac}}（Apple Silicon），Linux {{linux}}（x86_64）",
-        "t3": "macOS {{mac}}（Apple Silicon）.zip，Linux {{linux}}（x86_64）.deb"
-      },
-      "memory": {
-        "topic": "閒置記憶體",
-        "xade": "macOS 上 {{mem}}，取 3 次執行的中位數",
-        "t3": "同一測試中為 {{mem}}"
-      },
-      "telemetry": {
-        "topic": "遙測",
-        "xade": "無。工作階段紀錄保存在本機 SQLite 檔案中",
-        "t3": "預設開啟。可透過環境變數或受管理原則選擇退出"
-      },
-      "app": {
-        "topic": "應用程式",
-        "xade": "原生 Rust，在 GPU 上算繪。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器",
-        "t3": "Electron，內含捆綁的 Node.js 伺服器"
-      }
-    },
-    "switchTitle": "幾分鐘內即可試用",
-    "switching": "切換只需幾分鐘。Xade Code 會執行你已有的 Claude Code、Codex、Antigravity、OpenCode、Grok 與 GitHub Copilot，沿用你現有的登入、訂閱、API 金鑰、MCP 伺服器、技能與子代理。它也會匯入你既有的 Claude Code 與 Codex 工作階段，因此無需重新建置任何東西。",
-    "switchTo": "切換到 Xade Code",
-    "free": "免費 · macOS（Apple Silicon 與 Intel）、Linux 與 Windows",
-    "questionsTitle": "常見問題",
-    "questions": {
-      "best": {
-        "q": "最好的 T3 Code 替代方案是什麼？",
-        "a": "Xade Code。它在同一個聊天室與同一個資料夾中執行來自不同供應商的模型團隊，採用原生 Rust 應用程式，沒有遙測。適用於 macOS、Linux 與 Windows，免費且原始碼可用（MITNC-1.0）。"
-      },
-      "electron": {
-        "q": "有沒有不使用 Electron 的 T3 Code 替代方案？",
-        "a": "有。Xade Code 是在 GPU 上算繪的原生 Rust 應用程式。沒有 Electron、沒有 Node 執行環境，也沒有自己的伺服器，其 macOS 下載檔為 {{mac}}。"
-      },
-      "telemetry": {
-        "q": "有沒有不含遙測的 T3 Code 替代方案？",
-        "a": "有。Xade Code 不傳送任何遙測資料。工作階段紀錄保存在你電腦上的本機 SQLite 檔案中。你所執行的代理仍會把提示詞與程式碼傳送給其模型供應商。"
-      },
-      "setup": {
-        "q": "我能保留現有的 Claude Code、Codex、OpenCode、Grok 或 GitHub Copilot 設定嗎？",
-        "a": "可以。Xade Code 執行你已有的 CLI，沿用你現有的登入、訂閱、API 金鑰、MCP 伺服器、技能與子代理。它也會匯入既有的 Claude Code 與 Codex 工作階段。"
-      }
-    },
-    "sourcesLabel": "資料來源",
-    "sourcesNote": "下載大小與測量數據已於 {{measured}} 查核，其他 T3 Code 細節則於 {{checked}} 查核。之後可能已有變動。Xade Code 與 T3 Code 或 T3 Tools, Inc. 並無隸屬關係，亦未獲其認可；其名稱與標誌屬於他們。",
-    "sources": {
-      "t3Releases": "T3 Code 發行版",
-      "xadeReleases": "Xade Code 發行版",
-      "architecture": "T3 Code 架構文件",
-      "telemetry": "T3 Code 遙測文件",
-      "subagents": "T3 Code 子代理與討論串文件"
-    },
-    "rewindLink": {
-      "text": "走錯方向了？Rewind 會刪除一則訊息及其之後的所有內容，並只還原那些回合所變更的檔案。",
-      "link": "Rewind 運作方式"
     }
   },
   "privacy": {
@@ -637,7 +553,7 @@
       },
       "talk": {
         "title": "與全部或單一成員交談",
-        "text": "訊息會傳送給所有人。以 #handle: 開頭，即可只向單一成員下達指示，例如負責規劃與交接的主導者。"
+        "text": "訊息會傳送給所有人。以 @handle: 開頭，即可只向單一成員下達指示，例如負責規劃與交接的主導者。"
       },
       "share": {
         "title": "彼此溝通",
@@ -645,7 +561,7 @@
       },
       "charge": {
         "title": "由你掌控全局",
-        "text": "團隊動態會顯示每則回覆與廣播，而每個模型的分頁則會顯示其工具呼叫與編輯。全部停止會讓所有模型停止，且長鏈的模型對模型互動會暫停，等待你確認。"
+        "text": "團隊動態會顯示每則回覆與廣播，而每個模型的分頁則會顯示其工具呼叫與編輯。全部停止會讓所有模型停止，且你可以設定可選上限，讓長鏈的模型對模型互動暫停，等待你確認。"
       }
     }
   },
@@ -709,8 +625,7 @@
       "teamsLink": "已儲存的團隊 →",
       "privateEyebrow": "隱私",
       "privateTitle": "在你的電腦上執行",
-      "privateBody": "本機模型在你的電腦上執行，因此你的提示詞與程式碼都留在本機。唯一的網路用途是從 GitHub 下載 Xade Code 的工具，以及從 Hugging Face 下載模型。",
-      "computerLink": "本機工作階段也能使用 Computer Use"
+      "privateBody": "本機模型在你的電腦上執行，因此你的提示詞與程式碼都留在本機。唯一的網路用途是從 GitHub 下載 Xade Code 的工具，以及從 Hugging Face 下載模型。"
     },
     "limits": {
       "title": "須知",
@@ -848,7 +763,7 @@
       },
       "handles": {
         "title": "來自模型的代號",
-        "text": "每位成員都會依其模型與其在已儲存順序中的位置取得代號，例如 #opus-1 或 #sonnet-1。指示可以參照它們，例如：#opus-1 主導。"
+        "text": "每位成員都會依其模型與其在已儲存順序中的位置取得代號，例如 @opus-1 或 @sonnet-1。指示可以參照它們，例如：@opus-1 主導。"
       },
       "instructions": {
         "title": "你撰寫的指示",
@@ -864,11 +779,11 @@
       },
       "direct": {
         "title": "與一位隊友對話",
-        "text": "除了告知整個團隊之外，成員還可以寫入 <broadcast to=\"#sonnet-1\"> 以傳給一位或多位隊友（#sonnet-1、#neon-1）。只有這些成員會收到，而團隊動態會顯示誰傳給了誰。代號使用 #，絕不使用 @。"
+        "text": "除了告知整個團隊之外，成員還可以寫入 <broadcast to=\"@sonnet-1\"> 以傳給一位或多位隊友（@sonnet-1、@neon-1）。只有這些成員會收到，而團隊動態會顯示誰傳給了誰。代號使用 @；# 用於檔案。"
       },
       "hops": {
-        "title": "失控對話的上限",
-        "text": "在你沒有傳送任何訊息的情況下，連續 20 輪廣播之後，傳遞會暫停，直到你繼續或寫入訊息為止。若要變更數字，請在 settings.json 中修改 max_broadcast_hops。"
+        "title": "可選的失控對話上限",
+        "text": "廣播輪數預設沒有上限。在 settings.json 中設定 max_broadcast_hops，即可在你沒有傳送任何訊息的情況下，於連續這麼多輪廣播後暫停傳遞。"
       }
     },
     "table": {
@@ -1091,122 +1006,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "你的代理，",
-      "headingAccent": "就在你自己的桌面上。",
-      "intro": "為單一工作階段開啟後，代理就能讀取你的視窗，並在其他應用程式中點擊、輸入與捲動。不需要 VM 或 Docker。預設關閉。",
-      "cta": "安裝 Xade Code",
-      "github": "在 GitHub 上查看"
-    },
-    "how": {
-      "title": "三個步驟",
-      "steps": {
-        "enable": {
-          "title": "開啟",
-          "text": "在工作階段中點擊 Auto 旁的 Computer 按鈕。第一次使用時，Xade Code 會下載並驗證開源的 cua-driver。"
-        },
-        "allow": {
-          "title": "授予存取權",
-          "text": "在 macOS 中，請將「輔助使用」與「螢幕錄製」權限授予 Cua Driver，而非 Xade Code。"
-        },
-        "ask": {
-          "title": "提出要求",
-          "text": "說明任務。關閉 Auto 時，每個動作都需要你核准。"
-        }
-      }
-    },
-    "modes": {
-      "title": "兩種操作方式",
-      "background": {
-        "title": "背景",
-        "text": "輸入會送往目標應用程式，你可以繼續工作。部分應用程式需要實際游標；在 macOS 上，Xade Code 會改用實際游標嘗試一次並告知你。"
-      },
-      "foreground": {
-        "title": "系統游標",
-        "text": "代理會使用你的滑鼠與鍵盤，目標視窗置於最前。在 macOS 上，碰觸它們會在下一個動作前停止代理。"
-      }
-    },
-    "control": {
-      "title": "由你掌控",
-      "items": {
-        "stop": {
-          "title": "隨時停止",
-          "text": "帶有停止按鈕的列會保持在最上層，Ctrl+Alt+Shift+K 在任何應用程式中都有效。"
-        },
-        "one": {
-          "title": "一次只有一個控制者",
-          "text": "只有一個工作階段能控制電腦，其餘的會等待輪流。"
-        },
-        "xade": {
-          "title": "絕不控制 Xade Code 本身",
-          "text": "Xade Code 自己的視窗無法被控制，因此代理無法核准自己的動作。"
-        },
-        "sandbox": {
-          "title": "不是沙箱",
-          "text": "代理會以你的帳號在你的應用程式中執行動作。請留意觀察，並在重要事務上保持 Auto 關閉。"
-        }
-      },
-      "eyebrow": "硬性護欄"
-    },
-    "faq": {
-      "title": "常見問題",
-      "items": {
-        "which": {
-          "q": "哪些代理支援？",
-          "a": "Claude Code、Codex 0.171 或更新版本、OpenCode、GitHub Copilot，以及本機 AI，皆適用於單一工作階段。Antigravity 與 Grok 尚未提供此功能。"
-        },
-        "platforms": {
-          "q": "哪些電腦支援？",
-          "a": "目前以 macOS 為先。Windows 與 Linux（X11）為預覽版。不支援 Wayland。"
-        },
-        "see": {
-          "q": "模型看得到什麼？",
-          "a": "視窗中元素的編號清單，以及（若你允許）該視窗的螢幕截圖。本機模型讀取文字清單。"
-        },
-        "stored": {
-          "q": "會儲存什麼？",
-          "a": "Xade Code 不會儲存螢幕截圖，也不會儲存工具輸入的內容。從視窗讀取的文字會與聊天一併儲存，而供應商的 CLI 會保留其自己的歷史紀錄。"
-        },
-        "leaves": {
-          "q": "有東西會離開我的電腦嗎？",
-          "a": "模型讀取的內容會傳送給其供應商，就像你的提示詞與程式碼一樣。使用本機 AI 時，內容會留在你的電腦上。"
-        }
-      }
-    },
-    "cta": {
-      "title": "在單一工作階段中試用",
-      "body": "免費且原始碼可用。使用你已有的代理 CLI，或執行本機模型。"
-    },
-    "stage": {
-      "strip": "版本公告 · 正在控制 Team chat (背景)",
-      "videoAlt": "Xade Code Computer Use 示範：啟用桌面控制並在桌面聊天視窗的 #releases 頻道發送訊息",
-      "platforms": "macOS · Windows 與 Linux X11（預覽版）"
-    },
-    "inspector": {
-      "eyebrow": "實際運作方式",
-      "title": "讀取視窗、依標記點擊、不搶走你的游標。",
-      "subtitle": "將滑鼠移到或點擊下方編號標記，並切換「背景」與「系統游標」模式，直接體驗 Xade Code 如何精準操作真實桌面視窗。",
-      "modeLabel": "控制模式預覽",
-      "pickHint": "懸停或點擊標記",
-      "bgStatus": "背景模式 · 你的游標完全自由",
-      "fgStatus": "系統游標 · 移動實體滑鼠"
-    },
-    "when": {
-      "goodEyebrow": "最擅長的場景",
-      "goodTitle": "專為沒有 API 的最後一哩路而生",
-      "goodItems": {
-        "native": "測試 Playwright 無法觸及的原生 macOS、Windows、egui、Tauri、Electron 或模擬器應用程式。",
-        "loggedIn": "直接在已登入 SSO 與 2FA 的網站後台操作，不必申請 API 金鑰或撰寫爬蟲。",
-        "glue": "跨應用串接：從 PDF、試算表或桌面軟體讀取資料並填入另一個介面。",
-        "background": "在背景模式交辦繁瑣的 20 步點擊流程，同時繼續使用你的滑鼠與鍵盤。"
-      },
-      "ruleEyebrow": "坦白的原則",
-      "ruleQuote": "如果任務有 CLI、API 或 Playwright 測試，Computer Use 就是錯誤的工具。",
-      "ruleDetail": "那些方式更快也更可靠。只有在沒有可程式化介面時才使用 Computer Use，遇到重要操作請保持關閉 Auto。"
-    }
-  },
   "toc": {
     "home": {
       "hero": "總覽",
@@ -1217,7 +1016,8 @@
       "accountSafety": "帳號安全",
       "install": "安裝",
       "faq": "常見問題",
-      "openSource": "原始碼可用"
+      "openSource": "原始碼可用",
+      "proof": "實證"
     },
     "teams": {
       "hero": "團隊",
@@ -1242,20 +1042,10 @@
       "questions": "常見問題",
       "cta": "試用"
     },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "運作方式",
-      "when": "適用情境",
-      "control": "安全護欄",
-      "questions": "常見問題",
-      "cta": "試用"
-    },
-    "t3": {
-      "hero": "總覽",
-      "reasons": "選擇理由",
-      "compare": "比較",
-      "switch": "立即試用",
-      "questions": "常見問題"
+    "compare": {
+      "video": "影片",
+      "table": "完整結果",
+      "method": "測試方法"
     },
     "privacy": {
       "guarantees": "保護機制",
@@ -1274,6 +1064,12 @@
       "how": "運作方式",
       "when": "執行時機",
       "limits": "限制",
+      "questions": "常見問題"
+    },
+    "proof": {
+      "hero": "概覽",
+      "what": "你能獲得什麼",
+      "scenarios": "口頭宣稱 vs. 實證",
       "questions": "常見問題"
     }
   },
@@ -1411,10 +1207,10 @@
       "eyebrow": "排程任務",
       "heading": "代理持續工作",
       "headingAccent": "你不在時也不停歇",
-      "intro": "選擇提示、資料夾與時間。Xade Code 會以你選擇的供應商與模型在背景執行，結果以一般聊天的形式保留在 Home，你可以開啟並接續對話。",
+      "intro": "選擇提示、資料夾與時間。Xade Code 會以你選擇的供應商與模型在背景執行，結果以一般聊天的形式保留在 Sessions，你可以開啟並接續對話。",
       "cta": "試用",
       "github": "在 GitHub 上查看",
-      "imageAlt": "Xade Code Scheduled Tasks 插圖：一座發光的翠綠色時鐘將排程執行送往 Home 卡片，卡片上帶有 Success、Blocked 與 Running 標章。"
+      "imageAlt": "Xade Code Scheduled Tasks 插圖：一座發光的翠綠色時鐘將排程執行送往 Sessions 卡片，卡片上帶有 Success、Blocked 與 Running 標章。"
     },
     "how": {
       "title": "運作方式",
@@ -1436,8 +1232,8 @@
           "text": "提示會附上一段簡短說明：目前沒有使用者在場，請自行做合理假設並完成任務。代理最後會以 success、blocked 或 failure 的狀態結束，Xade Code 會讀取此狀態並在對話中隱藏。"
         },
         "home": {
-          "title": "結果顯示在 Home",
-          "text": "每次執行都會在 Home 顯示，附有時鐘圖示與標籤：執行中、Success、Blocked 或 Failed。開啟卡片即可閱讀報告，之後如同其他對話一樣傳送後續訊息。"
+          "title": "結果顯示在 Sessions",
+          "text": "每次執行都會在 Sessions 顯示，附有時鐘圖示與標籤：執行中、Success、Blocked 或 Failed。開啟卡片即可閱讀報告，之後如同其他對話一樣傳送後續訊息。"
         },
         "backup": {
           "title": "保存在 Xade Code 的資料夾",
@@ -1517,7 +1313,7 @@
         },
         "window": {
           "q": "執行會打斷我的工作嗎？",
-          "a": "不會。排程執行不會開啟視窗，也不會搶走焦點。你想查看時，它的卡片會出現在 Home。"
+          "a": "不會。排程執行不會開啟視窗，也不會搶走焦點。你想查看時，它的卡片會出現在 Sessions。"
         },
         "approval": {
           "q": "如果代理需要核准怎麼辦？",
@@ -1525,7 +1321,7 @@
         },
         "continue": {
           "q": "執行後可以繼續聊天嗎？",
-          "a": "可以。在 Home 開啟卡片，或在 Schedules 對話框中按 Open session。它是一般聊天，後續訊息會像其他工作階段一樣接續對話。"
+          "a": "可以。在 Sessions 開啟卡片，或在 Schedules 對話框中按 Open session。它是一般聊天，後續訊息會像其他工作階段一樣接續對話。"
         },
         "backup": {
           "q": "排程是否包含在備份中？",
@@ -1539,7 +1335,7 @@
     "status_pairing": "配對中…",
     "status_confirm": "請在電腦上確認",
     "status_connected": "已連線",
-    "status_reconnecting": "已暫停",
+    "status_reconnecting": "正在重新連線…",
     "title_reconnect": "重新連線至 Xade Code",
     "reconnect_scan_again": "此瀏覽器無法自行重新連線。請忘記此裝置，然後在 Xade Code 中重新掃描 QR 碼。",
     "reconnect_connecting": "正在重新連線…",
@@ -1609,11 +1405,14 @@
     "approve": "核准",
     "approve_auto": "核准並啟用 Auto",
     "deny": "拒絕",
+    "auto": "Auto",
+    "auto_aria": "Auto 模式",
+    "target_all": "全部",
     "wants_permission": "**{{tool}}** 要求權限",
     "resume_broadcasts": "恢復廣播",
     "paused_after": "廣播已在 {{n}} 次跳轉後暫停。",
     "you": "你",
-    "placeholder_team": "傳訊息給團隊（#代號 可指定對象）",
+    "placeholder_team": "傳訊息給團隊（@代號 可指定對象）",
     "attach": "附加檔案",
     "attaching": "正在附加 {{name}}…",
     "attach_failed": "無法附加 {{name}}：{{error}}",
@@ -1662,11 +1461,208 @@
     "tool_running": "執行中",
     "tool_done": "完成",
     "tool_failed": "失敗",
+    "tool_group_count": "{{n}} 次工具呼叫",
+    "tool_group_failed": "{{n}} 次失敗",
+    "card_checks_off": "檢查已關閉",
+    "card_check_stopped": "已停止",
+    "card_checks_running": "檢查執行中",
+    "card_count_failed": "失敗：{{n}}",
+    "card_count_running": "執行中：{{n}}",
+    "card_count_passed": "通過：{{n}}",
+    "card_count_out_of_date": "已過期：{{n}}",
+    "card_count_not_confirmed": "未確認：{{n}}",
+    "card_count_stopped": "已停止：{{n}}",
+    "card_count_not_run": "未執行：{{n}}",
+    "card_files_one": "{{n}} 個檔案",
+    "card_files_many": "{{n}} 個檔案",
+    "card_files_more": "還有 {{n}} 個",
+    "card_shared": "共用",
+    "card_unknown": "未知",
+    "card_picture_alt": "結果圖片",
+    "card_picture_switch": "變更前或變更後",
+    "card_before": "變更前",
+    "card_after": "變更後",
+    "image_loading": "正在載入圖片",
+    "image_failed": "圖片無法使用",
+    "image_open": "開啟圖片",
+    "image_viewer": "圖片",
+    "image_close": "關閉圖片",
+    "image_attached": "附加圖片",
     "st_closed": "已關閉",
     "st_starting": "啟動中",
     "st_idle": "閒置",
     "st_streaming": "執行中",
     "st_needs_approval": "需要核准",
     "st_error": "錯誤"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "評估與實證",
+      "heading": "代理口說無憑。",
+      "headingAccent": "Xade 拿出實證。",
+      "intro": "別再盲信代理的口頭回報。Xade Code 每次回合結束都會呈現一張精簡的結果卡：獨立驗證的檢查、精確的異動檔案、可點選標記的即時視覺實證，以及一鍵跨模型審查。",
+      "cta": "安裝 Xade Code",
+      "github": "前往 GitHub",
+      "imageAlt": "Xade Code 評估與實證：在一張結果卡中呈現已驗證檢查、精確檔案差異與即時視覺實證"
+    },
+    "what": {
+      "title": "每個回合都為你呈現",
+      "items": {
+        "checks": {
+          "title": "經過查證的檢查，而非盲目信任",
+          "text": "只有在 Xade 親眼確認通過時檢查才會亮綠燈。無法確認的回報會明確標示，未修復的失敗會置頂標紅，後續有新修改時舊結果會自動淡化。"
+        },
+        "files": {
+          "title": "精確的異動檔案，多人協作也不混淆",
+          "text": "清楚列出該回合真正改動的檔案（包含透過終端命令寫入的變更）與增刪行數；多位隊友同時修改同一專案時，會自動標記共用檔案。"
+        },
+        "visual": {
+          "title": "即時視覺實證與點選標記修正",
+          "text": "前後對比截圖、互動網頁與 GPU 著色器可直接顯示在對話中或並排預覽分頁。畫面哪裡不對勁，直接點選或框選，Xade 立刻為你草擬附標記圖片的修正提示。"
+        },
+        "review": {
+          "title": "一鍵跨模型審查",
+          "text": "直接從結果卡呼叫其他已安裝的模型或供應商進行獨立差異審查，並把審查結果一鍵交回原作者修正。"
+        }
+      }
+    },
+    "table": {
+      "title": "從口頭宣稱到實證",
+      "situation": "發生什麼事",
+      "result": "Xade 為你呈現",
+      "rows": {
+        "claim": {
+          "situation": "代理宣稱「所有測試都通過了」",
+          "result": "只有 Xade 親眼確認通過才會亮綠燈；否則明確標示為未確認。"
+        },
+        "omitted": {
+          "situation": "有測試或建置失敗卻未修復",
+          "result": "以紅字置頂顯示在結果卡上，不漏掉任何問題。"
+        },
+        "parallel": {
+          "situation": "多個代理同時修改同一個專案",
+          "result": "每個回合只顯示自己的異動檔案，並為其他工作階段也改動的檔案加上共用標記。"
+        },
+        "visualBug": {
+          "situation": "截圖或即時頁面中某處看起來不對勁",
+          "result": "用點選標記修正點一下或拉出框線，Xade 會草擬附標記圖片的修正訊息等你確認送出。"
+        },
+        "pause": {
+          "situation": "想要快速回覆、暫不執行檢查",
+          "result": "點擊輸入框旁的盾牌開關，即可為單一對話或整個團隊暫停檢查。"
+        }
+      }
+    },
+    "docsLink": "閱讀評估與實證指南",
+    "teamsLink": "查看如何搭配代理團隊使用",
+    "faq": {
+      "title": "常見問題",
+      "items": {
+        "providers": {
+          "q": "評估與實證支援所有供應商嗎？",
+          "a": "支援。結果卡、驗證檢查、精確檔案歸屬、即時視覺畫面、點選標記修正與跨模型審查皆適用於 Claude Code、Codex、Antigravity、OpenCode、Grok、GitHub Copilot 與本地 AI。"
+        },
+        "teams": {
+          "q": "在 Multi-Session 團隊中也能使用嗎？",
+          "a": "可以。團隊動態中每位成員完成的回合都有專屬結果卡，各自呈現已驗證的檢查與該回合修改的檔案，即使多位模型同時操作同一專案也井然有序。"
+        },
+        "toggle": {
+          "q": "只想快速提問時，可以關閉檢查嗎？",
+          "a": "可以。點擊輸入框旁的盾牌按鈕即可為單一對話或整個團隊關閉檢查，也可在「設定 > 對話」中變更預設狀態。"
+        },
+        "visuals": {
+          "q": "代理可以展示哪些視覺內容？",
+          "a": "前後對比截圖、圖表、可互動的 HTML/CSS/JS 頁面以及即時 GPU 著色器，全都能在對話內直接使用或開啟至並排預覽分頁。"
+        },
+        "overhead": {
+          "q": "這需要額外設定或雲端服務嗎？",
+          "a": "不需要。評估與實證直接內建於 Xade Code，100% 在你的本機運作，無須任何額外設定。"
+        }
+      }
+    }
+  },
+  "compare": {
+    "intro": "在同一台 Mac 上並排實測的 T3 Code 與 Orca 替代方案：啟動、記憶體、CPU 與大小。",
+    "videoAlt": "基準測試影片：液體槽比較 Xade Code、T3 Code 與 Orca 的暖啟動、記憶體、CPU 與下載大小",
+    "lowerIsBetter": "越低越好",
+    "install": "安裝 Xade Code",
+    "github": "在 GitHub 上查看",
+    "disclaimer": "由 Xade Code 作者於 {{measured}} 測得；之後結果可能已有變動。Xade Code 與 T3 Code 或 Orca 無關，也未獲其認可；其名稱與商標屬於各自的擁有者。",
+    "verdict": {
+      "start": "暖啟動比 T3 Code 快",
+      "memory": "閒置記憶體比 T3 Code 少",
+      "download": "下載檔比 T3 Code 小"
+    },
+    "groups": {
+      "speed": "速度",
+      "memory": "記憶體用量",
+      "cpu": "CPU 用量",
+      "size": "應用程式大小"
+    },
+    "metrics": {
+      "warmStart": "暖啟動到可以輸入",
+      "typingEmpty": "輸入延遲，空白聊天",
+      "typingLong": "30 回合後的輸入延遲",
+      "scrollLong": "30 回合後的捲動延遲",
+      "idleMemory": "閒置記憶體",
+      "streamMemory": "回覆串流時的記憶體",
+      "turns12Memory": "12 回合聊天後的記憶體",
+      "turns30Memory": "30 回合聊天後的記憶體",
+      "sessions1Memory": "開啟 1 個工作階段時的記憶體",
+      "sessions3Memory": "開啟 3 個工作階段時的記憶體",
+      "sessions5Memory": "開啟 5 個工作階段時的記憶體",
+      "cliMemory": "代理 CLI 記憶體，5 個工作階段",
+      "idleCpu": "閒置 CPU，佔一個核心的比例",
+      "streamCpu": "回覆串流時的 CPU，佔一個核心的比例",
+      "download": "下載大小",
+      "installed": "安裝後大小"
+    },
+    "table": {
+      "title": "完整效能比較結果",
+      "metric": "指標",
+      "note": "每列的最佳值會標示出來，無論是哪個應用程式。應用程式數值不含三者共同使用的代理 CLI。"
+    },
+    "method": {
+      "title": "測試方法",
+      "machine": "Apple M5 Pro、48 GiB、macOS 27.2、接電源、Claude CLI 2.1.358、視窗 1280×832 點。Claude Sonnet 5.6，低強度。",
+      "isolation": "每個應用程式各自使用空白的家目錄與資料夾，以及相同的空白 git 專案。",
+      "memory": "記憶體為 macOS 實體佔用量，加總該應用程式的所有行程，包括輔助程式與背景服務。CPU 為 CPU 時間除以實際經過的時間。",
+      "startup": "啟動時間是從開啟應用程式到提示輸入框讀到輸入標記之間的時間。暖啟動是在退出後幾秒重新開啟；每個應用程式執行 10 次，並輪替順序。",
+      "runs": "閒置：啟動後 60 秒，接著取樣 30 秒，共 5 次。串流：200 行清單，3 次。長聊天：30 個固定提示，1 次。並行工作階段：1 次。",
+      "lag": "延遲是從模擬按鍵或捲動事件到第一個變化畫格的時間，共 40 次試驗。請在應用程式之間互相比較：絕對值包含擷取的額外負擔。"
+    },
+    "limits": {
+      "title": "限制",
+      "behind": "Xade 在捲動延遲（35 ms 對 32 ms）與代理 CLI 記憶體（248 MB 對 219 MB）上並未領先，閒置 CPU 則與 T3 Code 持平，兩者都低於 1%。",
+      "history": "這是針對空白歷史紀錄的比較。未測量 Xade 搭配大量真實歷史紀錄的情況，也未測量冷啟動。",
+      "screens": "閒置與啟動時的畫面不同：Xade 與 Orca 會還原只有一則訊息的聊天，T3 Code 則開啟新對話串。Xade 的啟動輪詢步驟較粗，因此請將其啟動時間視為「最多」。",
+      "daemon": "Orca 退出後會保留背景常駐程式，就像一般使用者會遇到的情況。Orca 未測量超過 12 回合的聊天。",
+      "single": "一台機器、一天的測試。小幅差距沒有意義，回應時間也不列入排名，因為它取決於模型。"
+    },
+    "charts": {
+      "realSpeed": "依實測速度重播",
+      "typing": "輸入延遲",
+      "empty": "空白對話",
+      "after30": "30 輪後",
+      "coin": "1 枚硬幣 = 100 MB",
+      "growth": "對話增長時的記憶體",
+      "turns": "{{turns}} 輪",
+      "sessions": "開啟更多工作階段時的記憶體",
+      "cell": "1 格 = 單一核心的 1%",
+      "sameSpeed": "三者皆在相同的網路連線速度下"
+    },
+    "faq": {
+      "title": "常見問題",
+      "altQ": "Xade Code 是 T3 Code 和 Orca 的替代方案嗎？",
+      "altA": "是的。Xade Code 是免費的桌面應用程式，支援 macOS、Linux 和 Windows，可驅動你已在使用的代理 CLI：Claude Code、Codex、Antigravity、OpenCode、Grok 和 GitHub Copilot。",
+      "memoryQ": "Xade Code、T3 Code 和 Orca 哪個用的記憶體最少？",
+      "memoryA": "Xade Code。閒置時用了 {{xade}}，T3 Code 為 {{t3}}，Orca 為 {{orca}}。回覆串流時：{{xadeStream}}、{{t3Stream}} 和 {{orcaStream}}。",
+      "startQ": "哪個啟動最快？",
+      "startA": "Xade Code。熱啟動後，{{xade}} 即可開始輸入，T3 Code 為 {{t3}}，Orca 為 {{orca}}。",
+      "behindQ": "Xade Code 在哪些方面不領先？",
+      "behindA": "連續 30 輪對話後的捲動延遲（35 ms，T3 Code 為 32 ms），以及代理 CLI 記憶體（248 MB，T3 Code 為 219 MB）。閒置 CPU 與 T3 Code 持平，兩者都低於 1%。",
+      "howQ": "三款應用程式如何測試？",
+      "howA": "在一台 Apple M5 Pro Mac 上，於 {{measured}} 進行，測試版本為 Xade Code {{xadeVersion}}、T3 Code {{t3Version}} 和 Orca {{orcaVersion}}，每款都使用各自的空白資料夾。"
+    }
   }
 }

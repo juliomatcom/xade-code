@@ -39,7 +39,8 @@ fn a_session_from_history_loads_and_can_be_continued() {
     x.write_where("why is login failing", "and the refresh token?");
     x.press(egui::Modifiers::COMMAND, egui::Key::Enter);
     x.wait_for("the reply to the follow-up", |ui| {
-        ui.query_by_label("Echo: and the refresh token?").is_some()
+        ui.query_by_label("Echo with rich output note: and the refresh token?")
+            .is_some()
     });
     assert!(
         x.ui.query_by_label("why is login failing").is_some(),

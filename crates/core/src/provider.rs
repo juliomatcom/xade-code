@@ -11,6 +11,10 @@ use crate::token_rate::TokenCounting;
 pub struct SessionHandle {
     pub commands: mpsc::UnboundedSender<SessionCommand>,
     pub events: mpsc::UnboundedReceiver<ProviderEvent>,
+    /// Whether this spawn put `SpawnConfig::instructions` into the provider's instruction
+    /// channel. A failed write or merge reports false; the actor then sends the text in the
+    /// prompt instead.
+    pub instructions_delivered: bool,
 }
 
 pub trait AgentProvider: Send + Sync {
@@ -46,8 +50,22 @@ pub trait AgentProvider: Send + Sync {
     fn update_cli(&self) -> Result<(), ProviderError> {
         Err(ProviderError::Spawn("not supported".into()))
     }
+    /// Whether `spawn` delivers `SpawnConfig::instructions` through the provider's own
+    /// instructions channel (system prompt, developer instructions or instruction files).
+    fn supports_instructions(&self) -> bool {
+        false
+    }
+    /// Whether instructions added on a resumed process are applied by the CLI (OpenCode and
+    /// Antigravity do; Claude and Codex ignore text added to an existing conversation).
+    fn instructions_apply_on_resume(&self) -> bool {
+        false
+    }
     /// Whether `spawn` gives the CLI `SpawnConfig::computer_use`.
     fn supports_computer_use(&self) -> bool {
+        false
+    }
+    /// Whether `spawn` gives the CLI `SpawnConfig::tools` (the read-only `xade_tools` server).
+    fn supports_tools(&self) -> bool {
         false
     }
     /// Whether a process that has the `computer` tool is built for one Auto mode.

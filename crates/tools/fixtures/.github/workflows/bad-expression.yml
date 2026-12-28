@@ -1,0 +1,8 @@
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.ref ==
+        run: echo hi
+      - run: echo "${{ unknown_func(github.ref) }}"

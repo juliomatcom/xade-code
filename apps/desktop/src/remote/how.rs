@@ -72,9 +72,9 @@ pub fn paint_link(ui: &mut Ui) {
     for i in 0..3 {
         let y = phone.top() + 20.0 + i as f32 * 20.0;
         let dot = if i == 0 {
-            theme::ok()
+            theme::indicator_ok()
         } else {
-            theme::border_strong()
+            theme::indicator_track()
         };
         p.circle_filled(pos2(phone.left() + 11.0, y), 2.5, dot);
         p.line_segment(

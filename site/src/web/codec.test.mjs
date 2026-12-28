@@ -376,6 +376,41 @@ test("the page tells the desktop when it goes to the background and comes back",
   }
 });
 
+test("coming back to a dropped or long-hidden link reads as reconnecting until the desktop answers", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const listeners = {};
+  globalThis.document = {
+    visibilityState: "visible",
+    addEventListener: (ev, fn) => (listeners[ev] = fn),
+    removeEventListener: (ev) => delete listeners[ev],
+  };
+  const away = (ms) => {
+    document.visibilityState = "hidden";
+    listeners.visibilitychange();
+    t.mock.timers.tick(ms);
+    document.visibilityState = "visible";
+    listeners.visibilitychange();
+  };
+  try {
+    const stale = [];
+    const { link, open, state, dc } = fakeLink({ onStale: (s) => stale.push(s) });
+    open();
+    state("connected");
+    away(1_000);
+    assert.deepEqual(stale, [], "a short look away on a live link changes nothing");
+    away(20_000);
+    assert.deepEqual(stale, [true]);
+    dc.onmessage(hostFrame({ type: "ping" }));
+    assert.deepEqual(stale, [true, false]);
+    state("failed");
+    away(1_000);
+    assert.deepEqual(stale, [true, false, true]);
+    link.close();
+  } finally {
+    delete globalThis.document;
+  }
+});
+
 test("a closed connection ends the link at once", () => {
   const { link, events, open, state } = fakeLink();
   open();

@@ -1,16 +1,16 @@
 {
   "meta": {
     "home": {
-      "title": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
-      "description": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust.",
-      "ogTitle": "Xade Code | Koduj z wielomodelowymi zespołami AI. Otwarte, darmowe, niezależne",
-      "ogDescription": "Xade Code oferuje otwarte, darmowe i niezależne wielomodelowe zespoły AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednej natywnej aplikacji w Rust."
+      "title": "Xade Code | Koduj z wielomodelowymi zespołami AI. Wbudowana ewaluacja i dowód.",
+      "description": "Twoja niezależna fabryka oprogramowania AI. Orkiestruj Claude Code, Codex, Antigravity, OpenCode, Grok, Copilot i Local AI z wbudowaną ewaluacją i dowodem w jednej natywnej aplikacji Rust.",
+      "ogTitle": "Xade Code | Koduj z wielomodelowymi zespołami AI. Wbudowana ewaluacja i dowód.",
+      "ogDescription": "Twoja niezależna fabryka oprogramowania AI. Wbudowana ewaluacja i dowód. Używaj własnych subskrypcji i kontynuuj z telefonu."
     },
-    "t3": {
-      "title": "Alternatywa dla T3 Code: Xade Code, natywna i 10x mniejsza",
-      "description": "Wypróbuj Xade Code, natywną alternatywę dla T3 Code: zespół modeli w jednym czacie, pobieranie ponad 10x mniejsze, bez Electron i bez telemetrii. Za darmo na macOS i Linux.",
-      "ogTitle": "Alternatywa dla T3 Code: Xade Code",
-      "ogDescription": "Zespół modeli w jednym czacie, pobieranie ponad 10x mniejsze, bez Electron i bez telemetrii. Darmowe i z dostępnym kodem źródłowym (MITNC-1.0)."
+    "compare": {
+      "title": "Alternatywa T3 Code: benchmark Xade, T3 Code i Orca",
+      "description": "Alternatywa dla T3 Code i Orca w benchmarku: Xade Code uruchamia się 2.4× szybciej, zużywa 2.2× mniej pamięci w spoczynku i waży 9.2× mniej niż T3 Code.",
+      "ogTitle": "Xade Code vs T3 Code vs Orca: benchmark",
+      "ogDescription": "Szybkość, pamięć, CPU i rozmiar trzech aplikacji do agentów kodowania, zmierzone na tym samym Macu."
     },
     "memory": {
       "title": "Xade Code Shared Memory: wspólna pamięć dla Twoich agentów",
@@ -42,12 +42,6 @@
       "ogTitle": "Warunki korzystania z usługi — Xade Code",
       "ogDescription": "Podstawowe warunki korzystania z Xade Code i xadecode.com: licencja MITNC-1.0 z dostępnym kodem źródłowym, znaki towarowe, zewnętrzne CLI i zastrzeżenie „w stanie, w jakim jest”."
     },
-    "computerUse": {
-      "title": "Computer Use | Xade Code",
-      "description": "Pozwól agentowi kodującemu w Xade Code widzieć i sterować aplikacjami na własnym pulpicie: bez VM i bez Docker. Dla każdej sesji osobno, domyślnie wyłączone, z zatwierdzeniami i skrótem Stop. Najpierw macOS; Windows i Linux z X11 w wersji podglądowej.",
-      "ogTitle": "Computer Use: Twój agent, Twój pulpit",
-      "ogDescription": "Włącz na jedną sesję, a agent kodujący odczyta okna, kliknie i wpisze tekst w Twoich aplikacjach, a Ty zachowasz przycisk Zatrzymaj."
-    },
     "rewind": {
       "title": "Xade Code Rewind: podróż w czasie po kodzie do dowolnej tury",
       "description": "Cofnij drzewo robocze do dokładnego stanu sprzed dowolnej tury agenta. Rewind przywraca tylko pliki zmienione po tym punkcie — nie ruszając Twoich pozostałych zmian — i czysto resetuje agenta.",
@@ -56,15 +50,21 @@
     },
     "schedules": {
       "title": "Zaplanowane zadania Xade Code: agenty kodujące, które pracują, gdy Cię nie ma",
-      "description": "Zaplanuj prompt tak, by uruchomił się raz, co kilka minut, codziennie lub w wybrane dni robocze. Xade Code uruchamia go w tle wybranym modelem i zostawia wynik na Home jako zwykły czat, który możesz otworzyć i kontynuować.",
+      "description": "Zaplanuj prompt tak, by uruchomił się raz, co kilka minut, codziennie lub w wybrane dni robocze. Xade Code uruchamia go w tle wybranym modelem i zostawia wynik w Sessions jako zwykły czat, który możesz otworzyć i kontynuować.",
       "ogTitle": "Zaplanowane zadania Xade Code: agenty kodujące, które pracują, gdy Cię nie ma",
-      "ogDescription": "Zaplanuj uruchamianie promptów agentów bez nadzoru w tle. Przeczytaj wynik na Home, a potem pisz dalej."
+      "ogDescription": "Zaplanuj uruchamianie promptów agentów bez nadzoru w tle. Przeczytaj wynik w Sessions, a potem pisz dalej."
     },
     "web": {
       "title": "Xade Code Remote: steruj Xade Code z telefonu | Xade Code",
       "description": "Steruj sesjami Xade Code z telefonu lub przeglądarki przez Wi-Fi lub dane komórkowe, na bezpośrednim, szyfrowanym połączeniu peer-to-peer. Bez konta.",
       "ogTitle": "Xade Code Remote: steruj Xade Code z telefonu",
       "ogDescription": "Przeglądaj, czytaj i prowadź swoje sesje Xade Code z telefonu. Bezpośrednio i szyfrowane, bez konta."
+    },
+    "proof": {
+      "title": "Ewaluacja i dowód | Agenci twierdzą. Xade udowadnia. — Xade Code",
+      "description": "Wbudowana ewaluacja i dowód dla agentów kodujących. Każda zakończona tura w Xade Code daje zweryfikowane testy, dokładne zmiany plików, podgląd na żywo z Point-and-Fix oraz przegląd innym modelem jednym kliknięciem.",
+      "ogTitle": "Agenci twierdzą. Xade udowadnia. — Ewaluacja i dowód w Xade Code",
+      "ogDescription": "Każda tura kończy się zweryfikowanymi testami, dokładną listą plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem."
     }
   },
   "layout": {
@@ -79,6 +79,8 @@
     },
     "header": {
       "teams": "Zespoły agentów",
+      "rewind": "Rewind",
+      "schedules": "Schedules",
       "localAi": "Lokalne AI",
       "why": "Dlaczego Xade Code",
       "install": "Instalacja",
@@ -87,22 +89,22 @@
       "downloadTitle": "Pobierz Xade Code",
       "closeMenu": "Zamknij menu",
       "openMenu": "Otwórz menu",
-      "computerUse": "Computer Use",
-      "rewind": "Rewind",
-      "schedules": "Schedules",
       "features": "Najważniejsze",
-      "remote": "Zdalnie"
+      "remote": "Zdalnie",
+      "proof": "Ewaluacja i dowód"
     },
     "footer": {
       "tagline": "Wielomodelowe zespoły AI. Zespół agentów kodujących w jednym oknie. Natywne Rust, otwarte, darmowe i niezależne.",
       "viewOnGithub": "Zobacz na GitHub",
       "teams": "Zespoły",
+      "rewind": "Rewind",
+      "schedules": "Zaplanowane zadania",
       "localAi": "Lokalne AI",
       "sharedMemory": "Wspólna pamięć",
       "why": "Dlaczego Xade Code",
       "install": "Instalacja",
       "faq": "FAQ",
-      "t3": "Alternatywa dla T3 Code",
+      "t3": "Xade vs T3 Code vs Orca",
       "github": "GitHub",
       "releases": "Wydania",
       "reportIssue": "Zgłoś problem",
@@ -111,25 +113,23 @@
       "license": "Licencja MITNC-1.0",
       "rights": "© {{year}} {{owner}}. Wszelkie prawa zastrzeżone.",
       "licenseNote": "Kod źródłowy Xade Code udostępniono na <license>licencji MITNC-1.0</license>. Xade Code oraz logo Xade Code są znakami towarowymi: {{owner}}; licencja nie przyznaje praw do nazwy ani logo.",
-      "computerUse": "Computer Use",
       "x": "X",
-      "rewind": "Rewind",
-      "schedules": "Zaplanowane zadania"
+      "proof": "Ewaluacja i dowód"
     },
     "featuresMenu": {
       "teams": "Wiele modeli, jedno okno i jeden folder roboczy",
       "localAi": "Uruchamiaj otwarte modele GGUF lokalnie, bez klucza API",
       "rewind": "Cofnij drzewo robocze w czasie do dowolnej tury",
       "schedules": "Uruchamiaj prompty agentów w tle według harmonogramu",
-      "computerUse": "Pozwól agentowi widzieć i obsługiwać aplikacje",
-      "sharedMemory": "Trwałe notatki współdzielone między dostawcami"
+      "sharedMemory": "Trwałe notatki współdzielone między dostawcami",
+      "proof": "Zweryfikowane testy, dokładne diffy i wizualny dowód w każdej turze"
     }
   },
   "home": {
     "hero": {
       "eyebrow": "Otwarte, darmowe i niezależne",
       "title": "Koduj z wielomodelowymi <gradient>zespołami AI</gradient>",
-      "subtitle": "Użyj własnej subskrypcji. Orkiestruj agentów kodujących w jednym miejscu. Zbuduj własną fabrykę oprogramowania AI, niezależną od dostawców. Kontynuuj z telefonu.",
+      "subtitle": "Twoja niezależna fabryka oprogramowania AI. Wbudowana ewaluacja i dowód. Używaj własnych subskrypcji i kontynuuj z telefonu.",
       "installIn": "Zainstaluj w {{os}}",
       "installXade": "Zainstaluj Xade Code",
       "installTip": "Jedno polecenie, instalacja w kilka sekund.",
@@ -147,25 +147,30 @@
       "choose": "Wybierz slajd",
       "play": "Odtwórz",
       "pause": "Wstrzymaj",
+      "intro": {
+        "label": "Intro",
+        "alt": "Film wprowadzający do Xade Code. Kryształowa maskotka wyłapuje nieudany test ukryty za komunikatem modelu „All tests pass” i doprowadza do jego naprawy, po czym Xade jest porównywany z T3 Code i Orca: ciepły start, pamięć w spoczynku, CPU podczas strumieniowania i rozmiar pobierania",
+        "link": "Zobacz pełny benchmark"
+      },
       "multi": {
-        "label": "Multi-Session",
-        "alt": "Demo Xade Code: Multi-Session z #neon-1 na Antigravity, #opus-1 na Claude Code i #v4-flash-1 na OpenCode planuje, koduje i testuje funkcję w jednym oknie, a obok samodzielna sesja naprawia wolne zapytanie"
+        "label": "Demo",
+        "alt": "Demo Xade Code: Multi-Session z @neon-1 na Antigravity, @opus-1 na Claude Code i @v4-flash-1 na OpenCode planuje, koduje i testuje funkcję w jednym oknie, obok samodzielnej sesji z shaderem wody na żywo. Na koniec widać podgląd płatności na żywo i kartę z czterema zaliczonymi testami"
       },
       "terminals": {
         "label": "Terminale",
         "alt": "Xade Code z czterema oknami obok siebie: sesja Claude Code po edycji checkoutu oraz trzy terminale z testami, serwerem deweloperskim i gitem"
       },
-      "home": {
-        "label": "Start",
-        "alt": "Widok główny Xade Code: siatka przeszukiwalnych sesji, w tym karta Multi-Session z uchwytami członków, ze statusem i licznikami pamięci podręcznej promptów"
-      },
-      "computer": {
-        "label": "Computer Use",
-        "alt": "Demo Computer Use w Xade Code: włączenie sterowania pulpitem w sesji i wysłanie wiadomości w tle przy widocznym pasku Stop"
-      },
       "usage": {
         "label": "Użycie",
         "alt": "Okno użycia Xade Code, karta przeglądu: koszt, tokeny, odczyty z cache, prompty i aktywne dni z ostatnich 30 dni, z wykresami według dostawcy i obszaru roboczego"
+      },
+      "anywhere": {
+        "label": "Działa wszędzie",
+        "alt": "Remote Relay w Xade Code na iPhonie obok aplikacji desktopowej: trwająca sesja z zaliczonymi testami i prośba o zgodę z przyciskami Zatwierdź i Odmów"
+      },
+      "sessions": {
+        "label": "Sesje",
+        "alt": "Widok główny Xade Code: siatka przeszukiwalnych sesji, w tym karta Multi-Session z uchwytami członków, ze statusem i licznikami pamięci podręcznej promptów"
       }
     },
     "scroll": {
@@ -179,24 +184,18 @@
       "rendered": "renderowane"
     },
     "charts": {
-      "region": "Porównanie Xade Code i T3 Code",
+      "region": "Porównanie Xade Code, T3 Code i Orca",
       "choose": "Wybierz wykres",
       "lowerIsBetter": "Im mniej, tym lepiej",
-      "sourceXade": "Wydania Xade Code",
-      "sourceT3": "Wydania T3 Code",
       "memory": {
         "tab": "Pamięć i CPU",
-        "title": "2.6x mniej pamięci w spoczynku",
-        "idleMemory": "Pamięć w spoczynku",
-        "idleMemoryDetail": "Zakres: Xade Code 136–311, T3 Code 622–809",
-        "idleCpu": "Obciążenie CPU w spoczynku, udział jednego rdzenia",
-        "idleCpuDetail": "Zakres: Xade Code 0.48–0.77, T3 Code 0.71–2.47",
-        "footnote": "Pomiar wykonany przez autora Xade Code dnia {{measured}}: Xade Code 0.10.0 i T3 Code (Beta) 0.1.13 na Apple M5 Pro (CPU 18-rdzeniowy), 48 GB RAM, macOS 27.2. Mediana z 3 uruchomień. Pamięć to fizyczny ślad wszystkich procesów aplikacji 60 s po uruchomieniu; CPU obejmuje kolejne 60 s. Inne aplikacje pozostały otwarte. Xade Code przechowywał więcej historii (10,408 wiadomości wobec 2,319), a rozmiary okien nieznacznie się różniły. Czasu startu nie mierzono."
+        "title": "{{times}}x mniej pamięci w spoczynku niż T3 Code",
+        "footnote": "Zmierzone przez autora Xade Code {{measured}}: Xade Code 0.61.0, T3 Code 0.1.18 i Orca 1.4.323 na Apple M5 Pro, 48 GB RAM, macOS 27.2, z pustą historią. Pamięć to fizyczny ślad wszystkich procesów aplikacji, bez CLI agenta."
       },
       "size": {
-        "tab": "Rozmiar pobierania",
-        "title": "Ponad 10x mniejsze do pobrania",
-        "footnote": "Pobierane aplikacje desktopowe: Xade Code 0.10.0 i najmniejszy pakiet desktopowy T3 Code 0.1.13 dla każdej platformy (.zip na macOS, .deb na Linux). 1 MB to 1,000,000 bajtów. Sprawdzono {{measured}}."
+        "tab": "Rozmiar",
+        "title": "{{times}}x mniejsze do pobrania niż T3 Code",
+        "footnote": "Pliki do pobrania dla macOS arm64 i zainstalowane aplikacje tych samych wersji, sprawdzone {{measured}}. Pobieranie w MB (1 000 000 bajtów), zainstalowane w MiB."
       }
     },
     "why": {
@@ -216,8 +215,12 @@
           "desc": "Przenieś sesję do innego dostawcy, gdy trafisz na limit szybkości lub chcesz drugiej opinii. Nowy agent zaczyna od podsumowania pracy, bez wychodzenia z obszaru roboczego."
         },
         "free": {
-          "title": "100% darmowe, lokalne i z dostępnym kodem źródłowym",
-          "desc": "Licencja MITNC-1.0, zero telemetrii, bez konta Xade Code i bez paywalla. Historia sesji, zapisane zespoły i pamięć zostają na Twoim komputerze w SQLite i zwykłych plikach Markdown."
+          "title": "100% darmowy, natywny i niezależny",
+          "desc": "Licencja MITNC-1.0, zero telemetrii i bez konta Xade Code. Uruchamia oficjalne CLI, które już masz — Twoje logowanie, reguły, zespoły i historia zostają na Twoim komputerze."
+        },
+        "proof": {
+          "title": "Wbudowana ewaluacja i dowód",
+          "desc": "Test świeci się na zielono tylko wtedy, gdy Xade widział jego sukces. Każda tura kończy się dokładną listą plików, podglądem na żywo z Point-and-Fix i przeglądem innym modelem jednym kliknięciem."
         }
       }
     },
@@ -252,21 +255,17 @@
         "title": "Git na widoku",
         "desc": "Gałąź i liczba zmienionych plików pozostają widoczne na dolnym pasku."
       },
-      "computerUse": {
-        "title": "Computer Use",
-        "desc": "Pozwól sesji czytać, klikać i pisać w innych aplikacjach na pulpicie, z zatwierdzeniami i skrótem Zatrzymaj. Najpierw macOS."
-      },
       "rewind": {
         "title": "Rewind (Podróż w czasie)",
         "desc": "Cofnij drzewo robocze do stanu sprzed dowolnej tury. Cofane są wyłącznie pliki zmienione w tych turach — Twoje inne niezatwierdzone zmiany pozostają nienaruszone."
       },
       "schedules": {
         "title": "Zaplanowane zadania",
-        "desc": "Uruchom prompt raz, co kilka minut, codziennie lub w wybrane dni robocze. Działa w tle, a wynik czeka na Home jako zwykły czat."
+        "desc": "Uruchom prompt raz, co kilka minut, codziennie lub w wybrane dni robocze. Działa w tle, a wynik czeka w Sessions jako zwykły czat."
       },
       "direct": {
         "title": "Bezpośrednie wiadomości zespołu",
-        "desc": "W Multi-Session modele mogą napisać do całego zespołu albo do jednego członka po jego #uchwycie."
+        "desc": "W Multi-Session modele mogą napisać do całego zespołu albo do jednego członka po jego @uchwycie."
       },
       "voice": {
         "title": "Wprowadzanie głosem",
@@ -275,6 +274,10 @@
       "usage": {
         "title": "Historia użycia",
         "desc": "Sprawdź tokeny, odczyty z cache, prompty i szacowany koszt według dostawcy, modelu i obszaru roboczego, od ostatnich 7 dni do całego roku. Liczone na Twoim komputerze."
+      },
+      "proof": {
+        "title": "Ewaluacja i dowód",
+        "desc": "Agenci twierdzą, Xade udowadnia: niezależnie zweryfikowane testy, dokładne listy plików na turę, podglądy na żywo z Point-and-Fix i przegląd innym modelem na jednej karcie."
       }
     },
     "accountSafety": {
@@ -326,11 +329,15 @@
     },
     "faq": {
       "title": "Często zadawane pytania",
-      "t3": "Przechodzisz z T3 Code? <t3>Zobacz, jak Xade Code wypada jako alternatywa dla T3 Code</t3>.",
+      "t3": "Przechodzisz z T3 Code lub Orca? <t3>Zobacz pełny benchmark</t3>.",
       "items": {
         "what": {
           "q": "Czym jest Xade Code?",
           "a": "Xade Code to szybka, natywna aplikacja desktopowa napisana w Rust, w której zespół agentów AI kodujących dzieli jedno okno: rozmawiają ze sobą i razem planują, budują oraz recenzują, a Ty nimi kierujesz. Sesje możesz też uruchamiać obok siebie. Nazwę wymawia się „zade”."
+        },
+        "remote": {
+          "q": "Czy mogę sterować Xade Code z telefonu?",
+          "a": "Tak. Remote Relay pozwala telefonowi lub dowolnej przeglądarce wyświetlić listę Twoich sesji, czytać je na bieżąco, wysyłać prompty, zatrzymywać turę i zatwierdzać uprawnienia. Otwórz xadecode.com/remote, zeskanuj kod QR wyświetlany przez Xade Code i potwierdź ten sam 4-cyfrowy kod na obu ekranach. Paruje się przez Wi-Fi lub dane komórkowe bez kopiowania czegokolwiek. Sesje przechodzą bezpośrednim, szyfrowanym połączeniem peer-to-peer; przez przekaźnik Xade Code przechodzi tylko zaszyfrowana konfiguracja połączenia."
         },
         "free": {
           "q": "Czy Xade Code jest darmowe? Czy potrzebuję subskrypcji?",
@@ -338,7 +345,7 @@
         },
         "t3": {
           "q": "Jak Xade Code wypada na tle T3 Code (t3.codes)?",
-          "a": "Xade Code umieszcza zespół modeli z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednym czacie i jednym folderze. To natywna aplikacja w Rust, bez Electron i bez środowiska Node, a jej pobieranie na macOS ma {{xade}} MB, czyli ponad 10x mniej niż {{t3}} MB w T3 Code. Xade Code nie wysyła telemetrii, a telemetria użycia w T3 Code jest domyślnie włączona (stan na listopad 2026)."
+          "a": "Xade Code łączy w jednym czacie i jednym folderze zespół modeli z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot. To natywna aplikacja w Rust, bez Electron i bez środowiska Node, a jej pobieranie na macOS ma {{xade}} MB wobec {{t3}} MB w T3 Code, czyli {{times}}x mniej."
         },
         "multiVsT3": {
           "q": "Czym różni się Multi-Session od T3 Code?",
@@ -362,11 +369,11 @@
         },
         "multi": {
           "q": "Czym jest Multi-Session?",
-          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących w tym samym folderze. Piszesz do wszystkich albo do jednego, wskazując go przez #uchwyt, a oni przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
+          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących w tym samym folderze. Piszesz do wszystkich albo do jednego, wskazując go przez @uchwyt, a oni przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
         },
         "broadcasts": {
           "q": "Czy modele w Multi-Session widzą wszystko, co pisze każdy z nich?",
-          "a": "Nie. Zwykła odpowiedź modelu jest widoczna tylko dla Ciebie. Koledzy z zespołu dostają tylko to, co model oznaczy jako rozgłoszenie; są one wyróżnione w kanale zespołu. Po 12 kolejnych rundach rozgłoszeń dostarczanie wstrzymuje się, dopóki go nie wznowisz lub nie wyślesz wiadomości."
+          "a": "Nie. Zwykła odpowiedź modelu jest widoczna tylko dla Ciebie. Koledzy z zespołu dostają tylko to, co model oznaczy jako rozgłoszenie; są one wyróżnione w kanale zespołu. Rundy rozgłoszeń nie mają domyślnego limitu; ustaw max_broadcast_hops w settings.json, aby wstrzymać dostarczanie po wybranej liczbie kolejnych rund."
         },
         "keys": {
           "q": "Czy potrzebuję kluczy API?",
@@ -383,10 +390,6 @@
         "review": {
           "q": "Czy mogę przejrzeć zmiany, które wprowadza agent?",
           "a": "Tak. Każda zmiana pojawia się w porównaniu obok siebie, zanim zostanie zastosowana. Automatyczne zatwierdzanie możesz włączać lub wyłączać osobno dla każdej sesji, a w dowolnym momencie możesz zaprosić innego dostępnego agenta do izolowanego przeglądu diffa tylko do odczytu bez zakładania stałego zespołu."
-        },
-        "remote": {
-          "q": "Czy mogę sterować Xade Code z telefonu?",
-          "a": "Tak. Remote Relay pozwala telefonowi lub dowolnej przeglądarce wyświetlić listę Twoich sesji, czytać je na bieżąco, wysyłać prompty, zatrzymywać turę i zatwierdzać uprawnienia. Otwórz xadecode.com/remote, zeskanuj kod QR wyświetlany przez Xade Code i potwierdź ten sam 4-cyfrowy kod na obu ekranach. Paruje się przez Wi-Fi lub dane komórkowe bez kopiowania czegokolwiek. Sesje przechodzą bezpośrednim, szyfrowanym połączeniem peer-to-peer; przez przekaźnik Xade Code przechodzi tylko zaszyfrowana konfiguracja połączenia."
         }
       }
     },
@@ -396,114 +399,27 @@
       "text": "Xade Code jest objęte licencją MITNC-1.0 i napisane w Rust. Czytaj kod, zgłaszaj problemy albo wysyłaj pull requesty.",
       "viewOnGithub": "Zobacz na GitHub",
       "reportIssue": "Zgłoś problem"
-    }
-  },
-  "t3": {
-    "headingStart": "Xade Code: alternatywa dla T3 Code",
-    "headingEnd": "dla zespołów modeli",
-    "intro": "Podczas gdy T3 Code daje każdemu agentowi własny wątek, Xade Code umieszcza kilka modeli w jednym czacie i jednym folderze, dzięki czemu przekazują sobie pracę. To natywna aplikacja w Rust, bez Electron, bez środowiska Node i bez telemetrii.",
-    "switchCta": "Przejdź z T3 Code",
-    "viewGithub": "Zobacz na GitHub",
-    "stats": {
-      "download": "Pobieranie Xade Code na macOS, ponad 10x mniejsze niż T3 Code",
-      "electron": "Electron w Xade Code",
-      "telemetry": "Telemetria w Xade Code"
     },
-    "reasonsTitle": "Dlaczego warto wypróbować Xade Code",
-    "reasons": {
-      "team": {
-        "title": "Zbuduj zespół modeli",
-        "text": "Claude, Codex, Antigravity, OpenCode, Grok i GitHub Copilot pracują w jednym czacie i jednym folderze. Pisz do wszystkich naraz albo wyślij zadanie jednemu, wskazując go przez #uchwyt. Przekazują sobie plany, kod i wyniki testów – całemu zespołowi lub prosto jednemu #uchwytowi – a jeden kanał pokazuje każdą odpowiedź."
+    "proof": {
+      "eyebrow": "Ewaluacja i dowód",
+      "title": "Agenci twierdzą. Xade udowadnia.",
+      "text": "Każdy agent mówi «testy przechodzą». Xade to sprawdza. Każda zakończona tura trafia na jedną kartę z testami, które Xade naprawdę widział na zielono, dokładną listą zmienionych plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem.",
+      "cta": "Zobacz Ewaluację i dowód"
+    },
+    "thanks": {
+      "title": "Dziękujemy za pobranie Xade Code!",
+      "retry": "Jeśli pobieranie się nie rozpoczęło, <retry>kliknij tutaj</retry>.",
+      "close": "Zamknij",
+      "star": {
+        "title": "Daj gwiazdkę",
+        "desc": "Xade Code jest darmowy i powstaje otwarcie. Gwiazdka pomaga innym go znaleźć.",
+        "cta": "Gwiazdka na GitHubie"
       },
-      "small": {
-        "title": "Mała, natywna aplikacja",
-        "text": "Xade Code to natywny kod w Rust, renderowany na GPU. Bez Electron, bez środowiska Node i bez własnego serwera. Pobieranie na macOS ma {{mac}}, a na Linux x86_64 — {{linux}}."
-      },
-      "telemetry": {
-        "title": "Zero telemetrii",
-        "text": "Xade Code nie wysyła telemetrii. Historia sesji zostaje w lokalnym pliku SQLite na Twoim komputerze."
-      },
-      "screen": {
-        "title": "Wszystko na ekranie",
-        "text": "Każda otwarta sesja jest automatycznie ułożona w siatkę, więc widzisz je wszystkie naraz."
-      },
-      "diff": {
-        "title": "Przejrzyj diff, zanim wejdzie",
-        "text": "Przy wyłączonym Auto każda zmiana kodu pojawia się jako porównanie obok siebie. Przy włączonym Auto przejrzysz ją później, możesz zaprosić dowolnego innego agenta do jednokliknięciowego przeglądu drzewa roboczego tylko do odczytu albo cofnąć czat do wcześniejszej wiadomości i przywrócić tylko pliki, które ona zmieniła."
-      },
-      "switch": {
-        "title": "Zmień dostawcę po osiągnięciu limitu",
-        "text": "Trafiasz na limit? Przenieś sesję do innego dostawcy. Agent, który wykonał pracę, zapisuje podsumowanie stanu, a nowy podejmuje je od tego miejsca."
+      "follow": {
+        "title": "Obserwuj nas na X",
+        "desc": "Wydania, ogłoszenia i porady.",
+        "cta": "Obserwuj na X"
       }
-    },
-    "appAlt": "Xade Code uruchamiający zespół wielu modeli w jednym oknie obok sesji samodzielnego agenta kodującego",
-    "compareTitle": "Xade Code vs T3 Code",
-    "table": {
-      "xade": "Xade Code",
-      "t3": "T3 Code"
-    },
-    "rows": {
-      "models": {
-        "topic": "Praca z kilkoma modelami",
-        "xade": "Jeden czat, jeden folder. Pisz do wszystkich modeli naraz albo do jednego przez #uchwyt",
-        "t3": "Każdy agent pracuje we własnym wątku"
-      },
-      "size": {
-        "topic": "Rozmiar pobierania",
-        "xade": "{{mac}} na macOS (Apple Silicon), {{linux}} na Linux (x86_64)",
-        "t3": "{{mac}} na macOS (Apple Silicon) .zip, {{linux}} na Linux (x86_64) .deb"
-      },
-      "memory": {
-        "topic": "Pamięć w spoczynku",
-        "xade": "{{mem}} na macOS, mediana z 3 uruchomień",
-        "t3": "{{mem}} w tym samym teście"
-      },
-      "telemetry": {
-        "topic": "Telemetria",
-        "xade": "Brak. Historia sesji zostaje w lokalnym pliku SQLite",
-        "t3": "Domyślnie włączona. Można ją wyłączyć zmienną środowiskową lub zasadą zarządzaną"
-      },
-      "app": {
-        "topic": "Aplikacja",
-        "xade": "Natywna, w Rust, renderowana na GPU. Bez Electron, bez środowiska Node i bez własnego serwera",
-        "t3": "Electron z dołączonym serwerem Node.js"
-      }
-    },
-    "switchTitle": "Wypróbuj w kilka minut",
-    "switching": "Przejście zajmuje kilka minut. Xade Code uruchamia Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot, które już masz, wraz z istniejącymi logowaniami, subskrypcjami, kluczami API, serwerami MCP, skillami i subagentami. Importuje też istniejące sesje Claude Code i Codex, więc nic nie trzeba budować od nowa.",
-    "switchTo": "Przejdź do Xade Code",
-    "free": "Za darmo · macOS (Apple Silicon i Intel), Linux i Windows",
-    "questionsTitle": "Częste pytania",
-    "questions": {
-      "best": {
-        "q": "Która jest najlepszą alternatywą dla T3 Code?",
-        "a": "Xade Code. Uruchamia zespół modeli od różnych dostawców w jednym czacie i jednym folderze, w natywnej aplikacji w Rust, bez telemetrii. Jest darmowa i ma dostępny kod źródłowy (MITNC-1.0) na macOS, Linux i Windows."
-      },
-      "electron": {
-        "q": "Czy istnieje alternatywa dla T3 Code bez Electron?",
-        "a": "Tak. Xade Code to natywna aplikacja w Rust renderowana na GPU. Nie ma Electron, środowiska Node ani własnego serwera, a jej pobieranie na macOS ma {{mac}}."
-      },
-      "telemetry": {
-        "q": "Czy istnieje alternatywa dla T3 Code bez telemetrii?",
-        "a": "Tak. Xade Code nie wysyła telemetrii. Historia sesji zostaje w lokalnym pliku SQLite na Twoim komputerze. Agenci, których uruchamiasz, nadal wysyłają prompty i kod do dostawców modeli."
-      },
-      "setup": {
-        "q": "Czy mogę zachować moją konfigurację Claude Code, Codex, OpenCode, Grok lub GitHub Copilot?",
-        "a": "Tak. Xade Code uruchamia CLI, które już masz, z istniejącymi logowaniami, subskrypcjami, kluczami API, serwerami MCP, skillami i subagentami. Importuje też istniejące sesje Claude Code i Codex."
-      }
-    },
-    "sourcesLabel": "Źródła",
-    "sourcesNote": "Rozmiary pobierania i pomiary sprawdzono dnia {{measured}}, a pozostałe szczegóły T3 Code dnia {{checked}}. Wszystko mogło się od tego czasu zmienić. Xade Code nie jest powiązane z T3 Code ani T3 Tools, Inc. i nie jest przez nie rekomendowane; ich nazwy i znaki należą do nich.",
-    "sources": {
-      "t3Releases": "Wydania T3 Code",
-      "xadeReleases": "Wydania Xade Code",
-      "architecture": "Dokumentacja architektury T3 Code",
-      "telemetry": "Dokumentacja telemetrii T3 Code",
-      "subagents": "Dokumentacja subagentów i wątków T3 Code"
-    },
-    "rewindLink": {
-      "text": "Poszło w złą stronę? Rewind usuwa wiadomość i wszystko po niej, a przywraca tylko pliki zmienione przez te tury.",
-      "link": "Jak działa Rewind"
     }
   },
   "privacy": {
@@ -637,7 +553,7 @@
       },
       "talk": {
         "title": "Rozmawiaj ze wszystkimi lub z jednym",
-        "text": "Wiadomość trafia do wszystkich. Zacznij od #uchwyt:, aby zlecić zadanie tylko jednemu, np. liderowi, który planuje i przekazuje pracę dalej."
+        "text": "Wiadomość trafia do wszystkich. Zacznij od @uchwyt:, aby zlecić zadanie tylko jednemu, np. liderowi, który planuje i przekazuje pracę dalej."
       },
       "share": {
         "title": "Rozmawiają ze sobą",
@@ -645,7 +561,7 @@
       },
       "charge": {
         "title": "Ty dowodzisz",
-        "text": "Kanał zespołu pokazuje każdą odpowiedź i rozgłoszenie, a karta każdego modelu pokazuje jego wywołania narzędzi i edycje. Zatrzymaj wszystkie zatrzymuje wszystkich, a długie łańcuchy przekazów między modelami czekają na Twoją decyzję."
+        "text": "Kanał zespołu pokazuje każdą odpowiedź i rozgłoszenie, a karta każdego modelu pokazuje jego wywołania narzędzi i edycje. Zatrzymaj wszystkie zatrzymuje wszystkich, a opcjonalny limit wstrzymuje długie łańcuchy przekazów między modelami, czekając na Twoją decyzję."
       }
     }
   },
@@ -709,8 +625,7 @@
       "teamsLink": "Zapisane zespoły →",
       "privateEyebrow": "Prywatnie",
       "privateTitle": "Działa na Twoim komputerze",
-      "privateBody": "Modele lokalne działają na Twoim komputerze, więc Twoje prompty i kod tam zostają. Jedynym użyciem sieci jest pobieranie narzędzi Xade Code z GitHub i modeli z Hugging Face.",
-      "computerLink": "Sesje lokalne też mogą używać Computer Use"
+      "privateBody": "Modele lokalne działają na Twoim komputerze, więc Twoje prompty i kod tam zostają. Jedynym użyciem sieci jest pobieranie narzędzi Xade Code z GitHub i modeli z Hugging Face."
     },
     "limits": {
       "title": "Warto wiedzieć",
@@ -848,7 +763,7 @@
       },
       "handles": {
         "title": "Uchwyty od modeli",
-        "text": "Każdy członek dostaje uchwyt od swojego modelu i miejsca w zapisanej kolejności, np. #opus-1 lub #sonnet-1. Instrukcje mogą się do nich odwoływać, np.: #opus-1 prowadzi."
+        "text": "Każdy członek dostaje uchwyt od swojego modelu i miejsca w zapisanej kolejności, np. @opus-1 lub @sonnet-1. Instrukcje mogą się do nich odwoływać, np.: @opus-1 prowadzi."
       },
       "instructions": {
         "title": "Instrukcje, które napiszesz",
@@ -864,11 +779,11 @@
       },
       "direct": {
         "title": "Rozmowa z jednym członkiem zespołu",
-        "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"#sonnet-1\">, aby dotrzeć do jednego członka lub kilku (#sonnet-1, #neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z #, nigdy z @."
+        "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"@sonnet-1\">, aby dotrzeć do jednego członka lub kilku (@sonnet-1, @neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z @; # służy do plików."
       },
       "hops": {
-        "title": "Limit dla niekontrolowanych czatów",
-        "text": "Po 20 rundach broadcastu z rzędu bez wiadomości od Ciebie dostarczanie wstrzymuje się, aż wznowisz lub napiszesz. Zmień liczbę przez max_broadcast_hops w settings.json."
+        "title": "Opcjonalny limit dla niekontrolowanych czatów",
+        "text": "Rundy broadcastu nie mają domyślnego limitu. Ustaw max_broadcast_hops w settings.json, aby wstrzymać dostarczanie po tylu rundach z rzędu bez wiadomości od Ciebie."
       }
     },
     "table": {
@@ -1091,122 +1006,6 @@
       }
     }
   },
-  "computerUse": {
-    "hero": {
-      "eyebrow": "Computer Use",
-      "heading": "Twój agent, na",
-      "headingAccent": "własnym pulpicie.",
-      "intro": "Włącz na jedną sesję, a agent będzie czytał Twoje okna, klikał, pisał i przewijał w innych aplikacjach. Bez VM i bez Docker. Domyślnie wyłączone.",
-      "cta": "Zainstaluj Xade Code",
-      "github": "Zobacz na GitHub"
-    },
-    "how": {
-      "title": "Trzy kroki",
-      "steps": {
-        "enable": {
-          "title": "Włącz",
-          "text": "Kliknij przycisk Computer obok Auto w sesji. Za pierwszym razem Xade Code pobiera cua-driver (open source) i go weryfikuje."
-        },
-        "allow": {
-          "title": "Przyznaj dostęp",
-          "text": "W macOS przyznaj uprawnienia Dostępność i Nagrywanie ekranu dla Cua Driver, a nie dla Xade Code."
-        },
-        "ask": {
-          "title": "Zapytaj",
-          "text": "Podaj zadanie. Gdy Auto jest wyłączone, zatwierdzasz każdą akcję."
-        }
-      }
-    },
-    "modes": {
-      "title": "Dwa sposoby sterowania",
-      "background": {
-        "title": "W tle",
-        "text": "Dane wejściowe trafiają do aplikacji docelowej, a Ty pracujesz dalej. Niektóre aplikacje potrzebują prawdziwego kursora; w macOS Xade Code próbuje raz z nim i o tym informuje."
-      },
-      "foreground": {
-        "title": "Kursor systemowy",
-        "text": "Agent używa Twojej myszy i klawiatury, a okno docelowe jest na wierzchu. W macOS dotknięcie ich zatrzymuje agenta przed jego następną akcją."
-      }
-    },
-    "control": {
-      "title": "Ty masz kontrolę",
-      "items": {
-        "stop": {
-          "title": "Zatrzymaj z dowolnego miejsca",
-          "text": "Pasek z przyciskiem Zatrzymaj pozostaje na wierzchu, a Ctrl+Alt+Shift+K działa w każdej aplikacji."
-        },
-        "one": {
-          "title": "Jeden sterujący naraz",
-          "text": "Tylko jedna sesja steruje komputerem; pozostałe czekają na swoją kolej."
-        },
-        "xade": {
-          "title": "Nigdy sam Xade Code",
-          "text": "Okien Xade Code nie można kontrolować, więc agent nie może zatwierdzać własnych działań."
-        },
-        "sandbox": {
-          "title": "To nie jest sandbox",
-          "text": "Agent działa na Twoim koncie, w Twoich aplikacjach. Obserwuj go i wyłącz Auto przy ważnych sprawach."
-        }
-      },
-      "eyebrow": "Twarde zabezpieczenia"
-    },
-    "faq": {
-      "title": "Pytania",
-      "items": {
-        "which": {
-          "q": "Które agenty to obsługują?",
-          "a": "Claude Code, Codex 0.171 lub nowszy, OpenCode, GitHub Copilot i Lokalne AI, w pojedynczych sesjach. Antigravity i Grok jeszcze tego nie oferują."
-        },
-        "platforms": {
-          "q": "Na jakich komputerach?",
-          "a": "Najpierw macOS. Windows i Linux z X11 są w wersji podglądowej. Wayland nie jest obsługiwany."
-        },
-        "see": {
-          "q": "Co widzi model?",
-          "a": "Numerowaną listę elementów okna i, jeśli na to pozwolisz, zrzuty ekranu tego okna. Modele lokalne czytają listę tekstową."
-        },
-        "stored": {
-          "q": "Co jest zapisywane?",
-          "a": "Xade Code nie zapisuje zrzutów ekranu ani tego, co wpisuje narzędzie. Tekst odczytany z okien jest zapisywany razem z czatem, a własna CLI dostawcy prowadzi własną historię."
-        },
-        "leaves": {
-          "q": "Czy coś opuszcza mój komputer?",
-          "a": "To, co czyta model, trafia do jego dostawcy, tak jak Twoje prompty i kod. Przy korzystaniu z funkcji Lokalne AI wszystko zostaje na Twoim komputerze."
-        }
-      }
-    },
-    "cta": {
-      "title": "Wypróbuj w jednej sesji",
-      "body": "Za darmo i z dostępnym kodem źródłowym. Użyj CLI agenta, którego już masz, albo uruchom model lokalny."
-    },
-    "stage": {
-      "strip": "Wydanie · sterowanie Team chat (Bg)",
-      "videoAlt": "Demo Computer Use w Xade Code: włączenie sterowania pulpitem i wysłanie wiadomości na #releases w oknie czatu",
-      "platforms": "macOS · Windows i Linux X11 (podgląd)"
-    },
-    "inspector": {
-      "eyebrow": "Jak to naprawdę działa",
-      "title": "Czyta okno. Klika po numerze. Nie zabiera kursora.",
-      "subtitle": "Najedź lub kliknij numerowany element poniżej i przełącz między trybem Tło a Kursor systemu, aby zobaczyć, jak Xade Code steruje oknem.",
-      "modeLabel": "Podgląd trybu sterowania",
-      "pickHint": "najedź lub kliknij numer",
-      "bgStatus": "Tło · twój kursor pozostaje wolny",
-      "fgStatus": "Kursor systemu · porusza prawdziwą myszą"
-    },
-    "when": {
-      "goodEyebrow": "Gdzie sprawdza się najlepiej",
-      "goodTitle": "Do zadań bez API",
-      "goodItems": {
-        "native": "Testowanie natywnych aplikacji macOS, Windows, egui, Tauri, Electron lub symulatorów, których Playwright nie obsłuży.",
-        "loggedIn": "Praca w otwartych portalach za SSO i 2FA bez generowania kluczy API ani pisania scraperów.",
-        "glue": "Łączenie aplikacji: odczyt danych z PDF, arkusza lub aplikacji desktopowej i wpisanie ich gdzie indziej.",
-        "background": "Zlecanie żmudnych przepływów UI w trybie Tło, gdy nadal korzystasz z myszy i klawiatury."
-      },
-      "ruleEyebrow": "Uczciwa zasada",
-      "ruleQuote": "Jeśli zadanie ma CLI, API lub test Playwright, Computer Use jest złym narzędziem.",
-      "ruleDetail": "Te narzędzia są szybsze i pewniejsze. Po Computer Use sięgaj tam, gdzie brak interfejsu skryptowego — i zostaw Auto wyłączone przy ważnych działaniach."
-    }
-  },
   "toc": {
     "home": {
       "hero": "Przegląd",
@@ -1217,7 +1016,8 @@
       "accountSafety": "Bezpieczeństwo konta",
       "install": "Instalacja",
       "faq": "FAQ",
-      "openSource": "Dostępny kod źródłowy"
+      "openSource": "Dostępny kod źródłowy",
+      "proof": "Dowód"
     },
     "teams": {
       "hero": "Zespoły",
@@ -1242,20 +1042,10 @@
       "questions": "FAQ",
       "cta": "Wypróbuj"
     },
-    "computerUse": {
-      "hero": "Computer Use",
-      "inspector": "Mechanika",
-      "when": "Zastosowania",
-      "control": "Zabezpieczenia",
-      "questions": "FAQ",
-      "cta": "Wypróbuj"
-    },
-    "t3": {
-      "hero": "Przegląd",
-      "reasons": "Dlaczego Xade Code",
-      "compare": "Porównanie",
-      "switch": "Wypróbuj",
-      "questions": "FAQ"
+    "compare": {
+      "video": "Wideo",
+      "table": "Pełne wyniki",
+      "method": "Metoda"
     },
     "privacy": {
       "guarantees": "Ochrona",
@@ -1274,6 +1064,12 @@
       "how": "Jak to działa",
       "when": "Kiedy się uruchamia",
       "limits": "Ograniczenia",
+      "questions": "FAQ"
+    },
+    "proof": {
+      "hero": "Przegląd",
+      "what": "Co zyskujesz",
+      "scenarios": "Twierdzenie vs. dowód",
       "questions": "FAQ"
     }
   },
@@ -1411,10 +1207,10 @@
       "eyebrow": "Zaplanowane zadania",
       "heading": "Agenty, które pracują",
       "headingAccent": "gdy Cię nie ma",
-      "intro": "Wybierz prompt, folder i godzinę. Xade Code uruchamia go w tle z wybranym dostawcą i modelem, a wynik czeka na Home jako zwykły czat, który możesz otworzyć i kontynuować.",
+      "intro": "Wybierz prompt, folder i godzinę. Xade Code uruchamia go w tle z wybranym dostawcą i modelem, a wynik czeka w Sessions jako zwykły czat, który możesz otworzyć i kontynuować.",
       "cta": "Wypróbuj",
       "github": "Zobacz na GitHub",
-      "imageAlt": "Ilustracja Xade Code Scheduled Tasks: szmaragdowy, świecący zegar wysyła zaplanowane uruchomienia do kart Home z odznakami Success, Blocked i Running."
+      "imageAlt": "Ilustracja Xade Code Scheduled Tasks: szmaragdowy, świecący zegar wysyła zaplanowane uruchomienia do kart Sessions z odznakami Success, Blocked i Running."
     },
     "how": {
       "title": "Jak to działa",
@@ -1436,8 +1232,8 @@
           "text": "Prompt wysyłany jest z krótką notatką: nikt nie jest obecny, przyjmij rozsądne założenia i zakończ. Agent kończy ze statusem success, blocked lub failure, który Xade Code odczytuje i ukrywa w czacie."
         },
         "home": {
-          "title": "Wyniki na Home",
-          "text": "Każde uruchomienie pojawia się na Home z ikoną zegara i odznaką: Trwa, Success, Blocked lub Failed. Otwórz kartę, aby przeczytać raport, a potem wyślij wiadomość uzupełniającą jak w każdym innym czacie."
+          "title": "Wyniki w Sessions",
+          "text": "Każde uruchomienie pojawia się w Sessions z ikoną zegara i odznaką: Trwa, Success, Blocked lub Failed. Otwórz kartę, aby przeczytać raport, a potem wyślij wiadomość uzupełniającą jak w każdym innym czacie."
         },
         "backup": {
           "title": "Przechowywane w folderze danych",
@@ -1517,7 +1313,7 @@
         },
         "window": {
           "q": "Czy uruchomienie przerwie moją pracę?",
-          "a": "Nie. Zaplanowane uruchomienie nie otwiera okna i nie przejmuje fokusa. Jego karta pojawia się na Home, gdy chcesz zajrzeć."
+          "a": "Nie. Zaplanowane uruchomienie nie otwiera okna i nie przejmuje fokusa. Jego karta pojawia się w Sessions, gdy chcesz zajrzeć."
         },
         "approval": {
           "q": "Co, jeśli agent potrzebuje zgody?",
@@ -1525,7 +1321,7 @@
         },
         "continue": {
           "q": "Czy mogę pisać dalej po uruchomieniu?",
-          "a": "Tak. Otwórz kartę na Home lub Open session w oknie Schedules. To zwykły czat, a wiadomość uzupełniająca kontynuuje go jak każdą inną sesję."
+          "a": "Tak. Otwórz kartę w Sessions lub Open session w oknie Schedules. To zwykły czat, a wiadomość uzupełniająca kontynuuje go jak każdą inną sesję."
         },
         "backup": {
           "q": "Czy harmonogramy są częścią kopii zapasowej?",
@@ -1539,7 +1335,7 @@
     "status_pairing": "Parowanie…",
     "status_confirm": "Potwierdź na komputerze",
     "status_connected": "Połączono",
-    "status_reconnecting": "Wstrzymano",
+    "status_reconnecting": "Łączenie ponownie…",
     "title_reconnect": "Połącz ponownie z Xade Code",
     "reconnect_scan_again": "Ta przeglądarka nie może połączyć się ponownie sama. Zapomnij to urządzenie, a potem zeskanuj nowy kod QR w Xade Code.",
     "reconnect_connecting": "Łączenie ponownie…",
@@ -1609,11 +1405,14 @@
     "approve": "Zatwierdź",
     "approve_auto": "Zatwierdź i włącz Auto",
     "deny": "Odmów",
+    "auto": "Auto",
+    "auto_aria": "Tryb Auto",
+    "target_all": "Wszyscy",
     "wants_permission": "**{{tool}}** prosi o zgodę",
     "resume_broadcasts": "Wznów rozgłaszanie",
     "paused_after": "Rozgłaszanie wstrzymane po {{n}} przeskokach.",
     "you": "Ty",
-    "placeholder_team": "Napisz do zespołu (#nazwa, aby zwrócić się do kogoś)",
+    "placeholder_team": "Napisz do zespołu (@nazwa, aby zwrócić się do kogoś)",
     "attach": "Załącz plik",
     "attaching": "Załączanie {{name}}…",
     "attach_failed": "Nie udało się załączyć {{name}}: {{error}}",
@@ -1662,11 +1461,208 @@
     "tool_running": "uruchomione",
     "tool_done": "gotowe",
     "tool_failed": "niepowodzenie",
+    "tool_group_count": "Wywołania narzędzi: {{n}}",
+    "tool_group_failed": "nieudane: {{n}}",
+    "card_checks_off": "Sprawdzanie wyłączone",
+    "card_check_stopped": "Zatrzymane",
+    "card_checks_running": "Trwa sprawdzanie",
+    "card_count_failed": "Nieudane: {{n}}",
+    "card_count_running": "W toku: {{n}}",
+    "card_count_passed": "Zaliczone: {{n}}",
+    "card_count_out_of_date": "Nieaktualne: {{n}}",
+    "card_count_not_confirmed": "Niepotwierdzone: {{n}}",
+    "card_count_stopped": "Zatrzymane: {{n}}",
+    "card_count_not_run": "Nieuruchomione: {{n}}",
+    "card_files_one": "{{n}} plik",
+    "card_files_many": "{{n}} plików",
+    "card_files_more": "jeszcze {{n}}",
+    "card_shared": "wspólny",
+    "card_unknown": "nieznany",
+    "card_picture_alt": "Obraz wyniku",
+    "card_picture_switch": "Przed lub po",
+    "card_before": "Przed",
+    "card_after": "Po",
+    "image_loading": "Wczytywanie obrazu",
+    "image_failed": "Obraz niedostępny",
+    "image_open": "Otwórz obraz",
+    "image_viewer": "Obraz",
+    "image_close": "Zamknij obraz",
+    "image_attached": "Załączony obraz",
     "st_closed": "zamknięta",
     "st_starting": "uruchamianie",
     "st_idle": "bezczynna",
     "st_streaming": "uruchomione",
     "st_needs_approval": "wymaga zatwierdzenia",
     "st_error": "błąd"
+  },
+  "proof": {
+    "hero": {
+      "eyebrow": "Ewaluacja i dowód",
+      "heading": "Agenci twierdzą.",
+      "headingAccent": "Xade udowadnia.",
+      "intro": "Przestań wierzyć agentom na słowo. Każda zakończona tura w Xade Code daje jedną zwięzłą kartę ze zweryfikowanymi testami, dokładną listą zmienionych plików, podglądem na żywo do wskazywania poprawek i przeglądem innym modelem jednym kliknięciem.",
+      "cta": "Zainstaluj Xade Code",
+      "github": "Zobacz na GitHubie",
+      "imageAlt": "Ewaluacja i dowód w Xade Code: zweryfikowane testy, dokładne diffy i wizualny dowód na jednej karcie"
+    },
+    "what": {
+      "title": "Co daje Ci każda tura",
+      "items": {
+        "checks": {
+          "title": "Zweryfikowane testy zamiast ślepego zaufania",
+          "text": "Test jest zielony tylko wtedy, gdy Xade widział, że przeszedł. Niepotwierdzone deklaracje są wyraźnie oznaczone, nienaprawione błędy zostają na czerwono na górze, a starsze wyniki blakną po nowych zmianach."
+        },
+        "files": {
+          "title": "Dokładne pliki, nawet w pracy zespołowej",
+          "text": "Jedna lista plików faktycznie zmienionych w tej turze — łącznie z edycjami z powłoki — z liczbą dodanych i usuniętych linii. Pliki edytowane równolegle przez inną sesję są oznaczane jako współdzielone."
+        },
+        "visual": {
+          "title": "Wizualny dowód na żywo i Point-and-Fix",
+          "text": "Zrzuty przed/po, interaktywne strony WWW i shadery GPU działają prosto na czacie lub w karcie Podgląd obok. Kliknij lub zaznacz ramką to, co wygląda źle, a Xade przygotuje gotowy prompt z poprawką."
+        },
+        "review": {
+          "title": "Przegląd innym modelem jednym kliknięciem",
+          "text": "Prosto z karty wyników wezwij dowolny inny zainstalowany model lub dostawcę do niezależnego przeglądu zmian i odeślij uwagi autorowi."
+        }
+      }
+    },
+    "table": {
+      "title": "Od twierdzenia do dowodu",
+      "situation": "Co się dzieje",
+      "result": "Co pokazuje Xade",
+      "rows": {
+        "claim": {
+          "situation": "Agent twierdzi, że «wszystkie testy przeszły»",
+          "result": "Zielony znacznik tylko wtedy, gdy Xade widział sukces; w przeciwnym razie wyraźne oznaczenie braku potwierdzenia."
+        },
+        "omitted": {
+          "situation": "Test lub kompilacja nie powiodły się i nie zostały naprawione",
+          "result": "Wyświetlone na czerwono na górze karty wyników, żeby nic Ci nie umknęło."
+        },
+        "parallel": {
+          "situation": "Kilku agentów edytuje to samo repozytorium naraz",
+          "result": "Każda tura pokazuje wyłącznie własne zmienione pliki i oznacza współdzielone pliki dotknięte przez inną sesję."
+        },
+        "visualBug": {
+          "situation": "Coś wygląda źle na zrzucie ekranu lub żywej stronie",
+          "result": "Kliknij miejsce lub zaznacz obszar przez Point-and-Fix — Xade przygotuje wiadomość z zaznaczonym obrazem do wysłania."
+        },
+        "pause": {
+          "situation": "Chcesz szybkiej tury bez uruchamiania testów",
+          "result": "Przełącz ikonę tarczy przy polu wiadomości, aby wstrzymać sprawdzanie dla czatu lub całego zespołu."
+        }
+      }
+    },
+    "docsLink": "Przeczytaj przewodnik Ewaluacja i dowód",
+    "teamsLink": "Zobacz, jak to działa z Zespołami Agentów",
+    "faq": {
+      "title": "Często zadawane pytania",
+      "items": {
+        "providers": {
+          "q": "Czy Ewaluacja i dowód działa z każdym dostawcą?",
+          "a": "Tak. Karty wyników, zweryfikowane testy, przypisywanie plików, podglądy na żywo, Point-and-Fix i przegląd innym modelem działają w Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot i Local AI."
+        },
+        "teams": {
+          "q": "Czy działa w zespołach Multi-Session?",
+          "a": "Tak. Każda zakończona tura członka zespołu dostaje własną kartę wyników z własnymi zweryfikowanymi testami i zmienionymi plikami, nawet gdy kilka modeli pracuje w jednym repozytorium."
+        },
+        "toggle": {
+          "q": "Czy mogę wyłączyć testy, gdy chcę tylko szybkiej odpowiedzi?",
+          "a": "Tak. Kliknij ikonę tarczy obok pola wiadomości, aby wyłączyć sprawdzanie dla jednego czatu lub całego zespołu, albo zmień ustawienie domyślne w Ustawienia > Czat."
+        },
+        "visuals": {
+          "q": "Jakie materiały wizualne może pokazać agent?",
+          "a": "Zrzuty przed/po, diagramy, interaktywne strony HTML/CSS/JS oraz widoki shaderów GPU na żywo — bezpośrednio na czacie lub w karcie Podgląd obok."
+        },
+        "overhead": {
+          "q": "Czy wymaga to dodatkowej konfiguracji albo usług w chmurze?",
+          "a": "Nie. Ewaluacja i dowód jest wbudowana w Xade Code i działa w 100% lokalnie na Twoim komputerze bez żadnej dodatkowej konfiguracji."
+        }
+      }
+    }
+  },
+  "compare": {
+    "intro": "Alternatywa dla T3 Code i Orca, zmierzona obok siebie na tym samym Macu: start, pamięć, CPU i rozmiar.",
+    "videoAlt": "Wideo z benchmarkiem: zbiorniki z cieczą porównują Xade Code, T3 Code i Orca pod kątem ciepłego startu, pamięci, CPU i rozmiaru pobierania",
+    "lowerIsBetter": "Mniej znaczy lepiej",
+    "install": "Zainstaluj Xade Code",
+    "github": "Zobacz na GitHub",
+    "disclaimer": "Zmierzone przez autora Xade Code {{measured}}; wyniki mogły się od tego czasu zmienić. Xade Code nie jest powiązane z T3 Code ani Orca i nie jest przez nie rekomendowane; ich nazwy i znaki należą do ich właścicieli.",
+    "verdict": {
+      "start": "szybszy ciepły start niż T3 Code",
+      "memory": "mniej pamięci w spoczynku niż T3 Code",
+      "download": "mniejsze pobieranie niż T3 Code"
+    },
+    "groups": {
+      "speed": "Szybkość",
+      "memory": "Zużycie pamięci",
+      "cpu": "Zużycie CPU",
+      "size": "Rozmiar aplikacji"
+    },
+    "metrics": {
+      "warmStart": "Ciepły start do momentu pisania",
+      "typingEmpty": "Opóźnienie pisania, pusty czat",
+      "typingLong": "Opóźnienie pisania po 30 turach",
+      "scrollLong": "Opóźnienie przewijania po 30 turach",
+      "idleMemory": "Pamięć w spoczynku",
+      "streamMemory": "Pamięć podczas strumieniowania odpowiedzi",
+      "turns12Memory": "Pamięć po 12 turach czatu",
+      "turns30Memory": "Pamięć po 30 turach czatu",
+      "sessions1Memory": "Pamięć przy 1 otwartej sesji",
+      "sessions3Memory": "Pamięć przy 3 otwartych sesjach",
+      "sessions5Memory": "Pamięć przy 5 otwartych sesjach",
+      "cliMemory": "Pamięć CLI agenta, 5 sesji",
+      "idleCpu": "Obciążenie CPU w spoczynku, udział jednego rdzenia",
+      "streamCpu": "CPU podczas strumieniowania odpowiedzi, udział jednego rdzenia",
+      "download": "Rozmiar pobierania",
+      "installed": "Rozmiar po instalacji"
+    },
+    "table": {
+      "title": "Pełne wyniki benchmarku",
+      "metric": "Metryka",
+      "note": "Najlepsza wartość w każdym wierszu jest wyróżniona, niezależnie od aplikacji. Wartości aplikacji nie obejmują CLI agenta, którego używają wszystkie trzy."
+    },
+    "method": {
+      "title": "Metoda",
+      "machine": "Apple M5 Pro, 48 GiB, macOS 27.2, zasilanie sieciowe, Claude CLI 2.1.358, okna 1280×832 punkty. Claude Sonnet 5.6, niski wysiłek.",
+      "isolation": "Każda aplikacja miała własny pusty katalog domowy i katalog danych oraz ten sam pusty projekt git.",
+      "memory": "Pamięć to suma fizycznego śladu macOS wszystkich procesów aplikacji, w tym pomocniczych i demonów działających w tle. CPU to czas procesora podzielony przez czas rzeczywisty.",
+      "startup": "Start to czas od otwarcia aplikacji do odczytania w polu promptu wpisanego znacznika. Ciepły start oznacza ponowne uruchomienie kilka sekund po zamknięciu; 10 uruchomień na aplikację, z rotacją kolejności.",
+      "runs": "Spoczynek: 60 s po uruchomieniu, potem 30 s próbkowania, 5 uruchomień. Strumieniowanie: lista 200 linii, 3 uruchomienia. Długi czat: 30 stałych promptów, 1 uruchomienie. Równoległe sesje: 1 uruchomienie.",
+      "lag": "Opóźnienie to czas od syntetycznego zdarzenia klawisza lub przewijania do pierwszej zmienionej klatki, 40 prób. Porównuj aplikacje między sobą: wartości bezwzględne zawierają narzut przechwytywania."
+    },
+    "limits": {
+      "title": "Ograniczenia",
+      "behind": "Xade nie prowadziło w opóźnieniu przewijania (35 ms wobec 32 ms) ani w pamięci CLI agenta (248 MB wobec 219 MB), a CPU w spoczynku jest remisem z T3 Code, oba poniżej 1%.",
+      "history": "To porównanie pustej historii. Nie zmierzono Xade z dużą, prawdziwą historią ani zimnego startu.",
+      "screens": "Ekrany różnią się w spoczynku i przy starcie: Xade i Orca przywracają czat z jedną wiadomością, a T3 Code otwiera nowy wątek. Krok odpytywania przy starcie w Xade był grubszy, więc czas startu traktuj jako „co najwyżej”.",
+      "daemon": "Orca po zamknięciu utrzymuje demona w tle, tak jak zrobiłaby to dla użytkownika. Orca nie była mierzona po więcej niż 12 turach czatu.",
+      "single": "Jedna maszyna, jeden dzień. Małe różnice nie są istotne, a czas odpowiedzi nie jest rankingowany, bo zależy od modelu."
+    },
+    "charts": {
+      "realSpeed": "Odtworzone z zmierzoną prędkością",
+      "typing": "Opóźnienie pisania",
+      "empty": "pusty czat",
+      "after30": "po 30 turach",
+      "coin": "1 moneta = 100 MB",
+      "growth": "Pamięć w miarę rozrastania się czatu",
+      "turns": "Tury: {{turns}}",
+      "sessions": "Pamięć przy większej liczbie otwartych sesji",
+      "cell": "1 kwadrat = 1% jednego rdzenia",
+      "sameSpeed": "Wszystkie trzy przy tej samej prędkości połączenia"
+    },
+    "faq": {
+      "title": "Najczęściej zadawane pytania",
+      "altQ": "Czy Xade Code to alternatywa dla T3 Code i Orca?",
+      "altA": "Tak. Xade Code to darmowa aplikacja desktopowa na macOS, Linux i Windows, która obsługuje agentowe CLI, z których już korzystasz: Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot.",
+      "memoryQ": "Które zużywa mniej pamięci: Xade Code, T3 Code czy Orca?",
+      "memoryA": "Xade Code. W spoczynku zużywał {{xade}}, T3 Code {{t3}}, a Orca {{orca}}. Podczas strumieniowania odpowiedzi: {{xadeStream}}, {{t3Stream}} i {{orcaStream}}.",
+      "startQ": "Które uruchamia się najszybciej?",
+      "startA": "Xade Code. Przy ciepłym starcie można pisać już po {{xade}}, wobec {{t3}} w T3 Code i {{orca}} w Orca.",
+      "behindQ": "W czym Xade Code nie prowadzi?",
+      "behindA": "Opóźnienie przewijania po 30 turach (35 ms wobec 32 ms w T3 Code) oraz pamięć CLI agenta (248 MB wobec 219 MB). Zużycie CPU w spoczynku jest remisem z T3 Code, oba poniżej 1%.",
+      "howQ": "Jak zmierzono te trzy aplikacje?",
+      "howA": "Na jednym Macu z Apple M5 Pro, {{measured}}, z Xade Code {{xadeVersion}}, T3 Code {{t3Version}} i Orca {{orcaVersion}}, każda z własnym pustym folderem danych."
+    }
   }
 }

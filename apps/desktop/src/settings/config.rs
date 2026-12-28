@@ -2,7 +2,8 @@
 //! font and colors the file names. The color keys and defaults live in `theme.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::{FontData, FontDefinitions, FontFamily};
@@ -61,17 +62,38 @@ pub const DEFAULT_DIFF_REVIEW_PROMPT_FILE: &str = "prompts/diff-review.md";
 pub const BUNDLED_TEAM_INSTRUCTIONS_PROMPT: &str =
     include_str!("../../../../assets/prompts/team-instructions.md");
 pub const DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE: &str = "prompts/team-instructions.md";
-/// The note a new provider conversation starts with, so models know chat renders visuals (same
-/// handling as the fork prompt).
+/// What chat can render, part of every session's top instructions (bundled, no setting and no file
+/// copy).
 pub const BUNDLED_RICH_OUTPUT_PROMPT: &str =
     include_str!("../../../../assets/prompts/rich-output.md");
-/// Earlier bundled texts: a prompt file still equal to one was never edited, so it is updated.
-const PREVIOUS_RICH_OUTPUT_PROMPTS: &[&str] = &[include_str!(
-    "../../../../assets/prompts/previous/rich-output-1.md"
-)];
-pub const DEFAULT_RICH_OUTPUT_PROMPT_FILE: &str = "prompts/rich-output.md";
-const MIN_FONT_SIZE: f32 = 9.0;
-const MAX_FONT_SIZE: f32 = 28.0;
+/// The always-on checks report note sent with every new provider conversation (bundled, no
+/// setting and no file copy).
+pub const BUNDLED_CHECKS_PROMPT: &str = include_str!("../../../../assets/prompts/checks.md");
+pub const MIN_FONT_SIZE: f32 = 9.0;
+pub const MAX_FONT_SIZE: f32 = 28.0;
+
+/// One zoom shortcut: what it does to the text size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FontZoom {
+    In,
+    Out,
+    Reset,
+}
+
+impl FontZoom {
+    /// Points one step in or out changes the size by.
+    const STEP: f32 = 1.0;
+
+    /// The size this step takes `current` to, kept within the range `font_size` accepts.
+    pub fn apply(self, current: f32) -> f32 {
+        match self {
+            FontZoom::In => current + Self::STEP,
+            FontZoom::Out => current - Self::STEP,
+            FontZoom::Reset => DEFAULT_FONT_SIZE,
+        }
+        .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+    }
+}
 /// How often the file's mtime is checked.
 pub const POLL: Duration = Duration::from_secs(2);
 
@@ -115,6 +137,8 @@ pub struct Config {
     pub insert_spaces: bool,
     /// How many spaces Tab inserts when `insert_spaces` is on (1 to 8).
     pub tab_size: usize,
+    /// Whether saving a Markdown file formats the lines changed since the last save.
+    pub format_markdown_on_save: bool,
     /// Whether the session text box breaks long words anywhere (CSS `word-break: break-all`).
     pub input_break_all: bool,
     /// Whether a plain launch reopens the windows left open (they are saved only while true).
@@ -126,6 +150,10 @@ pub struct Config {
     pub terminal_transparency: u8,
     /// Memory that sessions share, kept in `memory/` beside this file.
     pub shared_memory: bool,
+    /// Whether new sessions and teams have checks (tests, builds, linters) on.
+    pub checks_by_default: bool,
+    /// Whether a result card's check rows have their crystal vessels.
+    pub checks_vessels: bool,
     /// `local_ai.disabled_tools`: tools new Local AI sessions deny so the agent's prompt stays
     /// small (OpenCode permission actions, `*` allowed). Absent or `null` is
     /// `xade_local::DEFAULT_DISABLED_TOOLS`; `[]` denies nothing. Never reaches the OpenCode
@@ -140,10 +168,12 @@ pub struct Config {
     pub diff_review_prompt: PathBuf,
     /// File with what a model drafting team instructions is told; same path rules.
     pub team_instructions_prompt: PathBuf,
-    /// File with the rich output note; same path rules, `None` sends none.
-    pub rich_output_prompt: Option<PathBuf>,
-    /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses.
-    pub max_broadcast_hops: u32,
+    /// Whether Multi-Session members may steer a working teammate mid-turn with
+    /// `<broadcast to="@handle" steer="true">`.
+    pub team_send_while_running: SendMode,
+    /// Consecutive agent-to-agent broadcast hops a Multi-Session allows before it pauses;
+    /// `None` is no limit.
+    pub max_broadcast_hops: Option<u32>,
     /// `remote.udp_port`: the Remote Relay's fixed UDP port (for a router port-forward rule);
     /// 0 picks a free one each time.
     pub remote_udp_port: u16,
@@ -171,6 +201,8 @@ pub struct Config {
     pub theme_abyss: Palette,
     /// The `theme_sunset` block: the same for Sunset.
     pub theme_sunset: Palette,
+    /// The `theme_blood` block: the same for Blood.
+    pub theme_blood: Palette,
     /// The `theme_custom` block: the user's own theme, on the dark preset.
     pub theme_custom: Palette,
 }
@@ -193,13 +225,12 @@ impl Config {
             Mode::Light => &self.theme_light,
             Mode::Abyss => &self.theme_abyss,
             Mode::Sunset => &self.theme_sunset,
+            Mode::Blood => &self.theme_blood,
             Mode::Custom => &self.theme_custom,
         }
     }
 }
 
-/// `max_broadcast_hops` when `settings.json` does not set it.
-pub const DEFAULT_MAX_BROADCAST_HOPS: u32 = 20;
 const DEFAULT_TERMINAL_TRANSPARENCY: u8 = 40;
 /// Past this the terminal's own colors stop being readable over a picture.
 pub const MAX_TERMINAL_TRANSPARENCY: u8 = 80;
@@ -216,12 +247,15 @@ impl Default for Config {
             show_whitespace: true,
             word_wrap: true,
             insert_spaces: true,
+            format_markdown_on_save: true,
             tab_size: 2,
             input_break_all: true,
             restore_windows: true,
             terminal_shell: None,
             terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
+            checks_by_default: true,
+            checks_vessels: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
                 .map(|t| t.to_string())
@@ -230,8 +264,8 @@ impl Default for Config {
             fork_resume_prompt: PathBuf::from(DEFAULT_FORK_RESUME_PROMPT_FILE),
             diff_review_prompt: PathBuf::from(DEFAULT_DIFF_REVIEW_PROMPT_FILE),
             team_instructions_prompt: PathBuf::from(DEFAULT_TEAM_INSTRUCTIONS_PROMPT_FILE),
-            rich_output_prompt: Some(PathBuf::from(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
-            max_broadcast_hops: DEFAULT_MAX_BROADCAST_HOPS,
+            team_send_while_running: SendMode::Queue,
+            max_broadcast_hops: None,
             remote_udp_port: 0,
             remote_port_mapping: true,
             remote_worker_url: Some(xade_remote::worker::DEFAULT_URL.into()),
@@ -245,6 +279,7 @@ impl Default for Config {
             theme_light: Palette::preset(Mode::Light),
             theme_abyss: Palette::preset(Mode::Abyss),
             theme_sunset: Palette::preset(Mode::Sunset),
+            theme_blood: Palette::preset(Mode::Blood),
             theme_custom: Palette::preset(Mode::Custom),
         }
     }
@@ -283,6 +318,12 @@ impl Config {
             Some("queue") => cfg.send_while_running = SendMode::Queue,
             Some("steer") => cfg.send_while_running = SendMode::Steer,
             _ => return Err("send_while_running must be \"queue\" or \"steer\"".into()),
+        }
+        match obj.get("team_send_while_running").and_then(Value::as_str) {
+            None if !obj.contains_key("team_send_while_running") => {}
+            Some("queue") => cfg.team_send_while_running = SendMode::Queue,
+            Some("steer") => cfg.team_send_while_running = SendMode::Steer,
+            _ => return Err("team_send_while_running must be \"queue\" or \"steer\"".into()),
         }
         match obj.get("send_on_enter") {
             None => {}
@@ -326,6 +367,13 @@ impl Config {
                     Some(Value::Bool(b)) => cfg.insert_spaces = *b,
                     Some(_) => return Err("editor.insert_spaces must be true or false".into()),
                 }
+                match block.get("format_markdown_on_save") {
+                    None => {}
+                    Some(Value::Bool(b)) => cfg.format_markdown_on_save = *b,
+                    Some(_) => {
+                        return Err("editor.format_markdown_on_save must be true or false".into())
+                    }
+                }
                 match block.get("tab_size") {
                     None => {}
                     Some(v) => match v.as_u64().filter(|n| (1..=8).contains(n)) {
@@ -361,6 +409,16 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.shared_memory = *b,
             Some(_) => return Err("shared_memory must be true or false".into()),
+        }
+        match obj.get("checks_by_default") {
+            None => {}
+            Some(Value::Bool(b)) => cfg.checks_by_default = *b,
+            Some(_) => return Err("checks_by_default must be true or false".into()),
+        }
+        match obj.get("checks_vessels") {
+            None => {}
+            Some(Value::Bool(b)) => cfg.checks_vessels = *b,
+            Some(_) => return Err("checks_vessels must be true or false".into()),
         }
         match obj.get("local_ai") {
             None | Some(Value::Null) => {}
@@ -408,21 +466,14 @@ impl Config {
             }
             Some(_) => return Err("team_instructions_prompt must be a file path".into()),
         }
-        match obj.get("rich_output_prompt") {
-            None => {}
-            Some(Value::Null) => cfg.rich_output_prompt = None,
-            Some(Value::String(s)) => {
-                let file = s.trim();
-                cfg.rich_output_prompt = (!file.is_empty()).then(|| PathBuf::from(file));
-            }
-            Some(_) => return Err("rich_output_prompt must be null or a file path".into()),
-        }
         match obj.get("max_broadcast_hops") {
-            None => {}
+            None | Some(Value::Null) => cfg.max_broadcast_hops = None,
             Some(v) => match v.as_u64().filter(|n| (1..=1000).contains(n)) {
-                Some(n) => cfg.max_broadcast_hops = n as u32,
+                Some(n) => cfg.max_broadcast_hops = Some(n as u32),
                 None => {
-                    return Err("max_broadcast_hops must be a whole number from 1 to 1000".into())
+                    return Err(
+                        "max_broadcast_hops must be null or a whole number from 1 to 1000".into(),
+                    )
                 }
             },
         }
@@ -518,7 +569,7 @@ impl Config {
                 cfg.theme_mode = Mode::ALL
                     .into_iter()
                     .find(|m| v.as_str() == Some(m.key()))
-                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\" or \"custom\"")?;
+                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\", \"blood\" or \"custom\"")?;
             }
         }
         match obj.get("theme") {
@@ -541,6 +592,11 @@ impl Config {
             None => {}
             Some(Value::Object(map)) => cfg.theme_sunset = Palette::parse(Mode::Sunset, map)?,
             Some(_) => return Err("theme_sunset must be an object of hex colors".into()),
+        }
+        match obj.get("theme_blood") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_blood = Palette::parse(Mode::Blood, map)?,
+            Some(_) => return Err("theme_blood must be an object of hex colors".into()),
         }
         match obj.get("theme_custom") {
             None => {}

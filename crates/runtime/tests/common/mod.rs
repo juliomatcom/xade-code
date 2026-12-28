@@ -31,6 +31,15 @@ pub async fn start(dir: &Path, provider: Arc<dyn AgentProvider>) -> Harness {
 
 /// Like `start`, over several providers.
 pub async fn start_with(dir: &Path, providers: Vec<Arc<dyn AgentProvider>>) -> Harness {
+    start_with_tools(dir, providers, None).await
+}
+
+/// Like `start_with`, with the tools MCP executable captured at startup.
+pub async fn start_with_tools(
+    dir: &Path,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    tools_exe: Option<PathBuf>,
+) -> Harness {
     let cwd = dir.join("project");
     std::fs::create_dir_all(&cwd).expect("cwd");
     let db = dir.join("workspace.db");
@@ -48,8 +57,15 @@ pub async fn start_with(dir: &Path, providers: Vec<Arc<dyn AgentProvider>>) -> H
     xade_runtime::flush(&writer).await;
     let reader = StoreReader::open(&db).expect("reader");
     let forks = dir.join("forks");
-    let (tx, rx) =
-        SessionManager::start_in(providers, writer.clone(), reader.clone(), forks.clone());
+    let (tx, rx) = SessionManager::start_with(
+        providers,
+        writer.clone(),
+        reader.clone(),
+        Some(forks.clone()),
+        None,
+        None,
+        tools_exe,
+    );
     Harness {
         tx,
         rx,

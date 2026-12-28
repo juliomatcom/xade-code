@@ -1,6 +1,6 @@
 [package]
 name = "xade"
-version = "0.54.0"
+version = "0.68.0"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -19,10 +19,12 @@ xade-local = { path = "../../crates/local" }
 xade-grok = { path = "../../crates/grok" }
 xade-copilot = { path = "../../crates/copilot" }
 xade-core = { path = "../../crates/core" }
+xade-proof = { path = "../../crates/proof" }
 xade-runtime = { path = "../../crates/runtime" }
 xade-store = { path = "../../crates/store" }
 xade-remote = { path = "../../crates/remote" }
 xade-sandbox = { path = "../../crates/sandbox" }
+xade-tools = { path = "../../crates/tools" }
 # Remote Relay pairing QR; the modules are painted directly, no image feature.
 qrcode = { version = "=0.15.0", default-features = false }
 dirs = "=7.0.0"
@@ -68,6 +70,9 @@ vt100 = "=0.18.1"
 trash = "=5.4.0"
 # The Configure with AI panel's private empty temp dir for read-only turns.
 tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_System_Console", "Win32_System_Power"] }

@@ -519,13 +519,13 @@ pub(super) fn instructions(
             i.part = Part::Everyone;
         }
         for (row, handle) in handles.iter().enumerate() {
-            let label = RichText::new(format!("#{handle}"));
+            let label = RichText::new(format!("@{handle}"));
             if part_chip(ui, i.part == Part::Member(row), label).clicked() {
                 i.part = Part::Member(row);
             }
         }
         for n in 0..i.orphans.len() {
-            let label = RichText::new(format!("#{}", i.orphans[n].0)).color(theme::warn());
+            let label = RichText::new(format!("@{}", i.orphans[n].0)).color(theme::warn());
             let chip = part_chip(ui, i.part == Part::Orphan(n), label)
                 .on_hover_text(t.teams_instructions_orphan);
             if chip.clicked() {

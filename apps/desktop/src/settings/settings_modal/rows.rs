@@ -1,8 +1,6 @@
 //! The rows of the Settings window: the shared row layout, one control per setting, and the
 //! Colors and Shortcuts tabs.
 
-use std::path::PathBuf;
-
 use egui::RichText;
 
 use super::draft::{color_id, shortcut_id};
@@ -236,7 +234,28 @@ fn tab_rows(
     }
 }
 
-/// One plain setting's row.
+/// The Check vessels toggle: off and disabled when this window has no usable vessel GPU,
+/// without touching the saved setting.
+pub(super) fn checks_vessels_control(ui: &mut egui::Ui, on: &mut bool) {
+    let t = &crate::i18n::t().settings;
+    if crate::chat::vessel::gpu_available() {
+        controls::checkbox(ui, on, t.sm_enabled);
+        return;
+    }
+    let mut off = false;
+    let response = ui
+        .add_enabled_ui(false, |ui| controls::checkbox(ui, &mut off, t.sm_enabled))
+        .inner
+        .on_disabled_hover_text(t.sm_checks_vessels_unavailable);
+    let _ = response;
+    ui.label(
+        RichText::new(t.sm_checks_vessels_unavailable)
+            .small()
+            .color(theme::text_muted()),
+    );
+}
+
+/// The title/description/control row of setting `s`.
 fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
     let t = &crate::i18n::t().settings;
     let State {
@@ -285,6 +304,12 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::SharedMemory => {
                 controls::checkbox(ui, &mut draft.cfg.shared_memory, t.sm_enabled);
             }
+            Setting::ChecksByDefault => {
+                controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
+            }
+            Setting::ChecksVessels => {
+                checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
+            }
             Setting::WordWrap => {
                 controls::checkbox(ui, &mut draft.cfg.word_wrap, t.sm_enabled);
             }
@@ -293,6 +318,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             }
             Setting::InsertSpaces => {
                 controls::checkbox(ui, &mut draft.cfg.insert_spaces, t.sm_enabled);
+            }
+            Setting::FormatMarkdownOnSave => {
+                controls::checkbox(ui, &mut draft.cfg.format_markdown_on_save, t.sm_enabled);
             }
             Setting::PortMapping => {
                 controls::checkbox(ui, &mut draft.cfg.remote_port_mapping, t.sm_enabled);
@@ -305,12 +333,10 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 }
             }
             Setting::SendWhileRunning => {
-                for (mode, label) in [(SendMode::Queue, t.sm_queue), (SendMode::Steer, t.sm_steer)]
-                {
-                    if controls::toggle(ui, draft.cfg.send_while_running == mode, label).clicked() {
-                        draft.cfg.send_while_running = mode;
-                    }
-                }
+                send_mode_toggle(ui, &mut draft.cfg.send_while_running, t);
+            }
+            Setting::TeamSendWhileRunning => {
+                send_mode_toggle(ui, &mut draft.cfg.team_send_while_running, t);
             }
             Setting::FontSize => {
                 ui.spacing_mut().slider_width = 150.0;
@@ -352,7 +378,10 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 let w = field_width(ui);
                 text_field(ui, draft.text_mut(key), t.sm_blank_default, w);
             }
-            Setting::MaxBroadcastHops | Setting::TabSize | Setting::UdpPort => {
+            Setting::MaxBroadcastHops => {
+                text_field(ui, draft.text_mut(key), t.sm_blank_off, 110.0);
+            }
+            Setting::TabSize | Setting::UdpPort => {
                 text_field(ui, draft.text_mut(key), "", 90.0);
             }
             Setting::WorkerUrl => {
@@ -362,16 +391,6 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::VoiceCliPath => {
                 let w = field_width(ui);
                 text_field(ui, draft.text_mut(key), t.sm_blank_auto, w);
-            }
-            Setting::RichOutputPrompt => {
-                ui.vertical(|ui| {
-                    let mut on = draft.rich_on();
-                    if controls::checkbox(ui, &mut on, t.sm_enabled).changed() {
-                        draft.cfg.rich_output_prompt =
-                            on.then(|| PathBuf::from(config::DEFAULT_RICH_OUTPUT_PROMPT_FILE));
-                    }
-                    ui.add_enabled_ui(on, |ui| prompt_file(ui, draft, key, act));
-                });
             }
             Setting::ForkHandoffPrompt
             | Setting::ForkResumePrompt
@@ -390,6 +409,15 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
     );
     if reset {
         draft.reset(s, defaults);
+    }
+}
+
+/// The Queue / Steer buttons of a send-mode setting.
+fn send_mode_toggle(ui: &mut egui::Ui, value: &mut SendMode, t: &crate::i18n::settings::Strings) {
+    for (mode, label) in [(SendMode::Queue, t.sm_queue), (SendMode::Steer, t.sm_steer)] {
+        if controls::toggle(ui, *value == mode, label).clicked() {
+            *value = mode;
+        }
     }
 }
 

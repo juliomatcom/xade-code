@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use xade_core::SessionId;
 
-use super::turn_files::{read_state, FileState, RewindAction, RewindEntry, RewindPlan, TurnFile};
+use super::turn_files::{
+    count, read_state, FileState, RewindAction, RewindEntry, RewindPlan, TurnChanges, TurnFile,
+};
+use xade_runtime::write_ledger::Owner;
 
 /// What one path held at one moment, by content hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +33,13 @@ pub struct StoredTurnFile {
     pub path: PathBuf,
     pub old: StoredFileState,
     pub new: StoredFileState,
+    /// Found only through the commit range between snapshots; never rewound.
+    #[serde(default)]
+    pub committed: bool,
+    /// Whose change it is, as the session that asks sees it; `None` on logs written before
+    /// owners were recorded, so their cards fall back to edit tool calls.
+    #[serde(default)]
+    pub owner: Option<Owner>,
 }
 
 /// One finished turn, as it is written to `log.jsonl`.
@@ -219,13 +229,14 @@ impl RewindStore {
         let _held = lock(&guard);
         let built = (|| {
             make_dir(&self.blobs(id))?;
-            let rewound: Vec<&TurnFile> = files.iter().filter(|f| !f.committed).collect();
-            let mut out = Vec::with_capacity(rewound.len());
-            for f in rewound {
+            let mut out = Vec::with_capacity(files.len());
+            for f in files {
                 out.push(StoredTurnFile {
                     path: f.path.clone(),
                     old: self.stored(id, &f.old_state)?,
                     new: self.stored(id, &f.new_state)?,
+                    committed: f.committed,
+                    owner: Some(f.owner),
                 });
             }
             let turn = StoredTurn {
@@ -253,6 +264,14 @@ impl RewindStore {
         if let Err(e) = self.append_line(id, turn) {
             tracing::warn!(session = %id.0, "rewind gap not saved: {e}");
         }
+    }
+
+    /// The saved turns as read, without reconciling or rewriting the log. Read-only: the relay
+    /// builds cards from it while a session is live or opening.
+    pub fn read_turns(&self, id: SessionId) -> Vec<StoredTurn> {
+        let guard = self.session_lock(id);
+        let _held = lock(&guard);
+        self.read_log(id).0
     }
 
     /// Reads `log.jsonl`: the turns up to the first line that does not parse, and whether there
@@ -332,6 +351,65 @@ impl RewindStore {
         let guard = self.session_lock(id);
         let _held = lock(&guard);
         plan_rewind(turns, read_stored_state, |h| self.read_blob(id, h))
+    }
+
+    /// The card's changes for each stored turn that has files this session owns or shares.
+    pub fn turn_changes(
+        &self,
+        id: SessionId,
+        turns: &[StoredTurn],
+    ) -> Vec<(uuid::Uuid, TurnChanges)> {
+        let state = |state: &StoredFileState| match state {
+            StoredFileState::Missing => FileState::Missing,
+            StoredFileState::Unreadable => FileState::Unreadable,
+            StoredFileState::Blob(hash) => self
+                .read_blob(id, hash)
+                .map_or(FileState::Unreadable, FileState::Text),
+        };
+        let mut out = Vec::new();
+        for turn in turns {
+            if turn.untracked {
+                continue;
+            }
+            let Some(prompt_id) = turn.prompt_id else {
+                continue;
+            };
+            let Some(owners) = turn
+                .files
+                .iter()
+                .map(|f| f.owner)
+                .collect::<Option<Vec<_>>>()
+            else {
+                // An old line did not record owners; its card falls back to the edit calls.
+                continue;
+            };
+            let mut changes = TurnChanges {
+                prompt_id: Some(prompt_id),
+                files: Vec::new(),
+                ..Default::default()
+            };
+            for (f, owner) in turn.files.iter().zip(owners) {
+                let old_state = state(&f.old);
+                let new_state = state(&f.new);
+                let (added, removed) = count(old_state.text(), new_state.text());
+                changes.files.push(TurnFile {
+                    path: f.path.clone(),
+                    added,
+                    removed,
+                    old: old_state.text().to_string(),
+                    new: new_state.text().to_string(),
+                    old_state,
+                    new_state,
+                    committed: f.committed,
+                    owner,
+                });
+            }
+            changes.drop_others();
+            if !changes.files.is_empty() {
+                out.push((prompt_id, changes));
+            }
+        }
+        out
     }
 
     /// Removes everything kept for a session.
@@ -431,7 +509,12 @@ pub fn plan_rewind(
 ) -> RewindPlan {
     let paths: std::collections::BTreeSet<&Path> = turns
         .iter()
-        .flat_map(|t| t.files.iter().map(|f| f.path.as_path()))
+        .flat_map(|t| {
+            t.files
+                .iter()
+                .filter(|f| !f.committed)
+                .map(|f| f.path.as_path())
+        })
         .collect();
     let mut plan = RewindPlan::default();
     for path in paths {
@@ -440,9 +523,9 @@ pub fn plan_rewind(
         let mut external_edit = false;
         for file in turns
             .iter()
-            .filter_map(|t| t.files.iter().find(|f| f.path == path))
+            .filter_map(|t| t.files.iter().find(|f| !f.committed && f.path == path))
         {
-            if expected != file.new {
+            if expected != file.new || file.owner == Some(Owner::Unknown) {
                 external_edit = true;
             }
             expected = file.old.clone();
@@ -520,17 +603,196 @@ mod tests {
     }
 
     #[test]
-    fn committed_only_files_are_excluded_from_the_rewind_record() {
+    fn committed_files_are_stored_for_the_card_but_skipped_by_the_rewind_plan() {
         let root = temp();
         let store = RewindStore::new(root.clone());
         let id = sid();
         let mut committed = file("committed.rs", text("a\n"), text("b\n"));
         committed.committed = true;
         let kept = file("kept.rs", text("a\n"), text("b\n"));
-        let turn = store.record_turn(id, Some(uuid::Uuid::new_v4()), 4, &[committed, kept]);
+        let prompt = uuid::Uuid::new_v4();
+        let turn = store.record_turn(id, Some(prompt), 4, &[committed, kept]);
         assert!(!turn.untracked);
         let paths: Vec<_> = turn.files.iter().map(|f| f.path.clone()).collect();
-        assert_eq!(paths, [PathBuf::from("kept.rs")]);
+        assert_eq!(
+            paths,
+            [PathBuf::from("committed.rs"), PathBuf::from("kept.rs")]
+        );
+        assert!(turn.files[0].committed && !turn.files[1].committed);
+        let plan = store.plan(id, &[&turn]);
+        let planned: Vec<_> = plan.entries.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(planned, [PathBuf::from("kept.rs")]);
+        let card = store.turn_changes(id, std::slice::from_ref(&turn));
+        assert_eq!(card.len(), 1);
+        assert_eq!(card[0].0, prompt);
+        assert_eq!(card[0].1.files.len(), 2);
+        assert!(card[0].1.files[0].committed);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_turn_round_trips_owners_and_committed_files_into_card_changes() {
+        let root = temp();
+        let work = temp();
+        std::fs::create_dir_all(&work).unwrap();
+        let make = |name: &str, owner: Owner, committed: bool| {
+            let mut f = file(
+                work.join(name).to_str().unwrap(),
+                text("before\n"),
+                text("after\n"),
+            );
+            f.owner = owner;
+            f.committed = committed;
+            f.added = 99;
+            f.removed = 99;
+            f
+        };
+        let prompt = uuid::Uuid::new_v4();
+        let id = sid();
+        let turn = {
+            let store = RewindStore::new(root.clone());
+            store.record_turn(
+                id,
+                Some(prompt),
+                4,
+                &[
+                    make("own.rs", Owner::Own, false),
+                    make("shared.rs", Owner::Shared, false),
+                    make("unknown.rs", Owner::Unknown, false),
+                    make("other.rs", Owner::Other, false),
+                    make("committed.rs", Owner::Own, true),
+                ],
+            )
+        };
+        assert!(!turn.untracked);
+        assert_eq!(turn.files.len(), 5);
+
+        // A new store over the same folder is what a restart sees.
+        let store = RewindStore::new(root.clone());
+        let log = store.open_session(
+            id,
+            &[MessageRef {
+                id: prompt,
+                seq: 1,
+                is_user: true,
+            }],
+        );
+        assert_eq!(log, vec![turn.clone()]);
+        let changes = store.turn_changes(id, &log);
+        assert_eq!(changes.len(), 1);
+        let (pid, changes) = &changes[0];
+        assert_eq!(*pid, prompt);
+        assert_eq!(changes.prompt_id, Some(prompt));
+        let by_name: Vec<_> = changes
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.file_name().unwrap().to_str().unwrap(),
+                    f.owner,
+                    f.committed,
+                    (f.added, f.removed),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_name,
+            [
+                ("own.rs", Owner::Own, false, (1, 1)),
+                ("shared.rs", Owner::Shared, false, (1, 1)),
+                ("unknown.rs", Owner::Unknown, false, (1, 1)),
+                ("committed.rs", Owner::Own, true, (1, 1)),
+            ]
+        );
+        for f in &changes.files {
+            assert_eq!((f.old.as_str(), f.new.as_str()), ("before\n", "after\n"));
+        }
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn an_old_log_line_without_owner_has_no_card_changes_but_still_rewinds() {
+        let root = temp();
+        let work = temp();
+        std::fs::create_dir_all(&work).unwrap();
+        let target = work.join("a.txt");
+        std::fs::write(&target, "b\n").unwrap();
+        let store = RewindStore::new(root.clone());
+        let id = sid();
+        let m = user(1);
+        let turn = store.record_turn(
+            id,
+            Some(m.id),
+            2,
+            &[file(target.to_str().unwrap(), text("a\n"), text("b\n"))],
+        );
+        let mut value = serde_json::to_value(&turn).unwrap();
+        let file = value["files"][0].as_object_mut().unwrap();
+        file.remove("owner");
+        file.remove("committed");
+        std::fs::write(
+            store.log_path(id),
+            format!("{}\n", serde_json::to_string(&value).unwrap()),
+        )
+        .unwrap();
+
+        let store = RewindStore::new(root.clone());
+        let log = store.open_session(id, &[m]);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].files[0].owner, None);
+        assert!(!log[0].files[0].committed);
+        assert!(
+            store.turn_changes(id, &log).is_empty(),
+            "an old line must not claim ownership for the card"
+        );
+        let plan = store.plan(id, &[&log[0]]);
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].path, target);
+        assert!(!plan.entries[0].external_edit);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn an_unknown_file_is_rewound_as_an_external_edit() {
+        let root = temp();
+        let work = temp();
+        std::fs::create_dir_all(&work).unwrap();
+        let target = work.join("a.txt");
+        std::fs::write(&target, "b\n").unwrap();
+        let store = RewindStore::new(root.clone());
+        let id = sid();
+        let mut f = file(target.to_str().unwrap(), text("a\n"), text("b\n"));
+        f.owner = Owner::Unknown;
+        let turn = store.record_turn(id, Some(uuid::Uuid::new_v4()), 2, &[f]);
+        let plan = store.plan(id, &[&turn]);
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].path, target);
+        assert!(plan.entries[0].external_edit);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn a_missing_blob_in_card_changes_is_unreadable_never_empty_text() {
+        let root = temp();
+        let store = RewindStore::new(root.clone());
+        let id = sid();
+        let prompt = uuid::Uuid::new_v4();
+        let turn = store.record_turn(
+            id,
+            Some(prompt),
+            2,
+            &[file("/x", text("before\n"), text("after\n"))],
+        );
+        std::fs::remove_file(store.blobs(id).join(hash_text("before\n"))).unwrap();
+        let changes = store.turn_changes(id, std::slice::from_ref(&turn));
+        assert_eq!(changes.len(), 1);
+        let f = &changes[0].1.files[0];
+        assert_eq!(f.old_state, FileState::Unreadable);
+        assert_eq!(f.old, "");
+        assert_eq!(f.new_state, FileState::Text("after\n".into()));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -742,6 +1004,24 @@ mod tests {
         assert_eq!(ids.len(), 2);
         store.delete(gone);
         assert_eq!(store.ids(), vec![kept]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_turns_reads_the_saved_log_without_reconciling_or_rewriting_it() {
+        let root = temp();
+        let store = RewindStore::new(root.clone());
+        let id = sid();
+        let prompt = uuid::Uuid::new_v4();
+        let turn = store.record_turn(id, Some(prompt), 1, &[file("/x", text("a"), text("b"))]);
+        let path = store.log_path(id);
+        let mut torn = std::fs::read(&path).unwrap();
+        torn.extend_from_slice(b"{not json\n");
+        std::fs::write(&path, &torn).unwrap();
+
+        // No messages reconcile it and no rewritten line is appended: the torn bytes stay.
+        assert_eq!(store.read_turns(id), vec![turn]);
+        assert_eq!(std::fs::read(&path).unwrap(), torn);
         let _ = std::fs::remove_dir_all(root);
     }
 

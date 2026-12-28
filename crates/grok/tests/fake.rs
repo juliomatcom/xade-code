@@ -63,6 +63,8 @@ impl Fake {
                 auto_mode: auto,
                 resume: resume.map(String::from),
                 computer_use: None,
+                tools: None,
+                instructions: None,
             })
             .expect("spawn")
     }
@@ -596,6 +598,7 @@ async fn dropping_the_handle_shuts_the_child_down() {
     let SessionHandle {
         commands,
         mut events,
+        ..
     } = h;
     drop(commands);
     let evs = timeout(WAIT, async {
@@ -706,7 +709,8 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
         "args": ["--mcp-computer"],
         "env": [{"name": "XADE_COMPUTER_PORT", "value": "1"}],
     }]);
-    let spec = xade_core::ComputerMcpSpec {
+    let spec = xade_core::McpSpec {
+        name: xade_core::computer::SERVER_NAME.to_string(),
         command: "/apps/xade".into(),
         args: vec!["--mcp-computer".into()],
         env: vec![("XADE_COMPUTER_PORT".into(), "1".into())],
@@ -729,6 +733,8 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
                     auto_mode: false,
                     resume: resume.map(String::from),
                     computer_use,
+                    tools: None,
+                    instructions: None,
                 })
                 .expect("spawn");
             prompt(&h, "hi");

@@ -1,5 +1,6 @@
-//! `@` file mentions in the composer: the session folder's file list, fuzzy ranking and the
-//! text replacement. The CLI expands the inserted `@path` itself (see claude-protocol.md).
+//! `#` file mentions in the composer: the session folder's file list, fuzzy ranking and the
+//! text replacement. The message stores `#path`; the prompt converts it to `@path` for the CLI
+//! (see claude-protocol.md).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -35,14 +36,14 @@ pub struct MentionState {
     ranked_for: Option<String>,
     pub matches: Vec<String>,
     pub selected: usize,
-    /// Char index of an `@` the user dismissed with Esc.
+    /// Char index of a `#` the user dismissed with Esc.
     pub dismissed: Option<usize>,
     /// Where the popup was drawn last frame, so a click on it still counts after the input
     /// lost focus.
     pub popup_rect: Option<egui::Rect>,
     /// The input text last seen by the popup gate.
     pub(crate) last_input: Option<String>,
-    /// Char index of the `@` whose popup is currently open.
+    /// Char index of the `#` whose popup is currently open.
     pub(crate) open_start: Option<usize>,
 }
 
@@ -89,16 +90,17 @@ impl MentionState {
     }
 }
 
-/// An `@token` being typed at the cursor.
+/// A `#token` being typed at the cursor.
 #[derive(Debug, PartialEq)]
 pub struct Active {
-    /// Char index of the `@`.
+    /// Char index of the `#`.
     pub start: usize,
     pub query: String,
 }
 
-/// The mention ending at the cursor (`cursor` is a char index): an `@` at the start or after
-/// whitespace, followed by non-space characters.
+/// The mention ending at the cursor (`cursor` is a char index): a `#` at the start or after
+/// whitespace, followed by non-space characters. An all-digit query (like `#123`) is not a
+/// mention, so Enter sends the message instead of picking a file.
 pub fn active(input: &str, cursor: usize) -> Option<Active> {
     let before: Vec<char> = input.chars().take(cursor).collect();
     let mut i = before.len();
@@ -106,12 +108,15 @@ pub fn active(input: &str, cursor: usize) -> Option<Active> {
         i -= 1;
         match before[i] {
             c if c.is_whitespace() => return None,
-            '@' => {
+            '#' => {
                 if i > 0 && !before[i - 1].is_whitespace() {
                     return None;
                 }
                 let query: String = before[i + 1..].iter().collect();
                 let query = query.strip_prefix('"').unwrap_or(&query).to_string();
+                if !query.is_empty() && query.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
                 return (!query.contains('"')).then_some(Active { start: i, query });
             }
             _ => {}
@@ -184,16 +189,16 @@ pub fn rank_counted(files: &[String], query: &str, limit: usize) -> (Vec<usize>,
     (scored.into_iter().take(limit).map(|t| t.3).collect(), total)
 }
 
-/// `@path`, quoted when the path has whitespace.
+/// `#path`, quoted when the path has whitespace.
 pub fn token(path: &str) -> String {
     if path.contains(char::is_whitespace) {
-        format!("@\"{path}\"")
+        format!("#\"{path}\"")
     } else {
-        format!("@{path}")
+        format!("#{path}")
     }
 }
 
-/// Replaces the `@query` between `start` and `cursor` (char indices) with the mention of
+/// Replaces the `#query` between `start` and `cursor` (char indices) with the mention of
 /// `path` and a space; returns the new text and the cursor after it.
 pub fn apply(input: &str, start: usize, cursor: usize, path: &str) -> (String, usize) {
     let chars: Vec<char> = input.chars().collect();
@@ -246,28 +251,35 @@ mod tests {
     }
 
     #[test]
-    fn active_mention_is_the_at_token_before_the_cursor() {
+    fn active_mention_is_the_hash_token_before_the_cursor() {
         let a = |s: &str, c: usize| active(s, c);
         assert_eq!(
-            a("@", 1),
+            a("#", 1),
             Some(Active {
                 start: 0,
                 query: String::new()
             })
         );
-        assert_eq!(a("look at @src/ma", 15).unwrap().query, "src/ma");
-        assert_eq!(a("look at @src/ma", 15).unwrap().start, 8);
+        assert_eq!(a("look at #src/ma", 15).unwrap().query, "src/ma");
+        assert_eq!(a("look at #src/ma", 15).unwrap().start, 8);
         // The cursor decides: mid-token only the part before it counts.
-        assert_eq!(a("@abcdef", 3).unwrap().query, "ab");
-        assert_eq!(a("@\"my", 4).unwrap().query, "my");
+        assert_eq!(a("#abcdef", 3).unwrap().query, "ab");
+        assert_eq!(a("#\"my", 4).unwrap().query, "my");
         // A space ends the mention; names with spaces are picked from the list, then quoted.
-        assert_eq!(a("@my no", 6), None);
-        assert_eq!(a("é @é", 4).unwrap().start, 2);
-        // Not mentions: an email, a finished token, plain text, a closed quote.
+        assert_eq!(a("#my no", 6), None);
+        assert_eq!(a("é #é", 4).unwrap().start, 2);
+        // Not mentions: an email, a finished token, plain text, a closed quote, headings.
         assert_eq!(a("me@example.com", 14), None);
-        assert_eq!(a("@a.rs next", 10), None);
+        assert_eq!(a("#a.rs next", 10), None);
         assert_eq!(a("no mention", 10), None);
-        assert_eq!(a("@\"a b\"", 6), None);
+        assert_eq!(a("#\"a b\"", 6), None);
+        assert_eq!(a("##", 2), None);
+        assert_eq!(a("## T", 4), None);
+        // An all-digit query is not a file mention, so Enter sends the message.
+        assert_eq!(a("#123", 4), None);
+        assert_eq!(a("fix #123", 8), None);
+        assert_eq!(a("#12a", 4).unwrap().query, "12a");
+        assert_eq!(a("#\"123", 5), None);
     }
 
     #[test]
@@ -305,14 +317,14 @@ mod tests {
 
     #[test]
     fn apply_replaces_the_token_and_places_the_cursor_after_it() {
-        let (text, cursor) = apply("look at @ma and more", 8, 11, "src/main.rs");
-        assert_eq!(text, "look at @src/main.rs  and more");
-        assert_eq!(cursor, 8 + "@src/main.rs ".chars().count());
-        let (text, _) = apply("@x", 0, 2, "my notes.txt");
-        assert_eq!(text, "@\"my notes.txt\" ");
+        let (text, cursor) = apply("look at #ma and more", 8, 11, "src/main.rs");
+        assert_eq!(text, "look at #src/main.rs  and more");
+        assert_eq!(cursor, 8 + "#src/main.rs ".chars().count());
+        let (text, _) = apply("#x", 0, 2, "my notes.txt");
+        assert_eq!(text, "#\"my notes.txt\" ");
         // Multi-byte text before the token keeps char indexing right.
-        let (text, cursor) = apply("é @a", 2, 4, "a.rs");
-        assert_eq!((text.as_str(), cursor), ("é @a.rs ", 8));
+        let (text, cursor) = apply("é #a", 2, 4, "a.rs");
+        assert_eq!((text.as_str(), cursor), ("é #a.rs ", 8));
     }
 
     #[test]

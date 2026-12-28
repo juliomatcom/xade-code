@@ -203,15 +203,30 @@ pub fn paint_centered_glyph(
     ui.painter().galley(pos, galley, color);
 }
 
+/// How far the black outline of [`paint_shield`](crate::chat::checks::paint_shield) reaches, as
+/// thick as a CLI mark's.
+pub const GLYPH_OUTLINE: f32 = 0.9;
+
 /// A ghost window-control button: no fill at rest, a hover fill under the pointer, the accent
 /// outline for keyboard focus. Glyphs are centered by their ink.
 pub fn window_button(ui: &mut egui::Ui, glyph: &str, tip: &str, shortcut: &str) -> egui::Response {
+    window_button_active(ui, glyph, tip, shortcut, false)
+}
+
+/// A `window_button` that keeps the active fill while its mode is on (`active`).
+pub fn window_button_active(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    tip: &str,
+    shortcut: &str,
+    active: bool,
+) -> egui::Response {
     const SIDE: f32 = 22.0;
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(SIDE), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let down = resp.is_pointer_button_down_on();
-        let fill = if down {
+        let fill = if down || active {
             theme::active_fill()
         } else if resp.hovered() {
             theme::bg_hover()
@@ -228,7 +243,7 @@ pub fn window_button(ui: &mut egui::Ui, glyph: &str, tip: &str, shortcut: &str) 
                 egui::StrokeKind::Inside,
             );
         }
-        let fg = if resp.hovered() || down || resp.has_focus() {
+        let fg = if resp.hovered() || down || active || resp.has_focus() {
             theme::text()
         } else {
             theme::text_muted()
@@ -259,20 +274,36 @@ pub fn secondary_button<'a>(text: impl Into<RichText>) -> egui::Button<'a> {
     egui::Button::new(text.into().color(theme::ok())).with_class(theme::SECONDARY_CLASS)
 }
 
-/// A ghost button for `glyph` alone, as wide as a text button holding it (the padding of the
-/// theme around the glyph's advance) and one control tall. Its text is empty: draw the glyph on
-/// the response with `paint_button_glyph`, centered by its ink (the glyphs sit off center in
-/// their font boxes, so a text button leans to one side).
-pub fn icon_button<'a>(ui: &egui::Ui, glyph: &str) -> egui::Button<'a> {
+/// The size of a ghost icon button holding `glyph`: its advance plus the theme's button padding,
+/// and one control tall.
+pub fn icon_button_size(ui: &egui::Ui, glyph: &str) -> egui::Vec2 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let advance = ui
         .painter()
         .layout_no_wrap(glyph.to_owned(), font, theme::ok())
         .size()
         .x;
-    let width = advance + 2.0 * ui.spacing().button_padding.x;
+    egui::vec2(
+        advance + 2.0 * ui.spacing().button_padding.x,
+        ui.spacing().interact_size.y,
+    )
+}
+
+/// A small square ghost icon button for compact rows (the result card row).
+pub const COMPACT_ICON: f32 = 26.0;
+
+/// A compact square ghost icon button, sized `COMPACT_ICON` in both directions.
+pub fn compact_icon_button<'a>(ui: &egui::Ui, _glyph: &str) -> egui::Button<'a> {
+    icon_button(ui, _glyph).min_size(egui::Vec2::splat(COMPACT_ICON))
+}
+
+/// A ghost button for `glyph` alone, as wide as a text button holding it (the padding of the
+/// theme around the glyph's advance) and one control tall. Its text is empty: draw the glyph on
+/// the response with `paint_button_glyph`, centered by its ink (the glyphs sit off center in
+/// their font boxes, so a text button leans to one side).
+pub fn icon_button<'a>(ui: &egui::Ui, glyph: &str) -> egui::Button<'a> {
     egui::Button::new("")
-        .min_size(egui::vec2(width, ui.spacing().interact_size.y))
+        .min_size(icon_button_size(ui, glyph))
         .with_class(theme::GHOST_CLASS)
 }
 
@@ -281,6 +312,78 @@ pub fn paint_button_glyph(ui: &egui::Ui, resp: &egui::Response, glyph: &str) {
     let size = egui::TextStyle::Button.resolve(ui.style()).size;
     let color = ui.style().interact(resp).text_color();
     paint_centered_glyph(ui, resp.rect, glyph, size, color);
+}
+
+/// A compact row icon button at an exact rect: ghost hover fill, centered glyph, keyboard
+/// activation with Enter/Space, accessible name and hover text `label`. Returns whether it was
+/// activated this frame.
+#[allow(clippy::too_many_arguments)]
+pub fn card_icon_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    glyph: &str,
+    label: &str,
+    color: egui::Color32,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, radius, theme::active_fill());
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, theme::glass(theme::bg_hover()));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let size = egui::TextStyle::Button.resolve(ui.style()).size;
+    paint_centered_glyph(ui, rect, glyph, size, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    let _ = response;
+    clicked
+}
+
+/// A ghost icon button with `label` as its hover text and accessible name.
+pub fn labeled_icon_button(ui: &mut egui::Ui, glyph: &str, label: &str) -> egui::Response {
+    labeled_icon_button_active(ui, glyph, label, false)
+}
+
+/// A ghost icon button that also shows the active fill when `active`.
+pub fn labeled_icon_button_active(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let resp = ui.add(icon_button(ui, glyph));
+    if active {
+        ui.painter().rect_filled(
+            resp.rect,
+            egui::CornerRadius::same(theme::BUTTON_RADIUS),
+            theme::active_fill(),
+        );
+    }
+    paint_button_glyph(ui, &resp, glyph);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_text(label)
 }
 
 /// A vertical `⋮` centered on `center`: the glyph of every "more" menu.
@@ -374,7 +477,7 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         });
         let is_selected = i == selected;
         let fill = if is_selected {
-            theme::active_fill()
+            theme::glass(theme::bg_hover())
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -382,6 +485,14 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
         };
         if fill != egui::Color32::TRANSPARENT {
             painter.rect_filled(segment, segment_radius, fill);
+        }
+        if is_selected {
+            painter.rect_stroke(
+                segment,
+                segment_radius,
+                egui::Stroke::new(1.0, theme::border_strong()),
+                egui::StrokeKind::Inside,
+            );
         }
         if resp.has_focus() {
             painter.rect_stroke(
@@ -426,6 +537,63 @@ pub fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(color));
         });
+}
+
+/// A padded pill showing how a prompt reached a busy member.
+pub fn delivery_badge(ui: &mut egui::Ui, delivery: xade_core::Delivery) {
+    let tc = &crate::i18n::t().chat;
+    let (label, color) = match delivery {
+        xade_core::Delivery::Queued => (tc.bubble_queued, theme::text_muted()),
+        xade_core::Delivery::Steered => (tc.bubble_steering, theme::warn()),
+    };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(theme::CHIP_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).small().strong().color(color));
+        });
+}
+
+/// A padded pill for a waiting Team feed message: it reads "Queued" at rest like
+/// [`delivery_badge`] and offers "Steer" in `warn` on hover, keeping its width so the bubble
+/// header does not move. Returns whether it was clicked.
+pub fn queued_steer_pill(ui: &mut egui::Ui) -> bool {
+    let tc = &crate::i18n::t().chat;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let rest_color = theme::text_muted();
+    let hover_color = theme::warn();
+    let rest_galley =
+        ui.painter()
+            .layout_no_wrap(tc.bubble_queued.to_owned(), font.clone(), rest_color);
+    let hover_galley = ui
+        .painter()
+        .layout_no_wrap(tc.composer_steer.to_owned(), font, hover_color);
+    let text_size = rest_galley.size().max(hover_galley.size());
+    let margin = egui::vec2(8.0, 2.0);
+    let border = 1.0;
+    let size = text_size + 2.0 * (margin + egui::vec2(border, border));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (label, color, galley) = if response.hovered() {
+        (tc.composer_steer, hover_color, hover_galley)
+    } else {
+        (tc.bubble_queued, rest_color, rest_galley)
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(theme::CHIP_RADIUS),
+        color.gamma_multiply(0.16),
+        egui::Stroke::new(border, color.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(pos, galley, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tc.composer_steer_tip)
+        .clicked()
 }
 
 /// The neutral badge editor windows carry where sessions show their origin.
@@ -661,6 +829,29 @@ mod tests {
             off.x.abs() <= 0.5 && off.y.abs() <= 0.5,
             "glyph off-center by {off:?}"
         );
+    }
+
+    #[test]
+    fn a_labeled_icon_button_is_named_by_its_hover_text() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let record = std::rc::Rc::clone(&clicked);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui(|ui| {
+                if labeled_icon_button(ui, crate::ui::icons::CLOSE, "Close the panel").clicked() {
+                    record.set(true);
+                }
+            });
+        harness.step();
+        let button = harness.get_by_label("Close the panel");
+        assert_eq!(
+            button.accesskit_node().role(),
+            egui::accesskit::Role::Button
+        );
+        button.click();
+        harness.step();
+        assert!(clicked.get());
     }
 
     #[test]

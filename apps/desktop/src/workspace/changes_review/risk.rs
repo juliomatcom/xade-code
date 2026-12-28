@@ -2,6 +2,7 @@
 //! I/O, the same files always get the same role, risk and reasons.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::model::{ChangeStatus, FileRole, ReviewFile, Risk, RiskReason};
 
@@ -89,6 +90,16 @@ fn is_docs(dirs: &[&str], name: &str) -> bool {
         || matches!(extension(name), "md" | "mdx" | "rst" | "txt")
         || name.starts_with("license")
         || name.starts_with("changelog")
+}
+
+/// Whether a changed path is documentation (shared by changes review and the result card).
+pub fn is_docs_path(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let segs: Vec<&str> = text.split('/').filter(|s| !s.is_empty()).collect();
+    let Some((name, dirs)) = segs.split_last() else {
+        return false;
+    };
+    is_docs(dirs, name)
 }
 
 fn is_config(dirs: &[&str], name: &str) -> bool {
@@ -822,5 +833,22 @@ mod tests {
         f.removed = 30;
         let f = assess_one(f);
         assert_eq!(f.reasons, [RiskReason::LargeChange]);
+    }
+
+    #[test]
+    fn doc_paths_share_the_role_heuristic_and_assets_config_styles_are_code() {
+        for path in ["README.md", "docs/guide.txt", "a/b/changelog.md", "LICENSE"] {
+            assert!(is_docs_path(Path::new(path)), "{path}");
+        }
+        for path in [
+            "src/app.rs",
+            "package.json",
+            "styles/app.css",
+            "assets/logo.png",
+            "Makefile",
+            "Dockerfile",
+        ] {
+            assert!(!is_docs_path(Path::new(path)), "{path}");
+        }
     }
 }

@@ -26,6 +26,7 @@ fn msg(role: Role, text: &str, tool: Option<(&str, &str)>, payload: Option<&str>
         created_at: OffsetDateTime::now_utc(),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -44,6 +45,9 @@ fn vm() -> SessionVm {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: now,
         updated_at: now,
@@ -59,6 +63,7 @@ fn vm() -> SessionVm {
         cwd: "/tmp/nope".into(),
         active_repo: None,
         status: SessionStatus::NeedsApproval,
+        pending_turn_start: false,
         background: 0,
         queued: Default::default(),
         messages: vec![
@@ -115,11 +120,27 @@ fn vm() -> SessionVm {
             }
         }),
         changes: Default::default(),
+        result_cards: Default::default(),
+        check_state: xade_proof::CheckState::default(),
         turn_base: None,
         turn_snapshotting: false,
         rewind: Default::default(),
+        checks_changed: None,
+        run_checks: false,
+        fix_failed: None,
+        ask_agent: None,
         computer_on: false,
         computer_waits: false,
+        background_checks: Default::default(),
+        running_checks: Vec::new(),
+        local_check: None,
+        run_local_check: None,
+        run_all: None,
+        local_check_runs: Vec::new(),
+        local_check_error: None,
+        turn_models: Vec::new(),
+        prints: Default::default(),
+        has_tree_print: false,
         turn_files: Default::default(),
         sent_model: String::new(),
         sent_effort: xade_core::Effort::Default,
@@ -138,6 +159,7 @@ fn vm() -> SessionVm {
         provider_names: Vec::new(),
         renaming: None,
         scroll_to_end: false,
+        scroll_to_message: None,
         transcript: Default::default(),
         row_heights: Default::default(),
     }
@@ -161,6 +183,11 @@ fn tiled_windows_land_on_their_tiles_and_stay_there() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -230,6 +257,11 @@ fn session_view_renders_banner_modal_and_a_collapsed_window() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],
@@ -743,6 +775,11 @@ fn header_badges_share_one_muted_color_and_sit_right_of_the_title() {
         v.session.origin = origin;
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge: &crate::app::Bridge::for_test(),
+            take_local_prints: false,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],
@@ -813,6 +850,11 @@ fn rename_run(
     v.session.origin = origin;
     let env = Env {
         presnap: None,
+        workspace_last_edit: None,
+        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+        checks_loading: false,
+        bridge: &crate::app::Bridge::for_test(),
+        take_local_prints: false,
         cmd_tx: &tx,
         providers: &[],
         fork_targets: &[],

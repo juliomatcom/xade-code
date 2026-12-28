@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url>
     <loc>https://xadecode.com/</loc>
     <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/"/>
@@ -7,22 +7,30 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
   </url>
   <url>
-    <loc>https://xadecode.com/t3-code-alternative/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/t3-code-alternative/"/>
-    <lastmod>2026-12-06</lastmod>
+    <loc>https://xadecode.com/xade-vs-t3-vs-orca/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/app.webp</image:loc></image:image>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/compare/benchmark.webp</image:loc></image:image>
+    <video:video>
+      <video:thumbnail_loc>https://xadecode.com/compare/benchmark.webp</video:thumbnail_loc>
+      <video:title>Xade Code vs T3 Code vs Orca: benchmark</video:title>
+      <video:description>Warm start, memory, CPU and download size of Xade Code, T3 Code and Orca, measured on the same Mac.</video:description>
+      <video:content_loc>https://xadecode.com/compare/benchmark.mp4</video:content_loc>
+      <video:duration>49</video:duration>
+      <video:publication_date>2026-12-26</video:publication_date>
+    </video:video>
   </url>
   <url>
     <loc>https://xadecode.com/shared-memory/</loc>
@@ -79,7 +87,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -113,22 +121,30 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
   </url>
   <url>
-    <loc>https://xadecode.com/es/t3-code-alternative/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/t3-code-alternative/"/>
-    <lastmod>2026-12-06</lastmod>
+    <loc>https://xadecode.com/es/xade-vs-t3-vs-orca/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/app.webp</image:loc></image:image>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/compare/benchmark.webp</image:loc></image:image>
+    <video:video>
+      <video:thumbnail_loc>https://xadecode.com/compare/benchmark.webp</video:thumbnail_loc>
+      <video:title>Xade Code vs T3 Code vs Orca: benchmark</video:title>
+      <video:description>Velocidad, memoria, CPU y tamaño de tres apps de agentes de código, medidos en el mismo Mac.</video:description>
+      <video:content_loc>https://xadecode.com/compare/benchmark.mp4</video:content_loc>
+      <video:duration>49</video:duration>
+      <video:publication_date>2026-12-26</video:publication_date>
+    </video:video>
   </url>
   <url>
     <loc>https://xadecode.com/es/shared-memory/</loc>
@@ -185,7 +201,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -219,22 +235,30 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
   </url>
   <url>
-    <loc>https://xadecode.com/pl/t3-code-alternative/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/t3-code-alternative/"/>
-    <lastmod>2026-12-06</lastmod>
+    <loc>https://xadecode.com/pl/xade-vs-t3-vs-orca/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/app.webp</image:loc></image:image>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/compare/benchmark.webp</image:loc></image:image>
+    <video:video>
+      <video:thumbnail_loc>https://xadecode.com/compare/benchmark.webp</video:thumbnail_loc>
+      <video:title>Xade Code vs T3 Code vs Orca: benchmark</video:title>
+      <video:description>Szybkość, pamięć, CPU i rozmiar trzech aplikacji do agentów kodowania, zmierzone na tym samym Macu.</video:description>
+      <video:content_loc>https://xadecode.com/compare/benchmark.mp4</video:content_loc>
+      <video:duration>49</video:duration>
+      <video:publication_date>2026-12-26</video:publication_date>
+    </video:video>
   </url>
   <url>
     <loc>https://xadecode.com/pl/shared-memory/</loc>
@@ -291,7 +315,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -325,22 +349,30 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/"/>
-    <lastmod>2026-12-15</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
   </url>
   <url>
-    <loc>https://xadecode.com/zh-tw/t3-code-alternative/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/t3-code-alternative/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/t3-code-alternative/"/>
-    <lastmod>2026-12-06</lastmod>
+    <loc>https://xadecode.com/zh-tw/xade-vs-t3-vs-orca/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/xade-vs-t3-vs-orca/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/xade-vs-t3-vs-orca/"/>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/app.webp</image:loc></image:image>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/compare/benchmark.webp</image:loc></image:image>
+    <video:video>
+      <video:thumbnail_loc>https://xadecode.com/compare/benchmark.webp</video:thumbnail_loc>
+      <video:title>Xade Code vs T3 Code vs Orca：效能比較</video:title>
+      <video:description>三款程式開發代理應用程式的啟動速度、記憶體、CPU 與大小，於同一台 Mac 上實測。</video:description>
+      <video:content_loc>https://xadecode.com/compare/benchmark.mp4</video:content_loc>
+      <video:duration>49</video:duration>
+      <video:publication_date>2026-12-26</video:publication_date>
+    </video:video>
   </url>
   <url>
     <loc>https://xadecode.com/zh-tw/shared-memory/</loc>
@@ -397,55 +429,7 @@
     <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/local-ai/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/local-ai/"/>
-    <lastmod>2026-12-06</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/es/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/pl/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.8</priority>
-    <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
-  </url>
-  <url>
-    <loc>https://xadecode.com/zh-tw/computer-use/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/computer-use/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/computer-use/"/>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-26</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.8</priority>
     <image:image><image:loc>https://xadecode.com/og.png</image:loc></image:image>
@@ -471,5 +455,53 @@
     <lastmod>2026-12-06</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://xadecode.com/evaluation-and-proof/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/evaluation-and-proof/"/>
+    <lastmod>2026-12-24</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/evaluation-and-proof.webp</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://xadecode.com/es/evaluation-and-proof/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/evaluation-and-proof/"/>
+    <lastmod>2026-12-24</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/evaluation-and-proof.webp</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://xadecode.com/pl/evaluation-and-proof/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/evaluation-and-proof/"/>
+    <lastmod>2026-12-24</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/evaluation-and-proof.webp</image:loc></image:image>
+  </url>
+  <url>
+    <loc>https://xadecode.com/zh-tw/evaluation-and-proof/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://xadecode.com/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="es" href="https://xadecode.com/es/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="pl" href="https://xadecode.com/pl/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://xadecode.com/zh-tw/evaluation-and-proof/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://xadecode.com/evaluation-and-proof/"/>
+    <lastmod>2026-12-24</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+    <image:image><image:loc>https://xadecode.com/evaluation-and-proof.webp</image:loc></image:image>
   </url>
 </urlset>

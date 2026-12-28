@@ -4,8 +4,9 @@
 //! on that click, so it is kept from egui and a copy is requested instead. The menu then offers
 //! exactly what Cmd+C would, with nothing remembered from earlier.
 
+use egui::epaint::TextShape;
 use egui::text_selection::LabelSelectionState;
-use egui::{Event, Id, Key, LayerId, OutputCommand, PointerButton, Pos2, Rect};
+use egui::{Color32, Event, Id, Key, LayerId, OutputCommand, PointerButton, Pos2, Rect, Shape};
 
 use crate::app::{App, View};
 use crate::settings::keymap::Action;
@@ -55,6 +56,224 @@ struct Asked {
 
 fn has_label_selection(ctx: &egui::Context) -> bool {
     ctx.plugin::<LabelSelectionState>().lock().has_selection()
+}
+
+struct HighlightRow {
+    row: usize,
+    left: f32,
+    right: f32,
+}
+
+struct LabelPiece {
+    text: String,
+    first_row: Rect,
+    last_row: Rect,
+    row_height: f32,
+}
+
+fn estimate_row_height(galley: &egui::Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .map_or(galley.size().y, |row| row.height())
+}
+
+fn row_rect(shape: &TextShape, row: &egui::epaint::text::PlacedRow) -> Rect {
+    row.rect_without_leading_space()
+        .translate(shape.pos.to_vec2())
+}
+
+fn highlighted_rows(galley: &egui::Galley, highlight: Color32) -> Vec<HighlightRow> {
+    galley
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row, placed)| {
+            let vertices = &placed.visuals.mesh.vertices;
+            if vertices.len() < 4 {
+                return None;
+            }
+            let corners = &vertices[vertices.len() - 4..];
+            if !corners.iter().all(|v| v.color == highlight) {
+                return None;
+            }
+            let left = corners
+                .iter()
+                .map(|v| v.pos.x)
+                .fold(f32::INFINITY, f32::min);
+            let right = corners
+                .iter()
+                .map(|v| v.pos.x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            Some(HighlightRow { row, left, right })
+        })
+        .collect()
+}
+
+fn highlighted_piece(shape: &TextShape, highlight: Color32) -> Option<LabelPiece> {
+    let highlighted = highlighted_rows(&shape.galley, highlight);
+    let first = highlighted.first()?;
+    let last = highlighted.last()?;
+    let first_row = shape.galley.rows.get(first.row)?;
+    let last_row = shape.galley.rows.get(last.row)?;
+    let start_col = first_row
+        .glyphs
+        .iter()
+        .position(|g| g.pos.x >= first.left - 0.5)
+        .unwrap_or(first_row.glyphs.len());
+    let mut end_col = last_row
+        .glyphs
+        .iter()
+        .filter(|g| g.pos.x < last.right - 0.5)
+        .count();
+    while let Some(g) = last_row.glyphs.get(end_col) {
+        if g.advance_width == 0.0 {
+            end_col += 1;
+        } else {
+            break;
+        }
+    }
+    let before = |row: usize| -> usize {
+        shape.galley.rows[..row]
+            .iter()
+            .map(|r| r.char_count_including_newline().0)
+            .sum()
+    };
+    let start = before(first.row) + start_col;
+    let mut end = before(last.row) + end_col;
+    if last_row.ends_with_newline && last.right > last_row.size.x + 0.1 {
+        let newline_at = before(last.row) + last_row.glyphs.len();
+        if end < newline_at + 1 {
+            end = newline_at + 1;
+        }
+    }
+    let chars: Vec<char> = shape.galley.text().chars().collect();
+    let visible_chars: usize = shape
+        .galley
+        .rows
+        .iter()
+        .map(|r| r.char_count_including_newline().0)
+        .sum();
+    let starts_at_begin = first.row == 0 && start_col == 0;
+    let ends_at_end = last.row + 1 == shape.galley.rows.len() && end_col >= last_row.glyphs.len();
+    let text = if (start == 0 && end >= visible_chars) || (starts_at_begin && ends_at_end) {
+        shape.galley.text().to_owned()
+    } else {
+        let end = end.min(chars.len());
+        chars
+            .get(start.min(end)..end)
+            .unwrap_or_default()
+            .iter()
+            .collect()
+    };
+    Some(LabelPiece {
+        text,
+        first_row: row_rect(shape, first_row),
+        last_row: row_rect(shape, last_row),
+        row_height: estimate_row_height(&shape.galley),
+    })
+}
+
+fn whitespace_piece(shape: &TextShape) -> Option<LabelPiece> {
+    let text = shape.galley.text();
+    if text.is_empty() || !text.trim().is_empty() {
+        return None;
+    }
+    let first = shape.galley.rows.first()?;
+    let last = shape.galley.rows.last()?;
+    Some(LabelPiece {
+        text: text.to_owned(),
+        first_row: row_rect(shape, first),
+        last_row: row_rect(shape, last),
+        row_height: estimate_row_height(&shape.galley),
+    })
+}
+
+fn join_label_pieces(pieces: &[LabelPiece]) -> String {
+    let mut out = String::new();
+    let mut prev: Option<&LabelPiece> = None;
+    for piece in pieces {
+        if let Some(prev) = prev {
+            if prev.last_row.bottom() <= piece.first_row.top() {
+                out.push('\n');
+                if piece.first_row.top() - prev.last_row.bottom() > piece.row_height * 0.5 {
+                    out.push('\n');
+                }
+            } else {
+                let gap = piece.first_row.left() - prev.last_row.right();
+                let prev_space = out.chars().last().is_some_and(|c| c.is_whitespace());
+                let next_space = piece.text.chars().next().is_some_and(|c| c.is_whitespace());
+                if gap > 2.0 && !prev_space && !next_space {
+                    out.push(' ');
+                }
+            }
+        }
+        out.push_str(&piece.text);
+        prev = Some(piece);
+    }
+    out
+}
+
+/// Replaces the last `CopyText` with the rebuilt label text, or drops it when nothing but chat
+/// break marks was selected so a previous clipboard value is kept.
+fn apply_label_copy(commands: &mut Vec<OutputCommand>, text: String) {
+    let last = commands
+        .iter()
+        .rposition(|c| matches!(c, OutputCommand::CopyText(_)));
+    if text
+        .chars()
+        .all(|c| c == crate::chat::rich::markdown::BREAK_MARK)
+    {
+        if let Some(i) = last {
+            commands.remove(i);
+        }
+    } else if let Some(i) = last {
+        if let OutputCommand::CopyText(copied) = &mut commands[i] {
+            *copied = text;
+        }
+    } else {
+        commands.push(OutputCommand::CopyText(text));
+    }
+}
+
+fn rebuilt_label_copy(
+    ctx: &egui::Context,
+    layer: LayerId,
+    highlight: Color32,
+    labels: &[Rect],
+) -> Option<String> {
+    let mut shapes: Vec<(Option<LabelPiece>, Option<LabelPiece>)> = Vec::new();
+    ctx.graphics(|g| {
+        let Some(list) = g.get(layer) else {
+            return;
+        };
+        for clipped in list.all_entries() {
+            let Shape::Text(shape) = &clipped.shape else {
+                continue;
+            };
+            if !crate::ui::text_drag::is_selectable_label(&clipped.shape, labels) {
+                continue;
+            }
+            let highlighted = highlighted_piece(shape, highlight);
+            let whitespace = if highlighted.is_none() {
+                whitespace_piece(shape)
+            } else {
+                None
+            };
+            shapes.push((highlighted, whitespace));
+        }
+    });
+    let first = shapes.iter().position(|(h, _)| h.is_some())?;
+    let last = shapes.iter().rposition(|(h, _)| h.is_some())?;
+    let mut pieces = Vec::new();
+    for (highlighted, whitespace) in &mut shapes[first..=last] {
+        if let Some(piece) = highlighted.take() {
+            pieces.push(piece);
+        } else if let Some(piece) = whitespace.take() {
+            pieces.push(piece);
+        }
+    }
+    Some(join_label_pieces(&pieces))
 }
 
 /// Where the right click being answered with a copy request landed, while it is.
@@ -217,6 +436,47 @@ impl egui::Plugin for SelectionWatcher {
                 }
             });
         }
+        let copying = ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, Event::Copy | Event::Cut))
+        });
+        let ctx = ui.ctx().clone();
+        if copying && has_label_selection(&ctx) {
+            let layer = self.selecting_layer;
+            let highlight = ui.visuals().selection.bg_fill;
+            let rebuilt = layer.and_then(|layer| {
+                let labels = crate::ui::text_drag::selectable_labels(&ctx, layer);
+                rebuilt_label_copy(&ctx, layer, highlight, &labels).map(|text| (layer, text))
+            });
+            if let Some((_, text)) = rebuilt {
+                ctx.output_mut(|o| apply_label_copy(&mut o.commands, text));
+            } else {
+                let focused = ctx.memory(|m| m.focused());
+                let text_box_focused =
+                    focused.is_some_and(|id| crate::ui::text_drag::is_text_box(&ctx, id));
+                let code_layer = ctx.data(|d| {
+                    d.get_temp::<Option<LayerId>>(Id::unique(CODE_SELECTION))
+                        .flatten()
+                });
+                let code_active = match (code_layer, layer) {
+                    (Some(code), Some(layer)) => code == layer,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                if !text_box_focused && !code_active {
+                    ctx.output_mut(|o| {
+                        if let Some(i) = o
+                            .commands
+                            .iter()
+                            .rposition(|c| matches!(c, OutputCommand::CopyText(_)))
+                        {
+                            o.commands.remove(i);
+                        }
+                    });
+                }
+            }
+        }
     }
 
     /// Drops the chat's invisible break marks from copies, and takes what egui copied for a right
@@ -225,8 +485,16 @@ impl egui::Plugin for SelectionWatcher {
         for command in &mut output.platform_output.commands {
             if let OutputCommand::CopyText(copied) = command {
                 copied.retain(|c| c != crate::chat::rich::markdown::BREAK_MARK);
+                if copied.contains("```") || copied.contains("~~~") {
+                    *copied = xade_core::checks::plain_text(copied);
+                }
             }
         }
+        // An empty copy would wipe the clipboard.
+        output
+            .platform_output
+            .commands
+            .retain(|c| !matches!(c, OutputCommand::CopyText(text) if text.is_empty()));
         let Some(pos) = ctx.data_mut(|d| d.remove_temp::<Pos2>(Id::unique(READING))) else {
             return;
         };
@@ -276,6 +544,7 @@ pub fn ends_text_selection(ctx: &egui::Context) -> bool {
 
 /// `> ` before every line, ready to type under.
 fn quoted(text: &str) -> String {
+    let text = xade_core::checks::plain_text(text);
     let mut out: String = text
         .trim_end()
         .lines()
@@ -472,6 +741,13 @@ fn menu_link(selected: Option<&str>, under: Option<&str>) -> Option<String> {
 pub(crate) fn asked_link(ctx: &egui::Context) -> Option<String> {
     ctx.data(|d| d.get_temp::<Asked>(Id::unique(ASKED)))
         .and_then(|asked| asked.link)
+}
+
+/// The selected text the right click of this frame asked the menu about, for views' tests.
+#[cfg(test)]
+pub(crate) fn asked_text(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Asked>(Id::unique(ASKED)))
+        .and_then(|asked| asked.text)
 }
 
 /// Called by a text view when this frame's right click landed on its char `index`: remembers the
@@ -691,7 +967,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         } else if search {
             ctx.open_url(egui::OpenUrl::new_tab(search_url(&text)));
         } else if copy {
-            ctx.copy_text(text);
+            ctx.copy_text(xade_core::checks::plain_text(&text));
         } else if let Some(kind) = chat {
             app.focus(kind);
             match kind {
@@ -980,5 +1256,84 @@ mod tests {
         });
         out.drop_without_applying_deltas();
         assert_eq!(copied.as_deref(), Some("alpha:\nquote"));
+    }
+
+    #[test]
+    fn copying_only_a_break_mark_copies_nothing() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(SelectionWatcher::default());
+        let mark = crate::chat::rich::markdown::BREAK_MARK;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().copy_text(mark.to_string());
+        });
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| matches!(c, OutputCommand::CopyText(_)));
+        out.drop_without_applying_deltas();
+        assert!(!copied);
+    }
+
+    #[test]
+    fn a_break_mark_only_copy_removes_the_command_instead_of_clearing_the_clipboard() {
+        let mark = crate::chat::rich::markdown::BREAK_MARK;
+        let mut commands = vec![OutputCommand::CopyText("earlier".to_owned())];
+        apply_label_copy(&mut commands, mark.to_string());
+        assert!(commands.is_empty(), "{commands:?}");
+
+        let mut commands = vec![OutputCommand::CopyText("earlier".to_owned())];
+        apply_label_copy(&mut commands, format!("kept{mark}tail"));
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [OutputCommand::CopyText(text)] if text == &format!("kept{mark}tail")
+            ),
+            "{commands:?}"
+        );
+    }
+
+    #[test]
+    fn text_box_copy_is_left_to_egui() {
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        ctx.add_plugin(SelectionWatcher::default());
+        let mut text = String::from("hello text box");
+        let id = Id::unique("selection-menu-text-box");
+        let mut run = |events: Vec<Event>| -> Vec<OutputCommand> {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Window::new("box")
+                    .fade_in(false)
+                    .fixed_pos(Pos2::new(10.0, 10.0))
+                    .show(ui.ctx(), |ui| {
+                        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                        response.request_focus();
+                    });
+            });
+            let commands = std::mem::take(&mut out.platform_output.commands);
+            out.drop_without_applying_deltas();
+            commands
+        };
+        run(vec![]);
+        run(vec![]);
+        let key = |pressed| Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        run(vec![key(true)]);
+        run(vec![key(false), Event::Copy]);
+        let copied = run(vec![Event::Copy]).into_iter().find_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some("hello text box"));
     }
 }

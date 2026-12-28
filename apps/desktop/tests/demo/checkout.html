@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 800px; height: 500px; overflow: hidden; background: #f6f5f2; color: #1c1917;
+         font: 13px/1.35 system-ui, sans-serif; }
+  div, button, svg { position: absolute; }
+  .card { background: #fff; border: 1px solid #e7e5e4; border-radius: 12px; }
+  .label { font-size: 11px; color: #78716c; }
+  .field { height: 34px; border: 1px solid #d6d3d1; border-radius: 8px; padding: 8px 10px; background: #fff; white-space: nowrap; }
+  .muted { color: #78716c; }
+  .h { font-size: 14px; font-weight: 700; }
+  .line { left: 476px; width: 280px; display: flex; justify-content: space-between; }
+  #pay { left: 476px; top: 388px; width: 280px; height: 46px; border: 0; border-radius: 10px; background: #1c1917;
+         color: #fff; font: 600 15px system-ui, sans-serif; cursor: pointer; }
+  #pay:disabled { background: #e7e5e4; color: #78716c; cursor: default; }
+  .spin { display: inline-block; width: 14px; height: 14px; margin-right: 9px; vertical-align: -2px; border-radius: 50%;
+          border: 2px solid #ffffff55; border-top-color: #fff; animation: r .8s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  #alert { display: none; left: 36px; top: 74px; width: 396px; height: 66px; padding: 15px 16px; border-radius: 10px;
+           background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; z-index: 2; }
+  #toast { display: none; left: 36px; top: 74px; width: 396px; height: 66px; padding: 15px 16px; border-radius: 10px;
+           background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; z-index: 2; }
+  #log { left: 0; top: 462px; width: 800px; height: 38px; background: #1c1917; color: #a8a29e;
+         font: 12px ui-monospace, monospace; padding: 11px 24px; white-space: pre; }
+</style>
+
+<div style="left:0;top:0;width:800px;height:48px;background:#fff;border-bottom:1px solid #e7e5e4"></div>
+<svg style="left:24px;top:13px" width="22" height="22"><rect width="22" height="22" rx="6" fill="#ea580c"/><path d="M6 16L11 6l5 10M8 13h6" stroke="#fff" stroke-width="2" fill="none"/></svg>
+<div style="left:54px;top:14px;font-weight:700;font-size:15px">Acme Store</div>
+<div class="muted" style="left:300px;top:16px">Cart&nbsp;&nbsp;›&nbsp;&nbsp;Shipping&nbsp;&nbsp;›&nbsp;&nbsp;<b style="color:#1c1917">Payment</b></div>
+<svg style="left:662px;top:16px" width="12" height="15"><rect y="6" width="12" height="9" rx="2" fill="#78716c"/><path d="M3 6V4a3 3 0 0 1 6 0v2" stroke="#78716c" stroke-width="1.6" fill="none"/></svg>
+<div class="muted" style="left:680px;top:15px">Secure checkout</div>
+
+<div class="card" style="left:24px;top:64px;width:420px;height:386px"></div>
+<div class="h" style="left:42px;top:80px">Ship to</div>
+<div style="left:42px;top:104px">Maya Lindqvist<br><span class="muted">18 Harbour Lane, Apt 4 · Bristol BS1 5TY</span></div>
+<div class="muted" style="left:384px;top:104px;text-decoration:underline">Change</div>
+<div style="left:42px;top:150px;width:384px;border-top:1px solid #e7e5e4"></div>
+<div class="h" style="left:42px;top:166px">Payment</div>
+<svg style="left:356px;top:165px" width="70" height="20"><rect width="32" height="20" rx="4" fill="#1a1f71"/><text x="16" y="14" font-size="9" font-weight="700" font-style="italic" fill="#fff" text-anchor="middle">VISA</text><rect x="38" width="32" height="20" rx="4" fill="#f5f5f4"/><circle cx="49" cy="10" r="6" fill="#eb001b"/><circle cx="58" cy="10" r="6" fill="#f79e1b" fill-opacity=".85"/></svg>
+<div class="label" style="left:42px;top:196px">Card number</div>
+<div class="field" style="left:42px;top:214px;width:384px">4242 4242 4242 4242</div>
+<div class="label" style="left:42px;top:260px">Expiry</div>
+<div class="field" style="left:42px;top:278px;width:186px">08 / 28</div>
+<div class="label" style="left:240px;top:260px">CVC</div>
+<div class="field" style="left:240px;top:278px;width:186px">•••</div>
+<div class="label" style="left:42px;top:324px">Name on card</div>
+<div class="field" style="left:42px;top:342px;width:384px">Maya Lindqvist</div>
+<div class="muted" style="left:42px;top:402px;font-size:11px">Payments are encrypted. Your card is charged when the order ships.</div>
+
+<div class="card" style="left:460px;top:64px;width:312px;height:386px"></div>
+<div class="h" style="left:476px;top:80px">Order summary</div>
+<svg style="left:476px;top:108px" width="48" height="48"><rect width="48" height="48" rx="8" fill="#fef3c7"/><path d="M15 40h18M24 40V27l9-9" stroke="#44403c" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M27 10l13 13-6 3-10-10z" fill="#d97706"/></svg>
+<div style="left:536px;top:114px"><b>Aluminium desk lamp</b><br><span class="muted">Sand · Qty 1</span></div>
+<div style="left:714px;top:114px;width:42px;text-align:right">$48.00</div>
+<svg style="left:476px;top:166px" width="48" height="48"><rect width="48" height="48" rx="8" fill="#dbeafe"/><rect x="13" y="9" width="22" height="30" rx="3" fill="#1d4ed8"/><rect x="17" y="12" width="22" height="30" rx="3" fill="#60a5fa"/><path d="M22 20h12M22 25h9" stroke="#fff" stroke-width="2"/></svg>
+<div style="left:536px;top:172px"><b>Linen notebook, set of 3</b><br><span class="muted">Indigo · Qty 1</span></div>
+<div style="left:714px;top:172px;width:42px;text-align:right">$18.00</div>
+<div class="field" style="left:476px;top:228px;width:208px;color:#a8a29e">Discount code</div>
+<div class="field" style="left:692px;top:228px;width:64px;text-align:center">Apply</div>
+<div class="line muted" style="top:278px"><span>Subtotal</span><span>$66.00</span></div>
+<div class="line muted" style="top:300px"><span>Shipping (2 to 4 days)</span><span>$4.90</span></div>
+<div class="line muted" style="top:322px"><span>Tax</span><span>$5.67</span></div>
+<div style="left:476px;top:348px;width:280px;border-top:1px solid #e7e5e4"></div>
+<div class="line" style="top:358px;font-size:17px;font-weight:700"><span>Total</span><span>$76.57</span></div>
+<button id="pay">Pay $76.57</button>
+
+<div id="toast"><b>Order #1042 placed</b><br>A receipt is on its way to maya@example.com.</div>
+<div id="alert"><b>Too many attempts</b><br>For your security, wait a moment before paying again.</div>
+<div id="log">&gt; waiting for requests</div>
+
+<script>
+  // Counts in video time, which runs about four times slower than the clock while recording.
+  const TICK = 4000;
+  let tries = 0;
+  pay.onclick = () => {
+    pay.disabled = true;
+    pay.innerHTML = '<span class="spin" style="border-color:#78716c55;border-top-color:#78716c"></span>Processing…';
+    setTimeout(++tries === 1 ? placed : limited, 3000);
+  };
+  function placed() {
+    pay.disabled = false;
+    pay.textContent = "Pay $76.57";
+    toast.style.display = "block";
+    log.innerHTML = 'POST /checkout  <b style="color:#4ade80">201 Created</b>  42ms';
+  }
+  function limited() {
+    let wait = 60;
+    pay.disabled = true;
+    const tick = () => { pay.textContent = `Try again in ${wait--}s`; };
+    tick();
+    setInterval(tick, TICK);
+    toast.style.display = "none";
+    alert_.style.display = "block";
+    log.innerHTML = 'POST /checkout  <b style="color:#fb923c">429 Too Many Requests</b>  Retry-After: 60  1ms';
+  }
+  const alert_ = document.getElementById("alert");
+</script>

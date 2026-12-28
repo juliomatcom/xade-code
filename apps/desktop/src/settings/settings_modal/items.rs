@@ -86,12 +86,15 @@ pub enum Setting {
     SendWhileRunning,
     InputBreakAll,
     SharedMemory,
+    ChecksByDefault,
+    ChecksVessels,
+    TeamSendWhileRunning,
     MaxBroadcastHops,
     WordWrap,
     ShowWhitespace,
     InsertSpaces,
     TabSize,
-    RichOutputPrompt,
+    FormatMarkdownOnSave,
     ForkHandoffPrompt,
     ForkResumePrompt,
     DiffReviewPrompt,
@@ -106,7 +109,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 30] = [
+    pub const ALL: [Setting; 33] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -120,12 +123,15 @@ impl Setting {
         Setting::SendWhileRunning,
         Setting::InputBreakAll,
         Setting::SharedMemory,
+        Setting::ChecksByDefault,
+        Setting::ChecksVessels,
+        Setting::TeamSendWhileRunning,
         Setting::MaxBroadcastHops,
         Setting::WordWrap,
         Setting::ShowWhitespace,
         Setting::InsertSpaces,
         Setting::TabSize,
-        Setting::RichOutputPrompt,
+        Setting::FormatMarkdownOnSave,
         Setting::ForkHandoffPrompt,
         Setting::ForkResumePrompt,
         Setting::DiffReviewPrompt,
@@ -156,12 +162,15 @@ impl Setting {
             Setting::SendWhileRunning => "send_while_running",
             Setting::InputBreakAll => "input_break_all",
             Setting::SharedMemory => "shared_memory",
+            Setting::ChecksByDefault => "checks_by_default",
+            Setting::ChecksVessels => "checks_vessels",
+            Setting::TeamSendWhileRunning => "team_send_while_running",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
             Setting::ShowWhitespace => "show_whitespace",
             Setting::InsertSpaces => "editor.insert_spaces",
             Setting::TabSize => "editor.tab_size",
-            Setting::RichOutputPrompt => "rich_output_prompt",
+            Setting::FormatMarkdownOnSave => "editor.format_markdown_on_save",
             Setting::ForkHandoffPrompt => "fork_handoff_prompt",
             Setting::ForkResumePrompt => "fork_resume_prompt",
             Setting::DiffReviewPrompt => "diff_review_prompt",
@@ -191,13 +200,16 @@ impl Setting {
             | Setting::SendWhileRunning
             | Setting::InputBreakAll
             | Setting::SharedMemory
+            | Setting::ChecksByDefault
+            | Setting::ChecksVessels
+            | Setting::TeamSendWhileRunning
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
-            | Setting::TabSize => Tab::Editor,
-            Setting::RichOutputPrompt
-            | Setting::ForkHandoffPrompt
+            | Setting::TabSize
+            | Setting::FormatMarkdownOnSave => Tab::Editor,
+            Setting::ForkHandoffPrompt
             | Setting::ForkResumePrompt
             | Setting::DiffReviewPrompt
             | Setting::TeamInstructionsPrompt => Tab::Prompts,
@@ -228,6 +240,14 @@ impl Setting {
             ),
             Setting::InputBreakAll => (|t| t.sm_input_break_all, |t| t.sm_input_break_all_desc),
             Setting::SharedMemory => (|t| t.sm_shared_memory, |t| t.sm_shared_memory_desc),
+            Setting::ChecksByDefault => {
+                (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
+            }
+            Setting::ChecksVessels => (|t| t.sm_checks_vessels, |t| t.sm_checks_vessels_desc),
+            Setting::TeamSendWhileRunning => (
+                |t| t.sm_team_send_while_running,
+                |t| t.sm_team_send_while_running_desc,
+            ),
             Setting::MaxBroadcastHops => (
                 |t| t.sm_max_broadcast_hops,
                 |t| t.sm_max_broadcast_hops_desc,
@@ -236,10 +256,9 @@ impl Setting {
             Setting::ShowWhitespace => (|t| t.sm_show_whitespace, |t| t.sm_show_whitespace_desc),
             Setting::InsertSpaces => (|t| t.sm_insert_spaces, |t| t.sm_insert_spaces_desc),
             Setting::TabSize => (|t| t.sm_tab_size, |t| t.sm_tab_size_desc),
-            Setting::RichOutputPrompt => (
-                |t| t.sm_rich_output_prompt,
-                |t| t.sm_rich_output_prompt_desc,
-            ),
+            Setting::FormatMarkdownOnSave => {
+                (|t| t.sm_format_on_save, |t| t.sm_format_on_save_desc)
+            }
             Setting::ForkHandoffPrompt => (
                 |t| t.sm_fork_handoff_prompt,
                 |t| t.sm_fork_handoff_prompt_desc,
@@ -287,6 +306,7 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "bg_window",
             "bg_file",
             "bg_raised",
+            "bg_card",
             "bg_hover",
             "bg_button",
             "bg_active",
@@ -303,6 +323,7 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "border",
             "border_strong",
             "border_light",
+            "border_card",
             "text",
             "text_muted",
             "text_ignored",
@@ -321,6 +342,13 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "warn_bg",
             "danger",
             "cache_fresh",
+            "indicator_ok",
+            "indicator_spinner",
+            "indicator_active",
+            "indicator_warn",
+            "indicator_danger",
+            "indicator_idle",
+            "indicator_track",
             "claude",
             "broadcast_bg",
             "broadcast_border",

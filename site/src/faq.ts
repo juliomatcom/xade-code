@@ -1,14 +1,14 @@
 import type { TFunction } from "i18next";
-import { downloadSizes } from "./benchmarks";
+import { bench, times } from "./benchmarks";
 
-const { mac } = downloadSizes;
+const [xade, t3] = bench.download.values;
 
 // The questions and answers, in the active language.
 export function getFaq(t: TFunction): [string, string][] {
   return [
     [t("home.faq.items.what.q"), t("home.faq.items.what.a")],
     [t("home.faq.items.free.q"), t("home.faq.items.free.a")],
-    [t("home.faq.items.t3.q"), t("home.faq.items.t3.a", { xade: mac.xade.toFixed(1), t3: mac.t3.toFixed(0) })],
+    [t("home.faq.items.t3.q"), t("home.faq.items.t3.a", { xade, t3, times: times("download", 1) })],
     [t("home.faq.items.multiVsT3.q"), t("home.faq.items.multiVsT3.a")],
     [t("home.faq.items.agents.q"), t("home.faq.items.agents.a")],
     [t("home.faq.items.privacy.q"), t("home.faq.items.privacy.a")],

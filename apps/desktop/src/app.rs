@@ -11,7 +11,10 @@ mod events;
 mod files;
 mod frame;
 mod git;
+pub(crate) mod local_check;
+mod marks;
 mod msg;
+mod preview;
 mod providers;
 mod restore;
 mod rewind;
@@ -78,6 +81,7 @@ use crate::windows::guide::GuideVm;
 use crate::windows::home::HomeState;
 use crate::windows::multi::modal::{self as multi_modal, MultiCreateState};
 use crate::windows::multi::{MultiSessionVm, MultiTab};
+use crate::windows::preview::{PreviewId, PreviewVm};
 use crate::windows::saved::Saved;
 use crate::windows::usage::UsageVm;
 use crate::windows::{home, status_bar};
@@ -88,6 +92,7 @@ use crate::workspace::layout::{PaneId, SplitDir, WorkspaceLayout};
 use crate::workspace::terminal::{pty, TerminalId, TerminalVm, Terminals};
 use crate::workspace::{Tiling, WindowKind};
 use crate::{logging, workspace};
+use xade_proof::{newest_edit_time, LastEdit};
 
 use crate::windows::changes_review_window::{ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::git::GitWindowVm;
@@ -97,7 +102,9 @@ use frame::drop_target;
 pub use git::GitScan;
 use git::RepoEntry;
 pub use msg::{Bridge, UiMsg};
-pub use rewind::{finish_turn, send_after_snapshot, PendingRewind, PreSnap, RewindState};
+pub use rewind::{
+    finish_turn, send_after_snapshot, set_snapshot_wait, PendingRewind, PreSnap, RewindState,
+};
 pub(crate) use session_vm::new_message;
 use session_vm::{flush_live_before_steer, live_status, mark_sent};
 pub use session_vm::{
@@ -182,6 +189,8 @@ pub struct App {
     unstored: HashSet<SessionId>,
     /// Stored sessions asked to open and not yet answered.
     opening: HashSet<SessionId>,
+    /// Chats closed while still loading; their late answer must not bring the tab back.
+    abandoned: HashSet<Saved>,
     /// Where saved panes go while their windows are still opening.
     restore_plan: Option<restore::RestorePlan>,
     /// An "open in new window" waiting for its window: the next one opens in a pane of its own
@@ -201,6 +210,16 @@ pub struct App {
     opening_initial_workspace: bool,
     /// When the app started; caps `startup_loading` so Home can never stay hidden if a task dies.
     started_at: Instant,
+    /// When this process started; checks from earlier runs read as stale.
+    pub(crate) app_started_at: OffsetDateTime,
+    /// Newest edit seen in each workspace root, by root path.
+    pub(crate) workspace_last_edit: HashMap<PathBuf, LastEdit>,
+    /// Workspace roots whose tree print is running now; one at a time per root.
+    tree_print_inflight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// Workspace roots whose tree print timed out in this run.
+    tree_print_timeouts: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// Workspace roots whose first tree print has finished, with any result (UI thread only).
+    tree_print_tried: HashSet<PathBuf>,
     /// An initial `xade <path>` session waiting for providers still running their preflight,
     /// recording the target workspace in case `home.scope` changes while waiting.
     deferred_new_session: Option<WorkspaceId>,
@@ -241,6 +260,9 @@ pub struct App {
     /// The open Changes Review windows.
     pub changes_review_windows: HashMap<ChangesReviewId, ChangesReviewWindowVm>,
     next_changes_review: u64,
+    /// The open preview windows (canvases and pictures), never saved to windows.txt.
+    pub(crate) previews: HashMap<PreviewId, PreviewVm>,
+    next_preview: u64,
     /// What the repo scan of each workspace found.
     pub git_scans: HashMap<WorkspaceId, GitScan>,
     git_scan_gen: u64,
@@ -261,6 +283,7 @@ pub struct App {
     pub config: Config,
     /// The settings.json config on disk, the base for the AI Settings preview and Save.
     pub(crate) disk_config: Config,
+    pub(crate) font_size_saver: std::sync::Arc<config::FontSizeSaver>,
     /// Why the last settings.json read failed, if it did; disables AI Settings Ask and Save.
     pub(crate) disk_config_error: Option<String>,
     /// The Configure with AI panel while it is open.
@@ -381,6 +404,8 @@ pub struct App {
     pub update_status: Option<crate::settings::update::UpdateStatus>,
     /// The pictures chat shows, shared by every window.
     pub(crate) media: MediaCache,
+    /// Live canvas picks waiting for element details or their timeout before drafting.
+    pub(crate) pending_points: Vec<crate::chat::point::PendingPoint>,
     /// The picture asked for behind windows; one loaded for anything else is dropped.
     pub(crate) window_background: Option<background::Request>,
     /// Every scheduled task, as last reported.
@@ -405,7 +430,243 @@ pub struct App {
     pub(crate) voice: voice::VoiceApp,
 }
 
+/// The workspace root of a session, falling back to its folder while the workspace list is empty.
+pub(crate) fn workspace_root_for(
+    workspaces: &[Workspace],
+    workspace_id: WorkspaceId,
+    fallback: &Path,
+) -> PathBuf {
+    workspaces
+        .iter()
+        .find(|w| w.id == workspace_id)
+        .map_or_else(|| fallback.to_path_buf(), |w| w.root_path.clone())
+}
+
+/// The workspace root containing `path`, else a session folder holding it.
+pub(crate) fn workspace_root_containing(
+    workspaces: &[Workspace],
+    sessions: &HashMap<SessionId, SessionVm>,
+    path: &Path,
+) -> Option<PathBuf> {
+    fn consider(best: &mut Option<PathBuf>, path: &Path, root: &Path) {
+        if path.starts_with(root)
+            && best
+                .as_ref()
+                .is_none_or(|b| root.as_os_str().len() > b.as_os_str().len())
+        {
+            *best = Some(root.to_path_buf());
+        }
+    }
+    let mut best: Option<PathBuf> = None;
+    for w in workspaces {
+        consider(&mut best, path, &w.root_path);
+    }
+    if best.is_none() {
+        for vm in sessions.values() {
+            consider(&mut best, path, &vm.cwd);
+        }
+    }
+    best
+}
+
+/// Stats a finished turn's changed files off the UI thread and reports the newest edit time.
+pub(crate) fn spawn_turn_edit_scan(
+    rt: &Handle,
+    bridge: &Bridge,
+    root: PathBuf,
+    changes: &crate::chat::turn_files::TurnChanges,
+) {
+    let arrival = OffsetDateTime::now_utc();
+    let untracked = changes.untracked;
+    if changes.files.is_empty() {
+        if untracked {
+            bridge.send(UiMsg::WorkspaceEditTime {
+                root,
+                at: LastEdit {
+                    files: Some(arrival),
+                    locks: None,
+                    tree: None,
+                },
+            });
+        }
+        return;
+    }
+    let files: Vec<(PathBuf, bool)> = changes
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.path.clone(),
+                f.new_state == crate::chat::turn_files::FileState::Missing,
+            )
+        })
+        .collect();
+    let bridge = bridge.clone();
+    rt.spawn(async move {
+        let at = tokio::task::spawn_blocking(move || newest_edit_time(&files, arrival))
+            .await
+            .unwrap_or(LastEdit {
+                files: Some(arrival),
+                locks: None,
+                tree: None,
+            });
+        let at = if untracked {
+            LastEdit {
+                files: Some(at.files.map_or(arrival, |files| files.max(arrival))),
+                locks: at.locks,
+                tree: None,
+            }
+        } else {
+            at
+        };
+        bridge.send(UiMsg::WorkspaceEditTime { root, at });
+    });
+}
+
 impl App {
+    /// Raises `root`'s last edit time, never moving it backwards.
+    pub(crate) fn note_workspace_edit(&mut self, root: impl Into<PathBuf>, at: OffsetDateTime) {
+        self.merge_workspace_edit(
+            root.into(),
+            LastEdit {
+                files: Some(at),
+                locks: None,
+                tree: None,
+            },
+        );
+    }
+
+    fn merge_workspace_edit(&mut self, root: PathBuf, at: LastEdit) {
+        self.workspace_last_edit
+            .entry(root)
+            .and_modify(|old| *old = old.merge(at))
+            .or_insert(at);
+    }
+
+    pub(crate) fn note_tree_print_timeout(&self, root: PathBuf) {
+        self.tree_print_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(root);
+    }
+
+    pub(crate) fn tree_print_timed_out(&self, root: &Path) -> bool {
+        self.tree_print_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_check_print(
+        &mut self,
+        session: SessionId,
+        tool_use_id: String,
+        root: PathBuf,
+        taken_at: OffsetDateTime,
+        call_started_at: OffsetDateTime,
+        late: bool,
+        before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+        after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+    ) {
+        if matches!(before, Err(xade_proof::PrintError::TimedOut))
+            || matches!(after, Err(xade_proof::PrintError::TimedOut))
+        {
+            self.note_tree_print_timeout(root.clone());
+        }
+        let Ok(after) = after else {
+            return;
+        };
+        if let Ok(before) = before {
+            let edited_after_start = late
+                && self
+                    .workspace_last_edit
+                    .get(&root)
+                    .and_then(|edit| edit.newest())
+                    .is_some_and(|at| at > call_started_at);
+            if before.files == after.files && !edited_after_start {
+                let text = after.to_text();
+                if let Some(vm) = self.sessions.get_mut(&session) {
+                    if let Some(result) = vm.messages.iter_mut().rev().find(|m| {
+                        m.role == Role::ToolResult
+                            && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+                    }) {
+                        xade_core::set_tree_print(&mut result.tool_payload_json, &text);
+                    }
+                    vm.result_cards = Default::default();
+                    vm.has_tree_print = true;
+                }
+                let _ = self.writer.send(WriteOp::SetTreePrint {
+                    session_id: session,
+                    tool_use_id,
+                    print: text,
+                });
+            }
+        }
+        self.merge_workspace_edit(
+            root,
+            LastEdit {
+                tree: Some((after, taken_at)),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn on_check_branch(&mut self, session: SessionId, tool_use_id: String, branch: Option<String>) {
+        let Some(branch) = branch else {
+            return;
+        };
+        let Some(vm) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(result) = vm.messages.iter_mut().rev().find(|m| {
+            m.role == Role::ToolResult && m.tool_use_id.as_deref() == Some(tool_use_id.as_str())
+        }) {
+            if xade_core::check_branch(result.tool_payload_json.as_deref()).as_deref()
+                != Some(branch.as_str())
+            {
+                xade_core::set_check_branch(&mut result.tool_payload_json, &branch);
+                changed = true;
+            }
+        }
+        if changed {
+            vm.result_cards = Default::default();
+            let _ = self.writer.send(WriteOp::SetCheckBranch {
+                session_id: session,
+                tool_use_id,
+                branch,
+            });
+        }
+    }
+
+    /// The newest edit seen in `workspace_id`'s root (or the session folder when absent).
+    pub(crate) fn workspace_last_edit_for(
+        &self,
+        workspace_id: WorkspaceId,
+        fallback: &Path,
+    ) -> Option<LastEdit> {
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, fallback);
+        self.workspace_last_edit.get(&root).copied()
+    }
+
+    /// Whether `root`'s first tree print has not finished yet, so restored printed passes show
+    /// as loading instead of out of date.
+    fn tree_print_loading(&self, root: &Path) -> bool {
+        !self
+            .workspace_last_edit
+            .get(root)
+            .is_some_and(|edit| edit.tree.is_some())
+            && !self.tree_print_tried.contains(root)
+            && !self.tree_print_timed_out(root)
+    }
+
+    /// Whether a session's restored printed checks are still waiting on the first tree print.
+    pub(crate) fn checks_loading_for(&self, workspace_id: WorkspaceId, cwd: &Path) -> bool {
+        let root = workspace_root_for(&self.home.workspaces, workspace_id, cwd);
+        self.tree_print_loading(&root)
+    }
+
     /// Points shader views at the binary re-run as the sandbox child (tests).
     pub fn set_sandbox_exe(&self, exe: PathBuf) {
         self.media.shaders.set_sandbox_exe(exe);
@@ -435,6 +696,14 @@ impl App {
                 driver = %info.driver,
                 "wgpu adapter selected"
             );
+        }
+        let vessel_gpu = cc
+            .wgpu_render_state
+            .as_ref()
+            .is_some_and(crate::chat::vessel::init_gpu);
+        crate::chat::vessel::set_gpu_available(vessel_gpu);
+        if !vessel_gpu {
+            tracing::info!("vessel GPU unavailable; vessels are off");
         }
         cc.egui_ctx
             .add_plugin(crate::ui::selection_menu::SelectionWatcher::default());
@@ -494,6 +763,7 @@ impl App {
             window_labels: Default::default(),
             unstored: Default::default(),
             opening: Default::default(),
+            abandoned: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -503,6 +773,11 @@ impl App {
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
             started_at: Instant::now(),
+            app_started_at: OffsetDateTime::now_utc(),
+            workspace_last_edit: HashMap::new(),
+            tree_print_inflight: Default::default(),
+            tree_print_timeouts: Default::default(),
+            tree_print_tried: HashSet::new(),
             deferred_new_session: None,
             last_provider_loaded: false,
             editors: Editors::default(),
@@ -526,6 +801,8 @@ impl App {
             git_window: None,
             changes_review_windows: HashMap::new(),
             next_changes_review: 0,
+            previews: HashMap::new(),
+            next_preview: 0,
             git_scans: HashMap::new(),
             git_scan_gen: 0,
             errors: ErrorQueue::default(),
@@ -539,6 +816,7 @@ impl App {
             // Holds the family `theme::apply` installed; `apply_config` rebuilds for another.
             config: Config::default(),
             disk_config: config.clone(),
+            font_size_saver: Default::default(),
             disk_config_error: config_error.clone(),
             ai_settings: None,
             ai_settings_epoch: 0,
@@ -614,6 +892,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            pending_points: Vec::new(),
             window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
@@ -636,8 +915,9 @@ impl App {
         }
         app.apply_config(&cc.egui_ctx, config);
         app.watch_computer(&cc.egui_ctx);
-        app.load_preamble(true);
-        app.send_max_broadcast_hops();
+        app.seed_default_prompts();
+        app.send_core_instructions();
+        app.send_team_settings();
         for id in pending {
             app.retry_preflight(id);
         }
@@ -683,6 +963,7 @@ impl App {
             window_labels: Default::default(),
             unstored: Default::default(),
             opening: Default::default(),
+            abandoned: Default::default(),
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
@@ -692,6 +973,11 @@ impl App {
             deferred_restore_has_saved: false,
             opening_initial_workspace: false,
             started_at: Instant::now(),
+            app_started_at: OffsetDateTime::now_utc(),
+            workspace_last_edit: HashMap::new(),
+            tree_print_inflight: Default::default(),
+            tree_print_timeouts: Default::default(),
+            tree_print_tried: HashSet::new(),
             deferred_new_session: None,
             last_provider_loaded: true,
             editors: Editors::default(),
@@ -715,6 +1001,8 @@ impl App {
             git_window: None,
             changes_review_windows: HashMap::new(),
             next_changes_review: 0,
+            previews: HashMap::new(),
+            next_preview: 0,
             git_scans: HashMap::new(),
             git_scan_gen: 0,
             errors: ErrorQueue::default(),
@@ -727,6 +1015,7 @@ impl App {
             raise: None,
             config: Config::default(),
             disk_config: Config::default(),
+            font_size_saver: Default::default(),
             disk_config_error: None,
             ai_settings: None,
             ai_settings_epoch: 0,
@@ -807,6 +1096,7 @@ impl App {
             git_checked: Instant::now(),
             update_status: None,
             media: MediaCache::default(),
+            pending_points: Vec::new(),
             window_background: None,
             schedules: Vec::new(),
             schedules_modal: None,
@@ -916,11 +1206,15 @@ impl App {
         theme::set_font_size(ctx, next.font_size);
         theme::set_palette(next.theme_mode, next.palette().clone());
         theme::refresh(ctx);
+        crate::chat::vessel::set_enabled(next.checks_vessels);
         keymap::set_current(next.shortcuts.clone());
         self.memory.lock().set_enabled(next.shared_memory);
         let _ = self
             .cmd_tx
             .send(ManagerCmd::SetMemoryEnabled(next.shared_memory));
+        let _ = self
+            .cmd_tx
+            .send(ManagerCmd::SetChecksByDefault(next.checks_by_default));
         if let Some(local) = &self.local {
             local.set_disabled_tools(next.local_ai_disabled_tools.clone());
         }
@@ -1071,11 +1365,11 @@ impl App {
             } => {
                 if let Some(vm) = self.sessions.get_mut(&session) {
                     if before_send {
-                        vm.turn_base = base;
+                        vm.turn_base = base.map(Arc::new);
                         vm.turn_snapshotting = true;
                     } else if vm.turn_snapshotting {
                         // A turn too short to outlive its snapshot has no use for it.
-                        vm.turn_base = base;
+                        vm.turn_base = base.map(Arc::new);
                     }
                 }
             }
@@ -1097,7 +1391,11 @@ impl App {
                 message_id,
                 report,
             } => self.on_rewind_applied(session, message_id, report),
-            UiMsg::RewindLogLoaded { session, log } => self.on_rewind_log_loaded(session, log),
+            UiMsg::RewindLogLoaded {
+                session,
+                log,
+                turn_files,
+            } => self.on_rewind_log_loaded(session, log, turn_files),
             UiMsg::TurnFiles {
                 session,
                 anchor,
@@ -1107,10 +1405,13 @@ impl App {
             } => {
                 let ide = self.editors.ide_context();
                 if let Some(vm) = self.sessions.get_mut(&session) {
+                    let root =
+                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
                     vm.rewind.settling = false;
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
-                    rewind::keep_own_files(vm, anchor, &mut changes);
+                    changes.drop_others();
                     if !changes.files.is_empty() {
                         vm.turn_files.insert(anchor, changes);
                     }
@@ -1121,6 +1422,59 @@ impl App {
                     }
                 }
             }
+            UiMsg::WorkspaceEditTime { root, at } => {
+                if at != LastEdit::default() {
+                    self.merge_workspace_edit(root.clone(), at);
+                }
+                // A tree-only reply (such as a refresh's) must never start another refresh.
+                if (at.files.is_some() || at.locks.is_some())
+                    && self.shown_tree_print_root().as_deref() == Some(root.as_path())
+                {
+                    let first = !self.tree_print_tried.contains(&root);
+                    self.refresh_tree_print(root, first);
+                }
+            }
+            UiMsg::TreePrintDone { root, at } => {
+                self.tree_print_inflight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&root);
+                self.tree_print_tried.insert(root.clone());
+                if at != LastEdit::default() {
+                    self.merge_workspace_edit(root, at);
+                }
+            }
+            UiMsg::LocalCheckRuns { session, runs } => self.on_local_check_runs(session, runs),
+            UiMsg::TurnModels { session, models } => self.on_turn_models(session, models),
+            UiMsg::LocalCheckDone {
+                session,
+                id,
+                report,
+            } => self.on_local_check_done(session, id, report),
+            UiMsg::CheckPrint {
+                session,
+                tool_use_id,
+                root,
+                taken_at,
+                call_started_at,
+                late,
+                before,
+                after,
+            } => self.on_check_print(
+                session,
+                tool_use_id,
+                root,
+                taken_at,
+                call_started_at,
+                late,
+                before,
+                after,
+            ),
+            UiMsg::CheckBranch {
+                session,
+                tool_use_id,
+                branch,
+            } => self.on_check_branch(session, tool_use_id, branch),
             UiMsg::Files { target, files } => match target {
                 WindowKind::Session(id) => {
                     if let Some(vm) = self.sessions.get_mut(&id) {
@@ -1149,10 +1503,27 @@ impl App {
                     _ => {}
                 }
                 match result {
-                    Ok(path) => self.on_msg(UiMsg::Attached {
-                        target,
-                        paths: vec![path],
-                    }),
+                    Ok(path) => {
+                        self.on_msg(UiMsg::Attached {
+                            target,
+                            paths: vec![path],
+                        });
+                        // The mention lands at the end; put the cursor after it so typed text
+                        // never merges into `#path`.
+                        match target {
+                            WindowKind::Session(id) => {
+                                if let Some(vm) = self.sessions.get_mut(&id) {
+                                    vm.focus_input = true;
+                                }
+                            }
+                            WindowKind::MultiSession(id) => {
+                                if let Some(vm) = self.multi_sessions.get_mut(&id) {
+                                    vm.focus_input = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     Err(message) => match target {
                         WindowKind::Session(id) => {
                             if let Some(vm) = self.sessions.get_mut(&id) {
@@ -1196,11 +1567,32 @@ impl App {
                     vm.highlighted(*done);
                 }
             }
+            UiMsg::HeadBase { id, gen, base } => {
+                if let Some(vm) = self.editors.map.get_mut(&id) {
+                    vm.marks.base_loaded(gen, *base);
+                }
+            }
+            UiMsg::ChangeMarks {
+                id,
+                gen,
+                revision,
+                marks,
+            } => {
+                if let Some(vm) = self.editors.map.get_mut(&id) {
+                    vm.marks.diffed(gen, revision, marks);
+                }
+            }
             UiMsg::EditorsChecked(changed) => self.on_editors_checked(changed),
             UiMsg::ConfigChecked { mtime, loaded } => self.on_config_checked(mtime, loaded),
             UiMsg::AiSettingsSaved(result) => self.on_ai_settings_saved(*result),
             UiMsg::BackgroundLoaded { request, result } => {
                 self.on_background_loaded(&request, result);
+            }
+            UiMsg::ThemePreviewLoaded { key, result } => {
+                if let Err(e) = &result {
+                    tracing::debug!("theme preview picture: {e}");
+                }
+                background::set_preview(&self.bridge.ctx, key, result.ok());
             }
             UiMsg::AiSettingsResult { epoch, result } => self.on_ai_settings_result(epoch, result),
             UiMsg::DirListed { path, result } => self.tree.loaded(&path, result),

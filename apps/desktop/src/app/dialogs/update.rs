@@ -179,7 +179,7 @@ fn actions(
         }),
         UpdatePhase::Installing => {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(theme::accent()));
+                crate::ui::spinner(ui, 14.0);
                 ui.label((t.update_installing)(&release.version));
             });
         }

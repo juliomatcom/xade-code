@@ -175,7 +175,7 @@ pub(crate) fn default_spec(app: &App, provider_id: ProviderId) -> MultiMemberSpe
     }
 }
 
-/// The member's handle, editable: a rounded input with a muted `#` and, while blank, a pencil.
+/// The member's handle, editable: a rounded input with a muted `@` and, while blank, a pencil.
 /// Blank keeps the `generated` handle, shown as the hint.
 pub(crate) fn handle_field(ui: &mut egui::Ui, name: &mut String, generated: &str) {
     let (rect, response) =
@@ -190,7 +190,7 @@ pub(crate) fn handle_field(ui: &mut egui::Ui, name: &mut String, generated: &str
             .layout(Layout::left_to_right(Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 4.0;
-    row.add(egui::Label::new(RichText::new("#").color(theme::text_muted())).selectable(false));
+    row.add(egui::Label::new(RichText::new("@").color(theme::text_muted())).selectable(false));
     // The pencil's room is kept once the name is typed, so the text does not shift.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let pencil = ui
@@ -698,7 +698,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                 cell(ui, COL_HANDLE, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("#{handle}"))
+                                            RichText::new(format!("@{handle}"))
                                                 .strong()
                                                 .color(theme::accent()),
                                         )
@@ -880,8 +880,8 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_hash_focuses_the_handle() {
-        field_is_focused_after_clicking("#");
+    fn clicking_the_at_focuses_the_handle() {
+        field_is_focused_after_clicking("@");
     }
 
     #[test]

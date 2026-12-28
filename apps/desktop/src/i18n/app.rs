@@ -296,6 +296,8 @@ pub struct Strings {
     pub err_restore_window: &'static str,
     /// Title: a file could not be saved.
     pub err_save_file: &'static str,
+    /// Title: a Markdown file could not be formatted; its text is as typed.
+    pub err_format_file: &'static str,
     /// Warning: a pasted image could not be saved.
     pub err_save_image: fn(&str) -> String,
     /// Title: saving stopped working.
@@ -328,6 +330,16 @@ pub struct Strings {
     pub warn_not_in_workspace: &'static str,
     /// Warning: files must be dropped on a session window.
     pub warn_drop_files: &'static str,
+    /// Local check: the session's working folder is missing (path).
+    pub local_check_bad_cwd: fn(&str) -> String,
+    /// Local check: the process could not start (the reason).
+    pub local_check_start_failed: fn(&str, &str) -> String,
+    /// Local check: the shell could not run the command (exit code 126 or 127).
+    pub local_check_exit_cannot_run: fn(&str, i32) -> String,
+    /// Local check failed with a detail line.
+    pub local_check_exit_detail: fn(&str, &str) -> String,
+    /// Local check: a failed row's rerun ended without a clear pass or fail (check name).
+    pub local_check_no_verdict: fn(&str) -> String,
     /// Warning: Local AI is still checking.
     pub warn_local_checking: &'static str,
     /// Warning: a Local chat needs a folder.
@@ -364,6 +376,8 @@ pub struct Strings {
     pub backup_imported_partial: &'static str,
     /// Warning: the theme could not be saved.
     pub theme_not_saved: fn(&str) -> String,
+    /// Warning: the text size could not be saved.
+    pub font_size_not_saved: fn(&str) -> String,
     /// Title of the dialog that asks which model and effort a diff review uses; the argument is
     /// the reviewing provider's name.
     pub review_modal_title: fn(&str) -> String,
@@ -553,6 +567,7 @@ pub const EN: Strings = Strings {
     err_open_file: "Could not open the file",
     err_restore_window: "Could not reopen window",
     err_save_file: "Could not save the file",
+    err_format_file: "Could not format the file",
     err_save_image: |e| format!("Could not save the image: {e}"),
     err_saving_disabled: "Saving is disabled",
     err_saving_disabled_body: |reason| format!("{reason}. New messages and sessions are no longer saved; restart Xade Code to recover."),
@@ -569,6 +584,13 @@ pub const EN: Strings = Strings {
     warn_save_before_reveal: "Save this file before revealing it in the sidebar.",
     warn_not_in_workspace: "This file is not inside an open workspace.",
     warn_drop_files: "Drop files on a session window to mention them.",
+    local_check_bad_cwd: |path| format!("Working folder not found: {path}"),
+    local_check_start_failed: |name, error| format!("Could not start {name}: {error}"),
+    local_check_exit_cannot_run: |name, code| format!("Could not run {name} (exit code {code})"),
+    local_check_exit_detail: |name, detail| format!("Could not run {name}: {detail}"),
+    local_check_no_verdict: |name| {
+        format!("{name} finished without a clear pass or fail result")
+    },
     warn_local_checking: "Local is still checking; try again in a moment.",
     warn_local_needs_folder: "Open a folder first to start a Local chat.",
     provider_fallback: "Provider",
@@ -587,6 +609,7 @@ pub const EN: Strings = Strings {
     backup_imported: |sessions, multi, skipped| format!("Backup imported: {sessions} sessions and {multi} multi-sessions added, {skipped} skipped as already here"),
     backup_imported_partial: "Backup imported, but some files were not written",
     theme_not_saved: |e| format!("Theme not saved: {e}"),
+    font_size_not_saved: |e| format!("Text size not saved: {e}"),
     review_modal_title: |name| format!("Review diff with {name}"),
     review_modal_model: "Model",
     review_modal_effort: "Thinking effort",

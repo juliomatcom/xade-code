@@ -1,0 +1,6 @@
+{
+  // compiler options
+  "compilerOptions": {
+    "strict": true,
+  },
+}

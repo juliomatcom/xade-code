@@ -31,6 +31,8 @@ pub(super) const GITHUB_SYMBOL: &[u8] = include_bytes!("../../../../../assets/gi
 
 pub(super) const COPILOT_SYMBOL: &[u8] = include_bytes!("../../../../../assets/copilot-symbol.png");
 
+pub(super) const XADE_SYMBOL: &[u8] = include_bytes!("../../../../../assets/xade-symbol.png");
+
 pub(super) const LOCAL_SYMBOL: &[u8] = include_bytes!("../../../../../assets/local-symbol.png");
 
 /// Tint applied when drawing a provider's company symbol: Anomaly's PNG is white on opaque black,
@@ -99,6 +101,19 @@ pub(crate) fn cli_symbol(ctx: &egui::Context, provider: ProviderId) -> Option<eg
         // Local has no company behind it: its own mark serves both.
         ProviderId::Local => ("local_symbol", LOCAL_SYMBOL),
     };
+    outlined_symbol(ctx, name, png)
+}
+
+/// Xade's own mark, outlined like a CLI's: the checker's avatar.
+pub(crate) fn xade_symbol(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    outlined_symbol(ctx, "xade_symbol", XADE_SYMBOL)
+}
+
+fn outlined_symbol(
+    ctx: &egui::Context,
+    name: &'static str,
+    png: &[u8],
+) -> Option<egui::TextureHandle> {
     let id = egui::Id::unique(("symbol_outlined", name));
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);

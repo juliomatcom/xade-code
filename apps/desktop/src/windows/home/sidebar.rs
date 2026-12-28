@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::settings::background;
+use crate::ui::theme_swatch;
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
@@ -213,26 +214,6 @@ fn paint_workspace_cube(painter: &egui::Painter, rect: egui::Rect, color: egui::
     }
 }
 
-/// A crisp rotating jade arc spinner; asks for the next frame while spinning.
-fn paint_arc_spinner(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
-    let stroke_w = (rect.height() * 0.16).clamp(1.5, 2.0);
-    let radius = ((rect.height() - stroke_w) * 0.5).max(1.0);
-    let time = painter.ctx().input(|i| i.time);
-    let start = (time * std::f64::consts::TAU) as f32;
-    let span = 250f32.to_radians();
-    let points: Vec<egui::Pos2> = (0..=24)
-        .map(|i| {
-            let angle = start + span * i as f32 / 24.0;
-            rect.center() + egui::vec2(angle.cos() * radius, angle.sin() * radius)
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        egui::Stroke::new(stroke_w, color),
-    ));
-    painter.ctx().request_repaint();
-}
-
 fn truncated_galley(
     painter: &egui::Painter,
     text: &str,
@@ -342,7 +323,7 @@ fn project_header(
                 egui::pos2(x + 4.5, rect.center().y),
                 egui::vec2(9.0, 9.0),
             );
-            paint_arc_spinner(&painter, spinner_rect, theme::ok());
+            crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
             x += 9.0 + 6.0;
         } else {
             let cube_rect = egui::Rect::from_center_size(
@@ -864,7 +845,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
             egui::pos2(inner_left + 4.5, line1_y),
             egui::vec2(9.0, 9.0),
         );
-        paint_arc_spinner(&painter, spinner_rect, theme::ok());
+        crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
         title_x += 14.0;
     }
 
@@ -992,7 +973,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         }
     } else if card_needs_approval(app, card) && available > 8.0 {
         let color = theme::warn();
-        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, color);
+        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, theme::indicator_warn());
         x += 8.0;
         let width = (content_right - x).max(0.0);
         if width > 8.0 {
@@ -1358,6 +1339,13 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             ui.separator();
             action_item(app, ui, w.menu_stop_turn, Action::Stop);
             action_item(app, ui, w.menu_toggle_auto, Action::ToggleAuto);
+            let has_target = !app.checks_targets().is_empty();
+            if ui
+                .add_enabled(has_target, egui::Button::new(w.menu_toggle_checks))
+                .clicked()
+            {
+                app.toggle_checks();
+            }
             action_item(app, ui, w.menu_toggle_voice, Action::ToggleVoice);
             ui.separator();
             focused_session_items(app, ui);
@@ -1404,6 +1392,10 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
             action_item(app, ui, w.menu_next_window, Action::NextWindow);
             action_item(app, ui, w.menu_prev_window, Action::PrevWindow);
             action_item(app, ui, w.menu_close_window, Action::CloseWindow);
+            ui.separator();
+            action_item(app, ui, w.menu_zoom_in, Action::ZoomIn);
+            action_item(app, ui, w.menu_zoom_out, Action::ZoomOut);
+            action_item(app, ui, w.menu_zoom_reset, Action::ZoomReset);
         });
         ui.menu_button(icons::with(icons::MEMORY, w.sidebar_memory), |ui| {
             if ui.button(w.menu_global_memory).clicked() {
@@ -1457,10 +1449,22 @@ pub(super) fn app_menu(app: &mut App, ui: &mut egui::Ui) {
                 {
                     continue;
                 }
-                if ui
-                    .radio(app.config.theme_mode == mode, mode.label())
-                    .clicked()
-                {
+                // Painted from the mode's own colors, never applied here: a switch rebuilds the
+                // font atlas behind the loading overlay, so only a click does it.
+                let palette = app.config.palette_of(mode);
+                let swatch = egui::Atom::paint(theme_swatch::SWATCH_SIZE, |ui, args| {
+                    let rect =
+                        egui::Rect::from_center_size(args.rect.center(), theme_swatch::SWATCH_SIZE);
+                    theme_swatch::paint_swatch(ui.painter(), rect, palette);
+                });
+                let row = ui.radio(app.config.theme_mode == mode, (swatch, mode.label()));
+                let row = row.on_hover_ui(|ui| {
+                    let picture = app.theme_preview_picture(ui.ctx(), palette);
+                    let (rect, _) =
+                        ui.allocate_exact_size(theme_swatch::PREVIEW_SIZE, egui::Sense::hover());
+                    theme_swatch::paint_preview(ui.painter(), rect, palette, picture.as_ref());
+                });
+                if row.clicked() {
                     app.set_theme_mode(mode);
                     ui.close();
                 }

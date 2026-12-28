@@ -97,16 +97,34 @@ fn backup_results_are_reported_and_a_checked_file_waits_for_confirmation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What an import changed for the running app: the manager re-reads imported schedules, the
-/// prompts and the diff review choices apply without a restart.
 #[test]
-fn an_import_updates_the_running_schedules_prompts_and_review_choices() {
+fn rich_output_and_checks_are_always_sent_at_startup() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = cmd_tx;
+    app.send_core_instructions();
+    let sent: Vec<ManagerCmd> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+    assert!(matches!(
+        &sent[..],
+        [ManagerCmd::SetPreamble(Some(rich)), ManagerCmd::SetChecksPrompt(Some(checks))]
+            if rich == config::BUNDLED_RICH_OUTPUT_PROMPT.trim()
+                && checks == config::BUNDLED_CHECKS_PROMPT.trim()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an import changed for the running app: the manager re-reads imported schedules and
+/// the diff review choices apply without a restart.
+#[test]
+fn an_import_updates_the_running_schedules_and_review_choices() {
     use xade_core::{Effort, ProviderId};
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     app.cmd_tx = cmd_tx;
-    app.config.rich_output_prompt = None;
     app.config_watch = Some(config::Watch::new(config::path(&dir)));
     // Every command the import sent so far (the window refreshes send others too).
     let sent = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<ManagerCmd>| {
@@ -142,29 +160,6 @@ fn an_import_updates_the_running_schedules_prompts_and_review_choices() {
             .count(),
         1
     );
-
-    // New prompt files reload the preamble, unless the settings reload already does.
-    import(
-        &mut app,
-        backup::ImportOutcome {
-            prompt_files_added: 1,
-            ..backup::ImportOutcome::default()
-        },
-    );
-    assert!(sent(&mut cmd_rx)
-        .iter()
-        .any(|c| matches!(c, ManagerCmd::SetPreamble(None))));
-    import(
-        &mut app,
-        backup::ImportOutcome {
-            prompt_files_added: 1,
-            settings_replaced: true,
-            ..backup::ImportOutcome::default()
-        },
-    );
-    assert!(!sent(&mut cmd_rx)
-        .iter()
-        .any(|c| matches!(c, ManagerCmd::SetPreamble(_))));
 
     let merged =
         std::iter::once((ProviderId::Claude, ("opus".to_string(), Effort::High))).collect();
@@ -511,7 +506,7 @@ fn invalid_values_block_save_and_show_inline_errors() {
         assert!(draft.error(id).is_some(), "{id} has an error");
     }
     assert!(!draft.is_valid());
-    assert_eq!(app.config.max_broadcast_hops, 20);
+    assert_eq!(app.config.max_broadcast_hops, None);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     // Fixing them lifts the block.
     {
@@ -523,6 +518,37 @@ fn invalid_values_block_save_and_show_inline_errors() {
     }
     settings_frame(&mut app, &ctx, vec![]);
     assert!(app.settings_modal.as_ref().unwrap().draft().is_valid());
+    let built = app
+        .settings_modal
+        .as_mut()
+        .unwrap()
+        .draft_mut()
+        .build()
+        .unwrap();
+    assert_eq!(built.max_broadcast_hops, Some(5));
+}
+
+#[test]
+fn a_blank_broadcast_hop_field_turns_the_limit_off() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, ctx, _file) = settings_app(&rt);
+    app.open_settings();
+    {
+        let draft = app.settings_modal.as_mut().unwrap().draft_mut();
+        *draft.text_mut("max_broadcast_hops") = "5".into();
+    }
+    app.settings_modal.as_mut().unwrap().request_save();
+    settings_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.config.max_broadcast_hops, Some(5));
+
+    app.open_settings();
+    {
+        let draft = app.settings_modal.as_mut().unwrap().draft_mut();
+        *draft.text_mut("max_broadcast_hops") = String::new();
+    }
+    app.settings_modal.as_mut().unwrap().request_save();
+    settings_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.config.max_broadcast_hops, None);
 }
 
 #[test]

@@ -11,11 +11,12 @@ use xade_acp::rpc::{self, Incoming};
 use xade_antigravity::Translator;
 use xade_core::{ProviderEvent, UsageTotals};
 
-const ALL: [&str; 15] = [
+const ALL: [&str; 16] = [
     "bad_model",
     "bad_prompt_session",
     "bad_resume",
     "edit",
+    "failing_command",
     "interrupt",
     "interrupt_pending_permission",
     "resume",
@@ -459,8 +460,31 @@ fn tool_allow_asks_after_the_tool_use_and_finishes_once() {
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].0, tool_use_id);
     assert!(r[0].1.contains("hello-fixture"));
-    // The output text comes from `rawOutput.output`, and `content` rides along as structured JSON.
-    assert!(r[0].3.expect("structured").contains(r#""content""#));
+    // The output text comes from `rawOutput.output`, and `content` plus the exit code ride along
+    // as structured JSON.
+    let structured: Value = serde_json::from_str(r[0].3.expect("structured")).expect("json");
+    assert!(structured.get("content").is_some());
+    assert_eq!(structured[xade_core::SHELL_EXIT_CODE_KEY], 0);
+}
+
+/// A command that exits non-zero is an error even though agy says `completed`.
+#[test]
+fn failing_command_carries_exit_code_as_tool_error() {
+    let ev = run("failing_command");
+    assert_eq!(
+        shape(&ev),
+        [
+            "use:run_command",
+            "perm:run_command",
+            "result:err",
+            "delta",
+            "text:DONE",
+            "turn:ok"
+        ]
+    );
+    let r = results(&ev);
+    assert_eq!(r.len(), 1);
+    assert!(r[0].1.contains("code 7"), "{}", r[0].1);
 }
 
 /// Deny: agy marks the tool `failed` (not an error turn) and the turn still ends `end_turn`.

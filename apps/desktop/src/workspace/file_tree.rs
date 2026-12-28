@@ -579,7 +579,7 @@ pub fn paint_row(
         let icon = match dir {
             Some(true) => icons::FOLDER_OPEN,
             Some(false) => icons::FOLDER,
-            None => icons::FILE,
+            None => icons::for_file(name),
         };
         if let Some(open) = dir {
             let chevron = if open {

@@ -16,7 +16,7 @@ pub struct Strings {
     pub bubble_rewind_tip: &'static str,
     /// Label over a broadcast segment of an assistant message.
     pub bubble_broadcast_to: &'static str,
-    /// Label over a broadcast segment addressed to specific teammates (`#a, #b`).
+    /// Label over a broadcast segment addressed to specific teammates (`@a, @b`).
     pub bubble_broadcast_to_members: fn(&str) -> String,
     /// Delivery badge of a message waiting for the turn to end.
     pub bubble_queued: &'static str,
@@ -48,6 +48,14 @@ pub struct Strings {
     pub suggested_prompt_use: &'static str,
     /// Title of the changed-files card from the working tree (file count).
     pub changes_tree: fn(usize) -> String,
+    /// Tag beside a changed file another session may also have changed.
+    pub changes_shared: &'static str,
+    /// Tooltip of that tag.
+    pub changes_shared_tip: &'static str,
+    /// Tag beside a changed file changed outside any session's tool calls.
+    pub changes_unknown: &'static str,
+    /// Tooltip of that tag.
+    pub changes_unknown_tip: &'static str,
     /// Background agents still running after the turn (count).
     pub chat_agents_running: fn(u32) -> String,
     /// Hover text of the provider mark when the provider is unknown.
@@ -219,6 +227,44 @@ pub struct Strings {
     pub rich_canvas_badge: &'static str,
     /// Title of a canvas that has none.
     pub rich_canvas_title: &'static str,
+    /// Placeholder of a canvas snapshot that renders.
+    pub rich_canvas_loading: &'static str,
+    /// Button on a heavy canvas card that starts its snapshot preview.
+    pub rich_canvas_show_preview: &'static str,
+    /// Green pill on a live interactive canvas card.
+    pub rich_canvas_live: &'static str,
+    /// Wakes a frozen canvas card as a live interactive tab.
+    pub rich_canvas_interact: &'static str,
+    /// Closes a live tab and opens a fresh one.
+    pub rich_canvas_restart: &'static str,
+    /// Freezes a live tab onto its latest picture.
+    pub rich_canvas_freeze: &'static str,
+    /// Opens a canvas or picture preview in an Xade window.
+    pub rich_canvas_open_window: &'static str,
+    /// Focuses the already open preview window.
+    pub rich_canvas_show_window: &'static str,
+    /// Accessible label and tooltip of the overflow menu button.
+    pub rich_more: &'static str,
+    /// Badge of a picture preview window.
+    pub preview_badge: &'static str,
+    /// Amber low-memory banner (free MB).
+    pub rich_canvas_low_memory: fn(&str) -> String,
+    /// Amber low-memory banner with Chromium's PSS (free MB, browser MB).
+    pub rich_canvas_low_memory_browser: fn(&str, &str) -> String,
+    /// Placeholder of a streaming checks block.
+    pub rich_reading_checks: &'static str,
+    /// Canvas snapshot failed (reason).
+    pub rich_canvas_failed: fn(&str) -> String,
+    /// Canvas snapshot source exceeded its size cap (KB).
+    pub rich_canvas_too_large: fn(usize) -> String,
+    /// Canvas snapshot failure: the job timed out.
+    pub rich_canvas_timeout: &'static str,
+    /// Canvas snapshot failure: the page stopped answering pings.
+    pub rich_canvas_not_responding: &'static str,
+    /// Canvas snapshot failure: the page crashed.
+    pub rich_canvas_crashed: &'static str,
+    /// Canvas snapshot failure: generic reason shown instead of raw protocol text.
+    pub rich_canvas_failed_generic: &'static str,
     /// Closes the image lightbox.
     pub rich_close: &'static str,
     /// Streaming card of an SVG.
@@ -230,7 +276,7 @@ pub struct Strings {
     /// Placeholder of an image that loads.
     pub rich_loading_image: &'static str,
     /// Opens a canvas in the browser.
-    pub rich_open: &'static str,
+    pub rich_open_in_browser: &'static str,
     /// Opens the address of a web image.
     pub rich_open_url: &'static str,
     /// A canvas was opened in the browser.
@@ -245,6 +291,142 @@ pub struct Strings {
     pub rich_show_source: &'static str,
     /// Opens an image in the lightbox.
     pub rich_zoom: &'static str,
+    /// Toggle for picking a point or area on a picture to draft a fix.
+    pub point_and_fix: &'static str,
+    /// Hint shown while Point & Fix is active.
+    pub point_picking_hint: &'static str,
+    /// Result card: review menu button.
+    pub result_review_with: &'static str,
+    /// Result card: a review is running (provider name).
+    pub result_review_running: fn(&str) -> String,
+    /// Result card: a finished review (provider name).
+    pub result_reviewed_by: fn(&str) -> String,
+    /// Result card: a finished review that may be stale (provider name).
+    pub result_reviewed_stale: fn(&str) -> String,
+    /// Result card: run the review again.
+    pub result_review_again: &'static str,
+    /// Result card: reveal the remaining file rows (count).
+    pub result_show_more: fn(usize) -> String,
+    /// Result card row: number of changed files, without "changed".
+    pub result_files: fn(usize) -> String,
+    /// Result card arrow: show checks and files.
+    pub result_show_checks_files: &'static str,
+    /// Result card arrow: hide checks and files.
+    pub result_hide_checks_files: &'static str,
+    /// File summary arrow: show files.
+    pub result_show_files: &'static str,
+    /// File summary arrow: hide files.
+    pub result_hide_files: &'static str,
+    /// Checks report: status word for a check Xade saw pass.
+    pub checks_passed: &'static str,
+    /// Checks report: status word for a failed check.
+    pub checks_failed: &'static str,
+    /// Checks report: status word for a reported pass Xade never saw run.
+    pub checks_not_confirmed: &'static str,
+    /// Checks report: status word for a skipped check.
+    pub checks_not_run: &'static str,
+    /// Checks report: status word for a check older than a later edit.
+    pub checks_out_of_date: &'static str,
+    /// Checks report: stale reason when files changed since the check ran.
+    pub checks_stale_files: &'static str,
+    /// Checks report: stale reason when only lockfiles changed since the check ran.
+    pub checks_stale_lockfiles: &'static str,
+    /// Checks report: stale reason when a restart leaves a pass unproven.
+    pub checks_stale_unproven: &'static str,
+    /// Checks report: status word for an observed check whose result is unknown.
+    pub checks_ran: &'static str,
+    /// The closed row's count of the checks in one state.
+    pub checks_count_failed: fn(usize) -> String,
+    pub checks_count_running: fn(usize) -> String,
+    pub checks_count_passed: fn(usize) -> String,
+    pub checks_count_out_of_date: fn(usize) -> String,
+    pub checks_count_not_confirmed: fn(usize) -> String,
+    pub checks_count_stopped: fn(usize) -> String,
+    pub checks_count_not_run: fn(usize) -> String,
+    pub checks_running: &'static str,
+    pub checks_stopped: &'static str,
+    /// Checks report: restored printed passes are waiting on the first tree print.
+    pub checks_loading: &'static str,
+    /// Checks report: expanded status word while a restored pass loads.
+    pub checks_loading_word: &'static str,
+    /// Checks report: hover text for a model-reported pass.
+    pub checks_reported_by_model: &'static str,
+    /// Checks report: a test run that ran zero tests.
+    pub checks_no_tests: &'static str,
+    /// Checks report: a pass that was failing earlier in the turn.
+    pub checks_was_failing: &'static str,
+    /// Checks report: hover text of a row that ran in another folder (path).
+    pub checks_foreign_dir_tip: fn(&str) -> String,
+    /// Checks report: hover text of a row whose folder could not be resolved.
+    pub checks_unknown_dir_tip: &'static str,
+    /// Checks report: hover text when edits and the check ran in different folders.
+    pub checks_wrong_checkout: fn(&str, &str) -> String,
+    /// Checks report: footer count of distinct checkout folders (several folders).
+    pub checks_folders_count: fn(usize) -> String,
+    /// Checks report: footer label for a check whose folder is unknown.
+    pub checks_folder_unknown: &'static str,
+    /// Checks report: footer tooltip note for a foreign folder.
+    pub checks_folder_foreign_note: &'static str,
+    /// Checks report: open the shell command's output.
+    pub checks_open_output: &'static str,
+    /// Checks report: how long a command took, including any approval wait.
+    pub checks_command_took: fn(&str) -> String,
+    /// Checks report: button to ask the model to fix failed checks.
+    pub checks_fix_failed: &'static str,
+    /// Checks report: button to ask the model to run a check that could not run locally.
+    pub checks_ask_agent: &'static str,
+    /// Checks report: footer naming the model whose turn ran the checks.
+    pub checks_triggered_by: fn(&str) -> String,
+    /// Checks report: footer tooltip and accessibility label naming the CLI and model.
+    pub checks_triggered_by_tip: fn(&str, &str) -> String,
+    /// Checks report: footer line naming when a local rerun last updated the checks.
+    pub checks_last_updated: fn(&str) -> String,
+    /// Run-check prompt: first line.
+    pub checks_run_single_header: &'static str,
+    /// Run-check prompt: instructions after the check.
+    pub checks_run_single_tail: &'static str,
+    /// Fix-failed prompt: first line.
+    pub checks_fix_failed_header: &'static str,
+    /// Fix-failed prompt: overflow line (count).
+    pub checks_fix_failed_more: fn(usize) -> String,
+    /// Fix-failed prompt: instructions after the check list.
+    pub checks_fix_failed_tail: &'static str,
+    /// Local Run button tooltip (check name, full command).
+    pub checks_run_local_tip: fn(&str, &str) -> String,
+    /// Spinner tooltip while a local check runs (check name): click to cancel.
+    pub checks_cancel_local_tip: fn(&str) -> String,
+    /// Checks report: nothing reported or observed.
+    pub checks_none: &'static str,
+    /// Card row while checks are off.
+    pub checks_off: &'static str,
+    /// Tooltip while checks are on.
+    pub checks_switch_on_tip: &'static str,
+    /// Tooltip while checks are off.
+    pub checks_switch_off_tip: &'static str,
+    /// Tooltip of the off badge: run checks once for the current turn.
+    pub checks_run_once_tip: &'static str,
+    pub checks_run_all_tip: &'static str,
+    pub checks_cancel_all_tip: &'static str,
+    /// Checks report: how many reported rows were cut over the cap.
+    pub checks_cut: fn(usize) -> String,
+    /// Checks report: chip label for a multi-line shell script (line count).
+    pub checks_script_lines: fn(usize) -> String,
+    /// Checks report: hover text of a multi-line script chip that opens the script.
+    pub checks_open_script: &'static str,
+    /// Result card tooltip for a passed check (time, command).
+    pub result_passed_at: fn(&str, &str) -> String,
+    /// Result card tooltip for a stale check (time, command).
+    pub result_stale: fn(&str, &str) -> String,
+    /// Result card tooltip for a failed check (time, command).
+    pub result_failed_at: fn(&str, &str) -> String,
+    /// Result card tooltip for a check that only ran (time, command).
+    pub result_ran_at: fn(&str, &str) -> String,
+    /// Result card tooltip line for an earlier failed command.
+    pub result_prior_failure: fn(&str) -> String,
+    /// Result card preview toggle: before.
+    pub result_before: &'static str,
+    /// Result card preview toggle: after.
+    pub result_after: &'static str,
     /// Hover text of the subagent pill when its window is open.
     pub subagent_close_tip: &'static str,
     /// Hover text of the subagent pill when its window is closed.
@@ -273,7 +455,7 @@ pub const EN: Strings = Strings {
     attach_not_found: |names| format!("Not attached, file not found: {names}"),
     attachment_image_missing: |name| format!("{name} \u{2014} image no longer available"),
     attach_save_failed: |e| format!("Could not save the image: {e}"),
-    bubble_broadcast_from: |sender| format!("Broadcast from #{sender}"),
+    bubble_broadcast_from: |sender| format!("Broadcast from @{sender}"),
     bubble_rewind: "Rewind",
     bubble_rewind_tip:
         "Erase this message and everything after it, and put the files this session changed back.",
@@ -299,6 +481,12 @@ pub const EN: Strings = Strings {
             if n == 1 { "file" } else { "files" }
         )
     },
+    changes_shared: "shared",
+    changes_shared_tip:
+        "Another session was working here too, so this file may include its changes",
+    changes_unknown: "unknown",
+    changes_unknown_tip:
+        "Changed outside any session's tool calls, for example by you, another app or a background process",
     chat_agents_running: |n| {
         if n == 1 {
             "1 agent running".to_string()
@@ -307,7 +495,7 @@ pub const EN: Strings = Strings {
         }
     },
     composer_agent: "agent",
-    composer_attach_tip: "Attach files (or type @ or drop files here): adds @path mentions",
+    composer_attach_tip: "Attach files (or type # or drop files here): adds #path mentions",
     composer_auto_off: "Auto: OFF",
     composer_auto_on: "Auto: ON",
     composer_cancel_queued: "Cancel this queued message",
@@ -400,12 +588,33 @@ pub const EN: Strings = Strings {
     rich_shader_hide_details: "Hide details",
     rich_canvas_badge: "CANVAS",
     rich_canvas_title: "Interactive Canvas",
+    rich_canvas_loading: "Rendering canvas\u{2026}",
+    rich_reading_checks: "Reading checks\u{2026}",
+    rich_canvas_show_preview: "Show preview",
+    rich_canvas_live: "LIVE",
+    rich_canvas_interact: "Interact",
+    rich_canvas_restart: "Restart",
+    rich_canvas_freeze: "Freeze",
+    rich_canvas_open_window: "Open in window",
+    rich_canvas_show_window: "Show window",
+    rich_more: "More",
+    preview_badge: "PREVIEW",
+    rich_canvas_low_memory: |free| format!("Low memory: {free} MB free"),
+    rich_canvas_low_memory_browser: |free, browser| {
+        format!("Low memory: {free} MB free \u{00b7} browser {browser} MB")
+    },
+    rich_canvas_failed: |reason| format!("Could not render canvas: {reason}"),
+    rich_canvas_too_large: |kb| format!("the source is larger than {kb} KB"),
+    rich_canvas_timeout: "timed out",
+    rich_canvas_not_responding: "the page stopped responding",
+    rich_canvas_crashed: "the page crashed",
+    rich_canvas_failed_generic: "the page could not be rendered",
     rich_close: "Close",
     rich_drawing_visual: "Drawing visual\u{2026}",
     rich_hide_source: "Hide source",
     rich_image_failed: |reason| format!("Could not load image: {reason}"),
     rich_loading_image: "Loading image\u{2026}",
-    rich_open: "Open",
+    rich_open_in_browser: "Open in browser",
     rich_open_url: "Open URL",
     rich_opened: "Opened in browser",
     rich_opening: "Opening\u{2026}",
@@ -413,6 +622,94 @@ pub const EN: Strings = Strings {
     rich_retry: "Retry",
     rich_show_source: "Show source",
     rich_zoom: "Zoom",
+    point_and_fix: "Mark what looks wrong",
+    point_picking_hint: "Click to pin or drag a box (Esc to cancel)",
+    result_review_with: "Review with another model",
+    result_review_running: |name| format!("{name} is reviewing\u{2026}"),
+    result_reviewed_by: |name| format!("Reviewed by {name}"),
+    result_reviewed_stale: |name| {
+        format!("Reviewed by {name} \u{00b7} files changed since the review")
+    },
+    result_review_again: "Review again",
+    result_show_more: |n| format!("Show {n} more"),
+    result_files: |n| format!("{n} {}", if n == 1 { "file" } else { "files" }),
+    result_show_checks_files: "Show checks and files",
+    result_hide_checks_files: "Hide checks and files",
+    result_show_files: "Show files",
+    result_hide_files: "Hide files",
+    checks_passed: "Passed",
+    checks_failed: "Failed",
+    checks_not_confirmed: "Not confirmed",
+    checks_not_run: "Not run",
+    checks_out_of_date: "Out of date",
+    checks_stale_files: "Files changed since this check ran",
+    checks_stale_lockfiles: "Only lockfiles changed since this check ran",
+    checks_stale_unproven: "Xade can't confirm this result after a restart",
+    checks_ran: "Ran",
+    checks_count_failed: |n| format!("{n} failed"),
+    checks_count_running: |n| format!("{n} running"),
+    checks_count_passed: |n| format!("{n} passed"),
+    checks_count_out_of_date: |n| format!("{n} out of date"),
+    checks_count_not_confirmed: |n| format!("{n} not confirmed"),
+    checks_count_stopped: |n| format!("{n} stopped"),
+    checks_count_not_run: |n| format!("{n} not run"),
+    checks_running: "Running",
+    checks_stopped: "Stopped",
+    checks_loading: "Loading checks…",
+    checks_loading_word: "Loading",
+    checks_reported_by_model: "Reported by the model, not confirmed",
+    checks_no_tests: "0 tests ran",
+    checks_was_failing: "was failing",
+    checks_foreign_dir_tip: |path| {
+        format!("Ran in {path}. Later changes there are not tracked.")
+    },
+    checks_unknown_dir_tip: "Ran in an unknown folder. Later changes are not tracked.",
+    checks_wrong_checkout: |edits, ran| {
+        format!("Changes are in {edits}, this ran in {ran}")
+    },
+    checks_folders_count: |n| format!("{n} folders"),
+    checks_folder_unknown: "Unknown folder",
+    checks_folder_foreign_note: "Later changes there are not tracked.",
+    checks_open_output: "Open output",
+    checks_command_took: |duration| {
+        format!("Command took {duration}, including any approval wait")
+    },
+    checks_fix_failed: "Fix failed",
+    checks_ask_agent: "Ask agent to run it",
+    checks_triggered_by: |model| format!("Triggered by {model}"),
+    checks_triggered_by_tip: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
+    checks_last_updated: |when| format!("Last updated {when}"),
+    checks_run_single_header: "Run this check:",
+    checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
+    checks_fix_failed_header: "Fix these failed checks:",
+    checks_fix_failed_more: |n| format!("- and {n} more"),
+    checks_fix_failed_tail: "Run each one again first. For each, say whether the failure comes from the current changes, was there before, or is uncertain, and why. Fix only the ones the current changes caused. Do not weaken, skip or delete a test to make it pass.\nThen run them again and report the result.",
+    checks_run_local_tip: |name, command| format!("Run {name}\n{command}"),
+    checks_cancel_local_tip: |name| format!("Cancel {name}"),
+    checks_none: "No checks reported",
+    checks_off: "Checks off",
+    checks_switch_on_tip: "Checks are on. Click to skip tests, builds and linters.",
+    checks_switch_off_tip:
+        "Checks are off. Click to run the smallest relevant checks after changes.",
+    checks_run_once_tip: "Run checks once for this turn",
+    checks_run_all_tip: "Run all checks that are not green, one at a time",
+    checks_cancel_all_tip: "Cancel the running checks",
+    checks_cut: |n| {
+        if n == 1 {
+            "1 more check not shown".to_string()
+        } else {
+            format!("{n} more checks not shown")
+        }
+    },
+    checks_script_lines: |n| format!("script ({n} lines)"),
+    checks_open_script: "Open script",
+    result_passed_at: |at, cmd| format!("Passed at {at} \u{2014} {cmd}"),
+    result_stale: |at, cmd| format!("Passed at {at}, may be out of date \u{2014} {cmd}"),
+    result_failed_at: |at, cmd| format!("Failed at {at} \u{2014} {cmd}"),
+    result_ran_at: |at, cmd| format!("Ran at {at} \u{2014} {cmd}"),
+    result_prior_failure: |cmd| format!("Prior failure: {cmd}"),
+    result_before: "Before",
+    result_after: "After",
     subagent_close_tip: "Close the subagent window",
     subagent_open_tip: "Open the subagent chat in its own window",
     subagent_running: |n| {

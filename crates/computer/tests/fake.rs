@@ -528,7 +528,7 @@ fn the_bridge_protocol_needs_the_sessions_own_token() {
     let other = SessionId::new();
     let spec = fake.computer.enable(fake.session, BACKGROUND).unwrap();
     assert_eq!(spec.args, ["--mcp-computer"]);
-    let env = |spec: &xade_core::ComputerMcpSpec, name: &str| {
+    let env = |spec: &xade_core::McpSpec, name: &str| {
         spec.env.iter().find(|(k, _)| k == name).unwrap().1.clone()
     };
     let other_spec = fake.computer.enable(other, BACKGROUND).unwrap();

@@ -36,10 +36,12 @@ pub(super) fn defaults_json() -> String {
             value(super::DEFAULT_TERMINAL_TRANSPARENCY),
         ),
         ("shared_memory", value(true)),
+        ("checks_by_default", value(true)),
+        ("checks_vessels", value(true)),
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
-        ("rich_output_prompt", value(DEFAULT_RICH_OUTPUT_PROMPT_FILE)),
+        ("team_send_while_running", value("queue")),
         ("fork_handoff_prompt", value(DEFAULT_FORK_PROMPT_FILE)),
         ("fork_resume_prompt", value(DEFAULT_FORK_RESUME_PROMPT_FILE)),
         ("diff_review_prompt", value(DEFAULT_DIFF_REVIEW_PROMPT_FILE)),
@@ -51,7 +53,11 @@ pub(super) fn defaults_json() -> String {
         ("theme_mode", value(Mode::default().key())),
         (
             "editor",
-            json_object([("insert_spaces", value(true)), ("tab_size", value(2))]),
+            json_object([
+                ("insert_spaces", value(true)),
+                ("tab_size", value(2)),
+                ("format_markdown_on_save", value(true)),
+            ]),
         ),
         (
             "remote",
@@ -80,6 +86,7 @@ pub(super) fn defaults_json() -> String {
         (Mode::Light.block(), colors_json(Mode::Light)),
         (Mode::Abyss.block(), colors_json(Mode::Abyss)),
         (Mode::Sunset.block(), colors_json(Mode::Sunset)),
+        (Mode::Blood.block(), colors_json(Mode::Blood)),
         (Mode::Custom.block(), colors_json(Mode::Custom)),
     ])
 }
@@ -112,6 +119,7 @@ pub fn reset_appearance(text: &str) -> Result<String, String> {
         (Mode::Light.block(), block(Mode::Light)),
         (Mode::Abyss.block(), block(Mode::Abyss)),
         (Mode::Sunset.block(), block(Mode::Sunset)),
+        (Mode::Blood.block(), block(Mode::Blood)),
     ];
     let mut out = defaults
         .iter()
@@ -328,6 +336,11 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ),
         ("shared_memory", Managed::Value(cfg.shared_memory.into())),
         (
+            "checks_by_default",
+            Managed::Value(cfg.checks_by_default.into()),
+        ),
+        ("checks_vessels", Managed::Value(cfg.checks_vessels.into())),
+        (
             "input_break_all",
             Managed::Value(cfg.input_break_all.into()),
         ),
@@ -340,16 +353,15 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
             })),
         ),
         (
-            "max_broadcast_hops",
-            Managed::Value(cfg.max_broadcast_hops.into()),
+            "team_send_while_running",
+            Managed::Value(text(match cfg.team_send_while_running {
+                SendMode::Queue => "queue",
+                SendMode::Steer => "steer",
+            })),
         ),
         (
-            "rich_output_prompt",
-            Managed::Value(
-                cfg.rich_output_prompt
-                    .as_deref()
-                    .map_or(Value::Null, prompt),
-            ),
+            "max_broadcast_hops",
+            Managed::Value(cfg.max_broadcast_hops.map_or(Value::Null, Value::from)),
         ),
         (
             "fork_handoff_prompt",
@@ -374,6 +386,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
             block(vec![
                 ("insert_spaces", cfg.insert_spaces.into()),
                 ("tab_size", cfg.tab_size.into()),
+                (
+                    "format_markdown_on_save",
+                    cfg.format_markdown_on_save.into(),
+                ),
             ]),
         ),
         (
@@ -407,6 +423,7 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (Mode::Light.block(), colors(&cfg.theme_light)),
         (Mode::Abyss.block(), colors(&cfg.theme_abyss)),
         (Mode::Sunset.block(), colors(&cfg.theme_sunset)),
+        (Mode::Blood.block(), colors(&cfg.theme_blood)),
         (Mode::Custom.block(), colors(&cfg.theme_custom)),
     ]
 }
@@ -501,6 +518,45 @@ pub fn restore_defaults(path: &Path) -> Result<(), String> {
 /// is not a JSON object is left alone. Blocking.
 pub fn save_theme_mode(path: &Path, mode: Mode) -> Result<(), String> {
     save_string_key(path, "theme_mode", mode.key())
+}
+
+/// Sets `font_size`, leaving the rest of the file's text as written. A file that is not a JSON
+/// object is left alone. Blocking.
+pub fn save_font_size(path: &Path, size: f32) -> Result<(), String> {
+    // The write replaces the file, so a symlinked settings.json is followed first.
+    let path = std::fs::canonicalize(path).map_err(|e| format!("cannot read settings ({e})"))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read settings ({e})"))?;
+    let next = with_font_size(&text, size)?;
+    crate::workspace::editor::write_atomic(&path, &next)
+        .map_err(|e| format!("could not write settings ({e})"))
+}
+
+/// `text`, a JSON object, with the top-level `font_size` set to `size`.
+pub(super) fn with_font_size(text: &str, size: f32) -> Result<String, String> {
+    let object: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| format!("settings.json is invalid ({e})"))?;
+    with_raw_key(text, &object, "font_size", &f32_value(size).to_string())
+}
+
+/// Saves of `font_size`, which a held zoom key asks for faster than the disk answers: one write
+/// at a time, each of the newest size, so an older one never lands last.
+#[derive(Default)]
+pub struct FontSizeSaver {
+    newest: AtomicU32,
+    writing: Mutex<()>,
+}
+
+impl FontSizeSaver {
+    /// Records `size` as the one to save. Never blocks.
+    pub fn request(&self, size: f32) {
+        self.newest.store(size.to_bits(), Ordering::SeqCst);
+    }
+
+    /// Writes the newest requested size. Blocking.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        save_font_size(path, f32::from_bits(self.newest.load(Ordering::SeqCst)))
+    }
 }
 
 /// Sets `language` (`None` is `"auto"`) the way `save_theme_mode` sets its key. Blocking.

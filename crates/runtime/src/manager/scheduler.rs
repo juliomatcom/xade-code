@@ -304,6 +304,9 @@ impl SessionManager {
             model_id,
             effort: task.effort,
             auto_mode: task.auto_approve,
+            checks_enabled: self.checks_by_default,
+            checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -330,7 +333,8 @@ impl SessionManager {
                 Some(SCHEDULED_PREAMBLE.to_string()),
                 None,
             ),
-        );
+        )
+        .await;
         Ok(id)
     }
 

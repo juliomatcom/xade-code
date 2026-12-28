@@ -37,6 +37,10 @@ export interface RemoteMessage {
   seq: number;
   role: RemoteRole;
   text: string;
+  /// Assistant text without its checks block, for turns that have a result card.
+  body?: string | null;
+  /// Opaque ids of the images a user message attaches (protocol 6).
+  images?: string[];
   thinking?: string | null;
   tool_name?: string | null;
   tool_use_id?: string | null;
@@ -44,6 +48,58 @@ export interface RemoteMessage {
   is_error?: boolean;
   created_at: number;
   sender_handle?: string | null;
+  /// Whether this message begins an autonomous turn (provider-started).
+  starts_turn?: boolean;
+}
+
+export type RemoteCheckStatus =
+  | "passed"
+  | "passed_reported"
+  | "failed"
+  | "not_confirmed"
+  | "not_run"
+  | "ran"
+  /// Protocol 7: a background check that has not ended, or ended with no result.
+  | "running"
+  | "stopped";
+
+export interface RemoteCardCheck {
+  status: RemoteCheckStatus;
+  name: string;
+  description: string;
+  /// When Xade observed the check start, unix milliseconds; absent when never observed.
+  started_at?: number | null;
+  /// When Xade observed the check end, unix milliseconds; absent when never observed.
+  ended_at?: number | null;
+}
+
+export type RemoteOwner = "own" | "shared" | "unknown";
+
+export interface RemoteCardFile {
+  path: string;
+  added: number;
+  removed: number;
+  owner: RemoteOwner;
+}
+
+/// A finished turn's result card (protocol 6).
+export interface RemoteCard {
+  /// The message that started the turn: a user message, or an assistant/tool message for an
+  /// autonomous turn.
+  prompt_id: string;
+  /// Highest message seq of the turn, for placement when the prompt is not loaded.
+  end_seq: number;
+  checks: RemoteCardCheck[];
+  checks_off: boolean;
+  files: RemoteCardFile[];
+  files_more: number;
+  /// Totals over every changed file, including those beyond the 50 in `files`.
+  added: number;
+  removed: number;
+  /// Card picture id, the After side of a Before/After pair (protocol 6).
+  picture?: string | null;
+  /// Before side image id when `picture` is a Before/After pair (protocol 6).
+  picture_before?: string | null;
 }
 
 export interface RemoteTeamMessage {
@@ -67,11 +123,14 @@ export interface RemoteMemberSnapshot {
   handle: string;
   status: RemoteStatus;
   messages: RemoteMessage[];
+  cards?: RemoteCard[];
   live_text?: string | null;
   live_thinking?: number | null;
   pending_permissions: RemotePermission[];
   /// Older messages are stored than the snapshot holds (protocol 3).
   has_older?: boolean;
+  /// Auto mode of the member's session (protocol 8).
+  auto_mode?: boolean;
 }
 
 /// Where to page back from: a member's session id, or none for the single thread or Team feed.
@@ -84,6 +143,7 @@ export interface OlderPage {
   thread?: string | null;
   messages?: RemoteMessage[];
   team_messages?: RemoteTeamMessage[];
+  cards?: RemoteCard[];
   has_older: boolean;
 }
 
@@ -92,10 +152,13 @@ export type RemoteDelta =
   | { type: "text_delta"; member_id?: string; delta: string }
   | { type: "thinking_delta"; member_id?: string; tokens: number }
   | { type: "message_added"; member_id?: string; message: RemoteMessage }
+  | { type: "card"; member_id?: string; card: RemoteCard }
+  | { type: "stale_before"; at: number; files_before?: number | null }
   | { type: "team_message_added"; message: RemoteTeamMessage }
   | { type: "broadcast_paused"; paused: boolean; hops: number }
   | { type: "permission_requested"; member_id?: string; request: RemotePermission }
   | { type: "permission_resolved"; member_id?: string; request_id: string }
+  | { type: "auto_mode_changed"; member_id?: string; auto_mode: boolean }
   | { type: "turn_complete"; member_id?: string }
   | { type: "error"; member_id?: string; message: string };
 
@@ -105,12 +168,17 @@ export type HostMsg =
   | { type: "hello"; xade_version: string; protocol_version: number; reconnect_token?: string | null; voice_ready?: boolean }
   | { type: "transcribed"; job_id: string; text: string }
   | { type: "transcribe_failed"; job_id: string; error: string }
+  | { type: "image"; image_id: string; full: boolean; width: number; height: number; mime: string; data: string }
+  | { type: "image_failed"; image_id: string; full: boolean }
   | { type: "sessions"; items: RemoteSessionSummary[] }
   | {
       type: "session_snapshot";
       id: string;
       kind: SessionKind;
       messages: RemoteMessage[];
+      cards?: RemoteCard[];
+      stale_before?: number | null;
+      files_before?: number | null;
       live_text?: string | null;
       live_thinking?: number | null;
       pending_permissions?: RemotePermission[];
@@ -119,6 +187,8 @@ export type HostMsg =
       broadcast_paused?: number | null;
       has_older?: boolean;
       team_has_older?: boolean;
+      /// Auto mode of a single session (protocol 8); always false for a multi-session.
+      auto_mode?: boolean;
     }
   | { type: "session_event"; id: string; kind: SessionKind; event: RemoteDelta }
   | { type: "uploaded"; upload_id: string; mention: string }
@@ -133,6 +203,7 @@ export type ClientMsg =
   | { type: "send"; id: string; kind: SessionKind; text: string; steer: boolean }
   | { type: "interrupt"; id: string; kind: SessionKind }
   | { type: "respond_permission"; session_id: string; request_id: string; allow: boolean; enable_auto: boolean }
+  | { type: "set_auto_mode"; session_id: string; on: boolean }
   | { type: "resume_broadcasts"; multi_id: string }
   | { type: "ping" }
   | { type: "pause" }
@@ -140,6 +211,7 @@ export type ClientMsg =
   | { type: "upload"; upload_id: string; name: string; index: number; total: number; data: string }
   | { type: "transcribe"; job_id: string; index: number; total: number; data: string }
   | { type: "cancel_transcribe"; job_id: string }
+  | { type: "load_image"; image_id: string; full: boolean }
   | { type: "new_session"; request_id: string; workspace_id: string; provider: string; model?: string }
   | { type: "new_multi"; request_id: string; workspace_id: string; team_id: string }
   | { type: "close"; id: string; kind: SessionKind }

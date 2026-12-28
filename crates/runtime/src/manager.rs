@@ -1,7 +1,7 @@
 //! Routes `ManagerCmd`s to session actors; owns the map of live sessions.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -14,10 +14,10 @@ use uuid::Uuid;
 use xade_core::computer::{is_computer_tool, stored_input, stored_output};
 use xade_core::{
     assign_named_handles, cache_expired, extract_broadcasts, panic_message, parse_memory_slash_cmd,
-    parse_user_target, resolve_targets, AgentProvider, ComputerMcpSpec, Delivery, Effort,
-    ImportedSession, MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId,
-    ProviderId, Role, SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
-    TargetResolution, TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
+    parse_user_target, resolve_targets, AgentProvider, Delivery, Effort, ImportedSession, McpSpec,
+    MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId, ProviderId, Role,
+    SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TargetResolution,
+    TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
 };
 use xade_store::{throwaway, StoreReader, WriteOp, WriterHandle};
 
@@ -25,10 +25,11 @@ mod scheduler;
 
 use crate::fork::{ForkJob, RefreshJob};
 use crate::handoff;
+use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
     team_preamble, wave_snapshot, MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch,
-    PendingUserMsg, RefreshState, TeamMember, TeamState, MAX_BROADCAST_HOPS,
+    PendingUserMsg, RefreshState, TeamMember, TeamState,
 };
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
@@ -41,6 +42,8 @@ use crate::{flush, AppEvent, AppEventKind, ManagerCmd, ReviewScope};
 
 pub struct SessionManager {
     providers: Vec<Arc<dyn AgentProvider>>,
+    /// The `xade` executable for the built-in tools MCP server, captured once at startup.
+    tools_exe: Option<PathBuf>,
     writer: WriterHandle,
     reader: StoreReader,
     events: UnboundedSender<AppEvent>,
@@ -78,8 +81,14 @@ pub struct SessionManager {
     next_review_run: u64,
     /// See `ManagerCmd::SetPreamble`.
     preamble: Option<String>,
-    /// See `ManagerCmd::SetMaxBroadcastHops`.
-    max_broadcast_hops: u32,
+    /// See `ManagerCmd::SetChecksPrompt`.
+    checks_prompt: Option<String>,
+    /// Whether new sessions and teams start with checks on; see `SetChecksByDefault`.
+    checks_by_default: bool,
+    /// See `ManagerCmd::SetMaxBroadcastHops`; `None` is no limit.
+    max_broadcast_hops: Option<u32>,
+    /// Whether directed broadcasts may steer a working teammate (see `SetTeamSteer`).
+    team_steer: bool,
     /// Shared memory; `None` when the manager was given no folder for it.
     memory: Option<Memory>,
     /// Where each opened or created session works, for its `/remember` and `/forget`.
@@ -94,6 +103,44 @@ pub struct SessionManager {
     active_runs: HashMap<SessionId, scheduler::ActiveScheduledRun>,
     /// Monotonic id for manager-spawned lazy context refresh runs.
     next_refresh_run: u64,
+}
+
+/// Most steers one member may emit during a single turn before they are held as normal broadcasts.
+const MAX_TURN_STEERS: u32 = 50;
+
+/// Team feed message ids still waiting to be delivered: held broadcasts with a live target and
+/// every live member's queued broadcasts and user prompts, unique in encounter order.
+fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    let mut push = |id: Uuid| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for sender in &team.members {
+        for b in &sender.held {
+            let has_live_target = team.members.iter().any(|m| {
+                m.session_id != sender.session_id
+                    && !matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                    && (b.targets.is_empty() || b.targets.contains(&m.handle))
+            });
+            if has_live_target {
+                push(b.team_message_id);
+            }
+        }
+    }
+    for m in &team.members {
+        if matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed) {
+            continue;
+        }
+        for b in &m.queued_broadcasts {
+            push(b.team_message_id);
+        }
+        for u in &m.queued_user {
+            push(u.team_message_id);
+        }
+    }
+    ids
 }
 
 /// Whether an `Idle` member's lazy context refresh guards and triggers all pass.
@@ -148,9 +195,9 @@ struct Dormant {
     /// Set while the provider has not stored a session id yet: a fork's history or a team member's
     /// history.
     handoff: Option<String>,
-    /// Shared team rules and roster for a team member's first prompt.
-    team_shared: Option<String>,
-    computer_use: Option<ComputerMcpSpec>,
+    /// Team rules and roster for a team member's top instructions.
+    team_rules: Option<String>,
+    computer_use: Option<McpSpec>,
     /// Set for members of a multi-session so waking attaches coordinator signals + generation.
     team: Option<(UnboundedSender<MemberSignal>, u64)>,
     /// Diff reviews stored while it was dormant, `(reviewer name, text)`: given to the provider
@@ -159,6 +206,24 @@ struct Dormant {
 }
 
 impl SessionManager {
+    /// The built-in tools server for a session, when the provider supports it and startup
+    /// captured an executable path.
+    fn tools_spec(&self, provider: &Arc<dyn AgentProvider>, cwd: &Path) -> Option<McpSpec> {
+        let exe = self.tools_exe.as_ref()?;
+        if !provider.supports_tools() {
+            return None;
+        }
+        Some(McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: exe.clone(),
+            args: vec![
+                xade_core::MCP_TOOLS_FLAG.to_string(),
+                cwd.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+        })
+    }
+
     /// Spawns the manager task; call inside a tokio runtime.
     pub fn start(
         providers: Vec<Arc<dyn AgentProvider>>,
@@ -172,6 +237,7 @@ impl SessionManager {
             handoff::default_dir(),
             None,
             None,
+            None,
         )
     }
 
@@ -182,7 +248,7 @@ impl SessionManager {
         reader: StoreReader,
         forks_dir: PathBuf,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
-        Self::start_with(providers, writer, reader, Some(forks_dir), None, None)
+        Self::start_with(providers, writer, reader, Some(forks_dir), None, None, None)
     }
 
     /// Like `start`, with shared memory kept in `memory_dir` and scheduled tasks in the file
@@ -193,6 +259,7 @@ impl SessionManager {
         reader: StoreReader,
         memory_dir: PathBuf,
         schedules_path: Option<PathBuf>,
+        tools_exe: Option<PathBuf>,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
         Self::start_with(
             providers,
@@ -201,11 +268,13 @@ impl SessionManager {
             handoff::default_dir(),
             Some(memory_dir),
             schedules_path,
+            tools_exe,
         )
     }
 
     /// Everything chosen by the caller. Without `forks_dir` fork hand-offs go inline; without
     /// `memory_dir` there is no shared memory; without `schedules_path` nothing is scheduled.
+    /// Without `tools_exe` the built-in tools MCP server is not attached.
     pub fn start_with(
         providers: Vec<Arc<dyn AgentProvider>>,
         writer: WriterHandle,
@@ -213,6 +282,7 @@ impl SessionManager {
         forks_dir: Option<PathBuf>,
         memory_dir: Option<PathBuf>,
         schedules_path: Option<PathBuf>,
+        tools_exe: Option<PathBuf>,
     ) -> (UnboundedSender<ManagerCmd>, UnboundedReceiver<AppEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
@@ -235,6 +305,7 @@ impl SessionManager {
         ));
         let manager = SessionManager {
             providers,
+            tools_exe,
             writer,
             reader,
             events,
@@ -256,7 +327,10 @@ impl SessionManager {
             review_tx,
             next_review_run: 1,
             preamble: None,
-            max_broadcast_hops: MAX_BROADCAST_HOPS,
+            checks_prompt: None,
+            checks_by_default: true,
+            max_broadcast_hops: None,
+            team_steer: false,
             teams_on_disk: memory_dir.clone().map(TeamStore::beside),
             memory: memory_dir.map(Memory::new),
             places: HashMap::new(),
@@ -309,6 +383,7 @@ impl SessionManager {
                 }
                 Some(sig) = team_signals.recv() => {
                     self.on_member_signal(sig).await;
+                    self.sync_pending_messages();
                     continue;
                 }
                 Some(done) = review_done.recv() => {
@@ -352,6 +427,9 @@ impl SessionManager {
                         model_id,
                         effort,
                         auto_mode,
+                        checks_enabled: self.checks_by_default,
+                        checks_announced: true,
+                        instructed_session: None,
                         usage: UsageTotals::default(),
                         created_at: now,
                         updated_at: now,
@@ -395,7 +473,8 @@ impl SessionManager {
                     self.forward(
                         session_id,
                         ActorCmd::Send(text, delivery, context, message_id),
-                    );
+                    )
+                    .await;
                 }
                 ManagerCmd::RewindSession {
                     session_id,
@@ -436,7 +515,7 @@ impl SessionManager {
                         self.emit(Some(session_id), AppEventKind::Status(SessionStatus::Idle));
                     }
                     if should_forward {
-                        self.forward(session_id, ActorCmd::Interrupt);
+                        self.forward(session_id, ActorCmd::Interrupt).await;
                     }
                 }
                 ManagerCmd::RespondPermission {
@@ -454,7 +533,8 @@ impl SessionManager {
                             enable_auto,
                             updated_input,
                         },
-                    );
+                    )
+                    .await;
                     self.emit(
                         Some(session_id),
                         AppEventKind::PermissionResolved {
@@ -464,17 +544,26 @@ impl SessionManager {
                     );
                 }
                 ManagerCmd::SetAutoMode { session_id, on } => {
-                    self.forward(session_id, ActorCmd::SetAutoMode(on));
+                    self.forward(session_id, ActorCmd::SetAutoMode(on)).await;
+                    self.emit(Some(session_id), AppEventKind::AutoModeChanged { on });
+                }
+                ManagerCmd::SetChecksEnabled { session_id, on } => {
+                    self.forward(session_id, ActorCmd::SetChecksEnabled(on))
+                        .await;
+                }
+                ManagerCmd::RunChecks { session_id } => {
+                    self.forward(session_id, ActorCmd::RunChecks).await;
                 }
                 ManagerCmd::SetComputerUse { session_id, spec } => {
-                    self.forward(session_id, ActorCmd::SetComputerUse(spec));
+                    self.forward(session_id, ActorCmd::SetComputerUse(spec))
+                        .await;
                 }
                 ManagerCmd::SetModel {
                     session_id,
                     model_id,
-                } => self.forward(session_id, ActorCmd::SetModel(model_id)),
+                } => self.forward(session_id, ActorCmd::SetModel(model_id)).await,
                 ManagerCmd::SetEffort { session_id, effort } => {
-                    self.forward(session_id, ActorCmd::SetEffort(effort));
+                    self.forward(session_id, ActorCmd::SetEffort(effort)).await;
                 }
                 ManagerCmd::Rename { session_id, title } => {
                     if self.member_to_team.contains_key(&session_id) {
@@ -482,7 +571,7 @@ impl SessionManager {
                     }
                     let title = title.trim().to_string();
                     if !title.is_empty() {
-                        self.forward(session_id, ActorCmd::Rename(title));
+                        self.forward(session_id, ActorCmd::Rename(title)).await;
                     }
                 }
                 ManagerCmd::Close { session_id } => {
@@ -525,7 +614,10 @@ impl SessionManager {
                 ManagerCmd::Import => self.start_import(None),
                 ManagerCmd::ImportProvider(id) => self.start_import(Some(id)),
                 ManagerCmd::SetPreamble(preamble) => self.preamble = preamble,
-                ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.max(1),
+                ManagerCmd::SetChecksPrompt(prompt) => self.checks_prompt = prompt,
+                ManagerCmd::SetChecksByDefault(on) => self.checks_by_default = on,
+                ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.map(|v| v.max(1)),
+                ManagerCmd::SetTeamSteer(on) => self.team_steer = on,
                 ManagerCmd::SetMemoryEnabled(on) => {
                     if let Some(memory) = &self.memory {
                         memory.set_enabled(on);
@@ -622,11 +714,19 @@ impl SessionManager {
                         self.run_memory_command(None, Some(multi_id), place, cmd)
                             .await
                     }
-                    None => self.send_multi(multi_id, text, steer, context),
+                    None => self.send_multi(multi_id, text, steer, context).await,
                 },
-                ManagerCmd::InterruptMultiAll { multi_id } => self.interrupt_multi_all(multi_id),
+                ManagerCmd::SteerTeamMessage {
+                    multi_id,
+                    message_id,
+                } => {
+                    self.steer_team_message(multi_id, message_id).await;
+                }
+                ManagerCmd::InterruptMultiAll { multi_id } => {
+                    self.interrupt_multi_all(multi_id).await
+                }
                 ManagerCmd::ResumeMultiBroadcasts { multi_id } => {
-                    self.resume_multi_broadcasts(multi_id)
+                    self.resume_multi_broadcasts(multi_id).await
                 }
                 ManagerCmd::RenameMulti { multi_id, title } => self.rename_multi(multi_id, title),
                 ManagerCmd::CloseMulti { multi_id } => self.close_multi(multi_id),
@@ -661,6 +761,7 @@ impl SessionManager {
                     let _ = done.send(());
                 }
             }
+            self.sync_pending_messages();
         }
     }
 
@@ -677,23 +778,44 @@ impl SessionManager {
         let _ = self.events.send(AppEvent { session_id, kind });
     }
 
+    /// Emits `MultiPendingMessages` for every open team whose waiting message ids changed.
+    fn sync_pending_messages(&mut self) {
+        let updates: Vec<(MultiSessionId, Vec<Uuid>)> = self
+            .teams
+            .iter()
+            .filter_map(|(multi_id, team)| {
+                let ids = pending_message_ids(team);
+                (team.last_pending_ids.as_deref() != Some(ids.as_slice()))
+                    .then_some((*multi_id, ids))
+            })
+            .collect();
+        for (multi_id, ids) in updates {
+            if let Some(team) = self.teams.get_mut(&multi_id) {
+                team.last_pending_ids = Some(ids.clone());
+            }
+            self.emit(None, AppEventKind::MultiPendingMessages { multi_id, ids });
+        }
+    }
+
     fn write(&self, op: WriteOp) {
         if let Err(e) = self.writer.send(op) {
             tracing::error!(error = %e, "store write dropped");
         }
     }
 
-    fn forward(&mut self, id: SessionId, cmd: ActorCmd) {
+    async fn forward(&mut self, id: SessionId, cmd: ActorCmd) {
         if self.dormant.contains_key(&id) {
             match cmd {
                 ActorCmd::Send(..)
                 | ActorCmd::SendTeamUser { .. }
-                | ActorCmd::SendBroadcast { .. } => {
-                    if !self.wake(id) {
+                | ActorCmd::SendBroadcast { .. }
+                | ActorCmd::RunChecks => {
+                    if !self.wake(id).await {
                         return;
                     }
                 }
                 ActorCmd::SetAutoMode(_)
+                | ActorCmd::SetChecksEnabled(_)
                 | ActorCmd::SetComputerUse(_)
                 | ActorCmd::SetModel(_)
                 | ActorCmd::SetEffort(_)
@@ -720,21 +842,70 @@ impl SessionManager {
         }
     }
 
+    /// Gathers every top-instruction block before a spawn, reporting read errors and skipping
+    /// only the failed block.
+    async fn gather_top_instructions(
+        &self,
+        session: &Session,
+        cwd: &std::path::Path,
+        team_rules: Option<String>,
+        saved_team: Option<TeamRef>,
+    ) -> (Option<String>, Fixed, Vec<String>) {
+        let fixed = Fixed {
+            team_rules,
+            rich_output: self.preamble.clone(),
+            checks: self.checks_prompt.clone(),
+        };
+        let place = Place {
+            workspace_id: session.workspace_id,
+            cwd: cwd.to_path_buf(),
+            team: saved_team.clone(),
+        };
+        let (text, errors) = instructions::gather(
+            fixed.clone(),
+            self.memory.clone(),
+            place,
+            self.teams_on_disk.clone(),
+            saved_team,
+            session.agent_handle.clone(),
+        )
+        .await;
+        for error in &errors {
+            self.emit(Some(session.id), AppEventKind::Error(error.clone()));
+        }
+        (text, fixed, errors)
+    }
+
     /// Starts the provider process of a dormant session; false (after reporting) on failure.
-    fn wake(&mut self, id: SessionId) -> bool {
+    async fn wake(&mut self, id: SessionId) -> bool {
         let Some(d) = self.dormant.remove(&id) else {
             return true;
         };
+        let saved_team = self.places.get(&id).and_then(|p| p.team.clone());
+        let (text, fixed, reported_errors) = self
+            .gather_top_instructions(&d.session, &d.cwd, d.team_rules, saved_team.clone())
+            .await;
+        let instructions = d
+            .provider
+            .supports_instructions()
+            .then(|| text.clone())
+            .flatten();
+        let resume = d.session.provider_session_id.clone();
+        let resumed = resume.is_some();
+        let tools = self.tools_spec(&d.provider, &d.cwd);
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
             effort: d.session.effort,
             auto_mode: d.session.auto_mode,
-            resume: d.session.provider_session_id.clone(),
+            resume,
             computer_use: d.computer_use.clone(),
+            tools: tools.clone(),
+            instructions,
         });
         match spawned {
             Ok(handle) => {
+                let delivered = handle.instructions_delivered;
                 let actor = Actor::new(
                     d.session,
                     d.cwd,
@@ -745,16 +916,19 @@ impl SessionManager {
                     d.next_seq,
                 )
                 .with_handoff(d.handoff)
-                .with_team_shared(d.team_shared)
-                .with_rich_output(self.preamble.clone())
+                .with_top_instructions(Top {
+                    text,
+                    delivered,
+                    resumed,
+                    fixed,
+                    reported_errors,
+                })
                 .with_computer_use(d.computer_use)
+                .with_tools(tools)
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
-                .with_saved_team(
-                    self.teams_on_disk.clone(),
-                    self.places.get(&id).and_then(|p| p.team.clone()),
-                );
+                .with_saved_team(self.teams_on_disk.clone(), saved_team);
                 self.start_actor(actor);
                 true
             }
@@ -779,7 +953,7 @@ impl SessionManager {
         parse_memory_slash_cmd(text)
     }
 
-    /// A memory command typed in a team's message box, with or without a `#handle:` target.
+    /// A memory command typed in a team's message box, with or without an `@handle:` target.
     fn team_memory_command(
         &self,
         multi_id: MultiSessionId,
@@ -860,6 +1034,9 @@ impl SessionManager {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         };
@@ -868,6 +1045,7 @@ impl SessionManager {
             model_id,
             effort,
             auto_mode,
+            checks_enabled,
             ..
         } = &mut op
         {
@@ -875,6 +1053,10 @@ impl SessionManager {
                 ActorCmd::SetAutoMode(on) => {
                     d.session.auto_mode = on;
                     *auto_mode = Some(on);
+                }
+                ActorCmd::SetChecksEnabled(on) => {
+                    d.session.checks_enabled = on;
+                    *checks_enabled = Some(on);
                 }
                 ActorCmd::SetModel(m) => {
                     if d.session.multi_session_id.is_some() {
@@ -1087,6 +1269,14 @@ impl SessionManager {
         let Some(provider) = self.provider(session.provider_id) else {
             return Err("unknown provider".into());
         };
+        let (text, fixed, reported_errors) = self
+            .gather_top_instructions(&session, &cwd, None, None)
+            .await;
+        let instructions = provider
+            .supports_instructions()
+            .then(|| text.clone())
+            .flatten();
+        let tools = self.tools_spec(&provider, &cwd);
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1094,8 +1284,11 @@ impl SessionManager {
             auto_mode: session.auto_mode,
             resume: None,
             computer_use: None,
+            tools: tools.clone(),
+            instructions,
         };
         let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
+        let delivered = handle.instructions_delivered;
         let _ = self
             .writer
             .send(WriteOp::TouchWorkspace(session.workspace_id));
@@ -1113,7 +1306,14 @@ impl SessionManager {
             1,
         )
         .unstored()
-        .with_rich_output(self.preamble.clone())
+        .with_top_instructions(Top {
+            text,
+            delivered,
+            resumed: false,
+            fixed,
+            reported_errors,
+        })
+        .with_tools(tools)
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
         self.settle(id, workspace_id, &place_cwd, None);
@@ -1614,7 +1814,7 @@ impl SessionManager {
                         provider,
                         next_seq,
                         handoff,
-                        team_shared: None,
+                        team_rules: None,
                         team: None,
                         computer_use: None,
                         guest_reviews: Vec::new(),
@@ -1857,6 +2057,7 @@ impl SessionManager {
             dispatch_seq: 0,
             interrupt_epoch: 0,
             suppress_broadcasts: false,
+            turn_steers: 0,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),
@@ -1929,7 +2130,7 @@ impl SessionManager {
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
 
         let mut sessions = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -1948,6 +2149,9 @@ impl SessionManager {
                 sent_model_id: String::new(),
                 sent_effort: spec.effort,
                 auto_mode: spec.auto_mode,
+                checks_enabled: self.checks_by_default,
+                checks_announced: true,
+                instructed_session: None,
                 usage: UsageTotals::default(),
                 created_at: now,
                 updated_at: now,
@@ -1993,7 +2197,7 @@ impl SessionManager {
                     provider,
                     next_seq: 1,
                     handoff: None,
-                    team_shared: Some(team_shared.clone()),
+                    team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2009,6 +2213,7 @@ impl SessionManager {
                 next_team_seq: 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                last_pending_ids: None,
             },
         );
         let member_ids: Vec<SessionId> = sessions.iter().map(|s| s.id).collect();
@@ -2071,7 +2276,7 @@ impl SessionManager {
             resolved.push((spec, provider));
         }
         flush(&self.writer).await;
-        let (source_provider_id, source_model_id, source_messages) =
+        let (source_provider_id, source_model_id, source_checks, source_messages) =
             match self.reader.load_session(source_session_id).await {
                 Ok((src, msgs)) => {
                     if src.multi_session_id.is_some() {
@@ -2080,11 +2285,12 @@ impl SessionManager {
                             AppEventKind::Error("Cannot promote a multi-session member.".into()),
                         );
                     }
-                    (src.provider_id, src.model_id, msgs)
+                    (src.provider_id, src.model_id, src.checks_enabled, msgs)
                 }
                 Err(xade_store::StoreError::NotFound) => (
                     resolved[0].0.provider_id,
                     resolved[0].0.model_id.clone(),
+                    self.checks_by_default,
                     Vec::new(),
                 ),
                 Err(e) => {
@@ -2140,7 +2346,7 @@ impl SessionManager {
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
 
         let mut member_pairs: Vec<(Session, Vec<Message>)> = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2159,6 +2365,9 @@ impl SessionManager {
                 sent_model_id: String::new(),
                 sent_effort: spec.effort,
                 auto_mode: spec.auto_mode,
+                checks_enabled: source_checks,
+                checks_announced: true,
+                instructed_session: None,
                 usage: UsageTotals::default(),
                 created_at: multi_created_at,
                 updated_at: multi_created_at,
@@ -2188,6 +2397,7 @@ impl SessionManager {
                         sender_handle: (m.role == Role::Assistant)
                             .then(|| seeded_assistant_sender.clone())
                             .flatten(),
+                        starts_turn: m.starts_turn,
                     })
                     .collect()
             } else {
@@ -2239,7 +2449,7 @@ impl SessionManager {
         let member0_label = handles
             .first()
             .filter(|h| !h.is_empty())
-            .map(|h| format!("#{h}"))
+            .map(|h| format!("@{h}"))
             .unwrap_or_else(|| "assistant".into());
         let history = member_pairs
             .first()
@@ -2260,7 +2470,7 @@ impl SessionManager {
                     provider,
                     next_seq: msgs.len() as i64 + 1,
                     handoff,
-                    team_shared: Some(team_shared.clone()),
+                    team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
                     guest_reviews: Vec::new(),
@@ -2276,6 +2486,7 @@ impl SessionManager {
                 next_team_seq: team_messages.len() as i64 + 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                last_pending_ids: None,
             },
         );
         let member_ids: Vec<SessionId> = member_pairs.iter().map(|(s, _)| s.id).collect();
@@ -2362,7 +2573,7 @@ impl SessionManager {
             })
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
 
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
@@ -2386,7 +2597,7 @@ impl SessionManager {
             .first()
             .and_then(|(s, _)| s.agent_handle.as_deref())
             .filter(|h| !h.is_empty())
-            .map(|h| format!("#{h}"))
+            .map(|h| format!("@{h}"))
             .unwrap_or_else(|| "assistant".into());
 
         let mut team_members = Vec::with_capacity(loaded.members.len());
@@ -2398,7 +2609,7 @@ impl SessionManager {
                 let own_label = if handle.is_empty() {
                     "assistant".to_string()
                 } else {
-                    format!("#{handle}")
+                    format!("@{handle}")
                 };
                 let history = if idx == 0 {
                     transcript_sections(&[(msgs.as_slice(), &own_label)])
@@ -2429,7 +2640,7 @@ impl SessionManager {
                             provider,
                             next_seq,
                             handoff,
-                            team_shared: Some(team_shared.clone()),
+                            team_rules: Some(team_rules.clone()),
                             team: Some((self.team_tx.clone(), generation)),
                             computer_use: None,
                             guest_reviews: Vec::new(),
@@ -2460,6 +2671,7 @@ impl SessionManager {
                 next_team_seq,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                last_pending_ids: None,
             },
         );
         self.emit(
@@ -2475,14 +2687,14 @@ impl SessionManager {
         }
     }
 
-    fn send_multi(
+    async fn send_multi(
         &mut self,
         multi_id: MultiSessionId,
         text: String,
         steer: bool,
         context: Option<String>,
     ) {
-        let (body, target, targets, renamed, tm, unpaused) = {
+        let (body, target, targets, renamed, tm, message_id, unpaused) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return self.emit(
                     None,
@@ -2527,8 +2739,9 @@ impl SessionManager {
                     _ => {}
                 }
             }
+            let message_id = Uuid::new_v4();
             let tm = TeamMessage {
-                id: Uuid::new_v4(),
+                id: message_id,
                 multi_session_id: multi_id,
                 seq: team.next_team_seq,
                 kind: TeamMessageKind::User {
@@ -2550,7 +2763,7 @@ impl SessionManager {
                 .filter(|m| target.as_deref().is_none_or(|t| t == m.handle))
                 .map(|m| m.session_id)
                 .collect();
-            (body, target, targets, renamed, tm, unpaused)
+            (body, target, targets, renamed, tm, message_id, unpaused)
         };
 
         if let Some(title) = renamed {
@@ -2613,6 +2826,7 @@ impl SessionManager {
                             member.status = SessionStatus::Starting;
                             Some(Action::Refresh {
                                 pending: PendingDispatch::User {
+                                    team_message_id: message_id,
                                     text: body.clone(),
                                     delivery: None,
                                     context: context.clone(),
@@ -2643,6 +2857,7 @@ impl SessionManager {
                     | SessionStatus::Streaming
                     | SessionStatus::NeedsApproval => {
                         member.queued_user.push_back(PendingUserMsg {
+                            team_message_id: message_id,
                             text: body.clone(),
                             context: context.clone(),
                         });
@@ -2661,6 +2876,7 @@ impl SessionManager {
                     self.forward(
                         *sid,
                         ActorCmd::SendTeamUser {
+                            team_message_id: message_id,
                             text: body.clone(),
                             delivery,
                             context: context.clone(),
@@ -2668,9 +2884,12 @@ impl SessionManager {
                             epoch,
                             snapshot: wave.clone(),
                         },
-                    );
+                    )
+                    .await;
                 }
-                Some(Action::Refresh { pending }) => self.start_refresh(multi_id, *sid, pending),
+                Some(Action::Refresh { pending }) => {
+                    self.start_refresh(multi_id, *sid, pending).await
+                }
                 None => {}
             }
         }
@@ -2702,7 +2921,204 @@ impl SessionManager {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.drain_wave(multi_id, &stranded);
+            self.drain_wave(multi_id, &stranded, false).await;
+        }
+    }
+
+    /// Removes the one queued item carrying `id`, if any.
+    fn take_by_message_id<T>(
+        queue: &mut VecDeque<T>,
+        id: Uuid,
+        get: impl Fn(&T) -> Uuid,
+    ) -> Option<T> {
+        let index = queue.iter().position(|item| get(item) == id)?;
+        queue.remove(index)
+    }
+
+    /// Steers one waiting Team feed message now, whether it is held by its sender or queued on
+    /// its recipients, without changing the hop counter, pause state, or auto-steer limits.
+    async fn steer_team_message(&mut self, multi_id: MultiSessionId, message_id: Uuid) {
+        let team_steer = self.team_steer;
+        enum Forward {
+            Broadcast {
+                sid: SessionId,
+                batch: Vec<PendingBroadcast>,
+                dispatch_seq: u64,
+                epoch: u64,
+            },
+            User {
+                sid: SessionId,
+                msg: PendingUserMsg,
+                dispatch_seq: u64,
+                epoch: u64,
+            },
+        }
+        let mut forwards = Vec::new();
+        let mut idle_wakes: Vec<(SessionId, VecDeque<PendingBroadcast>)> = Vec::new();
+        let mut steered_any = false;
+        let status_summary: String;
+        {
+            let Some(team) = self.teams.get_mut(&multi_id) else {
+                return;
+            };
+            // A broadcast still held by its sender becomes queued on every live target first.
+            let held_loc = team.members.iter().enumerate().find_map(|(i, m)| {
+                m.held
+                    .iter()
+                    .position(|b| b.team_message_id == message_id)
+                    .map(|j| (i, j))
+            });
+            if let Some((si, hi)) = held_loc {
+                let item = team.members[si].held[hi].clone();
+                let sender_sid = team.members[si].session_id;
+                let mut targets = Vec::new();
+                for (i, m) in team.members.iter().enumerate() {
+                    if m.session_id == sender_sid
+                        || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                    {
+                        continue;
+                    }
+                    if !item.targets.is_empty() && !item.targets.contains(&m.handle) {
+                        continue;
+                    }
+                    if m.suppress_broadcasts {
+                        return;
+                    }
+                    targets.push(i);
+                }
+                team.members[si].held.remove(hi);
+                for i in targets {
+                    team.members[i].queued_broadcasts.push_back(item.clone());
+                }
+            }
+            status_summary = team.status_summary();
+            for i in 0..team.members.len() {
+                let sid = team.members[i].session_id;
+                let status = team.members[i].status.clone();
+                let suppress = team.members[i].suppress_broadcasts;
+                let has_broadcast = team.members[i]
+                    .queued_broadcasts
+                    .iter()
+                    .any(|b| b.team_message_id == message_id);
+                let has_user = team.members[i]
+                    .queued_user
+                    .iter()
+                    .any(|u| u.team_message_id == message_id);
+                if has_broadcast {
+                    if status == SessionStatus::Streaming && !suppress {
+                        if let Some(item) = Self::take_by_message_id(
+                            &mut team.members[i].queued_broadcasts,
+                            message_id,
+                            |b| b.team_message_id,
+                        ) {
+                            team.members[i].dispatch_seq += 1;
+                            forwards.push(Forward::Broadcast {
+                                sid,
+                                batch: vec![item],
+                                dispatch_seq: team.members[i].dispatch_seq,
+                                epoch: team.members[i].interrupt_epoch,
+                            });
+                            steered_any = true;
+                        }
+                    } else if status == SessionStatus::Idle {
+                        if let Some(item) = Self::take_by_message_id(
+                            &mut team.members[i].queued_broadcasts,
+                            message_id,
+                            |b| b.team_message_id,
+                        ) {
+                            let saved_broadcasts =
+                                std::mem::take(&mut team.members[i].queued_broadcasts);
+                            team.members[i].queued_broadcasts.push_back(item);
+                            idle_wakes.push((sid, saved_broadcasts));
+                        }
+                    }
+                } else if has_user && status == SessionStatus::Streaming && !suppress {
+                    if let Some(msg) = Self::take_by_message_id(
+                        &mut team.members[i].queued_user,
+                        message_id,
+                        |u| u.team_message_id,
+                    ) {
+                        team.members[i].dispatch_seq += 1;
+                        forwards.push(Forward::User {
+                            sid,
+                            msg,
+                            dispatch_seq: team.members[i].dispatch_seq,
+                            epoch: team.members[i].interrupt_epoch,
+                        });
+                        steered_any = true;
+                    }
+                }
+            }
+        }
+        for forward in forwards {
+            match forward {
+                Forward::Broadcast {
+                    sid,
+                    batch,
+                    dispatch_seq,
+                    epoch,
+                } => {
+                    self.forward(
+                        sid,
+                        ActorCmd::SendBroadcast {
+                            batch,
+                            status_summary: status_summary.clone(),
+                            dispatch_seq,
+                            epoch,
+                            snapshot: wave_snapshot(),
+                            steer: true,
+                            steer_enabled: team_steer,
+                        },
+                    )
+                    .await;
+                }
+                Forward::User {
+                    sid,
+                    msg,
+                    dispatch_seq,
+                    epoch,
+                } => {
+                    self.forward(
+                        sid,
+                        ActorCmd::SendTeamUser {
+                            team_message_id: msg.team_message_id,
+                            text: msg.text,
+                            delivery: Some(Delivery::Steered),
+                            context: msg.context,
+                            dispatch_seq,
+                            epoch,
+                            snapshot: wave_snapshot(),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        for (sid, saved_broadcasts) in idle_wakes {
+            self.drain_wave(multi_id, &[sid], true).await;
+            if let Some(member) = self
+                .teams
+                .get_mut(&multi_id)
+                .and_then(|t| t.member_mut(sid))
+            {
+                let leftover = std::mem::take(&mut member.queued_broadcasts);
+                member.queued_broadcasts = saved_broadcasts;
+                member.queued_broadcasts.extend(leftover);
+            }
+        }
+        if steered_any {
+            self.write(WriteOp::UpdateTeamMessageDelivery {
+                id: message_id,
+                delivery: Delivery::Steered,
+            });
+            self.emit(
+                None,
+                AppEventKind::MultiTeamMessageDelivery {
+                    multi_id,
+                    message_id,
+                    delivery: Delivery::Steered,
+                },
+            );
         }
     }
 
@@ -2735,7 +3151,8 @@ impl SessionManager {
         if let Err(e) = result {
             tracing::warn!(error = %e, "context refresh failed; keeping the existing session");
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         }
         flush(&self.writer).await;
@@ -2744,24 +3161,28 @@ impl SessionManager {
             Err(e) => {
                 tracing::warn!(error = %e, "context refresh: could not reload the session");
                 self.mark_refresh_failed(multi_id, session_id);
-                self.dispatch_pending(multi_id, session_id, refresh.pending);
+                self.dispatch_pending(multi_id, session_id, refresh.pending)
+                    .await;
                 return;
             }
         };
         let Some(dir) = self.forks_dir.clone() else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         let snapshot = handoff::snapshot_path(&dir, session_id);
         let Some(provider) = self.provider(session.provider_id) else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
             self.mark_refresh_failed(multi_id, session_id);
-            self.dispatch_pending(multi_id, session_id, refresh.pending);
+            self.dispatch_pending(multi_id, session_id, refresh.pending)
+                .await;
             return;
         };
         // Hide the old conversation from imports from the swap until its delete (in memory only:
@@ -2781,9 +3202,10 @@ impl SessionManager {
             })
             .unwrap_or_default();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_shared = team_preamble(&roster, scratchpad.as_deref());
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
+        session.checks_announced = true;
         session.usage.context_tokens_used = 0;
         let (computer_use, guest_reviews) = self
             .dormant
@@ -2801,7 +3223,7 @@ impl SessionManager {
                 provider,
                 next_seq,
                 handoff: Some(handoff::mention(&snapshot)),
-                team_shared: Some(team_shared),
+                team_rules: Some(team_rules),
                 computer_use,
                 team: Some((self.team_tx.clone(), generation)),
                 guest_reviews,
@@ -2822,7 +3244,8 @@ impl SessionManager {
                 session_id,
             },
         );
-        self.dispatch_pending(multi_id, session_id, refresh.pending);
+        self.dispatch_pending(multi_id, session_id, refresh.pending)
+            .await;
     }
 
     fn delete_stale_session(
@@ -2933,6 +3356,7 @@ impl SessionManager {
                     match status {
                         SessionStatus::Idle => {
                             member.suppress_broadcasts = false;
+                            member.turn_steers = 0;
                             member.last_active = Some(OffsetDateTime::now_utc());
                             (true, true)
                         }
@@ -2944,10 +3368,10 @@ impl SessionManager {
                     }
                 };
                 if flush_held {
-                    self.release_held(multi_id, session_id);
+                    self.release_held(multi_id, session_id).await;
                 }
                 if should_drain {
-                    self.drain_member(multi_id, session_id);
+                    self.drain_member(multi_id, session_id).await;
                 }
             }
             MemberSignal::Background {
@@ -3008,57 +3432,119 @@ impl SessionManager {
                     return;
                 };
 
-                let mut to_emit = Vec::with_capacity(broadcasts.len());
-                if let Some(team) = self.teams.get_mut(&multi_id) {
-                    let handles = team.handles();
-                    let resolved: Vec<(TargetResolution, &str)> = broadcasts
-                        .iter()
-                        .map(|b| {
-                            let resolution = resolve_targets(&b.targets, &handles, &sender_handle);
-                            if matches!(resolution, TargetResolution::All) && !b.targets.is_empty()
-                            {
-                                tracing::warn!(
-                                    sender = %sender_handle,
-                                    "directed broadcast has no valid target; sending to the whole team"
-                                );
-                            }
-                            (resolution, b.content.as_str())
-                        })
-                        .collect();
-                    for (resolution, content) in &resolved {
-                        let targets = match resolution {
-                            TargetResolution::All => Vec::new(),
-                            TargetResolution::Only(handles) => handles.clone(),
-                            // Nobody: keep the message in the Team feed addressed to the sender.
-                            TargetResolution::Nobody => vec![sender_handle.clone()],
+                for b in broadcasts {
+                    let resolution = {
+                        let Some(team) = self.teams.get(&multi_id) else {
+                            return;
                         };
+                        if team.generation != generation {
+                            return;
+                        }
+                        let resolution =
+                            resolve_targets(&b.targets, &team.handles(), &sender_handle);
+                        if matches!(resolution, TargetResolution::All) && !b.targets.is_empty() {
+                            tracing::warn!(
+                                sender = %sender_handle,
+                                "directed broadcast has no valid target; sending to the whole team"
+                            );
+                        }
+                        resolution
+                    };
+                    let targets = match &resolution {
+                        TargetResolution::All => Vec::new(),
+                        TargetResolution::Only(handles) => handles.clone(),
+                        // Nobody: keep the message in the Team feed addressed to the sender.
+                        TargetResolution::Nobody => vec![sender_handle.clone()],
+                    };
+                    let team_message_id = Uuid::new_v4();
+                    let pending = PendingBroadcast {
+                        team_message_id,
+                        sender_handle: sender_handle.clone(),
+                        targets,
+                        content: b.content.clone(),
+                        digest: None,
+                    };
+                    let team_steer = self.team_steer;
+                    let (tm, can_steer, steered_ids, steered_forwards) = {
+                        let Some(team) = self.teams.get_mut(&multi_id) else {
+                            return;
+                        };
+                        if team.generation != generation {
+                            return;
+                        }
+                        let sender_turn_steers =
+                            team.member(session_id).map(|m| m.turn_steers).unwrap_or(0);
+                        let named_ok = match &resolution {
+                            TargetResolution::Only(handles) => handles.iter().all(|h| {
+                                team.members
+                                    .iter()
+                                    .find(|m| m.handle == *h)
+                                    .is_some_and(|m| !m.suppress_broadcasts)
+                            }),
+                            _ => false,
+                        };
+                        let can_steer = team_steer
+                            && b.steer
+                            && !team.broadcasts_paused
+                            && sender_turn_steers < MAX_TURN_STEERS
+                            && named_ok;
+                        let steered_ids: Vec<SessionId> = if can_steer {
+                            match &resolution {
+                                TargetResolution::Only(handles) => team
+                                    .members
+                                    .iter()
+                                    .filter(|m| {
+                                        m.status == SessionStatus::Streaming
+                                            && handles.contains(&m.handle)
+                                    })
+                                    .map(|m| m.session_id)
+                                    .collect(),
+                                _ => Vec::new(),
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        let delivery = (!steered_ids.is_empty()).then_some(Delivery::Steered);
                         let tm = TeamMessage {
-                            id: Uuid::new_v4(),
+                            id: team_message_id,
                             multi_session_id: multi_id,
                             seq: team.next_team_seq,
                             kind: TeamMessageKind::Broadcast {
                                 sender_handle: sender_handle.clone(),
                                 sender_provider,
-                                targets: targets.clone(),
+                                targets: pending.targets.clone(),
+                                delivery,
                             },
-                            content_text: (*content).to_string(),
+                            content_text: pending.content.clone(),
                             created_at: OffsetDateTime::now_utc().max(source_created_at),
                         };
                         team.next_team_seq += 1;
-                        to_emit.push(tm);
-                        if let Some(m) =
-                            team.members.iter_mut().find(|m| m.session_id == session_id)
-                        {
-                            m.held.push(PendingBroadcast {
-                                sender_handle: sender_handle.clone(),
-                                targets,
-                                content: (*content).to_string(),
-                                digest: None,
-                            });
+                        let mut steered_forwards = Vec::new();
+                        if can_steer {
+                            if let Some(sender) = team.member_mut(session_id) {
+                                sender.turn_steers += 1;
+                            }
+                            let status_summary = team.status_summary();
+                            for sid in &steered_ids {
+                                if let Some(recipient) = team.member_mut(*sid) {
+                                    recipient.dispatch_seq += 1;
+                                    steered_forwards.push((
+                                        *sid,
+                                        ActorCmd::SendBroadcast {
+                                            batch: vec![pending.clone()],
+                                            status_summary: status_summary.clone(),
+                                            dispatch_seq: recipient.dispatch_seq,
+                                            epoch: recipient.interrupt_epoch,
+                                            snapshot: wave_snapshot(),
+                                            steer: true,
+                                            steer_enabled: team_steer,
+                                        },
+                                    ));
+                                }
+                            }
                         }
-                    }
-                }
-                for tm in to_emit {
+                        (tm, can_steer, steered_ids, steered_forwards)
+                    };
                     self.write(WriteOp::InsertTeamMessage(tm.clone()));
                     self.emit(
                         None,
@@ -3067,6 +3553,19 @@ impl SessionManager {
                             message: tm,
                         },
                     );
+                    if can_steer {
+                        for (sid, cmd) in steered_forwards {
+                            self.forward(sid, cmd).await;
+                        }
+                        self.deliver_broadcasts(multi_id, session_id, vec![pending], &steered_ids)
+                            .await;
+                    } else if let Some(m) = self
+                        .teams
+                        .get_mut(&multi_id)
+                        .and_then(|t| t.member_mut(session_id))
+                    {
+                        m.held.push(pending);
+                    }
                 }
             }
             MemberSignal::BroadcastDeferred {
@@ -3133,26 +3632,45 @@ impl SessionManager {
 
     /// Moves a finished member's held broadcasts to their recipients, counts one hop for the
     /// flush, and drains any idle recipients.
-    fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
-        let mut recipients = Vec::new();
-        let mut queued_any = false;
-        let mut hit_cap = None;
-        if let Some(team) = self.teams.get_mut(&multi_id) {
+    async fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
+        let held = {
+            let Some(team) = self.teams.get_mut(&multi_id) else {
+                return;
+            };
             let Some(sender_member) = team.member_mut(sender) else {
                 return;
             };
-            let held = std::mem::take(&mut sender_member.held);
-            if held.is_empty() {
-                return;
-            }
+            std::mem::take(&mut sender_member.held)
+        };
+        self.deliver_broadcasts(multi_id, sender, held, &[]).await;
+    }
+
+    /// Queues broadcasts to every matching recipient except `sender` and `skip`, counts one hop
+    /// when anything was queued, and drains idle recipients unless paused or at the hop cap.
+    async fn deliver_broadcasts(
+        &mut self,
+        multi_id: MultiSessionId,
+        sender: SessionId,
+        items: Vec<PendingBroadcast>,
+        skip: &[SessionId],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let mut recipients = Vec::new();
+        let mut queued_any = false;
+        let mut hit_cap = None;
+        let max_hops = self.max_broadcast_hops;
+        if let Some(team) = self.teams.get_mut(&multi_id) {
             for m in &mut team.members {
                 if m.session_id == sender
+                    || skip.contains(&m.session_id)
                     || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
                 {
                     continue;
                 }
                 let mut queued_here = false;
-                for b in &held {
+                for b in &items {
                     if !b.targets.is_empty() && !b.targets.contains(&m.handle) {
                         continue;
                     }
@@ -3167,11 +3685,11 @@ impl SessionManager {
                 }
             }
             if queued_any && !team.broadcasts_paused {
-                if team.consecutive_hops >= self.max_broadcast_hops {
+                if max_hops.is_some_and(|cap| team.consecutive_hops >= cap) {
                     team.broadcasts_paused = true;
                     hit_cap = Some(team.consecutive_hops);
                 } else {
-                    team.consecutive_hops += 1;
+                    team.consecutive_hops = team.consecutive_hops.saturating_add(1);
                 }
             }
         }
@@ -3192,13 +3710,18 @@ impl SessionManager {
                 .get(&multi_id)
                 .is_some_and(|t| !t.broadcasts_paused)
         {
-            self.drain_wave(multi_id, &recipients);
+            self.drain_wave(multi_id, &recipients, false).await;
         }
     }
 
     /// Drains a wave of `Idle` recipients, marking them `Streaming` before snapshotting the team
     /// status header so teammates in the same wave see accurate statuses.
-    fn drain_wave(&mut self, multi_id: MultiSessionId, session_ids: &[SessionId]) {
+    async fn drain_wave(
+        &mut self,
+        multi_id: MultiSessionId,
+        session_ids: &[SessionId],
+        force_broadcasts: bool,
+    ) {
         enum Next {
             User {
                 sid: SessionId,
@@ -3219,6 +3742,7 @@ impl SessionManager {
         }
         let dir_ready = self.forks_dir.is_some();
         let now = OffsetDateTime::now_utc();
+        let team_steer = self.team_steer;
         let (planned, status_summary) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
@@ -3241,6 +3765,7 @@ impl SessionManager {
                         planned.push(Next::Refresh {
                             sid,
                             pending: PendingDispatch::User {
+                                team_message_id: msg.team_message_id,
                                 text: msg.text,
                                 delivery: Some(Delivery::Queued),
                                 context: msg.context,
@@ -3257,7 +3782,7 @@ impl SessionManager {
                             epoch: member.interrupt_epoch,
                         });
                     }
-                } else if !paused && !member.queued_broadcasts.is_empty() {
+                } else if (force_broadcasts || !paused) && !member.queued_broadcasts.is_empty() {
                     let batch: Vec<PendingBroadcast> = member.queued_broadcasts.drain(..).collect();
                     let refresh = refresh_needed(member, dir_ready, now);
                     member.dispatch_seq += 1;
@@ -3297,6 +3822,7 @@ impl SessionManager {
                     self.forward(
                         sid,
                         ActorCmd::SendTeamUser {
+                            team_message_id: msg.team_message_id,
                             text: msg.text,
                             delivery: Some(Delivery::Queued),
                             context: msg.context,
@@ -3304,7 +3830,8 @@ impl SessionManager {
                             epoch,
                             snapshot: wave.clone(),
                         },
-                    );
+                    )
+                    .await;
                 }
                 Next::Broadcast {
                     sid,
@@ -3320,15 +3847,18 @@ impl SessionManager {
                             dispatch_seq,
                             epoch,
                             snapshot: wave.clone(),
+                            steer: false,
+                            steer_enabled: team_steer,
                         },
-                    );
+                    )
+                    .await;
                 }
-                Next::Refresh { sid, pending } => self.start_refresh(multi_id, sid, pending),
+                Next::Refresh { sid, pending } => self.start_refresh(multi_id, sid, pending).await,
             }
         }
     }
 
-    fn start_refresh(
+    async fn start_refresh(
         &mut self,
         multi_id: MultiSessionId,
         session_id: SessionId,
@@ -3347,15 +3877,15 @@ impl SessionManager {
             return;
         };
         let Some(provider) = self.provider(provider_id) else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let Some(dir) = self.forks_dir.clone() else {
-            self.dispatch_pending(multi_id, session_id, pending);
+            self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
         let run = self.next_refresh_run;
@@ -3410,7 +3940,7 @@ impl SessionManager {
         );
     }
 
-    fn dispatch_pending(
+    async fn dispatch_pending(
         &mut self,
         multi_id: MultiSessionId,
         session_id: SessionId,
@@ -3435,6 +3965,7 @@ impl SessionManager {
         };
         match pending {
             PendingDispatch::User {
+                team_message_id,
                 text,
                 delivery,
                 context,
@@ -3444,6 +3975,7 @@ impl SessionManager {
                 self.forward(
                     session_id,
                     ActorCmd::SendTeamUser {
+                        team_message_id,
                         text,
                         delivery,
                         context,
@@ -3451,13 +3983,15 @@ impl SessionManager {
                         epoch,
                         snapshot: wave_snapshot(),
                     },
-                );
+                )
+                .await;
             }
             PendingDispatch::Broadcast {
                 batch,
                 dispatch_seq,
                 epoch,
             } => {
+                let steer_enabled = self.team_steer;
                 self.forward(
                     session_id,
                     ActorCmd::SendBroadcast {
@@ -3466,17 +4000,20 @@ impl SessionManager {
                         dispatch_seq,
                         epoch,
                         snapshot: wave_snapshot(),
+                        steer: false,
+                        steer_enabled,
                     },
-                );
+                )
+                .await;
             }
         }
     }
 
-    fn drain_member(&mut self, multi_id: MultiSessionId, session_id: SessionId) {
-        self.drain_wave(multi_id, &[session_id]);
+    async fn drain_member(&mut self, multi_id: MultiSessionId, session_id: SessionId) {
+        self.drain_wave(multi_id, &[session_id], false).await;
     }
 
-    fn interrupt_multi_all(&mut self, multi_id: MultiSessionId) {
+    async fn interrupt_multi_all(&mut self, multi_id: MultiSessionId) {
         let Some(team) = self.teams.get_mut(&multi_id) else {
             return;
         };
@@ -3520,14 +4057,14 @@ impl SessionManager {
         }
         for sid in to_interrupt {
             if self.live.get(&sid).is_some_and(|a| !a.tx.is_closed()) {
-                self.forward(sid, ActorCmd::Interrupt);
+                self.forward(sid, ActorCmd::Interrupt).await;
             } else {
                 self.live.remove(&sid);
             }
         }
     }
 
-    fn resume_multi_broadcasts(&mut self, multi_id: MultiSessionId) {
+    async fn resume_multi_broadcasts(&mut self, multi_id: MultiSessionId) {
         let (was_paused, idle_members): (bool, Vec<SessionId>) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
@@ -3552,7 +4089,7 @@ impl SessionManager {
                 },
             );
         }
-        self.drain_wave(multi_id, &idle_members);
+        self.drain_wave(multi_id, &idle_members, false).await;
     }
 
     fn rename_multi(&mut self, multi_id: MultiSessionId, title: String) {
@@ -3670,7 +4207,13 @@ impl SessionManager {
             })
             .await;
         }
-        self.emit(None, AppEventKind::MultiDeleted { multi_id });
+        self.emit(
+            None,
+            AppEventKind::MultiDeleted {
+                multi_id,
+                members: member_ids,
+            },
+        );
     }
 }
 
@@ -3790,6 +4333,7 @@ fn imported_rows(
             created_at: m.created_at,
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         })
         .collect();
     let origin = match provider_id {
@@ -3819,6 +4363,9 @@ fn imported_rows(
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
         usage: imp.usage,
         created_at: imp.created_at,
         updated_at: imp.updated_at,
@@ -3864,6 +4411,7 @@ mod tests {
             dispatch_seq: 0,
             interrupt_epoch: 0,
             suppress_broadcasts: false,
+            turn_steers: 0,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),

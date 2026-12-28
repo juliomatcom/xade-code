@@ -201,6 +201,19 @@ impl App {
         self.pending_new_window = None;
     }
 
+    /// Opens a check's multi-line script in an in-memory `.sh` window, focusing it when the same
+    /// script is already open and untouched.
+    pub fn open_script_in_new_window(&mut self, name: String, script: String) {
+        if let Some(id) = self.editors.find_scratch(&name, &script) {
+            self.focus(WindowKind::Editor(id));
+            return;
+        }
+        self.request_new_window(None);
+        let id = self.editors.create_scratch(name, script);
+        self.focus(WindowKind::Editor(id));
+        self.pending_new_window = None;
+    }
+
     /// Like `open_path`, then scrolls the text to the 1-based `line` once it is on screen: now
     /// for a window already open, after the read for one still loading.
     pub fn open_path_at(&mut self, path: PathBuf, line: Option<usize>) {
@@ -588,7 +601,7 @@ impl App {
         self.save_windows();
     }
 
-    /// Lists a session or multi-session folder's files in the background for `@` autocomplete.
+    /// Lists a session or multi-session folder's files in the background for `#` autocomplete.
     pub fn index_files_for(&mut self, target: WindowKind) {
         let root = match target {
             WindowKind::Session(id) => {
@@ -818,6 +831,8 @@ impl App {
             .and_then(|p| p.parent())
             .map_or(dir, |p| p.to_path_buf());
         let bridge = self.bridge.clone();
+        let format = self.config.format_markdown_on_save;
+        let memory_dir = self.memory_dir.clone();
         self.rt.spawn(async move {
             let path = match known {
                 Some(p) => p,
@@ -842,10 +857,28 @@ impl App {
                 }
             };
             let target = path.clone();
-            let written =
-                tokio::task::spawn_blocking(move || editor::write_atomic(&target, &text)).await;
+            let written = tokio::task::spawn_blocking(move || {
+                // Memory files have a line format of their own.
+                let memory = target.parent().map(file_tree::normalize_path)
+                    == Some(file_tree::normalize_path(&memory_dir));
+                let (formatted, format_error) = if format && !memory {
+                    match editor::format_for_save(&target, &text) {
+                        Ok(formatted) => (formatted, None),
+                        Err(e) => (None, Some(e)),
+                    }
+                } else {
+                    (None, None)
+                };
+                editor::write_atomic(&target, formatted.as_deref().unwrap_or(&text))?;
+                Ok::<_, std::io::Error>((formatted, format_error))
+            })
+            .await;
             let outcome = match written {
-                Ok(Ok(())) => SaveOutcome::Saved(path),
+                Ok(Ok((formatted, format_error))) => SaveOutcome::Saved {
+                    path,
+                    formatted,
+                    format_error,
+                },
                 Ok(Err(e)) => SaveOutcome::Failed(e.to_string()),
                 Err(e) => SaveOutcome::Failed(e.to_string()),
             };
@@ -864,8 +897,16 @@ impl App {
         vm.busy = false;
         let close = std::mem::take(&mut vm.close_after_save);
         match outcome {
-            SaveOutcome::Saved(path) => {
+            SaveOutcome::Saved {
+                path,
+                formatted,
+                format_error,
+            } => {
+                // Text typed since then stays; its next save formats it.
                 if vm.revision == revision {
+                    if let Some(text) = formatted {
+                        vm.apply_formatted(&self.bridge.ctx, &text);
+                    }
                     vm.dirty = false;
                 }
                 vm.disk_mtime = editor::mtime(&path);
@@ -873,6 +914,9 @@ impl App {
                 vm.path = Some(path.clone());
                 if close && !vm.dirty {
                     self.close_editor(id);
+                }
+                if let Some(e) = format_error {
+                    self.report(ErrorReport::new(crate::i18n::t().app.err_format_file, e));
                 }
                 self.refresh_memory(&path);
                 // A save may be the first change in a nested repo, or a new repo's first file.
@@ -888,6 +932,11 @@ impl App {
                         }
                     }
                     self.resolve_repo(dir, None, None);
+                }
+                let root = workspace_root_containing(&self.home.workspaces, &self.sessions, &path)
+                    .or_else(|| path.parent().map(Path::to_path_buf));
+                if let Some(root) = root {
+                    self.note_workspace_edit(root, OffsetDateTime::now_utc());
                 }
             }
             SaveOutcome::Cancelled => {}

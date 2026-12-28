@@ -12,7 +12,7 @@ mod typing_tests;
 pub(crate) mod voice;
 
 use controls::{attach_button, controls};
-pub(crate) use controls::{effort_choices, effort_label};
+pub(crate) use controls::{checks_switch, effort_choices, effort_label};
 pub use mention_popup::{append_mentions, insert_mentions};
 pub(crate) use mention_popup::{
     show_for as mention_popup_show_for, start_for as mention_popup_start_for,
@@ -61,7 +61,7 @@ const CONTROLS_GAP: i8 = 4;
 pub struct ComposerOut {
     /// The attach button was clicked.
     pub attach: bool,
-    /// The `@` popup is open and needs the folder's file list.
+    /// The `#` popup is open and needs the folder's file list.
     pub index: bool,
     /// An image pasted from the clipboard, still to be encoded and saved.
     pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
@@ -568,6 +568,11 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge: &crate::app::Bridge::for_test(),
+            take_local_prints: false,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],
@@ -628,6 +633,11 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge: &crate::app::Bridge::for_test(),
+            take_local_prints: false,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],
@@ -808,6 +818,11 @@ mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let env = Env {
                 presnap: None,
+                workspace_last_edit: None,
+                app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                checks_loading: false,
+                bridge: &crate::app::Bridge::for_test(),
+                take_local_prints: false,
                 cmd_tx: &tx,
                 providers: &[],
                 fork_targets: &[],
@@ -908,6 +923,11 @@ mod tests {
                     let media = Default::default();
                     let env = Env {
                         presnap: None,
+                        workspace_last_edit: None,
+                        app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+                        checks_loading: false,
+                        bridge: &crate::app::Bridge::for_test(),
+                        take_local_prints: false,
                         cmd_tx: &queue.tx,
                         providers: &[],
                         fork_targets: &[],
@@ -950,6 +970,23 @@ mod tests {
         );
         assert!(rx.try_recv().is_err(), "and only that one");
         assert_eq!(harness.state().vm.queued, ["first"]);
+    }
+
+    #[test]
+    fn the_checks_switch_toggles_checks_and_sends_the_command() {
+        use egui_kittest::kittest::Queryable;
+        let t = &crate::i18n::t().chat;
+        let (mut harness, mut rx) = queue(SessionStatus::Idle);
+        assert!(harness.query_by_label(t.checks_switch_on_tip).is_some());
+        harness.get_by_label(t.checks_switch_on_tip).click();
+        harness.run_steps(2);
+        assert!(!harness.state().vm.session.checks_enabled);
+        assert!(harness.query_by_label(t.checks_switch_off_tip).is_some());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ManagerCmd::SetChecksEnabled { session_id, on: false })
+                if session_id == harness.state().vm.session.id
+        ));
     }
 
     #[test]
@@ -1007,6 +1044,11 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge: &crate::app::Bridge::for_test(),
+            take_local_prints: false,
             cmd_tx: &tx,
             providers: &[],
             fork_targets: &[],

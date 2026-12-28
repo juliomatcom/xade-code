@@ -45,10 +45,33 @@ pub fn check_disk(job: DiskJob) -> Option<(EditorId, SystemTime, DiskChange)> {
 }
 
 pub enum SaveOutcome {
-    Saved(PathBuf),
+    Saved {
+        path: PathBuf,
+        /// The text written, when formatting changed it.
+        formatted: Option<String>,
+        /// Why the text could not be formatted; it was written as typed.
+        format_error: Option<String>,
+    },
     /// The save dialog was dismissed.
     Cancelled,
     Failed(String),
+}
+
+/// Formats the lines of a Markdown `text` that differ from the file at `path` (all of them when
+/// there is none): `None` when nothing changes or it is not Markdown.
+pub fn format_for_save(path: &Path, text: &str) -> Result<Option<String>, String> {
+    if !xade_tools::is_markdown_path(path) {
+        return Ok(None);
+    }
+    let before = match std::fs::read_to_string(path) {
+        Ok(before) => before,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Without it the changed lines are unknown.
+        Err(e) => return Err(e.to_string()),
+    };
+    let formatted =
+        xade_tools::format_markdown_changes(&before, text).map_err(|e| e.to_string())?;
+    Ok((formatted != text).then_some(formatted))
 }
 
 pub fn mtime(path: &Path) -> Option<SystemTime> {
@@ -128,10 +151,13 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
     })?;
+    // Unique per call: two threads saving the same file must not share a temp file.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(format!(
-        ".{}.xade-{}.tmp",
+        ".{}.xade-{}-{}.tmp",
         name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let write = || -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
@@ -155,6 +181,20 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_from_several_threads_never_fails() {
+        let dir = std::env::temp_dir().join(format!("xade-disk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| (0..20).for_each(|_| write_atomic(&path, "text").unwrap()));
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "text");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn write_atomic_keeps_a_symlink_and_updates_its_target() {

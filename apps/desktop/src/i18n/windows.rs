@@ -38,6 +38,10 @@ pub struct Strings {
     pub session_untitled: &'static str,
     /// Close tooltip of a session window.
     pub session_close: &'static str,
+    /// Title of a preview window whose preview has no title.
+    pub preview_title: &'static str,
+    /// Close tooltip of a preview window.
+    pub preview_close: &'static str,
     /// Tooltip of the session title, which a click renames.
     pub session_rename_tip: &'static str,
     /// Shown while a fork is being prepared.
@@ -354,6 +358,7 @@ pub struct Strings {
     pub menu_stop_turn: &'static str,
     /// Sessions submenu: toggle auto mode.
     pub menu_toggle_auto: &'static str,
+    pub menu_toggle_checks: &'static str,
     /// Sessions submenu: start or stop voice input.
     pub menu_toggle_voice: &'static str,
     /// Sessions menu: fork the focused session.
@@ -396,6 +401,12 @@ pub struct Strings {
     pub menu_prev_window: &'static str,
     /// View submenu: close window.
     pub menu_close_window: &'static str,
+    /// View submenu: make the text larger.
+    pub menu_zoom_in: &'static str,
+    /// View submenu: make the text smaller.
+    pub menu_zoom_out: &'static str,
+    /// View submenu: reset the text size.
+    pub menu_zoom_reset: &'static str,
     /// Memory submenu: global memory.
     pub menu_global_memory: &'static str,
     /// Memory submenu: workspace memory.
@@ -732,7 +743,7 @@ pub struct Strings {
     pub multi_to_handle: fn(&str) -> String,
     /// Feed label of a member's broadcast.
     pub multi_to_team: fn(&str) -> String,
-    /// Feed label of a member's broadcast to specific teammates (sender, `#a, #b`).
+    /// Feed label of a member's broadcast to specific teammates (sender, `@a, @b`).
     pub multi_to_members: fn(&str, &str) -> String,
     /// Badge of a broadcast between models.
     pub multi_model_to_model: &'static str,
@@ -995,6 +1006,8 @@ pub const EN: Strings = Strings {
     session_agent_fallback: "agent",
     session_untitled: "New session",
     session_close: "Close session",
+    preview_title: "Preview",
+    preview_close: "Close preview",
     session_rename_tip: "Click to rename",
     session_fork_preparing: "Preparing fork\u{2026}",
     session_fork_empty: "Nothing to fork yet",
@@ -1155,6 +1168,7 @@ pub const EN: Strings = Strings {
     menu_refresh_sessions: "Refresh Sessions",
     menu_stop_turn: "Stop Turn",
     menu_toggle_auto: "Toggle Auto Mode",
+    menu_toggle_checks: "Toggle Checks",
     menu_toggle_voice: "Dictate",
     menu_fork_session: "Fork session",
     menu_promote_multi: "Continue as Multi-Session",
@@ -1176,6 +1190,9 @@ pub const EN: Strings = Strings {
     menu_next_window: "Next Window",
     menu_prev_window: "Previous Window",
     menu_close_window: "Close Window",
+    menu_zoom_in: "Zoom In",
+    menu_zoom_out: "Zoom Out",
+    menu_zoom_reset: "Reset Zoom",
     menu_global_memory: "Global memory",
     menu_workspace_memory: "Workspace memory",
     menu_workspace_memory_tip: "Select a workspace in the sidebar first.",
@@ -1324,7 +1341,7 @@ pub const EN: Strings = Strings {
     mm_title_hint: "Optional (derived from first message if empty)",
     mm_members: "Team members",
     mm_col_handle: "Handle",
-    mm_handle_tip: "Rename this member: its handle, for #handle: messages and broadcasts. Blank keeps the generated one.",
+    mm_handle_tip: "Rename this member: its handle, for @handle: messages and broadcasts. Blank keeps the generated one.",
     mm_col_provider: "Provider",
     mm_col_model: "Model",
     mm_col_thinking: "Thinking",
@@ -1343,7 +1360,7 @@ pub const EN: Strings = Strings {
     },
     multi_context_refreshed: "Context refreshed",
     multi_awaiting: "Awaiting approval:",
-    multi_review: |handle| format!("Review #{handle}"),
+    multi_review: |handle| format!("Review @{handle}"),
     multi_close: "Close multi-session",
     multi_edit_team: "Edit team",
     multi_edit_team_tip: "Members, instructions and memory",
@@ -1360,19 +1377,19 @@ pub const EN: Strings = Strings {
     multi_thinking_tip: "Thinking",
     multi_stop: "Stop",
     multi_member_menu: "Model, thinking and auto mode",
-    multi_team_ready: "Your team is ready. Send a prompt to everyone, or address one model with #handle: message.",
+    multi_team_ready: "Your team is ready. Send a prompt to everyone, or address one model with @handle: message.",
     welcome_single: |cli| format!("{cli} is ready. What are we building?"),
     multi_responding: "responding\u{2026}",
     multi_thinking_tokens: |n| format!("Thinking\u{2026} ~{n} tokens"),
     multi_to_all: "To: All",
-    multi_to_handle: |handle| format!("To: #{handle}"),
-    multi_to_team: |handle| format!("#{handle} \u{2192} Team"),
-    multi_to_members: |sender, targets| format!("#{sender} \u{2192} {targets}"),
+    multi_to_handle: |handle| format!("To: @{handle}"),
+    multi_to_team: |handle| format!("@{handle} \u{2192} Team"),
+    multi_to_members: |sender, targets| format!("@{sender} \u{2192} {targets}"),
     multi_model_to_model: "Model-to-model",
-    multi_hint_busy: |keys| format!("Message all models or #handle: ({keys})"),
-    multi_hint_busy_to: |handle, keys| format!("Message #{handle} ({keys})"),
-    multi_hint_send: |key| format!("Message all models or #handle: ({key} to send)"),
-    multi_hint_send_to: |handle, key| format!("Message #{handle} ({key} to send)"),
+    multi_hint_busy: |keys| format!("Message all models or @handle: ({keys})"),
+    multi_hint_busy_to: |handle, keys| format!("Message @{handle} ({keys})"),
+    multi_hint_send: |key| format!("Message all models or @handle: ({key} to send)"),
+    multi_hint_send_to: |handle, key| format!("Message @{handle} ({key} to send)"),
     multi_stop_all: "All",
     multi_stop_all_tip: "Stop all running models and clear queued broadcasts",
     multi_target_not_running: "Target model is not running",

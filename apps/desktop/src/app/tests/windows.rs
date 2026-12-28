@@ -302,7 +302,7 @@ fn closing_the_window_waits_for_shutdown_without_panicking() {
         }
     });
     let started = Instant::now();
-    eframe::App::on_exit(&mut app);
+    app.shut_down();
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "did not wait for the ack"
@@ -345,7 +345,7 @@ fn a_close_waits_behind_the_overlay_until_the_sessions_end() {
         assert!(!quit_frame(&mut app, &ctx, drawn, true).contains(&CancelClose));
         // The wait is over, so `on_exit` asks for no second one.
         while cmds.try_recv().is_ok() {}
-        eframe::App::on_exit(&mut app);
+        app.shut_down();
         assert!(cmds.try_recv().is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -382,7 +382,7 @@ fn a_file_gets_its_window_before_it_is_read_and_cannot_be_saved_until_then() {
 fn dirty_close_asks_and_each_choice_acts() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
-    let path = dir.join("a.md");
+    let path = dir.join("a.txt");
     let make = |app: &mut App, dirty: bool| {
         let id = app.editors.create(Some(path.clone()), "x".into());
         app.editors.map.get_mut(&id).unwrap().dirty = dirty;
@@ -1152,6 +1152,159 @@ fn a_layout_saved_as_blast_radius_restores_the_changes_review_without_analyzing(
 }
 
 #[test]
+fn preview_windows_focus_existing_and_close_with_their_owner() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    let sid = SessionId::new();
+    let owner = ShaderOwner::Session(sid);
+    let picture = |name: &str| crate::windows::preview::PreviewContent::Picture {
+        owner,
+        title: name.into(),
+        current: crate::chat::media::MediaKey::Url(format!("https://example.invalid/{name}.png")),
+        before_after: None,
+    };
+    let first = app.open_preview(picture("a"));
+    assert_eq!(
+        app.open_preview(picture("a")),
+        first,
+        "same preview focuses"
+    );
+    assert_eq!(app.previews.len(), 1);
+    assert_eq!(
+        app.layout
+            .all_kinds()
+            .filter(|k| matches!(k, WindowKind::Preview(_)))
+            .count(),
+        1
+    );
+    assert_eq!(app.focused(), Some(WindowKind::Preview(first)));
+    let second = app.open_preview(picture("b"));
+    assert_ne!(first, second, "any number of previews can be open");
+    assert_eq!(app.previews.len(), 2);
+    assert_eq!(app.open_preview(picture("a")), first);
+    assert_eq!(app.focused(), Some(WindowKind::Preview(first)));
+    // Closing the owner session window closes every preview it owns.
+    app.close_session(sid);
+    assert!(app.previews.is_empty());
+    assert!(!app
+        .layout
+        .all_kinds()
+        .any(|k| matches!(k, WindowKind::Preview(_))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_a_canvas_preview_window_returns_the_live_card_and_previews_are_not_saved() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let file = crate::windows::saved::path(&dir.join("settings.json"));
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    app.windows_file = Some(file.clone());
+    let sid = SessionId::new();
+    let owner = ShaderOwner::Session(sid);
+    let hash = 4242u64;
+    let card = crate::chat::canvas::live::LiveCardKey::new(owner, hash);
+    let content = crate::windows::preview::PreviewContent::Canvas {
+        owner,
+        title: "Demo".into(),
+        source: "<p>hi</p>".into(),
+        source_hash: hash,
+    };
+    app.add_window(WindowKind::Session(sid));
+    let saved = wait_for_layout(&file, |l| !l.panes.is_empty());
+    assert_eq!(saved.panes[0].tabs, vec![Saved::Session(sid)]);
+    let id = app.open_preview(content);
+    assert!(app.media.canvases.live.preview_open(card));
+    // A preview is never written to windows.txt.
+    app.save_windows();
+    let saved = wait_for_layout(&file, |l| l.panes[0].tabs == vec![Saved::Session(sid)]);
+    assert_eq!(saved.panes[0].tabs, vec![Saved::Session(sid)]);
+    app.close_preview_window(id);
+    assert!(!app.media.canvases.live.preview_open(card));
+    assert!(app.previews.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_canvas_preview_keeps_the_last_live_picture_and_closes_with_its_owner() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    let sid = SessionId::new();
+    let owner = ShaderOwner::Session(sid);
+    let hash = 9191u64;
+    let card = crate::chat::canvas::live::LiveCardKey::new(owner, hash);
+    let key = crate::chat::canvas::snapshot_key(hash, ctx.pixels_per_point());
+    let image = std::sync::Arc::new(egui::ColorImage::filled([8, 5], egui::Color32::RED));
+    app.media
+        .canvases
+        .live
+        .simulate_live_for_test(&ctx, owner, key, image);
+    let id = app.open_preview(crate::windows::preview::PreviewContent::Canvas {
+        owner,
+        title: "Demo".into(),
+        source: "<p>hi</p>".into(),
+        source_hash: hash,
+    });
+    assert!(app.media.canvases.live.preview_open(card));
+    assert!(
+        matches!(
+            app.media.canvases.snapshot_state(&key),
+            Some(crate::chat::media::MediaState::Ready { .. })
+        ),
+        "the chat card keeps the last live picture"
+    );
+    app.close_session(sid);
+    assert!(app.previews.is_empty());
+    assert!(!app.window_exists(WindowKind::Preview(id)));
+    assert!(!app.media.canvases.live.preview_open(card));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refocusing_a_pair_preview_opens_the_currently_selected_side() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("xade-app-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+    let owner = ShaderOwner::Session(SessionId::new());
+    let before = crate::chat::media::MediaKey::Url("https://example.invalid/before.png".into());
+    let after = crate::chat::media::MediaKey::Url("https://example.invalid/after.png".into());
+    let pair =
+        |current: crate::chat::media::MediaKey| crate::windows::preview::PreviewContent::Picture {
+            owner,
+            title: "pair".into(),
+            current,
+            before_after: Some((before.clone(), after.clone())),
+        };
+    let id = app.open_preview(pair(before.clone()));
+    assert_eq!(app.previews[&id].content, pair(before.clone()));
+    assert_eq!(app.open_preview(pair(after.clone())), id);
+    assert_eq!(
+        app.previews[&id].content,
+        pair(after.clone()),
+        "the existing window switches to the card's newly selected side"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn each_changes_review_is_a_window_of_its_own_like_a_shell() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -1544,5 +1697,71 @@ fn restored_chats_loading_later_keep_the_selected_tab_and_pane() {
     assert_eq!(active(0), Some(kind(0)));
     assert_eq!(app.focused(), Some(kind(2)));
     assert!(app.sessions[&rows[2].id].focus_input);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The text of one drawn frame.
+fn drawn_text(app: &mut App, ctx: &egui::Context) -> String {
+    fn walk(shape: &egui::Shape, out: &mut String) {
+        match shape {
+            egui::Shape::Text(t) => out.extend([t.galley.text(), "\n"]),
+            egui::Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let mut frame = ctx.run_ui(input, |ui| app.draw(ui));
+    frame.textures_delta.clear();
+    let mut out = String::new();
+    frame.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn a_session_still_loading_has_its_tab_and_leaves_no_trace_when_closed_or_failed() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    let event = |id, kind| {
+        UiMsg::App(Box::new(AppEvent {
+            session_id: Some(id),
+            kind,
+        }))
+    };
+    let id = SessionId::new();
+    app.open_session(id);
+    assert_eq!(open_kinds(&app), vec![WindowKind::Session(id)]);
+    drawn_text(&mut app, &ctx);
+    let text = drawn_text(&mut app, &ctx);
+    assert!(text.contains(crate::i18n::EN.app.loading), "{text}");
+    let hidden = crate::i18n::EN.workspace.workspace_opening_session;
+    assert!(!text.contains(hidden), "{text}");
+
+    // Closed while loading: the history arriving afterwards does not reopen the tab.
+    app.close_session(id);
+    let mut session = new_session_row();
+    session.id = id;
+    app.on_msg(event(
+        id,
+        AppEventKind::SessionOpened {
+            session,
+            messages: Vec::new(),
+        },
+    ));
+    assert!(open_kinds(&app).is_empty());
+    assert!(!app.sessions.contains_key(&id));
+
+    // A failed open takes its loading tab with it.
+    app.open_session(id);
+    app.on_msg(event(id, AppEventKind::Error("not found".into())));
+    assert!(open_kinds(&app).is_empty());
+    assert!(app.errors.current().is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }

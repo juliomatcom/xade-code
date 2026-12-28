@@ -97,6 +97,7 @@ pub enum UiMsg {
     RewindLogLoaded {
         session: SessionId,
         log: Vec<crate::chat::rewind_store::StoredTurn>,
+        turn_files: Vec<(uuid::Uuid, crate::chat::turn_files::TurnChanges)>,
     },
     /// What rewinding would do, for the dialog.
     RewindPlanned {
@@ -113,7 +114,7 @@ pub enum UiMsg {
         message_id: uuid::Uuid,
         report: crate::chat::turn_files::RewindReport,
     },
-    /// What a finished turn changed, for the card after message `anchor`.
+    /// A finished turn's anchored changes, with its record when stored.
     TurnFiles {
         session: SessionId,
         anchor: uuid::Uuid,
@@ -122,6 +123,52 @@ pub enum UiMsg {
         stored: Option<crate::chat::rewind_store::StoredTurn>,
         /// The tree as the turn ended: where the next turn starts.
         next_base: Option<crate::chat::turn_files::Snapshot>,
+    },
+    /// Local check reruns stored for a session.
+    LocalCheckRuns {
+        session: SessionId,
+        runs: Vec<xade_core::LocalCheckRun>,
+    },
+    /// Completed turns' models for a session.
+    TurnModels {
+        session: SessionId,
+        models: Vec<xade_core::TurnModel>,
+    },
+    /// A local check run finished, was cancelled or could not run.
+    LocalCheckDone {
+        session: SessionId,
+        id: String,
+        report: crate::app::local_check::LocalCheckReport,
+    },
+    /// A recognized check's two tree prints finished; the pass stores `after` when unchanged.
+    CheckPrint {
+        session: SessionId,
+        tool_use_id: String,
+        root: PathBuf,
+        taken_at: OffsetDateTime,
+        /// When the check's tool call started; a late "before" print stores nothing when an
+        /// edit was recorded after this.
+        call_started_at: OffsetDateTime,
+        /// The "before" print was still running when the tool result arrived.
+        late: bool,
+        before: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+        after: Result<xade_proof::TreePrint, xade_proof::PrintError>,
+    },
+    /// The git branch of a recognized check's folder, resolved off the UI thread.
+    CheckBranch {
+        session: SessionId,
+        tool_use_id: String,
+        branch: Option<String>,
+    },
+    /// The newest edit time found in a workspace after a turn's file changes.
+    WorkspaceEditTime {
+        root: PathBuf,
+        at: xade_proof::LastEdit,
+    },
+    /// A tree print attempt for `root` finished (the first result ends loading).
+    TreePrintDone {
+        root: PathBuf,
+        at: xade_proof::LastEdit,
     },
     /// The repo around `dir`, if any, found off the UI thread. `workspace_id` is the workspace
     /// the folder is in; `session` follows the repo when an agent's edit started the lookup.
@@ -221,7 +268,7 @@ pub enum UiMsg {
         roots: Vec<PathBuf>,
         files: Vec<Vec<String>>,
     },
-    /// A session or multi-session folder's file list for `@` autocomplete.
+    /// A session or multi-session folder's file list for `#` autocomplete.
     Files {
         target: WindowKind,
         files: Vec<String>,
@@ -250,6 +297,20 @@ pub enum UiMsg {
         id: EditorId,
         done: Box<editor::Highlighted>,
     },
+    /// The text at HEAD an editor's change marks compare with, from load `gen`.
+    HeadBase {
+        id: EditorId,
+        gen: u64,
+        base: Box<editor::marks::HeadBase>,
+    },
+    /// An editor's change marks for its text at `revision` against the base of load `gen`;
+    /// `None` when the comparison ran out of time.
+    ChangeMarks {
+        id: EditorId,
+        gen: u64,
+        revision: u64,
+        marks: Option<Vec<editor::marks::LineMark>>,
+    },
     /// A poll of the open files finished; holds only the ones whose mtime changed.
     EditorsChecked(Vec<(EditorId, SystemTime, editor::DiskChange)>),
     /// A poll of `settings.json` finished; `loaded` is the parsed file (and its error) when the
@@ -269,6 +330,11 @@ pub enum UiMsg {
     /// The picture behind windows is ready, or why it is not.
     BackgroundLoaded {
         request: Box<crate::settings::background::Request>,
+        result: Result<egui::ColorImage, String>,
+    },
+    /// The small picture of a theme preview (`background::preview_key`) is ready, or why not.
+    ThemePreviewLoaded {
+        key: u64,
         result: Result<egui::ColorImage, String>,
     },
     /// The sessions ended after a quit, or `SHUTDOWN_LIMIT` passed.
@@ -340,6 +406,15 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        Self {
+            tx,
+            ctx: egui::Context::default(),
+        }
+    }
+
     pub fn send(&self, msg: UiMsg) {
         let _ = self.tx.send(msg);
         self.ctx.request_repaint();

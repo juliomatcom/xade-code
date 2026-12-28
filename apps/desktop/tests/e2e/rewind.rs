@@ -4,6 +4,7 @@
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 
+use crate::fake_provider::SHELL_PROMPT;
 use crate::support::Xade;
 
 /// Sends `text` and waits for the model's answer and for the turn to be rewindable.
@@ -157,4 +158,45 @@ fn a_reopened_chat_can_still_rewind_from_the_checkpoints_saved_on_disk() {
                 == 1
     });
     assert_eq!(x.read_file("calc.txt").as_deref(), Some("1 + 1\n"));
+}
+
+/// A shell edit is saved in the turn log, so it is still on the card after a full restart on the
+/// same data folder.
+#[test]
+fn a_shell_edit_card_survives_a_restart() {
+    let mut x = Xade::start(&[("script.sh", "base\n")], [1280.0, 800.0]);
+    assert!(
+        x.git(&["init", "-q"]) && x.git(&["add", "-A"]) && x.git(&["commit", "-q", "-m", "init"]),
+        "git is needed for this flow"
+    );
+    x.write(SHELL_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply", |ui| {
+        ui.query_by_label("Script edited.").is_some()
+    });
+    x.wait_until("the turn log", |x| {
+        let Ok(entries) = std::fs::read_dir(x.data_path("rewind")) else {
+            return false;
+        };
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("log.jsonl").exists())
+    });
+
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains("Script edited.").is_some()
+    });
+    x.ui.get_by_label_contains("Script edited.").click();
+    x.settle();
+    x.wait_for("the result card", |ui| {
+        ui.query_by_label("1 file").is_some()
+    });
+    x.ui.get_by_label(xade::i18n::EN.chat.result_show_checks_files)
+        .click();
+    x.settle();
+    x.wait_for("the edited file in the card", |ui| {
+        ui.query_by_label("script.sh").is_some()
+    });
+    assert_eq!(x.read_file("script.sh").as_deref(), Some("script\n"));
 }

@@ -61,6 +61,58 @@ fn send_while_running_defaults_to_queue_and_rejects_unknown_values() {
 }
 
 #[test]
+fn team_send_while_running_defaults_to_queue_round_trips_and_rejects_unknown_values() {
+    assert_eq!(Config::default().team_send_while_running, SendMode::Queue);
+    assert_eq!(
+        Config::parse(r#"{"team_send_while_running":"queue"}"#)
+            .unwrap()
+            .team_send_while_running,
+        SendMode::Queue
+    );
+    let steer = Config::parse(r#"{"team_send_while_running":"steer"}"#).unwrap();
+    assert_eq!(steer.team_send_while_running, SendMode::Steer);
+    assert!(Config::parse(r#"{"team_send_while_running":"now"}"#).is_err());
+    assert!(Config::parse(r#"{"team_send_while_running":null}"#).is_err());
+    for value in [SendMode::Queue, SendMode::Steer] {
+        let cfg = Config {
+            team_send_while_running: value,
+            ..Config::default()
+        };
+        let text = file::with_config("{}", &cfg).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), cfg);
+    }
+    let defaults = file::with_config("{}", &Config::default()).unwrap();
+    assert!(
+        defaults.contains(r#""team_send_while_running": "queue""#),
+        "{defaults}"
+    );
+}
+
+#[test]
+fn max_broadcast_hops_defaults_off_and_accepts_null_or_a_whole_number_from_one_to_one_thousand() {
+    assert_eq!(Config::default().max_broadcast_hops, None);
+    let hops = |json: &str| Config::parse(json).map(|c| c.max_broadcast_hops);
+    assert_eq!(hops("{}"), Ok(None));
+    assert_eq!(hops(r#"{"max_broadcast_hops":null}"#), Ok(None));
+    assert_eq!(hops(r#"{"max_broadcast_hops":1}"#), Ok(Some(1)));
+    assert_eq!(hops(r#"{"max_broadcast_hops":1000}"#), Ok(Some(1000)));
+    for bad in ["0", "1001", "-1", "2.5", r#""5""#, "true", "[]", "{}"] {
+        let err = Config::parse(&format!(r#"{{"max_broadcast_hops":{bad}}}"#)).unwrap_err();
+        assert!(err.contains("max_broadcast_hops"), "{bad}: {err}");
+    }
+    for value in [None, Some(7)] {
+        let cfg = Config {
+            max_broadcast_hops: value,
+            ..Config::default()
+        };
+        let text = file::with_config("{}", &cfg).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), cfg);
+    }
+    let null = file::with_config("{}", &Config::default()).unwrap();
+    assert!(null.contains("\"max_broadcast_hops\": null"), "{null}");
+}
+
+#[test]
 fn send_on_enter_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().send_on_enter);
     assert!(
@@ -126,6 +178,11 @@ fn tab_settings_default_to_two_spaces_and_are_checked() {
     assert_eq!((cfg.insert_spaces, cfg.tab_size), (true, 2));
     let err = Config::parse(r#"{"editor":1}"#).unwrap_err();
     assert_eq!(err, "editor must be a block of settings");
+    assert!(cfg.format_markdown_on_save, "on by default");
+    let cfg = Config::parse(r#"{"editor":{"format_markdown_on_save":false}}"#).unwrap();
+    assert!(!cfg.format_markdown_on_save);
+    let err = Config::parse(r#"{"editor":{"format_markdown_on_save":1}}"#).unwrap_err();
+    assert!(err.contains("editor.format_markdown_on_save"));
     // The top-level spelling is not a setting.
     let cfg = Config::parse(r#"{"tab_size":9,"insert_spaces":false}"#).unwrap();
     assert_eq!((cfg.insert_spaces, cfg.tab_size), (true, 2));
@@ -147,6 +204,18 @@ fn word_wrap_defaults_to_true_and_must_be_a_bool() {
     assert!(!Config::parse(r#"{"word_wrap":false}"#).unwrap().word_wrap);
     assert!(Config::parse(r#"{"word_wrap":1}"#).is_err());
     assert!(Config::parse(r#"{"word_wrap":null}"#).is_err());
+}
+
+#[test]
+fn checks_by_default_defaults_to_true_and_must_be_a_bool() {
+    assert!(Config::default().checks_by_default);
+    assert!(
+        !Config::parse(r#"{"checks_by_default":false}"#)
+            .unwrap()
+            .checks_by_default
+    );
+    assert!(Config::parse(r#"{"checks_by_default":"no"}"#).is_err());
+    assert!(Config::parse(r#"{"checks_by_default":null}"#).is_err());
 }
 
 #[test]
@@ -232,28 +301,6 @@ fn the_default_fork_prompt_is_created_once_and_never_overwritten() {
     ensure_default_prompts(&dir);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
     assert_eq!(read_fork_prompt(Some(&file)), ("mine".to_string(), None));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn an_unedited_rich_output_prompt_is_updated_and_an_edited_one_is_kept() {
-    let dir = temp_dir();
-    let file = dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE);
-    let after_start = || {
-        ensure_default_prompts(&dir);
-        std::fs::read_to_string(&file).unwrap()
-    };
-    assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "created");
-    for previous in PREVIOUS_RICH_OUTPUT_PROMPTS {
-        assert_ne!(previous.trim(), BUNDLED_RICH_OUTPUT_PROMPT.trim());
-        for old in [previous.to_string(), previous.replace('\n', "\r\n")] {
-            std::fs::write(&file, old).unwrap();
-            assert_eq!(after_start(), BUNDLED_RICH_OUTPUT_PROMPT, "updated");
-        }
-        let edited = format!("{previous}\n- Mine.\n");
-        std::fs::write(&file, &edited).unwrap();
-        assert_eq!(after_start(), edited, "kept");
-    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -385,27 +432,18 @@ fn the_bundled_fork_prompt_is_the_shipped_asset() {
 }
 
 #[test]
-fn rich_output_prompt_defaults_on_takes_a_path_and_can_be_turned_off() {
-    let file = |text| Config::parse(text).unwrap().rich_output_prompt;
-    assert_eq!(file("{}"), Some(PathBuf::from("prompts/rich-output.md")));
-    assert_eq!(
-        file(r#"{"rich_output_prompt":" /tmp/r.md "}"#),
-        Some(PathBuf::from("/tmp/r.md"))
-    );
-    assert_eq!(file(r#"{"rich_output_prompt":null}"#), None);
-    assert_eq!(file(r#"{"rich_output_prompt":""}"#), None);
-    assert!(Config::parse(r#"{"rich_output_prompt":3}"#).is_err());
-
+fn rich_output_is_built_in_and_an_old_setting_is_ignored_and_its_file_kept() {
+    for old in [r#""mine.md""#, "null", "3"] {
+        let text = format!(r#"{{"rich_output_prompt":{old}}}"#);
+        assert_eq!(Config::parse(&text).unwrap(), Config::default(), "{old}");
+    }
     let dir = temp_dir();
+    let file = dir.join("prompts/rich-output.md");
     ensure_default_prompts(&dir);
-    let seeded = dir.join(DEFAULT_RICH_OUTPUT_PROMPT_FILE);
-    let bundled = Some(BUNDLED_RICH_OUTPUT_PROMPT.trim().to_string());
-    assert_eq!(read_rich_output_prompt(&seeded), (bundled.clone(), None));
-    std::fs::write(&seeded, " \n").unwrap();
-    assert_eq!(read_rich_output_prompt(&seeded), (None, None));
-    let (text, warning) = read_rich_output_prompt(&dir.join("none.md"));
-    assert_eq!(text, bundled);
-    assert!(warning.unwrap().starts_with("Rich output prompt"));
+    assert!(!file.exists(), "no copy is made");
+    std::fs::write(&file, "mine").unwrap();
+    ensure_default_prompts(&dir);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -636,6 +674,82 @@ fn saving_the_theme_mode_changes_only_that_value() {
             with_string_key(bad, "theme_mode", "light").is_err(),
             "{bad}"
         );
+    }
+}
+
+#[test]
+fn saving_the_font_size_changes_only_that_value() {
+    let set = |text: &str| with_font_size(text, 14.5).unwrap();
+    // Replaced in place; a nested key, a string of the same name and unknown keys stay.
+    assert_eq!(
+        set("{\n  \"a\": {\"font_size\": 1},\n  \"font_size\" :  13.5,\n  \"mine\": [1, 2],\n  \"b\": \"font_size\"\n}\n"),
+        "{\n  \"a\": {\"font_size\": 1},\n  \"font_size\" :  14.5,\n  \"mine\": [1, 2],\n  \"b\": \"font_size\"\n}\n"
+    );
+    // Added to a file that does not have it yet.
+    assert_eq!(
+        set("{\n  \"theme_mode\": \"light\"\n}"),
+        "{\n  \"font_size\": 14.5,\n  \"theme_mode\": \"light\"\n}"
+    );
+    assert_eq!(set("{}"), "{\n  \"font_size\": 14.5\n}");
+    // A whole number stays a plain number.
+    assert_eq!(
+        with_font_size(r#"{"font_size":14.5}"#, 13.0).unwrap(),
+        r#"{"font_size":13.0}"#
+    );
+    for bad in ["{", "[]", ""] {
+        assert!(with_font_size(bad, 14.5).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn save_font_size_keeps_every_other_key_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("xade-font-size-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let before = "{\n  \"theme_mode\": \"light\",\n  \"font_size\": 13.5,\n  \"shortcuts\": {\"save\": \"cmd+s\"},\n  \"unknown\": {\"x\": [1]}\n}\n";
+    std::fs::write(&path, before).unwrap();
+    save_font_size(&path, 16.0).unwrap();
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(after, before.replace("13.5", "16.0"));
+    assert_eq!(Config::parse(&after).unwrap().font_size, 16.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_font_size_saves_end_on_the_newest_size() {
+    let dir = std::env::temp_dir().join(format!("xade-font-saver-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    std::fs::write(&path, "{\"font_size\": 13.5}\n").unwrap();
+    let saver = FontSizeSaver::default();
+    std::thread::scope(|scope| {
+        for size in 14..22 {
+            saver.request(size as f32);
+            scope.spawn(|| saver.save(&path).unwrap());
+        }
+    });
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(Config::parse(&after).unwrap().font_size, 21.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zoom_steps_one_point_within_the_font_size_range() {
+    assert_eq!(FontZoom::In.apply(13.5), 14.5);
+    assert_eq!(FontZoom::Out.apply(13.5), 12.5);
+    assert_eq!(FontZoom::Reset.apply(20.0), DEFAULT_FONT_SIZE);
+    assert_eq!(FontZoom::Reset.apply(MIN_FONT_SIZE), DEFAULT_FONT_SIZE);
+    // At a limit the size stays, so the key does nothing; a step that overshoots lands on it.
+    assert_eq!(FontZoom::In.apply(MAX_FONT_SIZE), MAX_FONT_SIZE);
+    assert_eq!(FontZoom::In.apply(MAX_FONT_SIZE - 0.5), MAX_FONT_SIZE);
+    assert_eq!(FontZoom::Out.apply(MIN_FONT_SIZE), MIN_FONT_SIZE);
+    assert_eq!(FontZoom::Out.apply(MIN_FONT_SIZE + 0.5), MIN_FONT_SIZE);
+    // From the lowest size, every step in is one point.
+    let mut size = MIN_FONT_SIZE;
+    while size < MAX_FONT_SIZE {
+        let next = FontZoom::In.apply(size);
+        assert_eq!(next, (size + 1.0).min(MAX_FONT_SIZE));
+        size = next;
     }
 }
 
@@ -986,24 +1100,27 @@ fn changed_config() -> Config {
         code_font_family: "Courier".into(),
         font_size: 14.3,
         send_while_running: SendMode::Steer,
+        team_send_while_running: SendMode::Steer,
         send_on_enter: false,
         show_fps: true,
         show_whitespace: false,
         word_wrap: false,
         insert_spaces: false,
         tab_size: 4,
+        format_markdown_on_save: false,
         input_break_all: false,
         restore_windows: false,
         terminal_shell: Some(PathBuf::from("/bin/zsh")),
         terminal_transparency: 15,
         shared_memory: false,
+        checks_by_default: false,
+        checks_vessels: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),
         diff_review_prompt: PathBuf::from("c.md"),
         team_instructions_prompt: PathBuf::from("/abs/t.md"),
-        rich_output_prompt: None,
-        max_broadcast_hops: 7,
+        max_broadcast_hops: Some(7),
         remote_udp_port: 47832,
         remote_port_mapping: false,
         remote_worker_url: None,
@@ -1022,6 +1139,10 @@ fn changed_config() -> Config {
         theme_sunset: Palette {
             background_image: None,
             ..Palette::preset(Mode::Sunset)
+        },
+        theme_blood: Palette {
+            background_image: None,
+            ..Palette::preset(Mode::Blood)
         },
         theme_custom: Palette {
             background_image: Some("backgrounds/a.svg".into()),

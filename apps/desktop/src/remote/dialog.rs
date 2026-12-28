@@ -16,6 +16,8 @@ fn deps(app: &App) -> Deps {
         reader: app.reader.clone(),
         writer: app.writer.clone(),
         cmd_tx: app.cmd_tx.clone(),
+        rewind: app.rewind_store.clone(),
+        snapshots: app.media.snapshot_pixels(),
     }
 }
 
@@ -86,7 +88,10 @@ fn parse_answer(text: &str) -> Option<AnswerPayload> {
 fn seed(app: &App) -> Seed {
     let one = |id, vm: &crate::app::SessionVm| SeedSession {
         id,
+        workspace_id: vm.session.workspace_id,
         status: vm.status.clone(),
+        auto_mode: vm.session.auto_mode,
+        running_checks: vm.background_checks.clone(),
         pending: vm
             .pending_permission
             .as_ref()
@@ -110,6 +115,7 @@ fn seed(app: &App) -> Seed {
         .iter()
         .map(|(mid, m)| SeedMulti {
             id: *mid,
+            workspace_id: m.multi.workspace_id,
             members: m
                 .member_ids
                 .iter()
@@ -250,7 +256,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
                                     ui.add_space(96.0);
-                                    ui.add(egui::Spinner::new().size(24.0));
+                                    crate::ui::spinner(ui, 24.0);
                                     ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(t.remote_regenerating)

@@ -1,0 +1,6 @@
+title = "Xade"
+
+[package]
+name = "xade-tools"
+version = "0.51.1"
+tags = ["a", "b"]

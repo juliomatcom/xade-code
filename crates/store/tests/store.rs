@@ -8,8 +8,9 @@ use tempfile::TempDir;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xade_core::{
-    Delivery, Effort, Message, ProviderId, QuotaKind, QuotaWindow, Role, ScheduleStatus, Session,
-    SessionId, SessionOrigin, UsageTotals, Workspace, WorkspaceId,
+    Delivery, Effort, LocalCheckRun, Message, ProviderId, QuotaKind, QuotaWindow, Role,
+    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace,
+    WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -109,6 +110,9 @@ fn session(ws: WorkspaceId, title: &str, at: OffsetDateTime) -> Session {
         sent_model_id: String::new(),
         sent_effort: Effort::Default,
         auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
         usage: UsageTotals::default(),
         created_at: at,
         updated_at: at,
@@ -134,6 +138,7 @@ fn message(session: SessionId, seq: i64, role: Role, text: &str) -> Message {
         created_at: OffsetDateTime::now_utc(),
         provider_id: None,
         sender_handle: None,
+        starts_turn: false,
     }
 }
 
@@ -203,8 +208,13 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
+         ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN instructed_session;
+         ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
+         DROP TABLE check_runs;
+         ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE messages DROP COLUMN sender_handle;
          ALTER TABLE messages DROP COLUMN provider_id;
          CREATE TRIGGER sessions_search_ai AFTER INSERT ON sessions
@@ -233,8 +243,9 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
     let writer = StoreWriter::spawn(&path).unwrap();
     let reader = StoreReader::open(&path).unwrap();
     assert_eq!(user_version(&path), SCHEMA_VERSION);
-    let (_, msgs) = block_on(reader.load_session(id)).unwrap();
+    let (row, msgs) = block_on(reader.load_session(id)).unwrap();
     assert_eq!(msgs.len(), 1);
+    assert_eq!(row.instructed_session, None);
     assert_eq!(
         (msgs[0].content_text.as_str(), msgs[0].provider_id),
         ("old text", None)
@@ -480,6 +491,9 @@ fn title_update_reindexes_and_delete_cascades() {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -493,6 +507,420 @@ fn title_update_reindexes_and_delete_cascades() {
         .unwrap();
     assert!(f.titles("beta").is_empty());
     assert!(f.titles("gamma").is_empty());
+}
+
+#[test]
+fn checks_enabled_round_trips_updates_and_survives_import_refresh() {
+    let f = Fixture::new();
+    let mut s = session(f.ws, "checks off", f.base);
+    s.checks_enabled = false;
+    let id = s.id;
+    f.writer.send(WriteOp::InsertSession(s)).unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(id)).unwrap();
+    assert!(!row.checks_enabled);
+
+    let update = |checks_enabled| WriteOp::UpdateSession {
+        id,
+        title: None,
+        provider_session_id: None,
+        model_id: None,
+        effort: None,
+        auto_mode: None,
+        checks_enabled,
+        checks_announced: None,
+        instructed_session: None,
+        preview_snippet: None,
+        usage: None,
+    };
+    f.writer.send(update(Some(true))).unwrap();
+    f.writer.flush().unwrap();
+    assert!(
+        block_on(f.reader.load_session(id))
+            .unwrap()
+            .0
+            .checks_enabled
+    );
+    f.writer.send(update(None)).unwrap();
+    f.writer.flush().unwrap();
+    assert!(
+        block_on(f.reader.load_session(id))
+            .unwrap()
+            .0
+            .checks_enabled
+    );
+
+    // The instruction receipt is a nullable provider session id and round-trips as such.
+    f.writer
+        .send(WriteOp::UpdateSession {
+            id,
+            title: None,
+            provider_session_id: None,
+            model_id: None,
+            effort: None,
+            auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: Some("psid-2".into()),
+            preview_snippet: None,
+            usage: None,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(id)).unwrap();
+    assert_eq!(row.instructed_session.as_deref(), Some("psid-2"));
+
+    // A provider history refresh updates an imported session but keeps the user's checks toggle.
+    let mut imported = session(f.ws, "imported", f.base);
+    imported.provider_id = ProviderId::Claude;
+    imported.provider_session_id = Some("psid-checks".into());
+    imported.origin = SessionOrigin::ClaudeCode;
+    imported.checks_enabled = false;
+    let imported_id = imported.id;
+    f.writer.send(WriteOp::InsertSession(imported)).unwrap();
+    f.writer.flush().unwrap();
+    let mut refreshed = session(f.ws, "refreshed", f.base);
+    refreshed.provider_id = ProviderId::Claude;
+    refreshed.provider_session_id = Some("psid-checks".into());
+    refreshed.origin = SessionOrigin::ClaudeCode;
+    refreshed.checks_enabled = true;
+    f.writer
+        .send(WriteOp::ImportSession {
+            session: refreshed,
+            messages: Vec::new(),
+            workspace_root: PathBuf::from("/tmp/project"),
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (row, _) = block_on(f.reader.load_session(imported_id)).unwrap();
+    assert_eq!(row.title, "refreshed");
+    assert!(
+        !row.checks_enabled,
+        "refresh preserves the stored checks toggle"
+    );
+}
+
+fn local_run(
+    session_id: SessionId,
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+    started_at: OffsetDateTime,
+    tree_print: Option<&str>,
+) -> LocalCheckRun {
+    LocalCheckRun {
+        id: id.into(),
+        session_id,
+        command: command.into(),
+        exit_code,
+        output: output.into(),
+        started_at,
+        ended_at: started_at + Duration::seconds(1),
+        tree_print: tree_print.map(str::to_string),
+        output_cut: false,
+        branch: None,
+    }
+}
+
+#[test]
+fn check_runs_migration_adds_the_table_to_an_older_database() {
+    let f = Fixture::new();
+    let sid = f.add_session("older", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute_batch("DROP TABLE check_runs; PRAGMA user_version = 16;")
+        .unwrap();
+    drop(conn);
+
+    let writer = StoreWriter::spawn(&f.path).unwrap();
+    let reader = StoreReader::open(&f.path).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(user_version(&f.path), SCHEMA_VERSION);
+    let (session, _) = block_on(reader.load_session(sid)).unwrap();
+    assert_eq!(session.title, "older");
+    assert!(block_on(reader.check_runs(sid)).unwrap().is_empty());
+    writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(block_on(reader.check_runs(sid)).unwrap().len(), 1);
+}
+
+#[test]
+fn check_runs_branch_migration_and_round_trip() {
+    let f = Fixture::new();
+    let sid = f.add_session("branch", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE check_runs;
+         CREATE TABLE check_runs (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            command TEXT NOT NULL,
+            id TEXT NOT NULL,
+            exit_code INTEGER,
+            output TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            tree_print TEXT,
+            output_cut INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (session_id, command)
+         );
+         PRAGMA user_version = 17;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let writer = StoreWriter::spawn(&f.path).unwrap();
+    let reader = StoreReader::open(&f.path).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(user_version(&f.path), SCHEMA_VERSION);
+
+    let mut run = local_run(
+        sid,
+        "r1",
+        "cargo test",
+        Some(0),
+        "ok",
+        f.base,
+        Some("print"),
+    );
+    run.branch = Some("feature/x".into());
+    writer.send(WriteOp::SaveCheckRun(run.clone())).unwrap();
+    writer.flush().unwrap();
+    let got = block_on(reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].branch.as_deref(), Some("feature/x"));
+    assert_eq!(got[0].tree_print.as_deref(), Some("print"));
+
+    run.branch = None;
+    writer.send(WriteOp::SaveCheckRun(run)).unwrap();
+    writer.flush().unwrap();
+    let got = block_on(reader.check_runs(sid)).unwrap();
+    assert_eq!(got[0].branch, None);
+}
+
+#[test]
+fn payload_keeps_tree_print_background_end_and_branch_in_any_order() {
+    let f = Fixture::new();
+    let sid = f.add_session("keys", 0);
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (i, _) in orders.iter().enumerate() {
+        let mut m = message(sid, i as i64 + 1, Role::ToolResult, "ok");
+        m.tool_use_id = Some(format!("call-{i}"));
+        m.tool_payload_json = Some(r#"{"keep":1}"#.into());
+        f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    }
+    f.writer.flush().unwrap();
+    for (i, order) in orders.iter().enumerate() {
+        let tool = format!("call-{i}");
+        for op in order {
+            match op {
+                0 => f
+                    .writer
+                    .send(WriteOp::SetTreePrint {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        print: "print".into(),
+                    })
+                    .unwrap(),
+                1 => f
+                    .writer
+                    .send(WriteOp::SetBackgroundEnd {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        end: TaskEnd::Completed,
+                    })
+                    .unwrap(),
+                _ => f
+                    .writer
+                    .send(WriteOp::SetCheckBranch {
+                        session_id: sid,
+                        tool_use_id: tool.clone(),
+                        branch: "feature/x".into(),
+                    })
+                    .unwrap(),
+            }
+        }
+    }
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(messages.len(), orders.len());
+    for m in &messages {
+        let payload: serde_json::Value =
+            serde_json::from_str(m.tool_payload_json.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["keep"], 1);
+        assert_eq!(payload[TREE_PRINT_KEY], "print");
+        assert_eq!(payload[BACKGROUND_END_KEY], "completed");
+        assert_eq!(payload[CHECK_BRANCH_KEY], "feature/x");
+    }
+}
+
+#[test]
+fn check_runs_upsert_by_command_and_load_oldest_first() {
+    let f = Fixture::new();
+    let sid = f.add_session("runs", 0);
+    let other = f.add_session("other", 0);
+    let t = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let mut build = local_run(
+        sid,
+        "r2",
+        "cargo build",
+        None,
+        "built",
+        t + Duration::seconds(5),
+        None,
+    );
+    build.output_cut = true;
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            t,
+            Some("a:b"),
+        )))
+        .unwrap();
+    f.writer.send(WriteOp::SaveCheckRun(build.clone())).unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            other,
+            "o1",
+            "cargo test",
+            Some(1),
+            "fail",
+            t + Duration::seconds(1),
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let got = block_on(f.reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].id, "r1");
+    assert_eq!(got[0].tree_print.as_deref(), Some("a:b"));
+    assert!(!got[0].output_cut);
+    assert_eq!(got[1], build);
+    assert!(got[1].output_cut);
+
+    let replaced = local_run(
+        sid,
+        "r3",
+        "cargo test",
+        Some(1),
+        "failed again",
+        t + Duration::seconds(10),
+        Some("c:d"),
+    );
+    f.writer
+        .send(WriteOp::SaveCheckRun(replaced.clone()))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let got = block_on(f.reader.check_runs(sid)).unwrap();
+    assert_eq!(got.len(), 2, "a second run of a command replaces the first");
+    assert_eq!(got[0], build, "ordered by started_at ascending");
+    assert_eq!(got[1], replaced);
+    assert_eq!(block_on(f.reader.check_runs(other)).unwrap().len(), 1);
+}
+
+#[test]
+fn deleting_a_session_cascades_its_check_runs() {
+    let f = Fixture::new();
+    let sid = f.add_session("delete me", 0);
+    let keep = f.add_session("keep", 0);
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            keep,
+            "r2",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    f.writer.send(WriteOp::DeleteSession(sid)).unwrap();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.check_runs(sid)).unwrap().is_empty());
+    assert_eq!(block_on(f.reader.check_runs(keep)).unwrap().len(), 1);
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM check_runs WHERE session_id = ?1",
+            [sid.0.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn truncating_messages_clears_the_sessions_check_runs() {
+    let f = Fixture::new();
+    let sid = f.add_session("rewind", 0);
+    let keep = f.add_session("keep", 0);
+    f.add_message(sid, 1, Role::User, "first");
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            sid,
+            "r1",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveCheckRun(local_run(
+            keep,
+            "r2",
+            "cargo test",
+            Some(0),
+            "ok",
+            f.base,
+            None,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    f.writer
+        .send(WriteOp::TruncateSessionMessages {
+            session_id: sid,
+            from_seq: 1,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.check_runs(sid)).unwrap().is_empty());
+    assert_eq!(block_on(f.reader.check_runs(keep)).unwrap().len(), 1);
 }
 
 #[test]
@@ -593,6 +1021,7 @@ fn load_session_roundtrip_and_max_seq() {
     m.thinking_text = Some("hmm".into());
     m.is_error = true;
     m.provider_id = Some(ProviderId::Antigravity);
+    m.starts_turn = true;
     f.writer.send(WriteOp::InsertMessage(m.clone())).unwrap();
     f.add_message(id, 2, Role::User, "second");
     f.writer.flush().unwrap();
@@ -635,6 +1064,9 @@ fn last_model_choice_carries_model_effort_and_auto() {
             model_id: Some("opus".into()),
             effort: Some(Effort::High),
             auto_mode: Some(true),
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -831,6 +1263,9 @@ fn update_session_and_usage_accumulate() {
             model_id: Some("opus".into()),
             effort: Some(Effort::XHigh),
             auto_mode: Some(true),
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1195,6 +1630,9 @@ fn import_never_touches_xade_origin_and_keeps_local_fields() {
             model_id: None,
             effort: Some(Effort::High),
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1397,6 +1835,9 @@ fn mark_sent_keeps_the_last_sent_model_and_effort_apart_from_the_current_choice(
             model_id: Some("opus".into()),
             effort: Some(Effort::High),
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -1475,6 +1916,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec![],
+            delivery: None,
         },
         content_text: "please investigate the flaky telemetry reconnect".into(),
         created_at: now,
@@ -1487,6 +1929,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_handle: "neon-1".into(),
             sender_provider: ProviderId::Antigravity,
             targets: vec!["opus-1".into(), "sonnet-1".into()],
+            delivery: None,
         },
         content_text: "directed note".into(),
         created_at: now,
@@ -1669,6 +2112,119 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
 }
 
 #[test]
+fn steered_broadcast_delivery_round_trips() {
+    use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Steer team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: vec!["flash".into()],
+            delivery: Some(Delivery::Steered),
+        },
+        content_text: "adjust the current work".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertTeamMessage(tm.clone()))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(loaded.team_messages.len(), 1);
+    assert_eq!(loaded.team_messages[0].id, tm.id);
+    assert_eq!(loaded.team_messages[0].kind, tm.kind);
+    assert_eq!(loaded.team_messages[0].content_text, tm.content_text);
+}
+
+#[test]
+fn update_team_message_delivery_persists_steered_broadcast() {
+    use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Pending steer".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: vec!["flash".into()],
+            delivery: None,
+        },
+        content_text: "waiting broadcast".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertTeamMessage(tm.clone()))
+        .unwrap();
+    f.writer
+        .send(WriteOp::UpdateTeamMessageDelivery {
+            id: tm.id,
+            delivery: Delivery::Steered,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert!(
+        matches!(
+            &loaded.team_messages[0].kind,
+            TeamMessageKind::Broadcast {
+                delivery: Some(Delivery::Steered),
+                ..
+            }
+        ),
+        "{:?}",
+        loaded.team_messages[0].kind
+    );
+}
+
+#[test]
 fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
     use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
 
@@ -1810,6 +2366,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
             sender_handle: "opus-1".into(),
             sender_provider: ProviderId::Claude,
             targets: vec!["neon-1".into()],
+            delivery: None,
         },
         content_text: "directed quokka note".into(),
         created_at: now,
@@ -2067,6 +2624,9 @@ fn truncating_messages_erases_them_search_rows_and_the_provider_session() {
             model_id: None,
             effort: None,
             auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: None,
             preview_snippet: None,
             usage: None,
         })
@@ -2214,8 +2774,13 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
         "ALTER TABLE sessions DROP COLUMN schedule_status;
          ALTER TABLE sessions DROP COLUMN reported_cost_usd;
          ALTER TABLE sessions DROP COLUMN archived;
+         ALTER TABLE sessions DROP COLUMN checks_announced;
+         ALTER TABLE sessions DROP COLUMN instructed_session;
+         ALTER TABLE sessions DROP COLUMN checks_enabled;
+         ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
+         DROP TABLE check_runs;
          PRAGMA user_version = 9;",
     )
     .unwrap();
@@ -2224,10 +2789,9 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
     let writer = StoreWriter::spawn(&path).unwrap();
     let reader = StoreReader::open(&path).unwrap();
     assert_eq!(user_version(&path), SCHEMA_VERSION);
-    assert_eq!(
-        block_on(reader.load_session(id)).unwrap().0.schedule_status,
-        None
-    );
+    let old = block_on(reader.load_session(id)).unwrap().0;
+    assert_eq!(old.schedule_status, None);
+    assert_eq!(old.instructed_session, None);
     writer
         .send(WriteOp::SetSessionScheduleStatus {
             session_id: id,
@@ -2238,6 +2802,43 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
     assert_eq!(
         block_on(reader.load_session(id)).unwrap().0.schedule_status,
         Some(ScheduleStatus::Success)
+    );
+}
+
+#[test]
+fn starts_turn_survives_insert_fork_and_backup_restore() {
+    let f = Fixture::new();
+    let id = f.add_session("Autonomous", 1);
+    let mut m = message(id, 1, Role::Assistant, "follow-up");
+    m.starts_turn = true;
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+
+    let forked = session(f.ws, "Fork", f.base);
+    let fork_id = forked.id;
+    let mut forked_msg = message(fork_id, 1, Role::ToolCall, "");
+    forked_msg.starts_turn = true;
+    f.writer
+        .send(WriteOp::InsertSessionWithMessages {
+            session: forked,
+            messages: vec![forked_msg],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, got) = block_on(f.reader.load_session(id)).unwrap();
+    assert!(got[0].starts_turn, "inserted message keeps starts_turn");
+    let (_, fork_got) = block_on(f.reader.load_session(fork_id)).unwrap();
+    assert!(fork_got[0].starts_turn, "fork keeps starts_turn");
+
+    let backup = block_on(f.reader.export_backup()).unwrap();
+    let dest = Fixture::new();
+    import_backup(&dest, &backup).unwrap();
+    dest.writer.flush().unwrap();
+    let (_, restored) = block_on(dest.reader.load_session(id)).unwrap();
+    assert!(restored[0].starts_turn, "restore keeps starts_turn");
+    let (_, restored_fork) = block_on(dest.reader.load_session(fork_id)).unwrap();
+    assert!(
+        restored_fork[0].starts_turn,
+        "restored fork keeps starts_turn"
     );
 }
 
@@ -2599,6 +3200,9 @@ fn usage_counts_what_the_cost_grew_by_and_outlives_the_session() {
                 model_id: None,
                 effort: None,
                 auto_mode: None,
+                checks_enabled: None,
+                checks_announced: None,
+                instructed_session: None,
                 preview_snippet: None,
                 usage: None,
             })
@@ -2649,4 +3253,185 @@ fn an_imported_session_counts_neither_tokens_nor_prompts() {
     assert!(report.turns.is_empty() && report.activity.is_empty());
     let (s, _) = block_on(f.reader.load_session(id)).unwrap();
     assert_eq!(s.usage.input_tokens, 17, "its own totals still grow");
+}
+
+#[test]
+fn a_tree_print_keeps_other_payload_keys_and_reloads_as_a_fresh_pass() {
+    use xade_proof::{CheckRow, CheckStatus, LastEdit, TreePrint};
+    let f = Fixture::new();
+    let sid = f.add_session("checks", 0);
+    let mut m = message(sid, 1, Role::ToolResult, "ok");
+    m.tool_use_id = Some("call-1".into());
+    m.tool_payload_json = Some(r#"{"backgroundTaskId":"keep","content":[]}"#.into());
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    let print = TreePrint {
+        files: [1; 16],
+        locks: [2; 16],
+    };
+    f.writer
+        .send(WriteOp::SetTreePrint {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            print: print.to_text(),
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(messages[0].tool_payload_json.as_deref().unwrap()).unwrap();
+    assert_eq!(payload[TREE_PRINT_KEY], print.to_text());
+    assert_eq!(payload["backgroundTaskId"], "keep");
+    assert_eq!(payload["content"], serde_json::json!([]));
+
+    let stored =
+        TreePrint::parse(&xade_core::tree_print(messages[0].tool_payload_json.as_deref()).unwrap())
+            .unwrap();
+    let row = CheckRow {
+        status: CheckStatus::Passed,
+        name: "tests".into(),
+        description: String::new(),
+        detail: "cargo test".into(),
+        detail_is_command: true,
+        started_at: Some(f.base),
+        ended_at: Some(f.base),
+        no_tests: false,
+        was_failing: false,
+        output_call: Some("call-1".into()),
+        tree: Some(stored),
+        dir: None,
+        foreign: false,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+        branch: None,
+    };
+    let restart = f.base + Duration::seconds(1);
+    let edit = |tree| {
+        Some(LastEdit {
+            files: None,
+            locks: None,
+            tree: Some((tree, f.base)),
+        })
+    };
+    assert_eq!(
+        row.shown_status(edit(print), restart),
+        CheckStatus::Passed,
+        "equal prints cancel the restart rule"
+    );
+    let other = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    assert_eq!(
+        row.shown_status(edit(other), restart),
+        CheckStatus::OutOfDate,
+        "a different tree print is out of date"
+    );
+}
+
+#[test]
+fn a_background_end_skips_a_malformed_payload() {
+    let f = Fixture::new();
+    let sid = f.add_session("background", 0);
+    let mut m = message(sid, 1, Role::ToolResult, "");
+    m.tool_use_id = Some("call-1".into());
+    m.tool_payload_json = Some("not json".into());
+    f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    f.writer
+        .send(WriteOp::SetBackgroundEnd {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            end: TaskEnd::Failed,
+        })
+        .unwrap();
+    // Shares the write batch with the skipped update.
+    f.writer
+        .send(WriteOp::InsertMessage(message(
+            sid,
+            2,
+            Role::Assistant,
+            "kept",
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].tool_payload_json.as_deref(), Some("not json"));
+}
+
+#[test]
+fn a_background_end_is_stored_on_its_tool_result() {
+    let f = Fixture::new();
+    let sid = f.add_session("background", 0);
+    for (seq, role) in [(1, Role::ToolCall), (2, Role::ToolResult)] {
+        let mut m = message(sid, seq, role, "");
+        m.tool_use_id = Some("call-1".into());
+        m.tool_payload_json = Some(r#"{"backgroundTaskId":"b1"}"#.into());
+        f.writer.send(WriteOp::InsertMessage(m)).unwrap();
+    }
+    f.writer
+        .send(WriteOp::SetBackgroundEnd {
+            session_id: sid,
+            tool_use_id: "call-1".into(),
+            end: TaskEnd::Failed,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (_, messages) = block_on(f.reader.load_session(sid)).unwrap();
+    let payload = |i: usize| -> serde_json::Value {
+        serde_json::from_str(messages[i].tool_payload_json.as_deref().unwrap()).unwrap()
+    };
+    assert_eq!(payload(1)[BACKGROUND_END_KEY], "failed");
+    assert_eq!(payload(1)["backgroundTaskId"], "b1");
+    assert!(
+        payload(0).get(BACKGROUND_END_KEY).is_none(),
+        "the call is left alone"
+    );
+}
+
+#[test]
+fn turn_models_lists_non_estimated_turns_oldest_first() {
+    let f = Fixture::new();
+    let sid = f.add_session("models", 0);
+    let other = f.add_session("other", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_000);
+    let ts = |at: OffsetDateTime| {
+        at.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    };
+    let insert = |session: SessionId, provider: &str, model: &str, estimated: i64, at| {
+        conn.execute(
+            "INSERT INTO turn_usage (session_id, workspace_id, provider_id, model_id,
+                input_tokens, output_tokens, cache_read_tokens, estimated, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, 2, 3, ?5, ?6)",
+            rusqlite::params![
+                session.0.to_string(),
+                f.ws.0.to_string(),
+                provider,
+                model,
+                estimated,
+                ts(at),
+            ],
+        )
+        .unwrap();
+    };
+    insert(sid, "claude", "opus-4", 0, at + Duration::seconds(20));
+    insert(sid, "claude", "sonnet-4", 0, at + Duration::seconds(10));
+    insert(
+        sid,
+        "claude",
+        "estimated-model",
+        1,
+        at + Duration::seconds(15),
+    );
+    insert(other, "codex", "gpt-5", 0, at);
+    drop(conn);
+    let models = block_on(f.reader.turn_models(sid)).unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].model_id, "sonnet-4");
+    assert_eq!(models[1].model_id, "opus-4");
+    assert_eq!(models[0].provider_id, ProviderId::Claude);
+    assert_eq!(models[0].created_at, at + Duration::seconds(10));
+    assert_eq!(models[1].created_at, at + Duration::seconds(20));
 }

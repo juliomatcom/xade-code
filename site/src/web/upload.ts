@@ -1,5 +1,5 @@
 // Attaching a file from the phone: it is sent to the desktop in pieces, saved there, and comes
-// back as an `@path` mention for the message. Pure apart from the link it is given.
+// back as a `#path` mention for the message. Pure apart from the link it is given.
 
 import type { ClientMsg, HostMsg } from "./types.ts";
 

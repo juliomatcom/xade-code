@@ -54,6 +54,12 @@ pub enum Action {
     ToggleVoice,
     Shortcuts,
     OpenSettings,
+    /// Makes the text one point larger.
+    ZoomIn,
+    /// Makes the text one point smaller.
+    ZoomOut,
+    /// Back to the default text size.
+    ZoomReset,
     CloseModal,
     /// Debug builds only: panics in the UI handler, to try the crash safety net.
     #[cfg(debug_assertions)]

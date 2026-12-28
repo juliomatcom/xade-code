@@ -32,14 +32,14 @@ fn a_team_is_composed_started_and_copied() {
     x.settle();
     x.fill(
         xade::i18n::EN.agents.teams_instructions_field,
-        "#fake-model-1 leads.",
+        "@fake-model-1 leads.",
     );
     x.ui.get_by_label(xade::i18n::EN.agents.teams_save).click();
     x.wait_for("the saved team", |ui| {
         ui.query_by_label("New team (unsaved)").is_none()
     });
     x.wait_until("the instructions on disk", |x| {
-        x.team_files("instructions.md") == ["#fake-model-1 leads."]
+        x.team_files("instructions.md") == ["@fake-model-1 leads."]
     });
 
     x.ui.get_by_label(xade::i18n::EN.agents.teams_tab_memory)
@@ -67,14 +67,14 @@ fn a_team_is_composed_started_and_copied() {
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew   #").click();
+    x.ui.get_by_label_contains("Crew   @").click();
     x.settle();
     x.ui.get_by_label(xade::i18n::EN.windows.mm_start).click();
     let crew_menu = icons::with(icons::MULTI, "Crew");
     x.wait_for("the team's window", |ui| {
         ui.query_by_label(&crew_menu).is_some()
     });
-    x.write_where(xade::i18n::EN.windows.multi_tab_team, "#fake-model-1: go");
+    x.write_where(xade::i18n::EN.windows.multi_tab_team, "@fake-model-1: go");
     x.press(Modifiers::COMMAND, Key::Enter);
     x.wait_until("the first prompt", |x| !x.prompts().is_empty());
     let prompt = x.prompts()[0].clone();
@@ -83,13 +83,17 @@ fn a_team_is_composed_started_and_copied() {
             .find(what)
             .unwrap_or_else(|| panic!("no {what} in {prompt}"))
     };
-    assert_eq!(at("[Xade Memory]"), 0);
-    assert!(
-        at("[Team Instructions]\n#fake-model-1 leads.\n[End Team Instructions]")
-            < at("[Team Session Instructions]")
-    );
+    assert_eq!(at("[Team Session Instructions]"), 0);
     assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
-    assert!(at("[Xade Rich Output]") < at("You are #fake-model-1"));
+    assert!(
+        at("[Xade Rich Output]")
+            < at("[Team Instructions]\n@fake-model-1 leads.\n[End Team Instructions]")
+    );
+    assert!(
+        at("[Team Instructions]\n@fake-model-1 leads.\n[End Team Instructions]")
+            < at("You are @fake-model-1")
+    );
+    assert!(at("You are @fake-model-1") < at("[Xade Memory]"));
     assert!(prompt.contains("Team:\n## Style\nBe terse.\n"), "{prompt}");
 
     x.ui.get_by_label(&crew_menu).click();
@@ -107,7 +111,7 @@ fn a_team_is_composed_started_and_copied() {
     assert!(rosters.iter().any(|r| r.contains("\"Crew copy\"")));
     assert_eq!(
         x.team_files("instructions.md"),
-        ["#fake-model-1 leads.", "#fake-model-1 leads."]
+        ["@fake-model-1 leads.", "@fake-model-1 leads."]
     );
     assert_eq!(x.team_memories(), ["## Style\nBe terse."; 2]);
 
@@ -295,7 +299,7 @@ fn instructions_are_improved_with_ai_undone_and_saved() {
     };
     improve(&mut x);
     // The member's block has its chip.
-    x.ui.get_by_label("#fake-model-1").click();
+    x.ui.get_by_label("@fake-model-1").click();
     x.settle();
     assert_eq!(editor(&x), "Lead the work.");
     assert!(x.team_files("instructions.md").is_empty(), "saved unasked");
@@ -393,10 +397,10 @@ fn a_running_team_is_saved_and_then_deleted() {
     x.ui.get_by_label(&icons::with(icons::HOME, xade::i18n::EN.windows.top_home))
         .click();
     x.wait_for("the card on Home", |ui| {
-        ui.query_by_label_contains("#fake-model-1 \u{00B7} #fake-model-2")
+        ui.query_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
             .is_some()
     });
-    x.ui.get_by_label_contains("#fake-model-1 \u{00B7} #fake-model-2")
+    x.ui.get_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
         .click();
     x.wait_for("the chat, a one-off again", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.multi_save_team)
@@ -408,7 +412,7 @@ fn a_running_team_is_saved_and_then_deleted() {
     });
 }
 
-/// A saved team's lead opens as the sticky To: pill; an inline `#other:` overrides for one
+/// A saved team's lead opens as the sticky To: pill; an inline `@other:` overrides for one
 /// message only and the next unprefixed message targets the lead again.
 #[test]
 fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
@@ -441,7 +445,7 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew   #").click();
+    x.ui.get_by_label_contains("Crew   @").click();
     x.settle();
     x.ui.get_by_label(en.windows.mm_start).click();
     let crew_menu = icons::with(icons::MULTI, "Crew");
@@ -463,10 +467,10 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
         x.prompts()
     };
 
-    // The window opens targeting the lead without any `#handle:` prefix.
+    // The window opens targeting the lead without any `@handle:` prefix.
     let prompts = send(&mut x, &format!("{STICKY_PROMPT} first"), 1);
     assert!(
-        prompts[0].contains("You are #fake-model-2") && prompts[0].ends_with("STICKY_REPLY first"),
+        prompts[0].contains("You are @fake-model-2") && prompts[0].ends_with("STICKY_REPLY first"),
         "{}",
         prompts[0]
     );
@@ -476,9 +480,9 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
     assert_eq!(prompts[1], format!("{STICKY_PROMPT} second"));
 
     // An inline handle overrides for this message only.
-    let prompts = send(&mut x, &format!("#fake-model-1: {STICKY_PROMPT} other"), 3);
+    let prompts = send(&mut x, &format!("@fake-model-1: {STICKY_PROMPT} other"), 3);
     assert!(
-        prompts[2].contains("You are #fake-model-1") && prompts[2].ends_with("STICKY_REPLY other"),
+        prompts[2].contains("You are @fake-model-1") && prompts[2].ends_with("STICKY_REPLY other"),
         "{}",
         prompts[2]
     );
@@ -491,9 +495,9 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
             .rect()
             .center()
             .y;
-    x.ui.get_all_by_label("#fake-model-2")
+    x.ui.get_all_by_label("fake-model-2")
         .find(|n| n.rect().y_range().contains(tab_y))
-        .expect("#fake-model-2 tab")
+        .expect("@fake-model-2 tab")
         .click();
     x.settle();
     x.wait_for("the sticky lead's transcript", |ui| {

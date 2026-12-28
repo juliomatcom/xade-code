@@ -586,6 +586,27 @@ fn tool_allow_runs_ungated_and_reads_the_prompt_text() {
 }
 
 #[test]
+fn shell_gate_completed_shell_result_carries_exit_code_zero() {
+    let ev = run("shell_gate");
+    let codes: Vec<i64> = ev
+        .iter()
+        .filter_map(|e| match e {
+            ProviderEvent::ToolResult {
+                is_error: false,
+                structured_json: Some(json),
+                ..
+            } => {
+                let v: Value = serde_json::from_str(json).expect("json");
+                v.get(xade_core::SHELL_EXIT_CODE_KEY)
+                    .and_then(Value::as_i64)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(codes, [0]);
+}
+
+#[test]
 fn tool_deny_shows_workspace_shell_is_not_gated() {
     let ev = run("tool_deny");
     assert!(permission_requests("tool_deny").is_empty());

@@ -372,12 +372,12 @@ struct ProviderView {
 
 fn provider_health(app: &App, id: xade_core::ProviderId) -> egui::Color32 {
     if app.home.pending.contains(&id) {
-        return theme::warn();
+        return theme::indicator_warn();
     }
     match app.home.preflight.get(&id) {
-        Some(Err(xade_core::ProviderError::NotLoggedIn)) => theme::warn(),
-        Some(Err(_)) => theme::danger(),
-        _ => theme::ok(),
+        Some(Err(xade_core::ProviderError::NotLoggedIn)) => theme::indicator_warn(),
+        Some(Err(_)) => theme::indicator_danger(),
+        _ => theme::indicator_ok(),
     }
 }
 
@@ -647,7 +647,7 @@ fn repo_chip(ui: &mut egui::Ui, view: &RepoView, change_cap: Option<f32>) -> boo
                         }
                     }
                 } else {
-                    dot_label(ui, theme::warn());
+                    dot_label(ui, theme::indicator_warn());
                     ui.add_space(DOT_GAP);
                     match change_cap {
                         Some(cap) if cap > 0.0 => {
@@ -1075,11 +1075,11 @@ mod tests {
         use xade_core::ProviderError;
         let (names, dots) = provider_bar(None);
         assert_eq!(names, vec!["Claude", "Antigravity"]);
-        assert_eq!(dots, vec![theme::ok(), theme::ok()]);
+        assert_eq!(dots, vec![theme::indicator_ok(), theme::indicator_ok()]);
         for err in [ProviderError::NotLoggedIn, ProviderError::NotInstalled] {
             let (names, dots) = provider_bar(Some(Err(err)));
             assert_eq!(names, vec!["Claude"], "only available providers show");
-            assert_eq!(dots, vec![theme::ok()]);
+            assert_eq!(dots, vec![theme::indicator_ok()]);
         }
     }
 

@@ -280,6 +280,19 @@ def s_tool_deny(r):
     r.prompt("Use the shell tool to run `touch denied.txt`. If it is denied, reply DENIED.", "deny")
 
 
+def s_failing_command(r):
+    start(r)
+    r.prompt("Use the shell tool to run `sh -c 'exit 7'`, then reply DONE.", "allow")
+
+
+def s_timeout_command(r):
+    start(r)
+    r.prompt(
+        "Use the shell tool to run `sleep 20` with the timeout set to 1500 ms, then reply DONE.",
+        "allow",
+    )
+
+
 def s_edit(r):
     start(r)
     r.prompt("Do exactly these steps in order, without the shell: 1) use the write tool to create notes.txt "

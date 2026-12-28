@@ -55,7 +55,7 @@ impl RefreshJob {
             .await
             .map_err(|e| e.to_string())?;
         let handle = session.agent_handle.as_deref().unwrap_or("assistant");
-        let label = format!("#{handle}");
+        let label = format!("@{handle}");
         let history = transcript_capped(&messages, &label, REFRESH_TRANSCRIPT_MAX_BYTES);
         if history.trim().is_empty() {
             return Err("the member has no conversation to summarize".into());
@@ -74,6 +74,8 @@ impl RefreshJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
+            instructions: None,
         };
         let prompt = format!("{}\n\n{REFRESH_SNAPSHOT_PROMPT}", mention(&path));
         let throwaway = Throwaway {
@@ -261,6 +263,9 @@ impl ForkJob {
             model_id,
             effort,
             auto_mode: src.auto_mode,
+            checks_enabled: src.checks_enabled,
+            checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -380,6 +385,8 @@ impl ForkJob {
             auto_mode: false,
             resume: None,
             computer_use: None,
+            tools: None,
+            instructions: None,
         };
         let prompt = format!("{}\n\n{handoff_prompt}", mention(&path));
         let throwaway = Throwaway {

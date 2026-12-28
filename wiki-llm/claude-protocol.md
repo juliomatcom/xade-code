@@ -2,7 +2,8 @@
 Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` (re-record with `crates/claude/scripts/record.py` after a CLI upgrade). Fixture lines are `{"dir": "in"|"out"|"meta", "frame": …}`.
 
 ## Spawn
-- Args: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`, plus `--model <alias>`, `--effort <low|medium|high|xhigh|max>` (omit for CLI default), `--resume <id>` or `--session-id <uuid>`.
+- Args: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio`, plus `--model <alias>`, `--effort <low|medium|high|xhigh|max>` (omit for CLI default), `--resume <id>` or `--session-id <uuid>`, and `--append-system-prompt-file <path>` for Xade top instructions on new and resumed spawns, pointing into `<temp>/xade-instructions-<uid>/<hash>/instructions.md` (`--mcp-config` stays last).
+- MCP: `--mcp-config` combines `xade_computer` and/or `xade_tools` as stdio servers (env values are `${VAR}` references); every Claude session gets `xade_tools` exposing exact tool `mcp__xade_tools__xade_check`, and Auto off auto-allows only that exact call while other tools including `computer` still ask.
 - Child env: host-session vars (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, messaging socket/token, …) are removed so launching Xade from a Claude terminal leaks nothing. `CLAUDE_CODE_ENTRYPOINT=xade-code` is set unless the user exported their own (kept, unless `CLAUDECODE` marks it as inherited from a host) or `ANTHROPIC_API_KEY` is set (left to the CLI default; an unknown label may be refused on key billing, unverified). Unset, `-p` reports `sdk-cli` and the 5-hour meter moved ~2× further per dollar than under `claude-vscode` (A/B). Unverified that an unknown id meters like `claude-vscode`; re-measure before trusting or changing it.
 - `--setting-sources project` is used by the recorder only, for isolation; the app keeps the user's settings.
 - Models: preflight sends `control_request initialize` to a short `claude -p` process (no prompt, free) and reads `response.models` (`value`, `resolvedModel`, `displayName`, `description`, `supportedEffortLevels`); sessions store `resolvedModel`, deduped with the "default" entry. Static aliases `fable`, `opus`, `sonnet`, `haiku` are the fallback. No thinking on/off flag exists.
@@ -34,6 +35,7 @@ Verified against Claude Code 2.1.330 with fixtures in `crates/claude/fixtures/` 
 
 ## Frame → event (`crates/claude/src/translate.rs`)
 - `system/init` → `Started` (every turn; consumers dedupe). `system/thinking_tokens` → `ThinkingProgress`. `system/background_tasks_changed` → `BackgroundAgents { running }` (distinct agents: `local_agent` ids plus any task's `parent_task_id`, since an agent waiting on its own background shell leaves the list until it is woken to report); the session stays `Idle`, only the status dot combines the two, and no model/effort respawn runs while `running > 0`.
+- `system/task_notification` → `TaskEnded` by `tool_use_id` for `status` `completed`, `failed` or `stopped`; skipped when `owned_by_subagent` (`background_bash`, `background_agent_interrupt`).
 - `stream_event` `text_delta` → `TextDelta`; other deltas ignored.
 - `assistant` block `text` → `AssistantText`, `tool_use` → `ToolUse`; `thinking` skipped.
 - `user` `tool_result` → `ToolResult` (`tool_use_result` → `structured_json`); `user` text frames ignored.

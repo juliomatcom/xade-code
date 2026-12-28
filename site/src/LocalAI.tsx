@@ -111,9 +111,6 @@ export default function LocalAI() {
               <p className="mt-4 text-sm">
                 <a href={href("/teams/")} className="font-medium text-jade underline decoration-jade/40 underline-offset-4 hover:text-emerald-300">{t("localAi.hybrid.teamsLink")}</a>
               </p>
-              <p className="mt-2 text-sm">
-                <a href={href("/computer-use/")} className="font-medium text-jade underline decoration-jade/40 underline-offset-4 hover:text-emerald-300">{t("localAi.hybrid.computerLink")}</a>
-              </p>
             </article>
             <article className="bg-ink p-6 sm:p-8">
               <p className="font-mono text-sm uppercase tracking-widest text-jade">{t("localAi.hybrid.privateEyebrow")}</p>

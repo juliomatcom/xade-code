@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 use xade_core::{
-    panic_message, Delivery, Effort, Message, MultiSession, MultiSessionId, QuotaWindow, Role,
-    ScheduleStatus, Session, SessionId, SessionOrigin, TeamId, TeamMessage, TeamMessageKind,
-    UsageTotals, Workspace, WorkspaceId,
+    panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
+    QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId,
+    TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
+    CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -44,14 +45,38 @@ pub enum WriteOp {
         model_id: Option<String>,
         effort: Option<Effort>,
         auto_mode: Option<bool>,
+        checks_enabled: Option<bool>,
+        checks_announced: Option<bool>,
+        instructed_session: Option<String>,
         preview_snippet: Option<String>,
         usage: Option<UsageTotals>,
     },
     InsertMessage(Message),
+    /// Records on a stored tool result how its background task ended.
+    SetBackgroundEnd {
+        session_id: SessionId,
+        tool_use_id: String,
+        end: TaskEnd,
+    },
+    /// Records on a stored tool result the working-tree print of its passing check.
+    SetTreePrint {
+        session_id: SessionId,
+        tool_use_id: String,
+        print: String,
+    },
+    /// Records on a stored tool result the git branch of its check folder.
+    SetCheckBranch {
+        session_id: SessionId,
+        tool_use_id: String,
+        branch: String,
+    },
+    /// Upserts a local check rerun by `(session_id, command)`.
+    SaveCheckRun(LocalCheckRun),
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
-    /// remaining history. With nothing left, the model and effort sent are reset too.
+    /// remaining history. With nothing left, the model and effort sent are reset too. Local check
+    /// runs are cleared with them.
     TruncateSessionMessages {
         session_id: SessionId,
         from_seq: i64,
@@ -107,6 +132,11 @@ pub enum WriteOp {
     },
     /// Appends a user or broadcast message to the shared Team feed and updates preview/timestamp.
     InsertTeamMessage(TeamMessage),
+    /// Updates how a Team feed message reached its members (e.g. `steered` after a manual steer).
+    UpdateTeamMessageDelivery {
+        id: uuid::Uuid,
+        delivery: Delivery,
+    },
     /// Updates a multi-session's title and timestamp.
     UpdateMultiSessionTitle {
         id: MultiSessionId,
@@ -162,10 +192,15 @@ impl WriteOp {
             self,
             WriteOp::InsertMessage(_)
                 | WriteOp::UpdateSession { .. }
+                | WriteOp::SetBackgroundEnd { .. }
+                | WriteOp::SetTreePrint { .. }
+                | WriteOp::SetCheckBranch { .. }
+                | WriteOp::SaveCheckRun(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
                 | WriteOp::InsertTeamMessage(_)
+                | WriteOp::UpdateTeamMessageDelivery { .. }
         )
     }
 }
@@ -429,6 +464,9 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             model_id,
             effort,
             auto_mode,
+            checks_enabled,
+            checks_announced,
+            instructed_session,
             preview_snippet,
             usage,
         } => {
@@ -442,14 +480,17 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                     model_id = COALESCE(?4, model_id),
                     effort = COALESCE(?5, effort),
                     auto_mode = COALESCE(?6, auto_mode),
-                    preview_snippet = COALESCE(?7, preview_snippet),
-                    context_tokens_used = COALESCE(?8, context_tokens_used),
-                    context_window_max = COALESCE(?9, context_window_max),
-                    input_tokens = COALESCE(?10, input_tokens),
-                    output_tokens = COALESCE(?11, output_tokens),
-                    cache_read_tokens = COALESCE(?12, cache_read_tokens),
-                    cost_usd = COALESCE(?13, cost_usd),
-                    updated_at = ?14
+                    checks_enabled = COALESCE(?7, checks_enabled),
+                    preview_snippet = COALESCE(?8, preview_snippet),
+                    context_tokens_used = COALESCE(?9, context_tokens_used),
+                    context_window_max = COALESCE(?10, context_window_max),
+                    input_tokens = COALESCE(?11, input_tokens),
+                    output_tokens = COALESCE(?12, output_tokens),
+                    cache_read_tokens = COALESCE(?13, cache_read_tokens),
+                    cost_usd = COALESCE(?14, cost_usd),
+                    updated_at = ?15,
+                    checks_announced = COALESCE(?16, checks_announced),
+                    instructed_session = COALESCE(?17, instructed_session)
                  WHERE id = ?1",
             )?
             .execute(params![
@@ -459,6 +500,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 model_id,
                 effort.map(schema::effort_str),
                 auto_mode,
+                checks_enabled,
                 preview_snippet,
                 u.map(|u| to_i64(u.context_tokens_used)),
                 u.map(|u| to_i64(u.context_window_max)),
@@ -467,6 +509,8 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 u.map(|u| to_i64(u.cache_read_tokens)),
                 u.map(|u| u.cost_usd),
                 now,
+                checks_announced,
+                instructed_session,
             ])?;
         }
         WriteOp::TruncateSessionMessages {
@@ -478,6 +522,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2",
                 params![id, from_seq],
             )?;
+            tx.execute("DELETE FROM check_runs WHERE session_id = ?1", [&id])?;
             // No delete trigger on messages: rebuild their search rows from what is left.
             tx.execute(
                 "DELETE FROM search_index WHERE session_id = ?1 AND source = 'msg'",
@@ -505,7 +550,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 |r| r.get(0),
             )?;
             tx.execute(
-                "UPDATE sessions SET provider_session_id = NULL, reported_cost_usd = 0,
+                "UPDATE sessions SET provider_session_id = NULL, checks_announced = 1, reported_cost_usd = 0,
                     preview_snippet = ?2,
                     updated_at = ?3,
                     sent_model_id = CASE WHEN ?4 = 0 THEN '' ELSE sent_model_id END,
@@ -524,8 +569,8 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             tx.prepare_cached(
                 "INSERT INTO messages (id, session_id, seq, role, content_text, thinking_text,
                     tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-                    sender_handle)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    sender_handle, starts_turn)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?
             .execute(params![
                 m.id.to_string(),
@@ -541,6 +586,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 fmt_ts(m.created_at),
                 m.provider_id.map(schema::provider_str),
                 m.sender_handle,
+                m.starts_turn,
             ])?;
             // Tool rows do not change the session preview or its order.
             if matches!(m.role, Role::User | Role::Assistant) {
@@ -553,6 +599,88 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 )?
                 .execute(params![m.session_id.0.to_string(), preview, now])?;
             }
+        }
+        WriteOp::SetBackgroundEnd {
+            session_id,
+            tool_use_id,
+            end,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{BACKGROUND_END_KEY}"),
+                end.as_str()
+            ])?;
+        }
+        WriteOp::SetTreePrint {
+            session_id,
+            tool_use_id,
+            print,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{TREE_PRINT_KEY}"),
+                print
+            ])?;
+        }
+        WriteOp::SetCheckBranch {
+            session_id,
+            tool_use_id,
+            branch,
+        } => {
+            tx.prepare_cached(
+                "UPDATE messages
+                 SET tool_payload_json = json_set(COALESCE(tool_payload_json, '{}'), ?3, ?4)
+                 WHERE session_id = ?1 AND tool_use_id = ?2 AND role = 'tool_result'
+                   AND (tool_payload_json IS NULL OR json_valid(tool_payload_json))",
+            )?
+            .execute(params![
+                session_id.0.to_string(),
+                tool_use_id,
+                format!("$.{CHECK_BRANCH_KEY}"),
+                branch
+            ])?;
+        }
+        WriteOp::SaveCheckRun(run) => {
+            tx.prepare_cached(
+                "INSERT INTO check_runs (session_id, command, id, exit_code, output,
+                    started_at, ended_at, tree_print, output_cut, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(session_id, command) DO UPDATE SET
+                    id = excluded.id,
+                    exit_code = excluded.exit_code,
+                    output = excluded.output,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    tree_print = excluded.tree_print,
+                    output_cut = excluded.output_cut,
+                    branch = excluded.branch",
+            )?
+            .execute(params![
+                run.session_id.0.to_string(),
+                run.command,
+                run.id,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
+                run.branch,
+            ])?;
         }
         WriteOp::ApplyTurnUsage { session_id, turn } => {
             let id = session_id.0.to_string();
@@ -667,6 +795,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 params![tm.multi_session_id.0.to_string(), preview, now],
             )?;
         }
+        WriteOp::UpdateTeamMessageDelivery { id, delivery } => {
+            tx.execute(
+                "UPDATE team_messages SET delivery = ?1 WHERE id = ?2",
+                params![delivery.tag(), id.to_string()],
+            )?;
+        }
         WriteOp::UpdateMultiSessionTitle { id, title } => {
             tx.execute(
                 "UPDATE multi_sessions SET title = ?2, updated_at = ?3 WHERE id = ?1",
@@ -727,9 +861,9 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
             created_at, updated_at, origin, sent_model_id, sent_effort,
             multi_session_id, agent_handle, member_order, schedule_status, reported_cost_usd,
-            archived)
+            archived, checks_enabled, checks_announced, instructed_session)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25)",
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25, ?26, ?27, ?28)",
         params![
             s.id.0.to_string(),
             s.workspace_id.0.to_string(),
@@ -756,6 +890,9 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             member_order,
             s.schedule_status.map(ScheduleStatus::as_str),
             s.archived,
+            s.checks_enabled,
+            s.checks_announced,
+            s.instructed_session,
         ],
     )?;
     Ok(())
@@ -769,8 +906,8 @@ fn insert_messages(
     let mut insert = tx.prepare(
         "INSERT INTO messages (id, session_id, seq, role, content_text, thinking_text,
             tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-            sender_handle)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            sender_handle, starts_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for m in messages {
         insert.execute(params![
@@ -787,6 +924,7 @@ fn insert_messages(
             fmt_ts(m.created_at),
             m.provider_id.map(schema::provider_str),
             m.sender_handle,
+            m.starts_turn,
         ])?;
     }
     Ok(())
@@ -913,9 +1051,10 @@ fn import_session(
                 "INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
                     preview_snippet, model_id, effort, auto_mode, context_tokens_used,
                     context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
-                    created_at, updated_at, origin, sent_model_id, sent_effort)
+                    created_at, updated_at, origin, sent_model_id, sent_effort, checks_enabled,
+                    instructed_session)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16,
-                    ?7, ?8)",
+                    ?7, ?8, ?17, ?18)",
                 params![
                     id,
                     workspace_id,
@@ -933,6 +1072,8 @@ fn import_session(
                     fmt_ts(s.created_at),
                     fmt_ts(s.updated_at),
                     schema::origin_str(s.origin),
+                    s.checks_enabled,
+                    s.instructed_session,
                 ],
             )?;
             id
@@ -1070,8 +1211,8 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
     let mut insert = tx.prepare(
         "INSERT OR IGNORE INTO messages (id, session_id, seq, role, content_text, thinking_text,
             tool_name, tool_use_id, tool_payload_json, is_error, created_at, provider_id,
-            sender_handle)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            sender_handle, starts_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for m in backup
         .messages
@@ -1092,6 +1233,7 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             fmt_ts(m.created_at),
             m.provider_id.map(schema::provider_str),
             m.sender_handle,
+            m.starts_turn,
         ])?;
     }
     drop(insert);
@@ -1200,12 +1342,13 @@ fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite
             sender_handle,
             sender_provider,
             targets,
+            delivery,
         } => (
             "broadcast",
             None,
             Some(sender_handle.as_str()),
             Some(schema::provider_str(*sender_provider)),
-            None,
+            delivery.map(Delivery::tag),
             (!targets.is_empty()).then(|| targets.join(",")),
         ),
     };
@@ -1273,6 +1416,9 @@ mod tests {
             sent_model_id: String::new(),
             sent_effort: Effort::Default,
             auto_mode: false,
+            checks_enabled: true,
+            checks_announced: true,
+            instructed_session: None,
             usage: UsageTotals::default(),
             created_at: now,
             updated_at: now,
@@ -1298,6 +1444,7 @@ mod tests {
             created_at: OffsetDateTime::now_utc(),
             provider_id: None,
             sender_handle: None,
+            starts_turn: false,
         }
     }
 

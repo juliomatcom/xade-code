@@ -19,8 +19,8 @@ use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
 use xade_core::{
-    ComputerMcpSpec, Effort, ProviderError, ProviderEvent, SessionCommand, SessionHandle,
-    SpawnConfig, UsageTotals,
+    Effort, McpSpec, ProviderError, ProviderEvent, SessionCommand, SessionHandle, SpawnConfig,
+    UsageTotals,
 };
 
 use crate::translate::Translator;
@@ -135,14 +135,43 @@ pub fn spawn_session_with_config(
     quiet: Duration,
     extra_config: Option<Value>,
 ) -> Result<SessionHandle, ProviderError> {
+    spawn_session_with_config_and_instructions(binary, cfg, quiet, extra_config, None)
+}
+
+/// [`spawn_session_with_config`] with an instruction file already written by the caller (Local),
+/// even when `cfg.instructions` is `None`; the returned handle reports whether the merged config
+/// really kept that path.
+pub fn spawn_session_with_config_and_instructions(
+    binary: &Path,
+    cfg: SpawnConfig,
+    quiet: Duration,
+    extra_config: Option<Value>,
+    instruction_file: Option<&Path>,
+) -> Result<SessionHandle, ProviderError> {
     let existing = std::env::var_os(CONFIG_ENV)
         .map(|v| {
             v.into_string()
                 .map_err(|_| config_error(what(!cfg.auto_mode), "it is not UTF-8"))
         })
         .transpose()?;
-    let extra_config = with_computer(extra_config, cfg.computer_use.as_ref());
+    let extra_config = with_servers(extra_config, cfg.computer_use.as_ref(), cfg.tools.as_ref());
+    let (mut extra_config, written_instruction_path) =
+        with_instructions(extra_config, cfg.instructions.as_deref());
+    let instruction_path = written_instruction_path
+        .or_else(|| instruction_file.map(|path| path.to_string_lossy().into_owned()));
+    if let Some(path) = &instruction_path {
+        let mut extra = extra_config.unwrap_or_else(|| json!({}));
+        deep_merge(&mut extra, &json!({"instructions": [path]}));
+        extra_config = Some(extra);
+    }
     let config_env = merge_config_json(existing.as_deref(), extra_config.as_ref(), !cfg.auto_mode)?;
+    let instructions_delivered = instruction_path.as_deref().is_some_and(|path| {
+        config_env
+            .as_deref()
+            .and_then(|env| serde_json::from_str::<Value>(env).ok())
+            .and_then(|v| v.get("instructions")?.as_array().cloned())
+            .is_some_and(|list| list.iter().any(|item| item.as_str() == Some(path)))
+    });
     let spawned = spawn_child(binary, &cfg.cwd, config_env.as_deref())?;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -164,6 +193,7 @@ pub fn spawn_session_with_config(
     Ok(SessionHandle {
         commands: cmd_tx,
         events: ev_rx,
+        instructions_delivered,
     })
 }
 
@@ -186,34 +216,61 @@ fn what(auto_off: bool) -> &'static str {
     }
 }
 
-/// `extra` plus Xade Code's `computer` server. It goes in the config, not in ACP's `mcpServers`:
+/// `extra` plus Xade Code's MCP servers. They go in the config, not in ACP's `mcpServers`:
 /// there OpenCode only offers MCP tools inside Code Mode scripts, which would also store what
-/// the model types.
-fn with_computer(extra: Option<Value>, spec: Option<&ComputerMcpSpec>) -> Option<Value> {
-    let Some(spec) = spec else {
-        return extra;
-    };
-    let mut command = vec![spec.command.to_string_lossy().into_owned()];
-    command.extend(spec.args.iter().cloned());
-    let environment: Map<String, Value> = spec
-        .env
-        .iter()
-        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-        .collect();
+/// the model types. User-configured servers in `extra` and the environment are kept.
+fn with_servers(
+    extra: Option<Value>,
+    computer_use: Option<&McpSpec>,
+    tools: Option<&McpSpec>,
+) -> Option<Value> {
     let mut servers = Map::new();
-    servers.insert(
-        SERVER_NAME.to_string(),
-        json!({"type": "local", "command": command, "environment": environment, "codemode": false}),
-    );
+    for spec in [computer_use, tools].into_iter().flatten() {
+        let mut command = vec![spec.command.to_string_lossy().into_owned()];
+        command.extend(spec.args.iter().cloned());
+        let environment: Map<String, Value> = spec
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        servers.insert(
+            spec.name.clone(),
+            json!({"type": "local", "command": command, "environment": environment, "codemode": false}),
+        );
+    }
+    if servers.is_empty() {
+        return extra;
+    }
     let mut extra = extra.unwrap_or_else(|| json!({}));
     deep_merge(&mut extra, &json!({"mcp": {"servers": servers}}));
     Some(extra)
 }
 
+/// Adds the instruction file for `text` to the child's inline config, or leaves the config as
+/// it was when the file could not be written. The merge appends it to any top-level
+/// `instructions` array the user already has.
+fn with_instructions(extra: Option<Value>, text: Option<&str>) -> (Option<Value>, Option<String>) {
+    let Some(text) = text else {
+        return (extra, None);
+    };
+    let path = match xade_acp::instructions::write_file(xade_acp::instructions::OPENCODE_FILE, text)
+    {
+        Ok(path) => path,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not write OpenCode instructions; starting without them");
+            return (extra, None);
+        }
+    };
+    let rendered = path.to_string_lossy().into_owned();
+    let mut extra = extra.unwrap_or_else(|| json!({}));
+    deep_merge(&mut extra, &json!({"instructions": [rendered.clone()]}));
+    (Some(extra), Some(rendered))
+}
+
 /// The `OPENCODE_CONFIG_CONTENT` for a child: `existing` (the user's own) deep-merged with
-/// `extra` (objects merge key by key; anything else in `extra` replaces), and with `auto_off`
-/// the `ask` rules of [`add_ask_rules`] on top. `None` when there is nothing to add, so the
-/// child keeps the user's environment untouched.
+/// `extra` (objects merge key by key; anything else in `extra` replaces, except top-level
+/// `instructions` which appends), and with `auto_off` the `ask` rules of [`add_ask_rules`] on
+/// top. `None` when there is nothing to add, so the child keeps the user's environment untouched.
 pub fn merge_config_json(
     existing: Option<&str>,
     extra: Option<&Value>,
@@ -224,9 +281,22 @@ pub fn merge_config_json(
     }
     let mut config = parse_existing(existing, what(auto_off))?;
     if let Some(extra) = extra {
+        let mut extra = extra.clone();
+        // Top-level `instructions` is a list Xade appends to the user's own list, never replaces.
+        let instructions = extra
+            .as_object_mut()
+            .and_then(|o| o.remove("instructions"))
+            .and_then(|value| match value {
+                Value::Array(list) => Some(list),
+                _ => {
+                    tracing::warn!(
+                        "top-level `instructions` is not a list; skipping Xade's instructions"
+                    );
+                    None
+                }
+            });
         // `permissions` is a rule list where the last match wins: `extra`'s rules go in front so
         // the user's own rules still override them, instead of being replaced like other arrays.
-        let mut extra = extra.clone();
         let rules = extra
             .as_object_mut()
             .and_then(|o| o.remove("permissions"))
@@ -245,6 +315,20 @@ pub fn merge_config_json(
             })?;
             list.splice(0..0, rules);
             *slot = Value::Array(list);
+        }
+        if let Some(instructions) = instructions {
+            let root = config
+                .as_object_mut()
+                .ok_or_else(|| config_error(what(auto_off), "it is not a JSON object"))?;
+            match root.get_mut("instructions") {
+                None | Some(Value::Null) => {
+                    root.insert("instructions".into(), Value::Array(instructions));
+                }
+                Some(Value::Array(list)) => list.extend(instructions),
+                Some(_) => {
+                    tracing::warn!("top-level `instructions` is not a list; leaving it unchanged");
+                }
+            }
         }
     }
     if auto_off {
@@ -1356,6 +1440,31 @@ mod tests {
     }
 
     #[test]
+    fn user_instructions_are_kept_before_the_xade_instruction_file() {
+        let mine = json!({"instructions": ["/mine/a.md"]});
+        let extra = json!({"instructions": ["/xade/instructions.md"]});
+        for auto_off in [false, true] {
+            let c = merged(Some(&mine.to_string()), Some(&extra), auto_off).expect("config");
+            assert_eq!(
+                c["instructions"],
+                json!(["/mine/a.md", "/xade/instructions.md"])
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_list_user_instructions_value_is_left_alone_and_ours_skipped() {
+        let mine = json!({"instructions": "not-a-list", "theme": "x"});
+        let extra = json!({"instructions": ["/xade/instructions.md"], "keybind": "mine"});
+        for auto_off in [false, true] {
+            let c = merged(Some(&mine.to_string()), Some(&extra), auto_off).expect("config");
+            assert_eq!(c["instructions"], "not-a-list");
+            assert_eq!(c["theme"], "x");
+            assert_eq!(c["keybind"], "mine");
+        }
+    }
+
+    #[test]
     fn a_merge_that_cannot_extend_the_users_config_is_refused_in_both_modes() {
         let extra = local_provider();
         for auto_off in [true, false] {
@@ -1447,13 +1556,14 @@ mod tests {
 
     #[test]
     fn computer_use_is_a_config_server_outside_code_mode_with_its_own_ask_rule() {
-        let spec = ComputerMcpSpec {
+        let spec = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
             command: "/apps/xade".into(),
             args: vec!["--mcp-computer".into()],
             env: vec![("XADE_COMPUTER_PORT".into(), "1".into())],
         };
-        assert_eq!(with_computer(None, None), None);
-        let extra = with_computer(Some(json!({"model": "m"})), Some(&spec)).expect("extra");
+        assert_eq!(with_servers(None, None, None), None);
+        let extra = with_servers(Some(json!({"model": "m"})), Some(&spec), None).expect("extra");
         for auto_off in [false, true] {
             let theirs = r#"{"mcp":{"servers":{"mine":{"type":"local","command":["x"]}}}}"#;
             let text = merge_config_json(Some(theirs), Some(&extra), auto_off)
@@ -1484,5 +1594,83 @@ mod tests {
             .expect("merge")
             .expect("config");
         assert!(!plain.contains(COMPUTER_ACTION));
+    }
+
+    #[test]
+    fn tools_server_is_added_beside_computer_and_user_servers_without_an_ask_rule() {
+        let computer = McpSpec {
+            name: xade_core::computer::SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-computer".into()],
+            env: vec![("XADE_COMPUTER_PORT".into(), "1".into())],
+        };
+        let tools = McpSpec {
+            name: xade_core::TOOLS_MCP_SERVER_NAME.to_string(),
+            command: "/apps/xade".into(),
+            args: vec!["--mcp-tools".into(), "/w".into()],
+            env: Vec::new(),
+        };
+        assert_eq!(with_servers(None, None, None), None);
+        for (computer_use, tools, expect) in [
+            (None, Some(&tools), 1),
+            (Some(&computer), None, 1),
+            (Some(&computer), Some(&tools), 2),
+        ] {
+            let extra =
+                with_servers(Some(json!({"model": "m"})), computer_use, tools).expect("extra");
+            let theirs = r#"{"mcp":{"servers":{"mine":{"type":"local","command":["x"]}}}}"#;
+            for auto_off in [false, true] {
+                let text = merge_config_json(Some(theirs), Some(&extra), auto_off)
+                    .expect("merge")
+                    .expect("config");
+                let config: Value = serde_json::from_str(&text).expect("json");
+                let servers = config["mcp"]["servers"].as_object().expect("servers");
+                assert_eq!(servers.len(), expect + 1, "{servers:?}");
+                assert!(servers.contains_key("mine"), "the user's server stays");
+                if computer_use.is_some() {
+                    assert_eq!(
+                        servers["xade_computer"]["command"],
+                        json!(["/apps/xade", "--mcp-computer"])
+                    );
+                }
+                if tools.is_some() {
+                    assert_eq!(
+                        servers["xade_tools"],
+                        json!({
+                            "type": "local",
+                            "command": ["/apps/xade", "--mcp-tools", "/w"],
+                            "environment": {},
+                            "codemode": false,
+                        })
+                    );
+                }
+                let rules = config
+                    .get("permissions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let tools_ask = rules.iter().any(|r| {
+                    r["action"]
+                        .as_str()
+                        .is_some_and(|a| a.contains("xade_tools"))
+                        && r["effect"] == "ask"
+                });
+                assert!(!tools_ask, "no ask rule for xade_tools: {rules:?}");
+                let computer_ask = rules
+                    .iter()
+                    .any(|r| r["action"] == COMPUTER_ACTION && r["effect"] == "ask");
+                assert_eq!(computer_ask, auto_off && computer_use.is_some());
+                let guarded_ask = rules
+                    .iter()
+                    .filter(|r| {
+                        r["effect"] == "ask"
+                            && r["action"]
+                                .as_str()
+                                .is_some_and(|a| ASK_ACTIONS.contains(&a))
+                    })
+                    .count();
+                assert_eq!(guarded_ask, if auto_off { ASK_ACTIONS.len() } else { 0 });
+            }
+        }
     }
 }

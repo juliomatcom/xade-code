@@ -1,0 +1,14 @@
+on: push
+x-env: &env
+  FOO: bar
+x-job: &base
+  runs-on: ubuntu-latest
+  steps:
+    - run: echo base
+jobs:
+  build: *base
+  copy:
+    runs-on: ubuntu-latest
+    env: *env
+    steps:
+      - run: echo copy

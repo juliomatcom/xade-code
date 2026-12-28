@@ -10,8 +10,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ModelOption, ProviderError,
-    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TextWeights,
-    TokenCounting, UsageTotals,
+    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TaskEnd,
+    TextWeights, TokenCounting, UsageTotals,
 };
 
 /// The note in front of a new conversation's first prompt, as shipped.
@@ -33,7 +33,7 @@ pub const REVIEW_REPLY: &str =
 /// prompt) is
 /// answered with `IMPROVED_REPLY`, fenced the way models like to.
 pub const IMPROVE_PROMPT: &str = "Improve the team's instructions";
-pub const IMPROVED_REPLY: &str = "All: be brief.\n\n[#fake-model-1]\nLead the work.";
+pub const IMPROVED_REPLY: &str = "All: be brief.\n\n[@fake-model-1]\nLead the work.";
 /// A prompt that carries the review given to the session's own model is answered with this.
 pub const REVIEW_SEEN: &str = "Saw the review.";
 
@@ -182,8 +182,40 @@ pub const BACKGROUND_PROMPT: &str = "LAUNCH_BACKGROUND_AGENT";
 pub const BACKGROUND_LAUNCHED: &str = "Agent launched.";
 pub const BACKGROUND_DONE: &str = "The background agent finished.";
 
+/// A prompt with this edits `lib.rs`, starts `cargo test` and `cargo build` in the background and
+/// ends the turn; at the gate the build fails, then the tests pass.
+pub const BACKGROUND_CHECKS_PROMPT: &str = "RUN_BACKGROUND_CHECKS";
+/// Like `BACKGROUND_CHECKS_PROMPT`, but after `TaskEnded` Claude wakes up with a gated Bash call
+/// and edits a second file before finishing.
+pub const FOLLOW_UP_BASH_CHECKS_PROMPT: &str = "RUN_BACKGROUND_CHECKS_THEN_BASH";
+/// Like `BACKGROUND_CHECKS_PROMPT`, but at the gate the process exits with both still running.
+pub const DROPPED_CHECKS_PROMPT: &str = "DROP_BACKGROUND_CHECKS";
+pub const CHECKS_STARTED: &str = "Checks started.";
+/// The reply the model writes on its own once the background checks have ended.
+pub const CHECKS_FOLLOW_UP: &str = "Both checks have finished.";
+/// The text the model streams before its autonomous follow-up Bash call.
+pub const FOLLOW_UP_STREAMING: &str = "Inspecting the background results...";
+/// The reply the model writes after its autonomous follow-up Bash and edit finish.
+pub const FOLLOW_UP_BASH_REPLY: &str = "Follow-up edit done.";
+
 /// A prompt with this makes the model edit `a.txt` (a real write plus an `Edit` call).
 pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
+/// A prompt with this makes the model edit `script.sh` through a shell tool call.
+pub const SHELL_PROMPT: &str = "SHELL_WRITE";
+
+/// A prompt with this edits `note.md` and runs the built-in `xade_check` MCP tool on it,
+/// reporting its pass.
+pub const XADE_CHECK_PROMPT: &str = "RUN_XADE_CHECK";
+/// The reply `XADE_CHECK_PROMPT` ends with.
+pub const XADE_CHECK_REPLIED: &str = "Checked the Markdown file.";
+/// A prompt with this edits `report.md` and reports a check for it without making any call.
+pub const REPORTED_CHECK_PROMPT: &str = "REPORT_XADE_CHECK";
+/// The reply `REPORTED_CHECK_PROMPT` ends with.
+pub const REPORTED_CHECK_REPLIED: &str = "Reported a check without calling it.";
+/// Edits `main.rs`, passes `cargo check`, and fails the local `./check.sh`.
+pub const MIXED_CHECKS_PROMPT: &str = "RUN_MIXED_CHECKS";
+/// The reply `MIXED_CHECKS_PROMPT` ends with.
+pub const MIXED_CHECKS_REPLIED: &str = "Ran the checks; lint failed.";
 
 /// A prompt with this is answered by streaming `RICH_CHUNKS`, waiting at the gate after each.
 pub const RICH_PROMPT: &str = "DRAW_RICH";
@@ -349,6 +381,157 @@ impl AgentProvider for FakeProvider {
                                 structured_json: None,
                             });
                         }
+                        if text.contains(SHELL_PROMPT) {
+                            let path = cwd.join("script.sh");
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "shell-1".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({
+                                    "command": "printf 'script\\n' > script.sh",
+                                })
+                                .to_string(),
+                            });
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                            let _ = std::fs::write(&path, "script\n");
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "shell-1".into(),
+                                output: "".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                        }
+                        if text.contains(XADE_CHECK_PROMPT) {
+                            let path = cwd.join("note.md");
+                            let note = "#  Note\n\nSome    text\n";
+                            let _ = std::fs::write(&path, note);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-note".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": note,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-note".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-note".into(),
+                                name: "mcp__xade_tools__xade_check".into(),
+                                input_json: serde_json::json!({"paths": ["note.md"]}).to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-note".into(),
+                                output: "Report as: xade check note.md\nxade-check: ok files=1\n"
+                                    .into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{XADE_CHECK_REPLIED}\n\n```checks\npass | markdown | Markdown is valid | xade check note.md\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
+                        if text.contains(MIXED_CHECKS_PROMPT) {
+                            let path = cwd.join("main.rs");
+                            let code = "fn main() {}\n";
+                            let _ = std::fs::write(&path, code);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-mixed".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": code,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-mixed".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-mixed-pass".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({"command": "cargo check"})
+                                    .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-mixed-pass".into(),
+                                output: "Finished dev profile".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "check-mixed-fail".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({"command": "./check.sh"})
+                                    .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "check-mixed-fail".into(),
+                                output: "missing marker".into(),
+                                is_error: true,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{MIXED_CHECKS_REPLIED}\n\n```checks\npass | build | Code compiles | cargo check\nfail | lint | Marker exists | ./check.sh\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
+                        if text.contains(REPORTED_CHECK_PROMPT) {
+                            let path = cwd.join("report.md");
+                            let report = "#  Report\n";
+                            let _ = std::fs::write(&path, report);
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-report".into(),
+                                name: "Edit".into(),
+                                input_json: serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": report,
+                                })
+                                .to_string(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-report".into(),
+                                output: "ok".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: format!(
+                                    "{REPORTED_CHECK_REPLIED}\n\n```checks\npass | markdown | Markdown is valid | xade check report.md\n```"
+                                ),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
+                        }
                         if text.contains(TURN_DIGEST_PROMPT) {
                             let _ = ev_tx.send(ProviderEvent::AssistantText {
                                 text: format!("Working on it.\n<broadcast>{TURN_DIGEST_BROADCAST}</broadcast>"),
@@ -409,6 +592,122 @@ impl AgentProvider for FakeProvider {
                                 usage: UsageTotals::default(),
                                 is_error: false,
                                 interrupted: false,
+                            });
+                            continue;
+                        }
+                        let dropped = text.contains(DROPPED_CHECKS_PROMPT);
+                        let follow_up_bash = text.contains(FOLLOW_UP_BASH_CHECKS_PROMPT);
+                        if dropped || follow_up_bash || text.contains(BACKGROUND_CHECKS_PROMPT) {
+                            let path = cwd.join("lib.rs");
+                            let _ = std::fs::write(&path, "fn main() {}\n");
+                            let call = |id: &str, name: &str, input: serde_json::Value| {
+                                let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                    tool_use_id: id.into(),
+                                    name: name.into(),
+                                    input_json: input.to_string(),
+                                });
+                            };
+                            let result = |id: &str, structured_json: Option<String>| {
+                                let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                    tool_use_id: id.into(),
+                                    output: "ok".into(),
+                                    is_error: false,
+                                    structured_json,
+                                });
+                            };
+                            call(
+                                "edit-lib",
+                                "Edit",
+                                serde_json::json!({
+                                    "file_path": path,
+                                    "old_string": "",
+                                    "new_string": "fn main() {}\n",
+                                }),
+                            );
+                            result("edit-lib", None);
+                            for (id, command) in [("test", "cargo test"), ("build", "cargo build")]
+                            {
+                                call(id, "Bash", serde_json::json!({ "command": command }));
+                                let task = serde_json::json!({ "backgroundTaskId": id });
+                                result(id, Some(task.to_string()));
+                            }
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: CHECKS_STARTED.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            let (gate, ev_tx, cwd) = (gate.clone(), ev_tx.clone(), cwd.clone());
+                            tokio::spawn(async move {
+                                gate.notified().await;
+                                if dropped {
+                                    let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                                    return;
+                                }
+                                for (id, end) in
+                                    [("build", TaskEnd::Failed), ("test", TaskEnd::Completed)]
+                                {
+                                    let _ = ev_tx.send(ProviderEvent::TaskEnded {
+                                        tool_use_id: id.into(),
+                                        end,
+                                    });
+                                }
+                                // As the CLI does: an empty turn, then one with its reply.
+                                let turn = ProviderEvent::TurnComplete {
+                                    usage: UsageTotals::default(),
+                                    is_error: false,
+                                    interrupted: false,
+                                };
+                                let _ = ev_tx.send(turn.clone());
+                                if follow_up_bash {
+                                    let _ = ev_tx
+                                        .send(ProviderEvent::TextDelta(FOLLOW_UP_STREAMING.into()));
+                                    gate.notified().await;
+                                    let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                        tool_use_id: "follow-up-bash".into(),
+                                        name: "Bash".into(),
+                                        input_json: serde_json::json!({
+                                            "command": "echo inspect-bg"
+                                        })
+                                        .to_string(),
+                                    });
+                                    gate.notified().await;
+                                    let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                        tool_use_id: "follow-up-bash".into(),
+                                        output: "inspect-bg\n".into(),
+                                        is_error: false,
+                                        structured_json: None,
+                                    });
+                                    let next_path = cwd.join("follow_up.rs");
+                                    let _ = std::fs::write(&next_path, "pub fn next() {}\n");
+                                    let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                        tool_use_id: "edit-next".into(),
+                                        name: "Edit".into(),
+                                        input_json: serde_json::json!({
+                                            "file_path": next_path,
+                                            "old_string": "",
+                                            "new_string": "pub fn next() {}\n",
+                                        })
+                                        .to_string(),
+                                    });
+                                    let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                        tool_use_id: "edit-next".into(),
+                                        output: "ok".into(),
+                                        is_error: false,
+                                        structured_json: None,
+                                    });
+                                    let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                        text: FOLLOW_UP_BASH_REPLY.into(),
+                                    });
+                                    let _ = ev_tx.send(turn);
+                                    return;
+                                }
+                                let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                    text: CHECKS_FOLLOW_UP.into(),
+                                });
+                                let _ = ev_tx.send(turn);
                             });
                             continue;
                         }
@@ -509,6 +808,8 @@ impl AgentProvider for FakeProvider {
                             ai_settings_reply(&text)
                         } else if text.contains(STICKY_PROMPT) {
                             "Short reply.".to_string()
+                        } else if text.contains(SHELL_PROMPT) {
+                            "Script edited.".to_string()
                         } else if let Some(said) = answered {
                             said
                         } else if let Some(allow) = verdict {
@@ -545,12 +846,12 @@ impl AgentProvider for FakeProvider {
                                 .to_string()
                         } else if text.contains(SUGGEST_PROMPT) {
                             "<memory key=\"lint\" scope=\"global\">run clippy</memory>".to_string()
-                        } else if text.contains("Direct message from #") {
+                        } else if text.contains("Direct message from @") {
                             "Received direct message!".to_string()
                         } else if text.contains("[Team broadcast |") {
                             "Received team broadcast!".to_string()
                         } else if text.contains(DIRECT_PROMPT) {
-                            "Private note to user.\n<broadcast to=\"#fake-model-2\">Direct plan for two</broadcast>"
+                            "Private note to user.\n<broadcast to=\"@fake-model-2\">Direct plan for two</broadcast>"
                                 .to_string()
                         } else if text.contains("TRIGGER_BROADCAST") {
                             "Private note to user.\n<broadcast>Plan ready from teammate</broadcast>"
@@ -578,6 +879,10 @@ impl AgentProvider for FakeProvider {
                 }
             }
         });
-        Ok(SessionHandle { commands, events })
+        Ok(SessionHandle {
+            commands,
+            events,
+            instructions_delivered: false,
+        })
     }
 }

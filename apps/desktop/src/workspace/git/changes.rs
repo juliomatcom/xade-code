@@ -402,16 +402,28 @@ fn parse(out: &str) -> Vec<ChangedFile> {
     files
 }
 
-fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
-    if bytes.len() as u64 > MAX_BYTES || bytes.contains(&0) {
+fn decode_text(bytes: Vec<u8>, cap: u64) -> Result<String, String> {
+    if bytes.len() as u64 > cap || bytes.contains(&0) {
         return Err(crate::i18n::t().workspace.git_diff_binary.into());
     }
     String::from_utf8(bytes).map_err(|_| crate::i18n::t().workspace.git_diff_binary.into())
 }
 
 /// Reads `<rev>:<rel>` capped at `MAX_BYTES` so large or binary blobs are never buffered or
-/// silently treated as empty.
+/// silently treated as empty; a file absent from `rev` reads as empty.
 pub(crate) async fn read_rev(top: &Path, rev: &str, rel: &str) -> Result<String, String> {
+    read_blob(top, rev, rel, MAX_BYTES)
+        .await
+        .map(Option::unwrap_or_default)
+}
+
+/// `<rev>:<rel>` as text of at most `cap` bytes; `Ok(None)` when the file is not in `rev`.
+pub(crate) async fn read_blob(
+    top: &Path,
+    rev: &str,
+    rel: &str,
+    cap: u64,
+) -> Result<Option<String>, String> {
     let spec = format!("{rev}:{rel}");
     let mut cmd = git_cmd(top, &["show", &spec]);
     let mut child = cmd
@@ -426,14 +438,14 @@ pub(crate) async fn read_rev(top: &Path, rev: &str, rel: &str) -> Result<String,
     let fut = async {
         let mut out_buf = Vec::new();
         let mut err_buf = Vec::new();
-        let mut out_reader = stdout.take(MAX_BYTES + 1);
+        let mut out_reader = stdout.take(cap + 1);
         let mut err_reader = stderr.take(4096);
         let (r_out, r_err) = tokio::join!(
             out_reader.read_to_end(&mut out_buf),
             err_reader.read_to_end(&mut err_buf),
         );
         // Stop waiting if the blob already exceeded the cap.
-        if out_buf.len() as u64 > MAX_BYTES {
+        if out_buf.len() as u64 > cap {
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err(crate::i18n::t().workspace.git_diff_binary.to_string());
@@ -452,11 +464,11 @@ pub(crate) async fn read_rev(top: &Path, rev: &str, rel: &str) -> Result<String,
                 || err.contains("invalid object name")
                 || err.contains("not a valid object name")
             {
-                return Ok(String::new());
+                return Ok(None);
             }
             return Err(crate::i18n::t().workspace.git_base_failed.into());
         }
-        decode_text(out_buf)
+        decode_text(out_buf, cap).map(Some)
     };
     timeout(GIT_TIMEOUT, fut)
         .await
@@ -487,7 +499,7 @@ pub(crate) fn read_worktree(path: &Path, status: Status) -> Result<String, Strin
     }
     let bytes =
         std::fs::read(path).map_err(|_| crate::i18n::t().workspace.git_diff_binary.to_string())?;
-    decode_text(bytes)
+    decode_text(bytes, MAX_BYTES)
 }
 
 /// The diff of one file from `base` to the working tree, or why there is none.

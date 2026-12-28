@@ -1,5 +1,5 @@
 //! Files attached on the phone: saved piece by piece under the attachments folder, then handed
-//! back as an `@path` mention for the phone to put in its message. The agent's CLI reads the file,
+//! back as a `#path` mention for the phone to put in its message. The agent's CLI reads the file,
 //! as with any attachment on the desktop.
 
 use std::collections::HashMap;
@@ -160,7 +160,7 @@ impl Uploads {
 }
 
 /// The file's own name, without folders or characters that would leave the attachments folder
-/// or break the `@path` token, shortened to `MAX_NAME` chars.
+/// or break the `#path` token, shortened to `MAX_NAME` chars.
 fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
@@ -216,7 +216,7 @@ mod tests {
             panic!("expected Uploaded");
         };
         assert_eq!(upload_id, "a1");
-        let path = mention.trim_start_matches('@').trim_matches('"');
+        let path = mention.trim_start_matches('#').trim_matches('"');
         assert!(path.ends_with("-photo.jpg"), "{path}");
         assert!(Path::new(path).starts_with(u.dir()));
         assert_eq!(std::fs::read(path).unwrap(), b"hello");
@@ -232,10 +232,10 @@ mod tests {
             panic!("expected Uploaded");
         };
         assert!(
-            mention.starts_with("@\"") && mention.ends_with("-my file.txt\""),
+            mention.starts_with("#\"") && mention.ends_with("-my file.txt\""),
             "{mention}"
         );
-        let path = mention.trim_start_matches('@').trim_matches('"');
+        let path = mention.trim_start_matches('#').trim_matches('"');
         assert!(Path::new(path).starts_with(u.dir()), "{path}");
         let _ = std::fs::remove_dir_all(u.dir());
     }

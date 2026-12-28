@@ -42,7 +42,9 @@ impl Modal {
     ) -> egui::ModalResponse<R> {
         let Self { id, strip } = self;
         let shadow_alpha = match theme::mode() {
-            theme::Mode::Dark | theme::Mode::Abyss | theme::Mode::Custom => 130,
+            theme::Mode::Dark | theme::Mode::Abyss | theme::Mode::Blood | theme::Mode::Custom => {
+                130
+            }
             theme::Mode::Light | theme::Mode::Sunset => 64,
         };
         let shadow = egui::epaint::Shadow {

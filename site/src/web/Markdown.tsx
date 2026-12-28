@@ -17,6 +17,8 @@ import type { ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { RemoteImage } from "./Image.tsx";
+import { xadeImageId } from "./images.ts";
 
 const LANGS: Record<string, Parameters<typeof hljs.registerLanguage>[1]> = {
   bash, css, diff, go, javascript, json, python, rust, typescript, xml, yaml,
@@ -61,9 +63,12 @@ const components: Components = {
       </a>
     );
   },
-  // Images would fetch remote URLs on the phone; show the alt text instead.
-  img({ alt }) {
-    return <>{alt ?? ""}</>;
+  // Only xade-image URLs load, through the desktop relay; remote URLs and other schemes show
+  // their alt text and are never fetched by the page.
+  img({ src, alt }) {
+    const id = xadeImageId(typeof src === "string" ? src : undefined);
+    if (!id) return <>{alt ?? ""}</>;
+    return <RemoteImage id={id} alt={alt ?? ""} />;
   },
   table({ children }) {
     return (
@@ -80,7 +85,11 @@ const components: Components = {
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={(u) => (SAFE_URL.test(u) ? u : "")}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={components}
+        urlTransform={(u) => (SAFE_URL.test(u) || xadeImageId(u) !== null ? u : "")}
+      >
         {text}
       </ReactMarkdown>
     </div>

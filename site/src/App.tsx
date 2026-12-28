@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import Carousel, { ChartIcon, CursorIcon } from "./Carousel";
+import Carousel, { ChartIcon } from "./Carousel";
 import Backdrop from "./Backdrop";
 import ScrollArrows from "./ScrollArrows";
 import SpeedCharts from "./SpeedCharts";
 import MultiSession from "./MultiSession";
+import ThanksModal from "./ThanksModal";
 import { CliRow } from "./Clis";
 import { getFaq } from "./faq";
 import { DownloadIcon, Footer, GitHubIcon, Header, INSTALL, INSTALL_WIN, RELEASES, REPO } from "./Layout";
@@ -46,7 +47,7 @@ function ForkIcon() {
 
 const getPillars = (t: TFunction): [title: string, desc: string, icon: () => ReactNode][] => [
   [t("home.why.pillars.teams.title"), t("home.why.pillars.teams.desc"), TeamIcon],
-  [t("home.why.pillars.setup.title"), t("home.why.pillars.setup.desc"), TerminalIcon],
+  [t("home.why.pillars.proof.title"), t("home.why.pillars.proof.desc"), () => <CheckCircleIcon className="size-5" />],
   [t("home.why.pillars.fork.title"), t("home.why.pillars.fork.desc"), ForkIcon],
   [t("home.why.pillars.free.title"), t("home.why.pillars.free.desc"), () => <ShieldIcon className="size-5" />],
 ];
@@ -146,6 +147,7 @@ function GitBranchIcon({ className = "size-4 shrink-0" }: { className?: string }
 
 // The fourth entry, when there is one, is the feature's own page.
 const getFeatures = (t: TFunction): [string, string, () => ReactNode, string?][] => [
+  [t("home.features.proof.title"), t("home.features.proof.desc"), () => <CheckCircleIcon />, "/evaluation-and-proof/"],
   [t("home.features.sideBySide.title"), t("home.features.sideBySide.desc"), () => <GridIcon />],
   [t("home.features.terminal.title"), t("home.features.terminal.desc"), () => <TerminalIcon className="size-4 shrink-0" />],
   [t("home.features.setup.title"), t("home.features.setup.desc"), () => <BoltIcon />],
@@ -157,7 +159,6 @@ const getFeatures = (t: TFunction): [string, string, () => ReactNode, string?][]
   [t("home.features.rewind.title"), t("home.features.rewind.desc"), () => <RewindIcon />, "/rewind/"],
   [t("home.features.schedules.title"), t("home.features.schedules.desc"), () => <ClockIcon />, "/schedules/"],
   [t("home.features.direct.title"), t("home.features.direct.desc"), () => <GridIcon />, "/teams/"],
-  [t("home.features.computerUse.title"), t("home.features.computerUse.desc"), () => <CursorIcon className="size-4 shrink-0" />, "/computer-use/"],
   [t("home.features.voice.title"), t("home.features.voice.desc"), () => <MicIcon />],
 ];
 
@@ -261,6 +262,7 @@ export default function App() {
   const pillars = getPillars(t);
   const features = getFeatures(t);
   const [os, setOs] = useState<DetectedOs>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   useEffect(() => {
     setOs(detectOs());
   }, []);
@@ -320,6 +322,24 @@ export default function App() {
         </section>
 
         <MultiSession />
+
+        <section data-toc={t("toc.home.proof")} id="evaluation-and-proof" aria-labelledby="proof-title" className="scroll-mt-24 pb-24">
+          <div className="grid items-center gap-8 rounded-3xl border border-edge bg-gradient-to-br from-slab to-ink p-4 sm:p-8 md:grid-cols-2 md:p-12">
+            <div>
+              <p className="font-mono text-sm uppercase tracking-widest text-jade">{t("home.proof.eyebrow")}</p>
+              <h2 id="proof-title" className="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">{t("home.proof.title")}</h2>
+              <p className="mt-3 leading-relaxed text-slate-400">
+                {t("home.proof.text")}
+              </p>
+              <a href={href("/evaluation-and-proof/")} className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-jade underline decoration-jade/40 underline-offset-4 transition hover:text-emerald-300">
+                {t("home.proof.cta")} →
+              </a>
+            </div>
+            <a href={href("/evaluation-and-proof/")} className="block overflow-hidden rounded-2xl border border-emerald-500/40 shadow-[0_24px_80px_-28px_#10b981] transition hover:border-emerald-400/70">
+              <img src="/evaluation-and-proof.webp" alt={t("proof.hero.imageAlt")} width={1344} height={756} loading="lazy" className="w-full" />
+            </a>
+          </div>
+        </section>
 
         <section data-toc={t("toc.home.rust")} id="powered-by-rust" aria-labelledby="speed" className="scroll-mt-24 pb-24">
           <div className="grid items-center gap-8 rounded-3xl border border-edge bg-gradient-to-br from-slab to-ink p-4 sm:p-8 md:grid-cols-2 md:p-12">
@@ -494,7 +514,7 @@ export default function App() {
               </div>
               <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {downloads.map(([os, arch, file]) => (
-                  <a key={file} href={`${REPO}/releases/latest/download/${file}`} className="group rounded-xl border border-edge bg-ink/60 p-5 transition hover:border-jade">
+                  <a key={file} href={`${REPO}/releases/latest/download/${file}`} onClick={(e) => setDownloadUrl(e.currentTarget.href)} className="group rounded-xl border border-edge bg-ink/60 p-5 transition hover:border-jade">
                     <div className="flex items-center gap-3 text-white">
                       {os === "macOS" ? <AppleIcon /> : os === "Windows" ? <WindowsIcon /> : <LinuxIcon />}
                       <span className="text-lg font-semibold">{os}</span>
@@ -521,7 +541,7 @@ export default function App() {
             ))}
           </div>
           <p className="mt-4 text-sm text-slate-400">
-            <Trans i18nKey="home.faq.t3" components={{ t3: <a href={href("/t3-code-alternative/")} className="underline hover:text-white" /> }} />
+            <Trans i18nKey="home.faq.t3" components={{ t3: <a href={href("/xade-vs-t3-vs-orca/")} className="underline hover:text-white" /> }} />
           </p>
           <script
             type="application/ld+json"
@@ -552,6 +572,7 @@ export default function App() {
         </section>
       </main>
 
+      <ThanksModal url={downloadUrl} onClose={() => setDownloadUrl(null)} />
       <Footer />
       <ScrollArrows />
     </div>

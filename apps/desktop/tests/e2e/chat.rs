@@ -141,6 +141,318 @@ fn a_background_agent_keeps_running_after_the_turn_ends() {
     });
 }
 
+/// Checks still running when the turn ends spin on its card, then turn into their results in
+/// place, counted by status on its closed row; the results are saved with the turn.
+#[test]
+fn background_checks_report_on_the_turns_card() {
+    use crate::fake_provider::{BACKGROUND_CHECKS_PROMPT, CHECKS_FOLLOW_UP};
+    let t = &xade::i18n::EN.chat;
+    let running = (t.checks_count_running)(2);
+    let failed = (t.checks_count_failed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(BACKGROUND_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    // The loading ring repaints forever while the checks run: wait, never settle.
+    x.wait_for("both checks running on the card", |ui| {
+        ui.query_by_label(&running).is_some()
+    });
+
+    x.advance();
+    let passed = (t.checks_count_passed)(1);
+    x.wait_for("both results", |ui| {
+        ui.query_by_label(&passed).is_some() && ui.query_by_label(&failed).is_some()
+    });
+    x.wait_for("the model's own follow-up", |ui| {
+        ui.query_by_label(CHECKS_FOLLOW_UP).is_some()
+    });
+    x.settle();
+    assert!(x.ui.query_by_label(&running).is_none());
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        1,
+        "the same card, not a second one"
+    );
+
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(CHECKS_FOLLOW_UP).is_some()
+    });
+    x.ui.get_by_label_contains(CHECKS_FOLLOW_UP).click();
+    x.settle();
+    // A pass from before this launch is out of date.
+    let old = (t.checks_count_out_of_date)(1);
+    x.wait_for("the saved results", |ui| {
+        ui.query_by_label(&old).is_some() && ui.query_by_label(&failed).is_some()
+    });
+}
+
+/// A turn running `xade_check` shows Passed on its card, turns Out of date after a later edit,
+/// and a model-reported pass with no matching call stays Not confirmed.
+#[test]
+fn checks_show_passed_out_of_date_and_not_confirmed() {
+    use crate::fake_provider::{
+        EDIT_PROMPT, REPORTED_CHECK_PROMPT, REPORTED_CHECK_REPLIED, XADE_CHECK_PROMPT,
+        XADE_CHECK_REPLIED,
+    };
+    let t = &xade::i18n::EN.chat;
+    let passed = (t.checks_count_passed)(1);
+    let old = (t.checks_count_out_of_date)(1);
+    let unconfirmed = (t.checks_count_not_confirmed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+
+    x.write(XADE_CHECK_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the passed check on the turn's card", |ui| {
+        ui.query_by_label(&passed).is_some()
+            && ui.query_by_label_contains(XADE_CHECK_REPLIED).is_some()
+    });
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        1,
+        "the turn's card holds its check and changed file"
+    );
+
+    x.write(EDIT_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the earlier pass out of date after an edit", |ui| {
+        ui.query_by_label(&old).is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_none(),
+        "the pass is no longer shown as fresh"
+    );
+
+    x.write(REPORTED_CHECK_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the unconfirmed reported check", |ui| {
+        ui.query_by_label(&unconfirmed).is_some()
+            && ui.query_by_label_contains(REPORTED_CHECK_REPLIED).is_some()
+    });
+    x.settle();
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "the reported check's card is beside the first turn's"
+    );
+    let last =
+        x.ui.get_all_by_label(t.result_show_checks_files)
+            .last()
+            .expect("the reported check's card arrow");
+    last.click();
+    x.settle();
+    x.wait_for("the row reads Not confirmed", |ui| {
+        ui.query_by_label_contains(t.checks_not_confirmed).is_some()
+    });
+}
+
+/// Clicking a non-green check's Play button runs its real command locally: it fails first, then
+/// turns green through "run all" once the file exists, creates no extra model turn, and persists
+/// across a restart.
+#[cfg(unix)]
+#[test]
+fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
+    use crate::fake_provider::{MIXED_CHECKS_PROMPT, MIXED_CHECKS_REPLIED};
+    use std::os::unix::fs::PermissionsExt;
+    let t = &xade::i18n::EN.chat;
+    let failed = (t.checks_count_failed)(1);
+    let one_passed = (t.checks_count_passed)(1);
+    let two_passed = (t.checks_count_passed)(2);
+    let play_lint = (t.checks_run_local_tip)("lint", "./check.sh");
+    let cancel_lint = (t.checks_cancel_local_tip)("lint");
+    let marker = std::cell::RefCell::new(std::path::PathBuf::new());
+    let mut x = Xade::start_prepared(&[("README.md", "hi\n")], [1280.0, 800.0], |ws| {
+        let marker_path = ws.parent().unwrap().join("marker.txt");
+        *marker.borrow_mut() = marker_path.clone();
+        let script = format!(
+            "#!/bin/sh\nsleep 0.3\ntest -f '{}'\n",
+            marker_path.display()
+        );
+        std::fs::write(ws.join("check.sh"), script).unwrap();
+        std::fs::set_permissions(ws.join("check.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "t"][..],
+            &["config", "user.email", "t@t"][..],
+            &["add", "."][..],
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "init"][..],
+        ] {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(ws)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+    });
+    let marker = marker.into_inner();
+
+    x.write(MIXED_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the mixed checks card", |ui| {
+        ui.query_by_label(&failed).is_some()
+            && ui.query_by_label(&one_passed).is_some()
+            && ui.query_by_label_contains(MIXED_CHECKS_REPLIED).is_some()
+    });
+    x.ui.get_by_label(t.result_show_checks_files).click();
+    x.wait_for("the Play button on the failed check", |ui| {
+        ui.query_by_label(&play_lint).is_some() && ui.query_by_label(t.checks_fix_failed).is_some()
+    });
+
+    // The real command fails while marker.txt is missing.
+    x.ui.get_by_label(&play_lint).click();
+    x.wait_for("the local check spinner", |ui| {
+        ui.query_by_label(&cancel_lint).is_some() && ui.query_by_label(&play_lint).is_none()
+    });
+    x.wait_for("the failed local run to finish", |ui| {
+        ui.query_by_label(&play_lint).is_some() && ui.query_by_label(&cancel_lint).is_none()
+    });
+    assert!(x.ui.query_by_label(&failed).is_some());
+    assert_eq!(x.prompts().len(), 1, "no model turn for the local run");
+
+    // Let the newly shown "Last updated" footer settle layout/scroll before clicking Play again.
+    x.ui.run_steps(2);
+    // Creating the marker outside the workspace makes the closed row's "run all" pass in place.
+    std::fs::write(&marker, b"ok").unwrap();
+    x.ui.get_by_label(t.checks_run_all_tip).click();
+    x.wait_for("the run-all check spinner", |ui| {
+        ui.query_by_label(&cancel_lint).is_some()
+            || (ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none())
+    });
+    x.wait_for("the local rerun to turn the row green", |ui| {
+        ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none()
+    });
+    assert_eq!(x.prompts().len(), 1, "no extra model turn was created");
+    assert!(x.ui.query_by_label(&play_lint).is_none());
+    x.wait_for("run all to leave once everything is green", |ui| {
+        ui.query_by_label(t.checks_run_all_tip).is_none()
+            && ui.query_by_label(t.checks_cancel_all_tip).is_none()
+    });
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_hide_checks_files).count(),
+        1,
+        "the local run updated the existing card without adding a second one"
+    );
+
+    // The local result persists across a restart.
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(MIXED_CHECKS_REPLIED).is_some()
+    });
+    x.ui.get_by_label_contains(MIXED_CHECKS_REPLIED).click();
+    x.wait_for("the saved local pass after restart", |ui| {
+        ui.query_by_label(&two_passed).is_some()
+    });
+}
+
+/// A session whose process exits while checks run shows them stopped, never spinning.
+#[test]
+fn background_checks_stop_with_their_session() {
+    use crate::fake_provider::DROPPED_CHECKS_PROMPT;
+    let t = &xade::i18n::EN.chat;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(DROPPED_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    let running = (t.checks_count_running)(2);
+    x.wait_for("the running checks", |ui| {
+        ui.query_by_label(&running).is_some()
+    });
+
+    x.advance();
+    let stopped = (t.checks_count_stopped)(2);
+    x.wait_for("both checks stopped", |ui| {
+        ui.query_by_label(&stopped).is_some()
+    });
+    x.settle();
+    assert!(x.ui.query_by_label(&running).is_none());
+}
+
+/// A finished turn's card never disappears when the model later wakes up autonomously and runs a
+/// Bash command; if the autonomous follow-up edits files, it gets its own next card that stays
+/// separate across restart.
+#[test]
+fn background_checks_card_stays_visible_during_autonomous_followup() {
+    use crate::fake_provider::{
+        FOLLOW_UP_BASH_CHECKS_PROMPT, FOLLOW_UP_BASH_REPLY, FOLLOW_UP_STREAMING,
+    };
+    let t = &xade::i18n::EN.chat;
+    let running = (t.checks_count_running)(2);
+    let passed = (t.checks_count_passed)(1);
+    let failed = (t.checks_count_failed)(1);
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(FOLLOW_UP_BASH_CHECKS_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+
+    x.wait_for("both checks running on Turn 1's card", |ui| {
+        ui.query_by_label(&running).is_some()
+    });
+
+    // Background checks finish and Claude wakes up autonomously, streaming its first text
+    // before any new message is stored.
+    x.advance();
+    x.wait_for("the autonomous follow-up streaming", |ui| {
+        ui.query_by_label_contains(FOLLOW_UP_STREAMING).is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_some() && x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's checks card must stay visible while the autonomous follow-up streams text"
+    );
+
+    // Claude then starts its Bash command (paused).
+    x.advance();
+    x.wait_for("the autonomous Bash call", |ui| {
+        ui.query_by_label_contains("echo inspect-bg").is_some()
+    });
+    assert!(
+        x.ui.query_by_label(&passed).is_some() && x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's checks card must stay visible while the autonomous follow-up Bash runs"
+    );
+
+    // Let the follow-up Bash and its file edit finish.
+    x.advance();
+    x.wait_for("the follow-up reply", |ui| {
+        ui.query_by_label(FOLLOW_UP_BASH_REPLY).is_some()
+    });
+    x.settle();
+    assert!(
+        x.ui.query_by_label(&failed).is_some(),
+        "Turn 1's card keeps its failed check"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "Turn 1's card stays put and the follow-up edit gets a second full card"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_files).count(),
+        0,
+        "the follow-up edit's own card is not a files-only row"
+    );
+
+    // Across restart, the two turns must stay separate rather than merging into one card.
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the session card on Home", |ui| {
+        ui.query_by_label_contains(FOLLOW_UP_BASH_REPLY).is_some()
+    });
+    x.ui.get_by_label_contains(FOLLOW_UP_BASH_REPLY).click();
+    x.wait_for("Turn 1's failed check after restart", |ui| {
+        ui.query_by_label(&failed).is_some()
+    });
+    x.settle();
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_checks_files).count(),
+        2,
+        "both cards stay separate after restart"
+    );
+    assert_eq!(
+        x.ui.query_all_by_label(t.result_show_files).count(),
+        0,
+        "both cards stay full result cards after restart"
+    );
+}
+
 /// Selecting text opens nothing by itself. A right click offers Copy of exactly the selection,
 /// right after sending too, and leaves the clipboard alone until Copy is chosen.
 #[test]

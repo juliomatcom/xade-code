@@ -249,7 +249,7 @@ fn context_donut(ui: &mut egui::Ui, u: &UsageTotals, working: bool) {
         let center = rect.center();
         let radius = (DONUT_SIZE - DONUT_STROKE) / 2.0;
         let painter = ui.painter();
-        let track = egui::Stroke::new(DONUT_STROKE, theme::border_strong());
+        let track = egui::Stroke::new(DONUT_STROKE, theme::indicator_track());
         if working {
             let head = (ui.input(|i| i.time) / SPIN_PERIOD).rem_euclid(1.0) as f32;
             // Disjoint arcs on the same radius and stroke width prevent radial offset or fringing.
@@ -259,7 +259,7 @@ fn context_donut(ui: &mut egui::Ui, u: &UsageTotals, working: bool) {
             ));
             painter.add(egui::Shape::line(
                 arc_segment(center, radius, head, head + SPIN_SPAN),
-                egui::Stroke::new(DONUT_STROKE, theme::accent()),
+                egui::Stroke::new(DONUT_STROKE, theme::indicator_active()),
             ));
             ui.ctx().request_repaint_after(SPIN_FRAME);
         } else {
@@ -353,8 +353,16 @@ mod tests {
         assert_eq!(context_fraction(&u), Some(0.5));
         u.context_tokens_used = 5000;
         assert_eq!(context_fraction(&u), Some(1.0));
-        assert_eq!(theme::usage_color(0.0), theme::ok(), "empty is green");
-        assert_eq!(theme::usage_color(1.0), theme::danger(), "full is red");
+        assert_eq!(
+            theme::usage_color(0.0),
+            theme::indicator_ok(),
+            "empty is green"
+        );
+        assert_eq!(
+            theme::usage_color(1.0),
+            theme::indicator_danger(),
+            "full is red"
+        );
     }
 
     #[test]

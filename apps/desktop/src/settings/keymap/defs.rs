@@ -264,6 +264,27 @@ pub(super) static DEFS: &[Def] = &[
         Title::new(|t| t.keymap_open_settings),
         "cmd+comma",
     ),
+    row(
+        "zoom_in",
+        Action::ZoomIn,
+        Group::General,
+        Title::new(|t| t.keymap_zoom_in),
+        "cmd+equals",
+    ),
+    row(
+        "zoom_out",
+        Action::ZoomOut,
+        Group::General,
+        Title::new(|t| t.keymap_zoom_out),
+        "cmd+minus",
+    ),
+    row(
+        "zoom_reset",
+        Action::ZoomReset,
+        Group::General,
+        Title::new(|t| t.keymap_zoom_reset),
+        "cmd+0",
+    ),
     fixed(
         Action::CloseModal,
         Group::General,

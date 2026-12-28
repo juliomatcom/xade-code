@@ -1,5 +1,230 @@
 # Changelog
 
+## 0.68.0 - 2026-12-28
+
+### New ✨
+- **Remote Auto toggle**: the Remote Relay page now has an Auto switch in the session header, so you can turn Auto on or off from your phone and see the same state on the desktop.
+- **Team target pills on the phone**: in a multi-model team, a row of pills above the message box (`All` or a teammate's `@handle`) lets you aim prompts at one member without typing the prefix, staying selected until you change it.
+
+### Bug Fixes 🐛
+- **Several permission prompts on the phone**: answering one permission no longer hides the others still waiting, so the agent no longer gets stuck.
+
+## 0.67.0 - 2026-12-28
+
+### New ✨
+- **Blood theme**: a new black and crimson theme with faint veins behind your windows. Pick it from **Theme** in the top-left menu.
+
+## 0.66.0 - 2026-12-28
+
+### New ✨
+- **Run all checks in one click**: a Play button next to the check counts on the latest card runs every check that is not green, one after another. Click its spinner to cancel.
+
+### Improvements 🙌
+- **Clear liquid in the check vessel**: the part that used to look empty (checks that are out of date, skipped, not run or still running) now holds clear, bubbling liquid that swirls into the green and red, and all liquid fills the whole height of the vessel.
+
+## 0.65.1 - 2026-12-27
+
+### Bug Fixes 🐛
+- **Checks in temporary folders recognized on macOS**: a check that reaches your workspace through `/tmp`, `/var` or `/etc` instead of `/private/tmp`, `/private/var` or `/private/etc` (or the other way around) is no longer marked as running in a different folder.
+
+## 0.65.0 - 2026-12-27
+
+### Improvements 🙌
+- **Proportional check vessel with underwater sway and directional flow**: the check card's crystal vessel now splits into equal parts per check—green for confirmed passes, red for failures, and empty for skipped, stale, unconfirmed, or running checks. It flows in the direction of change as checks update (rightward as green grows, leftward as red takes over) and keeps flowing when full of one color, while partial or mixed vessels sway and simmer gently.
+- **Check cards show the folder and branch where checks ran**: expanded check cards now show the folder and git branch captured when the checks ran inline on the footer row, so switching branches later never rewrites older cards.
+
+### Bug Fixes 🐛
+- **Accurate check validation and Play reruns across git worktrees**: checks run in another worktree or external folder now show an amber folder mark, skip workspace-root freshness checks (while still flagging same-turn edits under that folder), and run Play in the right directory (reporting a missing folder cleanly if the worktree was deleted). Running checks in the main checkout when all edits were made in a worktree now warns instead of counting as green.
+
+## 0.64.0 - 2026-12-27
+
+### New ✨
+- **Mid-turn team corrections**: turn on **Team sending while running → Steer** in **Settings > Chat** (off by default) and a teammate can send `<broadcast to="@handle" steer="true">` to correct a working teammate mid-turn instead of waiting for its turn to end. Steered messages, and queued prompts, show a clear padded **Steering** / **Queued** badge in the Team feed and member tabs; ordinary team broadcasts still wait.
+- **Steer any waiting team message**: click the **Queued** pill on a waiting Team feed prompt or broadcast to send it now—working teammates read it mid-turn, idle ones start, and the pill changes to **Steer** on hover.
+
+### Bug Fixes 🐛
+- **Exact conversation copy**: copying selected text from a conversation now copies only the highlighted characters, without pulling in adjacent words or inserting extra spaces around formatted text.
+
+## 0.63.3 - 2026-12-27
+
+### Fixes 🐞
+- **Faster diffs for files with very long lines**: opening a file diff with very long lines (such as prose Markdown or minified files) no longer freezes the app, while still highlighting changed words.
+
+## 0.63.2 - 2026-12-27
+
+### Improvements 🙌
+- **Expanded check cards show who ran the checks and when**: when a turn ran checks, the bottom row of its expanded card shows the CLI icon, exact model, completion date and time, and when you last reran one with Play.
+- **Fix failed drafts into the message box**: clicking **Fix failed** now places its prompt in the composer so you can edit it before sending, instead of sending immediately.
+- **Realistic GPU crystal check vessel**: the card vessel now renders as a full-width 3D glass tube with flowing liquid, swirling color transitions when a result changes, and 60 fps motion while focused (30 fps unfocused); if the graphics driver cannot draw it, the vessel is hidden and its setting is disabled.
+
+### Fixes 🐞
+- **Play finds your shell tools on macOS and Linux**: local check reruns now pick up tools installed through your shell setup (such as `cargo`, Homebrew, `nvm`, or `mise`) when Xade is opened as a desktop app, and show the failing command's error directly under the check with an **Ask agent to run it** fallback button when a check cannot be started locally.
+- **Replaying checks from subfolders works reliably**: check instructions now ask agents to report commands that run from the workspace root (with `cd <dir> &&` when run in a subfolder), so clicking Play no longer fails when a check belongs to a subpackage. Check matching also avoids duplicate failed rows and prevents a passing check in one subfolder from marking another subfolder green.
+- **Rewind button text alignment**: centered the **Rewind** button label beside message timestamps.
+
+## 0.63.1 - 2026-12-27
+
+### Improvements 🙌
+- **Play runs checks directly without spending a turn**: clicking the Play button on a check row now runs the command directly in Xade (using the session's folder and Xade's built-in validator for plain `xade check` commands) instead of sending a message to the agent. Results persist across restarts, clicking the spinner cancels a running check, clicking the row opens the fresh output, and skipped checks without a command no longer show a Play button.
+- **Out-of-date check tooltips explain why**: hovering an out-of-date check now states whether source files changed, only lockfiles changed, or the result couldn't be confirmed after a restart.
+- **Every turn that ran checks gets the full card**: the newest turn that ran checks now shows the crystal vessel, Play, and Fix failed—even if it changed only docs or no files.
+
+## 0.63.0 - 2026-12-26
+
+### New ✨
+- **Run any non-green check in one click**: when the agent is idle, the latest result card shows a quiet play button on every check that has not passed (failed, out of date, not run, or unconfirmed). Clicking it asks the agent that produced the card to run just that check, swaps the play button for a spinner while it runs, and updates the row in place with the new result without touching your draft. **Fix failed** now uses the same muted style at rest and turns green on hover.
+
+### Improvements 🙌
+- **Single nonstop crystal check vessel**: the latest result card now displays one crystal check vessel at the bottom of its first row (visible whether open or closed, instead of one per check row) so expanded check lists stay compact. It flows continuously while visible with ~90% filled rippling waves, turns green when all finished checks pass, red when any fails, empty when out of date or loading, holds smoothly at half-full while a check runs, and mixes smoothly left-to-right on color changes.
+- **Loading checks on startup**: after a restart, result cards show **Loading checks…** while Xade compares your working tree instead of briefly flashing passing checks as out of date.
+
+## 0.62.0 - 2026-12-26
+
+### New ✨
+- **Check vessels**: in an opened result card, every check row has a crystal tube under it that fills green when the check passed and red when it failed, and stays empty otherwise (skipped, out of date, or not confirmed). The liquid moves while the pointer is over the rows. On by default; turn it off with **Check vessels** in **Settings > Chat**.
+
+### Improvements 🙌
+- **Xade signs checked results**: the result card with checks is now signed by the Xade icon, outlined like the agent icons, instead of the shield. It fades while checks are off. The composer's shield switch is unchanged.
+
+## 0.61.0 - 2026-12-25
+
+### New ✨
+- **Built-in file checks**: `xade check <paths>` checks Markdown (frontmatter and local links), GitHub Actions workflows, YAML, JSON/JSONC, TOML and shell files, and `xade fmt` formats Markdown files in place (or lists what would change with `--check`). Agents can run the same checks themselves with Xade's built-in `xade_check` tool after editing those files instead of running a whole test suite; it works with Claude, Codex, OpenCode, Antigravity, Copilot and local models. Copilot hasn't been tested live yet, and Grok doesn't have the tool yet.
+- **Format Markdown in the editor**: the **Format** button in a Markdown file window formats the buffer with the same formatter as `xade fmt`, including unsaved changes, without saving the file. One undo restores the previous text, and an already formatted file stays clean. Tables are left as you wrote them.
+- **Format Markdown on save**: saving a Markdown file now tidies the lines you changed and leaves the rest of the file alone. On by default; turn it off in **Settings > Editor**.
+
+### Bug Fixes 🐛
+- **Checks stay green when only timestamps change**: switching a branch away and back, or undoing an edit to the same files, no longer leaves passing checks marked **Out of date**, and quick `xade_check` calls now keep their proof too. Files ignored by git (such as `.env`) are outside this proof.
+- **The mic no longer disappears on the phone**: the remote page now keeps the voice button visible while the agent is working and after you have typed something, so you can dictate a follow-up or add to a draft.
+
+## 0.60.0 - 2026-12-25
+
+### New ✨
+- **Fix failed checks in one click**: expanded result cards with failing checks now show a **Fix failed** button that asks the agent to re-run them, identify which failures come from the current changes, and fix only those without weakening tests.
+- **Click to inspect check output**: click any observed check row in an expanded result card to open its full command and output in an editor window, and hover to see how long the command took.
+- **Red-to-green indicator**: when a check fails earlier in a turn and later passes, the expanded row notes `was failing` so you can see the test caught the bug before passing.
+- **Subagent checks count as proof**: checks run by foreground Claude subagents in the same workspace are now verified on the turn's result card.
+
+### Improvements 🙌
+- **Much faster result cards**: expanding large result cards and scrolling long file lists is significantly smoother.
+- **Verified passes survive restarts and catch outside edits**: Xade now fingerprints your working tree in the background when checks pass, so green checks stay green across app restarts when nothing changed and flip to out of date if files are edited outside Xade.
+- **Broader check recognition & provider accuracy**: Grok and Copilot shell exit codes are now verified directly, and more linters, typecheckers, and test runners (`cargo fmt --check`, `bun`, `deno`, `eslint`, `biome`, `prettier --check`, `ruff`, `mypy`, `pyright`, `golangci-lint`, `just`, `uv run`, and more) are recognized automatically.
+
+### Bug Fixes 🐛
+- **Lockfile updates no longer mark checks out of date**: commands that refresh a lockfile (such as `Cargo.lock`) while running checks keep their passing results fresh on both desktop and phone.
+- **More accurate pass/fail verification**: redirected commands (`2>&1`, `&>`) and quoted pipes no longer downgrade verified passes to unconfirmed, passing exit-0 checks aren't falsely marked failed by log text, test runs that execute zero tests no longer pass as green, and **Checks off** is disabled while a session is busy.
+
+## 0.59.0 - 2026-12-25
+
+### New ✨
+- **Font zoom shortcuts**: zoom text in, out, or back to default with `Cmd+=`, `Cmd+-`, and `Cmd+0` (or from the **Window** menu), updating `font_size` in `settings.json`.
+- **Theme previews**: the **Theme** menu now shows a color swatch beside each theme and a miniature app preview on hover before you switch.
+- **File type icons**: files in the sidebar tree and on editor tabs now show distinct icons by file type.
+- **Editor gutter change marks**: open files in a git repo show added, modified, and deleted line markers beside the line numbers.
+- **One-click merge conflict resolution**: conflict blocks (`<<<<<<<` / `=======` / `>>>>>>>`) in file editors are highlighted with **Accept current**, **Accept incoming**, and **Accept both** buttons (single-step undo, never auto-saves or stages).
+
+### Improvements 🙌
+- **Word-level diff highlights**: modified lines in the diff viewer now highlight the changed words instead of scattered characters.
+- **Cleaner multi-line check scripts**: multi-line shell commands on the result card now show as a compact `script (N lines)` label instead of a clipped first line or long hover tooltip. Click it to read the full script in a syntax-highlighted editor window.
+
+## 0.58.3 - 2026-12-24
+
+### Improvements 🙌
+- **Crisper checks shield**: the checks shield in the chat and next to the message box is now drawn with a high-contrast checkmark so it stays sharp on light and dark themes and over any background picture.
+- **More readable preview buttons**: secondary buttons on canvas cards and preview windows now use the regular button size.
+
+## 0.58.2 - 2026-12-24
+
+### Bug Fixes 🐛
+- **Result cards stay put**: a finished turn's card no longer disappears when Claude carries on by itself after a background check. If that follow-up changes files, it gets its own card, on your computer and your phone.
+- **Checks no longer go out of date by mistake**: deleting or renaming a file before a check starts no longer marks its result as out of date.
+
+## 0.58.1 - 2026-12-24
+
+### Improvements 🙌
+- **Checks speak in the chat**: a result card with checks now sits beside a shield, the way a reply sits beside its CLI's logo, and every turn card lines up with the reply above it. The shield has the same black outline as the logos and follows your theme's indicator colors. Turn checks on or off with the shield next to the message box; the one in the chat is no longer a button.
+- **Commands easier to read**: in an open result card, each check's command is highlighted on its own background.
+- **Bigger checks switch**: the shield next to the message box is larger.
+
+### Bug Fixes 🐛
+- **Opening a session keeps your windows**: its tab, or new window, appears at once with a loading spinner, instead of the windows giving way to "Opening session…". A session that cannot be opened closes its tab and says why, and one you close while it loads stays closed.
+- **Dots, spinners and rings on light themes**: status dots, loading spinners, the context ring and the usage bars are no longer nearly black or dark gray. Their colors are now theme settings of their own, the `indicator_*` keys under **Settings > Colors**; dark themes look as before.
+- **See-through cards on light themes**: over a background picture the result card now lets it through, like the replies around it, instead of looking solid white.
+- **One loading ring**: checks still running show a single ring before their count on the result card, on your computer and your phone.
+
+## 0.58.0 - 2026-12-24
+
+### New ✨
+- **Background checks report back**: a check still running when a turn ends now spins on the result card, on your computer and your phone, then shows whether it passed or failed.
+
+### Improvements 🙌
+- **Checks counted on the result card**: the closed card now counts checks by status (failed, running, passed and so on) instead of listing their names, on your computer and your phone. Hover over it on your computer, or open the card, to see the names. On your computer the card widens to fit the counts, and they scroll sideways only when the window is too narrow (on your phone they scroll when they do not fit). On your computer the open card has a line between checks and files.
+- **Cleaner team tabs**: teammate tabs in a team window show the name without the `@`.
+
+## 0.57.2 - 2026-12-24
+
+### Improvements 🙌
+- **Tool calls grouped on your phone**: several tool calls in a row show as one row, like on your computer, with failures counted while it is closed.
+
+### Bug Fixes 🐛
+- **Fewer false alarms on the result card**: a command printing `failed=0` no longer counts as a failure, and a check run right after a reformat in the same batch is no longer shown as out of date.
+
+## 0.57.1 - 2026-12-24
+
+### Improvements 🙌
+- **One icon for review**: the review button at the top of the window now shows the same eye as the one on the result card.
+
+### Bug Fixes 🐛
+- **Text stays inside the chat**: scrolling a chat no longer draws a card's title over the tabs and the window header.
+
+## 0.57.0 - 2026-12-24
+
+### New ✨
+- **Result cards on your phone**: each finished turn shows its checks, changed files and picture, with a Before/After switch when there is a pair and a count of extra checks hidden on the summary row.
+- **Pictures on your phone**: chats, attachments and result cards show the pictures your computer shows. Tap one for full screen; files, live-page snapshots and web images load through your computer with its usual limits, while Computer Use screenshots and tool-result images stay on the desktop.
+- **File changes survive a restart**: reopening a chat or team shows the files each turn changed, including changes made by scripts (for turns recorded from this version on).
+- **Unknown file changes**: files changed outside a model's tool calls (for example by you, another app or a background process) are marked `unknown` on the result card.
+
+### Improvements 🙌
+- **Calmer result card row**: the colored dot alone shows how each check went, next to its plain name. Hover or open the card for the words.
+- **Toggle Checks in the menu**: the **Sessions** menu can turn checks on or off for the focused chat or the whole team.
+
+### Bug Fixes 🐛
+- **Close is always the X in the top right corner**: zoomed pictures and the diff windows now use the same X as the rest of the app, and **Mark what looks wrong** lines up with it.
+- **Whole rings on the result card**: the ring beside a check that has not run is no longer cut on one side, and matches the size of the dots.
+- **Remote page shows when it is reconnecting**: coming back to the page now says **Reconnecting…** until your computer answers, instead of **Paused**.
+
+## 0.56.0 - 2026-12-24
+
+### New ✨
+- **`@` for models, `#` for files**: type `@` to message one model in a team and `#` to add a file. Saved teams and old chats keep working.
+
+## 0.55.1 - 2026-12-24
+
+### Improvements 🙌
+- **Result card**: click anywhere on the summary row to open or close it, with clearer contrast, a cleaner max width on wide windows, and customizable card colors in **Settings > Colors** (`bg_card`, `border_card`).
+
+### Bug Fixes 🐛
+- **Checks stay confirmed after a quick follow-up**: sending a message while an agent's checks are still running no longer splits the turn or leaves those checks marked unconfirmed.
+
+## 0.55.0 - 2026-12-24
+
+### New ✨
+- **Result card**: when a model changes code, its turn ends with one card: a picture when there is one, the files changed with their added and removed lines, and the checks it ran with a green or red mark. Rows stay collapsed until you open them. A check is green only when Xade saw it pass; one it could not confirm says so.
+- **Mark what looks wrong**: open a picture or a live page, click the spot or drag a box around it, and say what to change. Xade drafts a message with the marked picture for you to review and send.
+- **Live pages in chat**: small apps and pages a model draws now show as a picture in the conversation. Click one to use it right there, with your mouse and keyboard.
+- **Preview window**: open a result's picture or page in its own tab, next to the chat.
+- **Checks switch**: the shield button next to the message box turns tests, builds and linters on or off for a chat or a whole team. New chats start with checks on; change that in **Settings > Chat**.
+
+### Improvements 🙌
+- **Models keep their instructions in long chats**: team instructions, shared memory and what Xade can show now reach Claude, Codex, OpenCode, Antigravity and Local AI as standing instructions instead of part of your first message.
+- **Rich output is built in**: every model now always knows it can draw diagrams, pages and shader views, so the **Rich output note** setting is gone. If you had edited that file, it stays on disk but is no longer used.
+- **No limit on team conversations by default**: models in a Multi-Session no longer pause after a set number of rounds. If you had saved a limit it still applies; clear it in **Settings > Chat**.
+- **Changed-files cards include shell edits and shared files**: the card now includes files written by shell commands, and marks files another session may also have changed as shared.
+
+### Bug Fixes 🐛
+- **Replies no longer break in the middle of a sentence**: with Antigravity, Grok, Copilot and OpenCode, a command finishing while the model was writing could split its text, or a link, into two messages.
+
 ## 0.54.0 - 2026-12-23
 
 ### Improvements 🙌
