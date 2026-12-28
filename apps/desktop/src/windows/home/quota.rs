@@ -97,13 +97,13 @@ pub(super) fn quota_groups(app: &App, provider: ProviderId) -> Vec<QuotaGroup> {
 
 /// A provider's quota as a chip: its symbol, then per model group a 5h bar with its percentage
 /// beside it over a hairline for the weekly window; the numbers and resets are in the tooltip.
-/// Providers without groups are hidden by the top bar and never reach this.
+/// Providers without groups are hidden by the top bar and never reach this. Returns where it is.
 pub(super) fn quota_group(
     ui: &mut egui::Ui,
     provider: ProviderId,
     name: &str,
     groups: &[QuotaGroup],
-) {
+) -> egui::Rect {
     let t = &crate::i18n::t().windows;
     let now = OffsetDateTime::now_utc();
     let height = super::top_bar::top_bar_item_height(ui);
@@ -190,6 +190,7 @@ pub(super) fn quota_group(
             }
         }
     });
+    rect
 }
 
 /// A window whose reset time has passed holds no usage any more.

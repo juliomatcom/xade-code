@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::settings::background;
-use crate::ui::theme_swatch;
+use crate::ui::{effects, theme_swatch};
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
@@ -24,7 +24,9 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
         .resizable(false)
         .exact_size(width)
         .show(ui, |ui| {
-            background::paint_sidebar(ui, ui.max_rect() + frame.inner_margin);
+            let panel = ui.max_rect() + frame.inner_margin;
+            background::paint_sidebar(ui, panel);
+            let effect = effects::begin(ui, effects::Kind::Sidebar, panel, theme::PANE_RADIUS);
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     sidebar_header(app, ui);
@@ -78,6 +80,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
                         });
                 });
             });
+            effects::end(ui, effect);
         });
     response.response.rect
 }
@@ -290,6 +293,13 @@ fn project_header(
         SidebarTab::Files => app.tree.is_expanded(root),
     };
     let highlighted = app.home.scope == Some(id);
+    effects::mark(
+        ui,
+        effects::Kind::Project,
+        rect,
+        theme::BUTTON_RADIUS,
+        highlighted,
+    );
     let painter = ui.painter().clone().with_clip_rect(rect);
     if highlighted {
         painter.rect_filled(
@@ -784,6 +794,13 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
     let kind = card_window_kind(card);
     let focused = app.focused() == Some(kind);
     let is_open = app.layout.pane_of(kind).is_some();
+    effects::mark(
+        ui,
+        effects::Kind::Session,
+        rect,
+        theme::BUTTON_RADIUS,
+        focused,
+    );
     let painter = ui.painter().clone().with_clip_rect(rect);
     let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
     if focused {

@@ -202,7 +202,7 @@ fn user_bubble(ui: &mut egui::Ui, text: &str) {
             .inner_margin(egui::Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.set_max_width((WIDTH - 80.0).max(120.0));
-                ui.add(egui::Label::new(RichText::new(text).color(theme::text())).wrap());
+                ui.add(egui::Label::new(RichText::new(text).color(theme::text_user())).wrap());
             });
     });
 }

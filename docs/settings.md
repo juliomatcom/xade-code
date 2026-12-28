@@ -6,7 +6,7 @@ Xade Code reads `settings.json` from its data folder (`<data dir>/xade/`, or `XA
 
 Describe the settings you want changed in plain language and let a model edit `settings.json` for you. Open the panel from **Configure with AI…** or **Theme > Make with AI** in the top-left menu, the settings gear's right-click menu, the **Configure with AI** button in the Settings footer, or by typing `/config [request]` in a chat. `/config` works even with `shared_memory` off and is never queued while a session runs; in a Multi-Session prefix it with a member handle (`#member /config ...`).
 
-- **Preview and save:** visual changes (`theme`, `theme_light`, `theme_abyss`, `theme_sunset`, `theme_blood`, `theme_custom`, `theme_mode`, `font_family`, `code_font_family`, `font_size`, `language`, `show_whitespace`, `word_wrap`, `show_fps`, `input_break_all` and `terminal_transparency`) preview live in the app; everything else applies on **Save**. **Undo** reverts the last turn, **Discard** drops every unsaved change, and **Save** writes the merged changes to `settings.json` while keeping unknown keys.
+- **Preview and save:** visual changes (`theme`, `theme_light`, `theme_abyss`, `theme_sunset`, `theme_blood`, `theme_custom`, `theme_mode`, `animations_3d`, `font_family`, `code_font_family`, `font_size`, `language`, `show_whitespace`, `word_wrap`, `show_fps`, `input_break_all` and `terminal_transparency`) preview live in the app; everything else applies on **Save**. **Undo** reverts the last turn, **Discard** drops every unsaved change, and **Save** writes the merged changes to `settings.json` while keeping unknown keys.
 - **Transcript:** each reply explains the change and lists its old → new diffs, tagging changes that apply on Save; expand a reply to inspect them. Earlier turns stay in context. When you ask for a setting Xade Code does not support yet, the reply includes a button to open a GitHub feature request.
 - **Model:** pick any available provider and model (a lightweight model is plenty for settings edits). The last choice is remembered in `ai_settings_prefs.json` beside `settings.json`.
 - **Safety:** Xade Code tells the model not to use tools and runs it read-only in an empty temporary folder; your current settings are sent to the chosen provider. Replies are validated against the settings schema and color contrast before previewing. A bad `settings.json` disables **Ask** and **Save** and shows the file error.
@@ -24,10 +24,9 @@ Describe the settings you want changed in plain language and let a model edit `s
 | `show_fps` | `false` | Show the frame rate at the right of the status bar. |
 | `restore_windows` | `true` | Reopen the windows left open (sessions, multi-sessions, files, terminals, Git, Usage and Database) when Xade Code starts without a path, in the same panes and splits. A terminal reopens as a new shell in its folder, skipped if the folder is gone. |
 | `terminal_shell` | `null` | The shell of [terminal windows](terminal.md): a program name or path (`~/` works). `null` is your `$SHELL` on macOS and Linux, and PowerShell or `cmd` on Windows. Applies to terminals opened afterwards. |
-| `terminal_transparency` | `40` | How much of the background picture (`background_image`) shows through terminal windows, in percent: a whole number from `0` (solid) to `80`. No effect without a picture. |
+| `terminal_transparency` | `40` | How much of the background picture (`background_image`), or of the moving background of a theme such as Blood, shows through terminal windows, in percent: a whole number from `0` (solid) to `80`. Changes nothing in a theme with neither. |
 | `shared_memory` | `true` | Shared memory: the memory note and reply tags, and `/remember` and `/forget`. `false` turns them off; the files stay on disk. |
 | `checks_by_default` | `true` | Whether new sessions and teams start with checks on: the model runs the smallest relevant tests, builds and linters after code changes and reports them in the result card. Each chat can toggle checks from its composer or card; off skips tests, builds and linters even when project rules ask. Forks copy the source session's choice. |
-| `checks_vessels` | `true` | Whether a result card with checks has one crystal vessel under its first row split into one equal part per check: green liquid for passed, red liquid for failed, and clear liquid otherwise (out of date, skipped, not run or still running). It keeps moving while visible, open or closed, and its liquid livens under the pointer. `false` shows the plain card with no vessel or animation. |
 | `input_break_all` | `true` | The session text box breaks long words anywhere (like CSS `word-break: break-all`), saving space; `false` wraps only at word boundaries. |
 | `send_on_enter` | `true` | When `true`, pressing Enter sends the prompt, Shift+Enter inserts a newline, and the `send` shortcut (Cmd+Enter) sends the other way while a turn runs; set to `false` to require `send` (Cmd+Enter) and `send_other` (Cmd+Shift+Enter). |
 | `send_while_running` | `"queue"` | Default action when sending while a turn runs: `"queue"` sends it when the turn ends, `"steer"` sends it at once. Press Cmd+Enter (or `send_other` when `send_on_enter` is `false`) to do the other one. |
@@ -45,6 +44,7 @@ Describe the settings you want changed in plain language and let a model edit `s
 | `shortcuts` | see below | Keyboard shortcuts by action name. |
 | `language` | `"auto"` | Interface language: `"en"`, `"es"`, `"pl"`, `"zh-TW"`, or `"auto"` for the system's (English when it is not one of these). Applies at once; the menu's Language item writes it. Traditional Chinese uses an installed CJK font (PingFang TC, Microsoft JhengHei, Noto Sans CJK TC…), loaded in the background. |
 | `theme_mode` | `"dark"` | `"dark"`, `"light"`, `"abyss"`, `"sunset"`, `"blood"` or `"custom"`. The menu's Theme item writes it. |
+| `animations_3d` | `true` | One switch for every 3D animation, whatever the theme: the crystal vessel on result cards with checks (one equal part per check: green liquid for passed, red for failed, and clear for out of date, skipped, not run or still running) and the theme's moving `effect`, such as the dripping blood of Blood. `false` shows the plain card and no effects. It replaces `checks_vessels`, which is still read when this key is missing. |
 | `theme` | see below | Dark theme colors by key. |
 | `theme_light` | see below | Light theme colors by key. |
 | `theme_abyss` | see below | Abyss theme colors by key. |
@@ -160,12 +160,16 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 
 `theme_custom` is your own theme, shown as **Custom** (what it leaves out is the dark preset's). Colors and backgrounds you ask **Configure with AI** for go there, starting from the theme on screen, and switch to it; Dark, Light, Abyss, Sunset Light and Blood stay as they are. There is one custom theme, so asking for a new one while another theme is on replaces it. You can also edit it in **Settings > Colors**.
 
-`background_image` in the same objects is one picture behind the whole app window: the bars, the sidebar, the session list, chats and the Guide, Usage, Git and Database windows each show their part of it. It is cropped to fit as the window is resized. Terminals show as much of it as `terminal_transparency` says. Files and diffs stay plain. It is `null` (the plain `bg_window`) in dark and light, `"builtin:abyss"` in Abyss, `"builtin:sunset"` in Sunset Light and `"builtin:blood"` in Blood. For a plain theme, set it to `null` or empty the field in **Settings > Colors**.
+`background_image` in the same objects is one picture behind the whole app window: the bars, the sidebar, the session list, chats and the Guide, Usage, Git and Database windows each show their part of it. It is cropped to fit as the window is resized. Terminals show as much of it as `terminal_transparency` says. Files and diffs stay plain. It is `null` (the plain `bg_window`) in dark and light, `"builtin:abyss"` in Abyss, `"builtin:sunset"` in Sunset Light and `"builtin:blood"` in Blood, where the beating heart of its `effect` takes its place while 3D animations are on. For a plain theme, set it to `null` or empty the field in **Settings > Colors**.
 
 - **Value:** an image file (PNG, JPEG, WebP, GIF, BMP or SVG, up to 30 MB; a relative path starts at the data folder) or an `http(s)` address, downloaded once.
-- **Readability:** the picture is darkened (lightened in the light theme) until text stands out on every part of it. In chats it stays clear in the free space, with a see-through backing behind messages. If it cannot be loaded, the plain color stays and the status bar says why.
+- **Readability:** the picture is darkened (lightened in the light theme) until text stands out on every part of it. In chats it stays clear in the free space, with a see-through backing behind messages (or a soft dimming, see `message_containers`). If it cannot be loaded, the plain color stays and the status bar says why.
 - **Find or draw one:** ask **Configure with AI**, for example "put a misty forest behind my windows". It searches openly licensed images on [Openverse](https://openverse.org) (only the search words are sent; a few searches a day are allowed) and names the author and license, or draws one in the theme's colors. Ask for another to get the next result.
 - **Files:** downloaded and drawn pictures are kept in `backgrounds/` beside `settings.json`; backups do not include them.
+
+`message_containers` in the same objects is `true` or `false`: whether the messages of a chat lie on boxes. It is `false` in Blood and `true` in the others. Without the boxes, only the text shows: a background picture or moving background is dimmed softly around it, with no edges, and `text_user` tells your messages from the replies. Broadcasts between models keep their outline. Code blocks, tool cards and the message box stay as they are. Set it here, in **Settings > Colors**, or ask **Configure with AI** to "remove the boxes behind messages".
+
+`effect` in the same objects is what moves on the app's surfaces: `"builtin:blood"` in Blood, `null` in the others. See [3D surfaces and effects](#3d-surfaces-and-effects).
 
 | Key | Dark default | Light default | Used for |
 |---|---|---|---|
@@ -179,7 +183,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `bg_file` | `#131416` | `#f3f4f6` | File (editor) window frame and body: a step further from the surroundings than `bg_window`. |
 | `bg_raised` | `#1d1e22` | `#ffffff` | Inputs, the message box, chips and popups. |
 | `bg_card` | `#292a2d` | `#e4e5e6` | The result card at the end of a turn, and its files list. |
-| `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and the user's message bubbles; one step away from `bg_raised` and `bg_button`. |
+| `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and your message bubbles (while `message_containers` is on); one step away from `bg_raised` and `bg_button`. |
 | `bg_button` | `#1d1e22` | `#ffffff` | Chip-like buttons and dropdowns at rest. |
 | `bg_active` | `#ffffff14` | `#ffffff` | The active tab and the selected part of a segmented control: a lift over its background. |
 | `bg_code_inline` | `#ffffff12` | `#0000000f` | Faint fill behind inline code. |
@@ -189,6 +193,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `border_light` | `#bfb9b9` | `#9aa1ab` | Outline of memory cards. |
 | `border_card` | `#d6dae147` | `#161a1f47` | The outline of the result card. |
 | `text` | `#d6dae1` | `#161a1f` | Main text. |
+| `text_user` | `#d6dae1` | `#161a1f` | Your own messages in a chat. Follows `text` when you leave it out, except in Blood, where it is a pale rose. |
 | `text_muted` | `#8a93a1` | `#4a535e` | Secondary text: hints, labels and timestamps. |
 | `text_ignored` | `#6f7785` | `#5b636e` | Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`. |
 | `accent` | `#059669` | `#03684c` | Brand jade; links, the focused window's ring and accent text. |
@@ -226,3 +231,88 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `chart_magenta` | `#be7093` | `#c1688d` | Copilot in the Usage charts. |
 | `chart_green` | `#62934e` | `#468249` | Local models in the Usage charts. |
 | `chart_violet` | `#897eca` | `#716ab6` | Grok in the Usage charts. |
+
+## 3D surfaces and effects
+
+A theme can draw one moving effect on the parts of the app below, behind their text. Name them in your own words to **Configure with AI**; the two code columns are for [writing one yourself](#write-your-own-effect).
+
+| Part of the app | In `@on` and `@needs` | In the code | Drawn with | Active when |
+|---|---|---|---|---|
+| The background of the whole app, one picture behind bars, Home, the sidebar and windows | `background` | `BACKGROUND` | itself | always |
+| The sidebar | `sidebar` | `SIDEBAR` | itself | always |
+| A project in the sidebar | `project` | `PROJECT` | `sidebar` | it is the selected one |
+| A session in the sidebar | `session` | `SESSION` | `sidebar` | it is the selected one |
+| The bar at the bottom of the app | `status_bar` | `STATUS_BAR` | `sidebar` | never |
+| A quota chart in the top bar (how much of a subscription is used), one for each provider that reports it | `quota` | `QUOTA` | itself | always |
+| The focused chat or other window | `window` | `WINDOW` | itself | always |
+| A tab of that window | `tab` | `TAB` | `window` | it is the open one |
+| The message box | `message_box` | `MESSAGE_BOX` | `window` | you are typing in it |
+| A message of the chat | `message` | `MESSAGE` | `window` | never |
+
+- **Ask for one:** "make honey drip from my tabs", "let snow settle on the message box", "make the selected session glow", "fill my background with moving stars". The model writes the effect, Xade Code checks it, and it previews live. It is kept in `effects/` beside `settings.json` (backups do not include it).
+- **Change it:** the model gets the code of the effect in use, even while it is off or does not work, so ask for what should differ: "slower", "gold instead of red", "only in the sidebar", "fix the effect". Like colors, the result goes to your **Custom** theme.
+- **Ready-made:** `"builtin:blood"` (a heart beats beside the sidebar and pumps through long veins behind the whole app, in place of the background picture; blood gathers under each quota chart, drips onto the message box of the chat below it, gathers there and runs off its nearer side, or splashes on the bottom bar when there is none; it also gathers under the selected session and drips on the bottom bar), `"builtin:embers"` (sparks rise in the sidebar) and `"builtin:stars"` (a slow sky behind the whole app) work in any theme and follow its `accent` color. Set them in **Settings > Colors > Effect**; empty it for none.
+- **Turn them off:** `animations_3d` (**Settings > Appearance > 3D animations**) hides every effect and keeps the theme's `effect`. Effects also rest while another app has the focus: one that never stops stands still, and one that comes and goes is hidden until you return.
+
+## Write your own effect
+
+Set `effect` in a theme block to a `.wgsl` file (a relative path starts at the data folder). The file has one function, which gets a point of the app window and returns a color and its opacity:
+
+```wgsl
+// @on window
+// @needs tab message_box
+// @every 6 2
+
+fn effect(p: vec2f) -> vec4f {
+    let tab = find_surface(TAB, true);
+    let y = mix(tab.max.y, find_surface(MESSAGE_BOX, false).min.y, fx.time / 2.0);
+    let ball = drop_distance(p, vec2f(tab.min.x + 20.0, y), 4.0, 1.5);
+    return vec4f(fx.accent.rgb, ink(ball));
+}
+```
+
+In the sidebar it works the same way. This one gathers liquid under the selected session and lets one drop fall on the bottom bar:
+
+```wgsl
+// @on sidebar
+// @needs session status_bar
+// @every 10 5
+
+fn effect(p: vec2f) -> vec4f {
+    let row = find_surface(SESSION, true);
+    let bar = find_surface(STATUS_BAR, false);
+    if (row.kind == 0.0) {
+        return vec4f(0.0);
+    }
+    let x = row.min.x + 60.0;
+    let fall = (fx.time - 3.0) / 0.6;
+    var cover = hang(p, row, x, select(fx.time / 3.0, 0.0, fall > 0.0), 1.0);
+    if (fall > 0.0 && fall < 1.0) {
+        let y = mix(row.max.y + 6.0, bar.min.y, fall * fall);
+        cover = max(cover, ink(drop_distance(p, vec2f(x, y), 4.5, 1.5)));
+    }
+    cover = max(cover, impact(p, bar, x, fx.time - 3.6, 1.2, fx.cycle));
+    return vec4f(fx.accent.rgb, cover);
+}
+```
+
+- **Lines at the top:** `@on` is where it draws, `window` (the default), `sidebar`, `quota`, `background` or several. `@needs` lists what must be there, or nothing is drawn; it belongs to the `@on` above it, so an effect can ask for `tab` in the window and, after a second `@on sidebar`, for `session` there (`fx.host.kind` tells which one is being drawn). `@every 6 2` runs it for 2 seconds every 6; without it the effect never stops, which redraws the app 30 times a second while it has the focus. Each run starts at a random moment of those seconds. Like `@needs`, it belongs to the `@on` above it. `@replaces background_image`, with `@on background`, hides the background picture while the effect runs; the picture is then what shows with 3D animations off.
+- **Clocks:** the window, the sidebar, the background and every quota chart always have a clock each, so what they show is never in step, even with the same numbers. Parts of one of them, such as a tab and the message box, share its clock, so a drop can fall from one and land on the other.
+- **Surfaces:** `find_surface(kind, only_active)` gives the first one and `surface_at(kind, p)` the one under a point, with `kind` from the [table](#3d-surfaces-and-effects). Each has `min`, `max`, `radius` and `is_active`, and a `kind` of 0 when there is none. `fx.host` is the one being drawn on. An effect sees up to 32, only those drawn with its `@on`. `STATUS_BAR` is there only for a sidebar effect that `@needs status_bar`, which may then draw down to the bar. `QUOTA` is drawn once for every chart and holds only that one, so `find_surface(QUOTA, true)` is always the right one. It also holds `STATUS_BAR` and, when a chat's message box shows straight below the chart, that `MESSAGE_BOX` and its messages, whether the chat has the focus or not. The user moves windows and may have none, so test the box's `kind` and fall on the bar without it. What you draw passes behind windows in between and shows in a column, 80 points wider than the chart on each side, that opens to all of `fx.host` from 180 points above where it lands, and with no chart nothing is drawn. `BACKGROUND` holds itself and the `SIDEBAR`, open or collapsed, when there is one: it spans the app window, goes over the background picture, and shows wherever nothing covers it.
+- **Values:** `fx.time` (seconds since the run began), `fx.cycle` (the number of the run, a seed for `hash21`), `fx.accent`, `fx.danger`, `fx.text`, `fx.background`, and `fx.pixels_per_point` (lines thinner than a pixel, `1.0 / fx.pixels_per_point`, break into dots).
+- **Fit any window:** what is placed by a surface (`find_surface`) moves with it. Draw a scene or figure of its own with these, never at fixed positions or sizes, so it adapts when the window or the sidebar changes:
+  - `fit(p, at, lean, size)`: places a figure on `fx.host`. Its radius is `size` of the host's shorter side, and its middle is at the point `at`, `lean` radii further, but never so near a border that it is cut off. It returns a `Fit`: `p` (the pixel from the middle, where 1 is the radius; draw with it), `size` (the radius in points), and `before` and `after` (how far the host goes to the left and top, and to the right and bottom, measured like `p`).
+  - `stretch(x, reach, drawn)`: for what leaves the figure, such as a vein or a branch. Drawn `drawn` long, it ends at `reach`, usually `after.x` of the fit. Use the returned `x` in place of yours.
+- **Helpers for shapes:** each distance is negative inside, and `ink(distance)` turns it into opacity.
+  - `surface_distance(p, surface)`: to a surface's edge.
+  - `drop_distance(p, at, radius, stretch)`: to a drop; a `stretch` above 1 draws its tail out.
+- **Helpers for liquid:** each returns opacity, for any `t`.
+  - `hang(p, surface, x, full, size)`: liquid under a surface's bottom border, gathering at `x` as `full` goes from 0 to 1. Let a drop go at 1.
+  - `impact(p, surface, x, t, size, seed)`: a drop landing on a surface's top border: `splash` with a crown and a wet line.
+  - `splash(p, at, t, size, seed)`: droplets thrown up from a point, `t` seconds after an impact.
+  - `run_off(p, surface, from_x, t, lasts, size)`: liquid that gathers on a surface's top border at `from_x`, then creeps to the nearer side, drips down it and is gone after `lasts` seconds. Give it 5 seconds or more, so it is seen gathering.
+  - `puddle(p, surface, from_x, full, t, lasts, size)`: the same liquid, filled by you. While `t` is negative it rests, `full` from 0 to 1; at 0 it breaks loose and is gone `lasts` seconds later. Raise `full` with every drop that lands.
+- **Helpers for borders:** `border_path(p, surface, from_x, side)` gives how far `p` is along the border, from the top at `from_x` round one corner and down, and how far outside it. `nearer_side(surface, x)` is that `side`: -1 left, 1 right.
+- **Helpers for noise:** `hash21(p)`, `noise(p)` and `fbm(p)`, from 0 to 1. `cells(p)` gives cells about 1 across, 0 on the walls between them and more towards their middles: webs, skin, cracks.
+- **Limits:** no loops, bindings or entry points, and a cap on the work per pixel, so an effect cannot freeze the app. Before it is shown, Xade Code also times it on your graphics card and leaves it off if it would take over 8 ms of a frame on your screen. On a slower computer a `background` effect is first drawn with fewer pixels and enlarged, and left off only if that is not enough. Behind messages it is at most 45% opaque, and 85% as `background`, for small spots only: people read over it. A mistake shows in the status bar with its line.
+- **Try changes:** save `settings.json` again to reload the file. Files and diffs never show effects. Terminals show only the one behind the whole app, as much of it as `terminal_transparency` says.

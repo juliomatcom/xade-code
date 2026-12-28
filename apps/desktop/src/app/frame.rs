@@ -24,7 +24,9 @@ pub(super) fn drop_target<T: Copy>(
 
 impl eframe::App for App {
     /// Drains the bridge and runs timers; no painting here.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let usual = eframe::SurfaceConfig::LOW_LATENCY;
+        frame.set_wgpu_surface_config(self.graphics.surface(usual, ctx));
         self.fps.frame_start(Instant::now());
         self.guarded("frame update", |app| {
             app.update(ctx);
@@ -51,6 +53,10 @@ impl App {
     /// The orderly part of quitting: ends only what this app started. Tests close an app with
     /// this, since the sweep in `on_exit` reaches the children of every app in the process.
     pub fn shut_down(&mut self) {
+        // First, so nothing that fails below can prevent it.
+        if self.graphics.keep_now() {
+            self.keep_unsaved();
+        }
         xade_core::proc::signal_shutdown();
         self.cancel_local_checks();
         self.remote.exit(&self.rt);
@@ -78,6 +84,45 @@ impl App {
         self.stop_local_servers();
         self.media.shaders.stop_all();
         self.media.canvases.shutdown();
+    }
+
+    /// Writes a copy of every unsaved file to the data folder, as nobody could be asked about
+    /// them. The files themselves stay as they are.
+    fn keep_unsaved(&self) {
+        let Some(dir) = self.data_dir().map(|d| crate::graphics::kept_dir(&d)) else {
+            return;
+        };
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let unsaved = self.editors.map.values().filter(|vm| vm.dirty);
+        for (n, vm) in unsaved.enumerate() {
+            let name = vm.path.as_deref().and_then(Path::file_name);
+            let name = name.map_or("untitled".into(), |n| n.to_string_lossy());
+            let path = dir.join(format!("{now}-{n}-{name}"));
+            let written =
+                std::fs::create_dir_all(&dir).and_then(|()| editor::write_atomic(&path, &vm.text));
+            match written {
+                Ok(()) => {
+                    self.graphics.note_kept();
+                    tracing::info!(path = %path.display(), "kept an unsaved file");
+                }
+                Err(error) => tracing::error!(%error, "could not keep an unsaved file"),
+            }
+        }
+    }
+
+    fn data_dir(&self) -> Option<PathBuf> {
+        self.log_dir.as_deref()?.parent().map(Path::to_path_buf)
+    }
+
+    /// Says why the app closed and opened again, and where it copied `kept` unsaved files.
+    pub(crate) fn report_reopened(&mut self, kept: u32) {
+        let t = &crate::i18n::t().app;
+        let dir = self.data_dir().map(|d| crate::graphics::kept_dir(&d));
+        let mut body = t.reopened_body.to_owned();
+        if let Some(dir) = dir.filter(|_| kept > 0) {
+            body = format!("{body} {}", (t.reopened_kept)(&dir.display().to_string()));
+        }
+        self.report(ErrorReport::new(t.reopened_title, body));
     }
 
     /// The workspace root whose tree print the focused session or team shows, when it has one.
@@ -370,6 +415,9 @@ impl App {
     /// Draws the whole window except the error modal.
     pub(super) fn draw(&mut self, ui: &mut egui::Ui) {
         self.note_computer_input(ui.ctx());
+        if let Some(error) = crate::ui::effects::begin_frame(ui.ctx()) {
+            self.warn((crate::i18n::t().settings.effect_failed)(&error));
+        }
         // Keeps the editors' galleys valid across views that draw none (Home, a Preview).
         editor::atlas_stamp(ui);
         crate::workspace::find::update(self, ui.ctx());
@@ -377,6 +425,7 @@ impl App {
         ui.painter()
             .rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, theme::bg_app());
         background::paint_canvas(ui, ui.max_rect());
+        crate::ui::effects::keep_canvas(ui);
         home::top_bar(self, ui);
         match status_bar::show(self, ui) {
             status_bar::Click::None => {}
@@ -407,7 +456,7 @@ impl App {
             },
         };
         let frame = egui::Frame::new()
-            .fill(background::fill_or_clear(ui.ctx(), theme::bg_app()))
+            .fill(background::canvas_fill(ui.ctx()))
             .inner_margin(margin);
         egui::CentralPanel::default()
             .frame(frame)
@@ -418,6 +467,7 @@ impl App {
                 View::Home => home::grid(self, ui),
                 View::Workspace => workspace::show(self, ui),
             });
+        crate::ui::effects::end_canvas(ui.ctx());
         self.drain_preview_requests();
         let ctx = ui.ctx().clone();
         for (name, script) in crate::chat::checks::take_open_scripts(&ctx) {

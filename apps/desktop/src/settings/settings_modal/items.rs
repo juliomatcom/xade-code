@@ -78,18 +78,18 @@ pub enum Setting {
     TerminalShell,
     ShowFps,
     ThemeMode,
+    Animations3d,
     FontFamily,
     CodeFontFamily,
     FontSize,
     TerminalTransparency,
     SendOnEnter,
-    SendWhileRunning,
     InputBreakAll,
     SharedMemory,
     ChecksByDefault,
-    ChecksVessels,
-    TeamSendWhileRunning,
     MaxBroadcastHops,
+    SendWhileRunning,
+    TeamSendWhileRunning,
     WordWrap,
     ShowWhitespace,
     InsertSpaces,
@@ -114,18 +114,18 @@ impl Setting {
         Setting::TerminalShell,
         Setting::ShowFps,
         Setting::ThemeMode,
+        Setting::Animations3d,
         Setting::FontFamily,
         Setting::CodeFontFamily,
         Setting::FontSize,
         Setting::TerminalTransparency,
         Setting::SendOnEnter,
-        Setting::SendWhileRunning,
         Setting::InputBreakAll,
         Setting::SharedMemory,
         Setting::ChecksByDefault,
-        Setting::ChecksVessels,
-        Setting::TeamSendWhileRunning,
         Setting::MaxBroadcastHops,
+        Setting::SendWhileRunning,
+        Setting::TeamSendWhileRunning,
         Setting::WordWrap,
         Setting::ShowWhitespace,
         Setting::InsertSpaces,
@@ -152,6 +152,7 @@ impl Setting {
             Setting::TerminalShell => "terminal_shell",
             Setting::ShowFps => "show_fps",
             Setting::ThemeMode => "theme_mode",
+            Setting::Animations3d => "animations_3d",
             Setting::FontFamily => "font_family",
             Setting::CodeFontFamily => "code_font_family",
             Setting::FontSize => "font_size",
@@ -161,7 +162,6 @@ impl Setting {
             Setting::InputBreakAll => "input_break_all",
             Setting::SharedMemory => "shared_memory",
             Setting::ChecksByDefault => "checks_by_default",
-            Setting::ChecksVessels => "checks_vessels",
             Setting::TeamSendWhileRunning => "team_send_while_running",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
@@ -182,6 +182,16 @@ impl Setting {
         }
     }
 
+    /// The heading over the settings that are two sides of one choice; they are next to each other
+    /// in `ALL`.
+    pub fn group(self) -> Option<&'static str> {
+        matches!(
+            self,
+            Setting::SendWhileRunning | Setting::TeamSendWhileRunning
+        )
+        .then_some(crate::i18n::t().settings.sm_group_sending)
+    }
+
     pub fn tab(self) -> Tab {
         match self {
             Setting::Language
@@ -189,6 +199,7 @@ impl Setting {
             | Setting::TerminalShell
             | Setting::ShowFps => Tab::General,
             Setting::ThemeMode
+            | Setting::Animations3d
             | Setting::FontFamily
             | Setting::CodeFontFamily
             | Setting::FontSize
@@ -198,7 +209,6 @@ impl Setting {
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
-            | Setting::ChecksVessels
             | Setting::TeamSendWhileRunning
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
@@ -222,6 +232,7 @@ impl Setting {
             Setting::TerminalShell => (|t| t.sm_terminal_shell, |t| t.sm_terminal_shell_desc),
             Setting::ShowFps => (|t| t.sm_show_fps, |t| t.sm_show_fps_desc),
             Setting::ThemeMode => (|t| t.sm_theme_mode, |t| t.sm_theme_mode_desc),
+            Setting::Animations3d => (|t| t.sm_animations_3d, |t| t.sm_animations_3d_desc),
             Setting::FontFamily => (|t| t.sm_font_family, |t| t.sm_font_family_desc),
             Setting::CodeFontFamily => (|t| t.sm_code_font_family, |t| t.sm_code_font_family_desc),
             Setting::FontSize => (|t| t.sm_font_size, |t| t.sm_font_size_desc),
@@ -239,7 +250,6 @@ impl Setting {
             Setting::ChecksByDefault => {
                 (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
             }
-            Setting::ChecksVessels => (|t| t.sm_checks_vessels, |t| t.sm_checks_vessels_desc),
             Setting::TeamSendWhileRunning => (
                 |t| t.sm_team_send_while_running,
                 |t| t.sm_team_send_while_running_desc,
@@ -317,6 +327,7 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "border_light",
             "border_card",
             "text",
+            "text_user",
             "text_muted",
             "text_ignored",
         ],
@@ -400,6 +411,32 @@ pub fn background_matches(query: &str) -> bool {
             t.sm_background,
             t.sm_background_desc,
             crate::settings::theme::BACKGROUND_KEY,
+        ],
+    )
+}
+
+/// Whether the theme's effect matches the search.
+pub fn effect_matches(query: &str) -> bool {
+    let t = &crate::i18n::t().settings;
+    matches(
+        query,
+        &[
+            t.sm_effect,
+            t.sm_effect_desc,
+            crate::settings::theme::EFFECT_KEY,
+        ],
+    )
+}
+
+/// Whether the message containers match the search.
+pub fn containers_match(query: &str) -> bool {
+    let t = &crate::i18n::t().settings;
+    matches(
+        query,
+        &[
+            t.sm_containers,
+            t.sm_containers_desc,
+            crate::settings::theme::CONTAINERS_KEY,
         ],
     )
 }

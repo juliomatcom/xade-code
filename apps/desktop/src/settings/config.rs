@@ -13,7 +13,7 @@ use xade_local::DEFAULT_DISABLED_TOOLS;
 
 use crate::i18n::Locale;
 use crate::settings::keymap::{self, Keymap};
-use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY};
+use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY};
 use crate::voice::models::DEFAULT_MODEL_ID;
 
 mod file;
@@ -148,8 +148,9 @@ pub struct Config {
     pub shared_memory: bool,
     /// Whether new sessions and teams have checks (tests, builds, linters) on.
     pub checks_by_default: bool,
-    /// Whether a result card's check rows have their crystal vessels.
-    pub checks_vessels: bool,
+    /// Whether anything animated in 3D is drawn, whatever the theme: the check vessels of result
+    /// cards and the theme's effect.
+    pub animations_3d: bool,
     /// `local_ai.disabled_tools`: tools new Local AI sessions deny so the agent's prompt stays
     /// small (OpenCode permission actions, `*` allowed). Absent or `null` is
     /// `xade_local::DEFAULT_DISABLED_TOOLS`; `[]` denies nothing. Never reaches the OpenCode
@@ -249,7 +250,7 @@ impl Default for Config {
             terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
             checks_by_default: true,
-            checks_vessels: true,
+            animations_3d: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
                 .map(|t| t.to_string())
@@ -408,10 +409,15 @@ impl Config {
             Some(Value::Bool(b)) => cfg.checks_by_default = *b,
             Some(_) => return Err("checks_by_default must be true or false".into()),
         }
-        match obj.get("checks_vessels") {
-            None => {}
-            Some(Value::Bool(b)) => cfg.checks_vessels = *b,
-            Some(_) => return Err("checks_vessels must be true or false".into()),
+        match obj.get("animations_3d") {
+            // Its name up to 0.67.0, when vessels were all there was: who turned them off stays so.
+            None => {
+                if let Some(Value::Bool(b)) = obj.get("checks_vessels") {
+                    cfg.animations_3d = *b;
+                }
+            }
+            Some(Value::Bool(b)) => cfg.animations_3d = *b,
+            Some(_) => return Err("animations_3d must be true or false".into()),
         }
         match obj.get("local_ai") {
             None | Some(Value::Null) => {}

@@ -179,3 +179,28 @@ fn theme_menu_lists_every_mode_and_a_click_applies_it() {
             .is_some_and(|text| text.contains("\"theme_mode\": \"light\""))
     });
 }
+
+#[test]
+fn the_theme_is_picked_from_a_list_and_saved() {
+    let mut x = Xade::start_with_settings([1280.0, 800.0], r#"{"theme_mode": "dark"}"#);
+    open(&mut x);
+    x.type_text("theme_mode");
+    assert!(
+        x.ui.query_by_label(t().theme_light).is_none(),
+        "the themes show only once the list is open"
+    );
+    // The window's own list is drawn last, over the top bar's.
+    x.ui.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .last()
+        .unwrap()
+        .click();
+    x.settle();
+    x.ui.get_by_label(t().theme_light).click();
+    x.settle();
+    x.ui.get_by_label(t().sm_save).click();
+    x.settle();
+    x.wait_until("settings.json to hold the picked theme", |x| {
+        x.read_data("settings.json")
+            .is_some_and(|text| text.contains("\"theme_mode\": \"light\""))
+    });
+}

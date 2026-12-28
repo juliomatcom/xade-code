@@ -265,6 +265,13 @@ pub(super) fn unified_composer(
         });
     });
     out.attach = attach;
+    crate::ui::effects::mark(
+        ui,
+        crate::ui::effects::Kind::MessageBox,
+        input_box.response.rect,
+        crate::settings::theme::MESSAGE_BOX_RADIUS,
+        input_focused,
+    );
     if attaching {
         controls::paint_message_box_skeleton(ui, input_box.response.rect, &vm.input);
     }

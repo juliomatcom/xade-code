@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::chat::media;
 use crate::settings::theme::{self, Mode};
+use crate::ui::effects;
 
 /// The picture shipped with the Abyss theme, as `background_image` names it.
 pub const BUILTIN_ABYSS: &str = "builtin:abyss";
@@ -245,9 +246,22 @@ fn current(ctx: &egui::Context) -> Option<TextureHandle> {
         .map(|shown| shown.texture)
 }
 
-/// The fill of a panel in a window's body: none while a picture shows behind it.
+/// The fill of a panel in a window's body: none while a picture or a theme effect shows behind it
+/// (the window's frame has the plain color then).
 pub fn body_fill(ctx: &egui::Context) -> Color32 {
+    if effects::drawing() {
+        return Color32::TRANSPARENT;
+    }
     fill_or_clear(ctx, theme::bg_window())
+}
+
+/// The fill of a bar or panel that has the canvas's own color: none while a picture or an effect
+/// shows on the canvas.
+pub fn canvas_fill(ctx: &egui::Context) -> Color32 {
+    if effects::on_canvas() {
+        return Color32::TRANSPARENT;
+    }
+    fill_or_clear(ctx, theme::bg_app())
 }
 
 /// `fill` for a bar or panel on the canvas: none while `paint_canvas` shows the picture there.
@@ -261,31 +275,88 @@ pub fn fill_or_clear(ctx: &egui::Context, fill: Color32) -> Color32 {
 
 const BACKING_MARGIN: egui::Vec2 = egui::vec2(6.0, 4.0);
 
-/// How far a [`backed`] box reaches left of its text: nothing while no picture shows.
+/// In a theme without message containers: how much of what is behind a message is dimmed away, and
+/// how far that takes to fade out around it, so it has no edge to see.
+const DIMMED: f32 = 0.5;
+const DIM_FADE: f32 = 20.0;
+
+/// How far a [`backed`] box reaches left of its text: nothing while no picture shows, or in a theme
+/// without them.
 pub fn backing_reach(ctx: &egui::Context) -> f32 {
-    if current(ctx).is_some() {
+    if current(ctx).is_some() && theme::message_containers() {
         BACKING_MARGIN.x
     } else {
         0.0
     }
 }
 
-/// Draws `body` on a soft backing while a picture shows, for text that has no card of its own; the
+/// Draws `body` on a soft backing while a picture or an effect shows, for text that has no card of its own; the
 /// picture stays clear around it.
 pub fn backed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if !theme::message_containers() {
+        return dimmed(ui, body);
+    }
     let backing = ui.painter().add(egui::Shape::Noop);
     let drawn = ui.vertical(body);
-    if current(ui.ctx()).is_some() && drawn.response.rect.height() > 0.0 {
+    if shows_behind(ui.ctx()) && drawn.response.rect.height() > 0.0 {
         ui.painter().set(
             backing,
             egui::epaint::RectShape::filled(
                 drawn.response.rect.expand2(BACKING_MARGIN),
                 CornerRadius::same(theme::CARD_RADIUS),
-                theme::glass(theme::bg_window()),
+                theme::bg_window().gamma_multiply(theme::GLASS),
             ),
         );
     }
     drawn.inner
+}
+
+fn shows_behind(ctx: &egui::Context) -> bool {
+    current(ctx).is_some() || effects::behind()
+}
+
+/// Draws `body`, a message without a container: the picture or effect behind it is dimmed softly,
+/// to keep its text readable.
+pub fn dimmed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let drawn = ui.vertical(body);
+    if shows_behind(ui.ctx()) && drawn.response.rect.height() > 0.0 {
+        let dim = dim_shape(drawn.response.rect);
+        ui.data_mut(|d| {
+            if let Some(dims) = d.get_temp_mut_or_default::<Option<Vec<egui::Shape>>>(dims_id()) {
+                dims.push(dim.into());
+            }
+        });
+    }
+    drawn.inner
+}
+
+fn dims_id() -> egui::Id {
+    egui::Id::unique("message_dims")
+}
+
+/// Keeps a place under all of a chat for what [`dimmed`] draws, which reaches past its message and
+/// would darken what is around it. Give it to [`end_dims`] once the chat is drawn.
+pub fn begin_dims(ui: &egui::Ui) -> egui::layers::ShapeIdx {
+    ui.data_mut(|d| d.insert_temp(dims_id(), Some(Vec::<egui::Shape>::new())));
+    ui.painter().add(egui::Shape::Noop)
+}
+
+pub fn end_dims(ui: &egui::Ui, place: egui::layers::ShapeIdx) {
+    let dims = ui.data_mut(|d| {
+        d.get_temp_mut_or_default::<Option<Vec<egui::Shape>>>(dims_id())
+            .take()
+    });
+    if let Some(dims) = dims.filter(|dims| !dims.is_empty()) {
+        ui.painter().set(place, egui::Shape::Vec(dims));
+    }
+}
+
+fn dim_shape(text: Rect) -> egui::epaint::RectShape {
+    // egui fades half inside the edge and half outside: the text keeps all of it.
+    let rect = text.expand2(BACKING_MARGIN).expand(DIM_FADE * 0.5);
+    let color = theme::bg_window().gamma_multiply(DIMMED);
+    egui::epaint::RectShape::filled(rect, CornerRadius::same(theme::CARD_RADIUS), color)
+        .with_blur_width(DIM_FADE)
 }
 
 /// Covers the app window with the picture, under a see-through layer of the canvas color for the
@@ -304,9 +375,20 @@ pub fn reading_veil() -> Color32 {
     theme::bg_window().gamma_multiply(READING_VEIL)
 }
 
-/// The veil of a terminal window: its own color, letting `transparency` percent through.
-pub fn terminal_veil(transparency: u8) -> Color32 {
-    theme::terminal_bg().gamma_multiply(1.0 - f32::from(transparency.min(100)) / 100.0)
+/// Covers `rect`, a terminal's pane, with its part of the picture or of the effect behind the app
+/// under the terminal's own color, letting `transparency` percent through.
+pub fn paint_terminal(ui: &egui::Ui, rect: Rect, transparency: u8) {
+    let keep = 1.0 - f32::from(transparency.min(100)) / 100.0;
+    let veil = theme::terminal_bg().gamma_multiply(keep);
+    cover(ui, rect, theme::PANE_RADIUS - 1, Some(veil));
+}
+
+/// Shows the effect behind the app on `rect`, a bar with a color of its own. Under a picture the
+/// bar has none, and the canvas shows.
+pub fn paint_bar(ui: &egui::Ui, rect: Rect) {
+    if current(ui.ctx()).is_none() {
+        effects::paint_behind(ui, rect, 0);
+    }
 }
 
 /// Covers `rect`, a pane, with its part of the picture under `veil`, a see-through color.
@@ -317,33 +399,53 @@ pub fn paint(ui: &egui::Ui, rect: Rect, veil: Option<Color32>) {
 /// Covers `rect`, the sidebar panel, with its part of the picture under a see-through layer of its own color.
 /// Its frame's own fill is the plain color, which stays when there is no picture.
 pub fn paint_sidebar(ui: &egui::Ui, rect: Rect) {
+    effects::mark_sidebar(rect, theme::PANE_RADIUS);
     let veil = theme::bg_sidebar().gamma_multiply(SIDEBAR_VEIL);
     cover(ui, rect, theme::PANE_RADIUS, Some(veil));
 }
 
 /// Draws the part of the picture that falls on `rect`. One picture spans the whole app window, so
-/// what each region paints joins up, also where panes overlap.
-fn cover(ui: &egui::Ui, rect: Rect, radius: u8, veil: Option<Color32>) {
+/// what each region paints joins up, also where panes overlap. The effect behind the app
+/// goes over the picture or the region's plain color.
+fn cover(ui: &egui::Ui, rect: Rect, corner: u8, veil: Option<Color32>) {
+    let moving = effects::behind();
     let Some(texture) = current(ui.ctx()) else {
+        if moving {
+            effects::paint_behind(ui, rect, corner);
+            if let Some(veil) = veil {
+                ui.painter().rect_filled(rect, corner, veil);
+            }
+        }
         return;
     };
     let Some(uv) = part(rect, ui.ctx().viewport_rect(), texture.size_vec2()) else {
         return;
     };
-    let radius = CornerRadius::same(radius);
-    ui.painter().add(
-        egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
-            .with_texture(texture.id(), uv),
-    );
+    let radius = CornerRadius::same(corner);
+    // The region's plain color, which its veil is made of.
+    let plain = veil
+        .filter(|c| c.a() > 0)
+        .map_or(theme::bg_window(), |c| c.to_opaque());
+    let replaced = effects::replaced_picture();
+    if replaced < 1.0 {
+        ui.painter().add(
+            egui::epaint::RectShape::filled(rect, radius, Color32::WHITE)
+                .with_texture(texture.id(), uv),
+        );
+    }
+    if replaced > 0.0 {
+        ui.painter()
+            .rect_filled(rect, radius, plain.gamma_multiply(replaced));
+    }
+    if moving {
+        effects::paint_behind(ui, rect, corner);
+    }
     if let Some(veil) = veil {
         ui.painter().rect_filled(rect, radius, veil);
     }
     let left = 1.0 - faded_in(ui.ctx());
     if left > 0.0 {
-        // The region's plain color, which its veil is made of, gives way to the picture.
-        let plain = veil
-            .filter(|c| c.a() > 0)
-            .map_or(theme::bg_window(), |c| c.to_opaque());
+        // It gives way to the picture.
         ui.painter()
             .rect_filled(rect, radius, plain.gamma_multiply(left));
     }
@@ -356,7 +458,8 @@ pub fn bar_veil(ctx: &egui::Context, rect: Rect) -> egui::Mesh {
     let white = Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV);
     let below = Rect::from_min_size(rect.left_bottom(), egui::vec2(rect.width(), FADE));
     let whole = rect.union(below);
-    let picture = current(ctx).and_then(|texture| {
+    let shown = current(ctx).filter(|_| effects::replaced_picture() < 0.5);
+    let picture = shown.and_then(|texture| {
         let uv = part(whole, ctx.viewport_rect(), texture.size_vec2())?;
         Some((texture.id(), uv, Color32::WHITE))
     });
@@ -531,7 +634,7 @@ fn keep_svg(svg: &str, data_dir: &Path) -> Result<String, String> {
     }
     // Drawn once, small, so a broken one is never saved.
     media::decode_picture(svg.as_bytes(), true, 64)?;
-    keep(data_dir, &format!("{}.svg", hash(svg)), svg.as_bytes())
+    keep_file(data_dir, FOLDER, "svg", svg)
 }
 
 /// The first picture for `query` not offered yet that downloads.
@@ -679,14 +782,29 @@ fn download(data_dir: &Path, url: &str) -> Result<String, String> {
     keep(data_dir, &format!("{}.jpg", hash(url)), &jpeg)
 }
 
+/// Keeps `text`, which a model wrote, in `folder` of the data folder, named by its content.
+pub(crate) fn keep_file(
+    data_dir: &Path,
+    folder: &str,
+    extension: &str,
+    text: &str,
+) -> Result<String, String> {
+    let name = format!("{}.{extension}", hash(text));
+    keep_in(data_dir, folder, &name, text.as_bytes())
+}
+
 fn keep(data_dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
-    let folder = data_dir.join(FOLDER);
+    keep_in(data_dir, FOLDER, name, bytes)
+}
+
+fn keep_in(data_dir: &Path, within: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let folder = data_dir.join(within);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     // Through a temp file, so a stopped write never leaves half a picture under the name.
     let tmp = folder.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, folder.join(name)).map_err(|e| e.to_string())?;
-    Ok(format!("{FOLDER}/{name}"))
+    Ok(format!("{within}/{name}"))
 }
 
 #[cfg(test)]

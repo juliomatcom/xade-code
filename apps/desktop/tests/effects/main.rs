@@ -1,0 +1,473 @@
+//! Theme effects over the real app: they move behind the content of the chat and the sidebar, and
+//! leave everything as it was once they rest.
+//!
+//! Its own test program, as the theme's colors belong to the whole process and the flows of `e2e`
+//! change them while these look at pixels.
+
+#![allow(clippy::unwrap_used)]
+
+use std::sync::{PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
+use image::RgbaImage;
+
+#[allow(dead_code)]
+#[path = "../e2e/fake_provider.rs"]
+mod fake_provider;
+#[allow(dead_code)]
+#[path = "../e2e/support.rs"]
+mod support;
+
+use support::Xade;
+
+/// Never spent by a test that passes.
+const LIMIT: Duration = Duration::from_secs(40);
+
+/// Held by every test; one that times effects or sets other colors wants it alone.
+static GPU: RwLock<()> = RwLock::new(());
+
+/// The Blood theme with this effect and no picture.
+fn start(effect: &str) -> Xade {
+    start_with(&format!(r#"{{"background_image":null,"effect":{effect}}}"#))
+}
+
+fn start_with(theme: &str) -> Xade {
+    xade::allow_slow_effects();
+    let settings = format!(r#"{{"theme_mode":"blood","theme_blood":{theme}}}"#);
+    Xade::start_prepared_rendered_with_settings(
+        &[("README.md", "hello")],
+        [1280.0, 800.0],
+        egui::Theme::Dark,
+        &settings,
+        |_| {},
+    )
+}
+
+/// The app as drawn now.
+fn picture(x: &mut Xade, name: &str) -> RgbaImage {
+    let image = x.ui.render().unwrap();
+    save(&image, name);
+    image
+}
+
+/// Keeps `image` in `XADE_EFFECT_PICTURES`, when that is set, to look at.
+fn save(image: &RgbaImage, name: &str) {
+    if let Some(dir) = std::env::var_os("XADE_EFFECT_PICTURES") {
+        image
+            .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
+/// Where `moving` turned much redder than `still`, as (x, y).
+fn reddened(still: &RgbaImage, moving: &RgbaImage) -> Vec<(u32, u32)> {
+    still
+        .enumerate_pixels()
+        .zip(moving.pixels())
+        .filter(|((_, _, a), b)| b[0] > a[0].saturating_add(60) && b[0] > b[1].saturating_mul(2))
+        .map(|((x, y, _), _)| (x, y))
+        .collect()
+}
+
+/// Lets effects move: the test harness starts with animations off.
+fn animate(x: &Xade, on: bool) {
+    let time = if on { 0.1 } else { 0.0 };
+    x.ui.ctx.all_styles_mut(|s| s.animation_time = time);
+}
+
+#[test]
+fn blood_drips_from_the_quota_chart_onto_the_message_box() {
+    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    // Without the heart, which is as red and behind all of it.
+    let blood = include_str!("../../../../assets/effects/blood.wgsl");
+    let drips: String = blood
+        .lines()
+        .filter(|l| !l.starts_with("// @on background") && !l.starts_with("// @replaces"))
+        .fold(String::new(), |all, line| all + line + "\n");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drips.wgsl");
+    std::fs::write(&file, drips).unwrap();
+    let mut x = start(&serde_json::to_string(&file).unwrap());
+    x.write(fake_provider::QUOTA_PROMPT);
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    let still = picture(&mut x, "app-still");
+    let input =
+        x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .next()
+            .unwrap()
+            .rect();
+    animate(&x, true);
+    let (mut fell, mut splashed, mut ran_off) = (false, false, false);
+    // Under the selected session, and on the app's bottom bar.
+    let (mut gathered, mut dripped) = (false, false);
+    // A quarter of a second of the app's clock per step. The effect compiles off the UI thread,
+    // so on a busy machine the first runs may pass before it is ready.
+    let started = Instant::now();
+    while !(fell && splashed && ran_off && gathered && dripped) && started.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(5));
+        x.ui.step();
+        let moving = x.ui.render().unwrap();
+        let (side, red): (Vec<_>, Vec<_>) = reddened(&still, &moving)
+            .into_iter()
+            .partition(|(px, _)| *px < 280);
+        if !gathered && side.iter().filter(|(_, y)| (195..215).contains(y)).count() > 40 {
+            gathered = true;
+            save(&moving, "app-session");
+        }
+        if !dripped && side.iter().filter(|(_, y)| (730..772).contains(y)).count() > 40 {
+            dripped = true;
+            save(&moving, "app-bar");
+        }
+        // The text box itself is never touched.
+        assert!(
+            !red.iter()
+                .any(|(px, py)| input.contains(egui::pos2(*px as f32, *py as f32))),
+            "red over the text box"
+        );
+        let above = |from: f32, to: f32| {
+            red.iter()
+                .any(|(_, y)| (input.top() - from..input.top() - to).contains(&(*y as f32)))
+        };
+        if !fell && above(500.0, 120.0) {
+            fell = true;
+            save(&moving, "app-falling");
+        }
+        // Down the right side of the box, the nearer one, which is a little wider than the text in it.
+        let beside = |(px, py): &(u32, u32)| {
+            (*px as f32) > input.right() + 13.0 && *py as f32 > input.top() + 10.0
+        };
+        if !ran_off && red.iter().filter(|at| beside(at)).count() > 8 {
+            ran_off = true;
+            save(&moving, "app-run-off");
+        }
+        if !splashed && above(60.0, 10.0) && !above(500.0, 120.0) {
+            splashed = true;
+            save(&moving, "app-splash");
+        }
+    }
+    assert!(
+        fell && splashed && ran_off && gathered && dripped,
+        "fell: {fell}, splashed: {splashed}, ran off: {ran_off}, gathered: {gathered}, dripped: {dripped}"
+    );
+    // Without animations it is the same app as before.
+    animate(&x, false);
+    x.settle();
+    let after = picture(&mut x, "app-after");
+    assert!(reddened(&still, &after).is_empty());
+}
+
+#[test]
+fn the_heart_beats_in_place_of_the_picture() {
+    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    let mut x = start_with("{}");
+    x.write("say hello");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    // The picture loads off the UI thread.
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        x.ui.step();
+        let image = x.ui.render().unwrap();
+        let veins = |(x, y, p): &(u32, u32, &image::Rgba<u8>)| {
+            (700..1250).contains(x) && (280..600).contains(y) && p[0] > p[1] + 8
+        };
+        if image.enumerate_pixels().filter(veins).count() > 200 {
+            break;
+        }
+        assert!(started.elapsed() < LIMIT, "no picture");
+    }
+    // Once it has faded in.
+    x.ui.run_steps(8);
+    x.settle();
+    let still = picture(&mut x, "heart-still");
+    let input =
+        x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .next()
+            .unwrap()
+            .rect();
+    animate(&x, true);
+    let count = |all: &[(u32, u32)], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+        all.iter()
+            .filter(|(x, y)| xs.contains(x) && ys.contains(y))
+            .count()
+    };
+    let started = Instant::now();
+    let (mut shown, mut first) = (0, None::<RgbaImage>);
+    loop {
+        std::thread::sleep(Duration::from_millis(5));
+        x.ui.step();
+        let moving = x.ui.render().unwrap();
+        let red = reddened(&still, &moving);
+        assert_eq!(
+            count(
+                &red,
+                input.left() as u32..input.right() as u32,
+                input.top() as u32..input.bottom() as u32
+            ),
+            0,
+            "red over the text box"
+        );
+        // On both sides of the line between the sidebar and the chat.
+        if count(&red, 100..270, 250..600) > 500 && count(&red, 290..600, 250..600) > 500 {
+            shown += 1;
+        }
+        // Well after it has faded in.
+        if shown == 12 {
+            save(&moving, "heart");
+            // Nothing is left of the picture's own veins, far from the heart.
+            let tint = |p: &image::Rgba<u8>| p[0].saturating_sub(p[1]);
+            let was: Vec<_> = still
+                .enumerate_pixels()
+                .filter(|(x, y, p)| {
+                    // Short of the red border of the panel.
+                    (700..1250).contains(x) && (280..600).contains(y) && tint(p) > 8
+                })
+                .collect();
+            // The heart's own veins may cross the same places, in other colors.
+            let left = was
+                .iter()
+                .filter(|(x, y, p)| {
+                    let now = moving.get_pixel(*x, *y);
+                    (0..3).all(|c| p[c].abs_diff(now[c]) < 2)
+                })
+                .count();
+            assert!(
+                left * 5 < was.len(),
+                "the picture is still there: {left} of {}",
+                was.len()
+            );
+            first = Some(moving);
+        } else if let Some(first) = &first {
+            // The beat travels down the veins at the far side.
+            let changed = first
+                .enumerate_pixels()
+                .zip(moving.pixels())
+                .filter(|((x, y, a), b)| *x > 700 && *y < 620 && a[0].abs_diff(b[0]) > 10)
+                .count();
+            if changed > 500 {
+                save(&moving, "heart-later");
+                break;
+            }
+        }
+        assert!(started.elapsed() < LIMIT, "no heart: {shown}");
+    }
+    animate(&x, false);
+    x.settle();
+    let after = picture(&mut x, "heart-after");
+    assert!(reddened(&still, &after).is_empty());
+}
+
+/// A theme can take the boxes behind messages away and color the user's own.
+#[test]
+fn a_theme_removes_the_message_containers() {
+    // Alone, as the colors it sets are the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    // How much of the user's box shows, and where their text starts, in colors nothing else has.
+    let drawn = |containers: &str| {
+        let mut x = start_with(&format!(
+            r##"{{"background_image":null,"effect":null,"bg_hover":"#0000c8","text_user":"#00ff00"{containers}}}"##
+        ));
+        x.write("say hello");
+        x.press(Modifiers::NONE, Key::Enter);
+        x.settle();
+        let image = picture(&mut x, "containers");
+        // The messages, below the title of the chat.
+        let chat = image.enumerate_pixels();
+        let chat = chat.filter(|(x, y, _)| *x > 290 && (130..620).contains(y));
+        let (mut boxed, mut text) = (0, None);
+        for (x, _, p) in chat {
+            boxed += usize::from(p[2] > 150 && p[0] < 40 && p[1] < 40);
+            if p[1] > 200 && p[0] < 60 {
+                text = Some(text.map_or(x, |left: u32| left.min(x)));
+            }
+        }
+        (boxed, text.unwrap())
+    };
+    let (boxed, left) = drawn(r#","message_containers":true"#);
+    assert!(boxed > 5000 && left < 600, "{boxed} {left}");
+    // As Blood is: a short message lies on the right, as nothing else shows that it is there.
+    let (boxed, left) = drawn("");
+    assert!(boxed == 0 && left > 1100, "{boxed} {left}");
+}
+
+/// A terminal lets the heart through as it did the picture, also in a theme with no picture.
+#[test]
+fn the_heart_shows_through_a_terminal() {
+    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    for (name, theme, through) in [
+        ("terminal", "{}", 40),
+        ("terminal-plain", r#"{"background_image":null}"#, 40),
+        ("terminal-solid", "{}", 0),
+    ] {
+        xade::allow_slow_effects();
+        let settings = format!(
+            r#"{{"theme_mode":"blood","theme_blood":{theme},"terminal_shell":"/bin/sh","terminal_transparency":{through}}}"#
+        );
+        let size = [1280.0, 800.0];
+        let dark = egui::Theme::Dark;
+        let mut x = Xade::start_prepared_rendered_with_settings(&[], size, dark, &settings, |_| {});
+        x.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+        x.wait_for("the shell", |ui| {
+            let screens = ui.state().terminal_screens();
+            screens.first().is_some_and(|(pid, _)| pid.is_some())
+        });
+        x.settle();
+        animate(&x, true);
+        // Beside the sidebar, below the prompt: the right half of the heart.
+        let heart = |image: &RgbaImage| {
+            let at = |x: &u32, y: &u32| (300..500).contains(x) && (280..560).contains(y);
+            let red = image.enumerate_pixels();
+            red.filter(|(x, y, p)| at(x, y) && p[0] > p[1] + 40).count()
+        };
+        // The sidebar shows the other half, whatever the terminal does.
+        let beats = |image: &RgbaImage| {
+            let at = |x: &u32, y: &u32| (100..270).contains(x) && (280..560).contains(y);
+            let red = image.enumerate_pixels();
+            red.filter(|(x, y, p)| at(x, y) && p[0] > p[1] + 60).count() > 1500
+        };
+        let started = Instant::now();
+        let mut steps = 0;
+        // Until it has faded in, and a little more.
+        while steps < 15 {
+            std::thread::sleep(Duration::from_millis(5));
+            x.ui.step();
+            if beats(&x.ui.render().unwrap()) {
+                steps += 1;
+            }
+            assert!(started.elapsed() < LIMIT, "{name}: no heart");
+        }
+        let seen = heart(&picture(&mut x, name));
+        if through == 0 {
+            assert_eq!(seen, 0, "{name}");
+        } else {
+            assert!(seen > 1500, "{name}: {seen}");
+        }
+    }
+}
+
+#[test]
+fn embers_rise_in_the_sidebar_only() {
+    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    let mut x = start(r#""builtin:embers""#);
+    x.settle();
+    let still = picture(&mut x, "embers-still");
+    animate(&x, true);
+    let mut seen = 0;
+    let started = Instant::now();
+    while started.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(5));
+        x.ui.step();
+        let moving = x.ui.render().unwrap();
+        let red = reddened(&still, &moving);
+        seen = seen.max(red.len());
+        assert!(red.iter().all(|(px, _)| *px < 520), "embers in the chat");
+        if seen > 15 {
+            save(&moving, "embers");
+            break;
+        }
+    }
+    assert!(seen > 15, "no embers: {seen}");
+}
+
+#[test]
+fn stars_show_behind_the_whole_app_but_not_the_message_box() {
+    let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
+    let mut x = start(r#""builtin:stars""#);
+    x.settle();
+    let still = picture(&mut x, "stars-still");
+    let input =
+        x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .next()
+            .unwrap()
+            .rect();
+    animate(&x, true);
+    // Bars, sidebar and chat, by where they are in the window.
+    let regions = [
+        ("top bar", 780.0..1160.0, 0.0..44.0),
+        ("sidebar", 20.0..270.0, 220.0..760.0),
+        ("chat", 300.0..1250.0, 380.0..620.0),
+        ("bottom bar", 250.0..1180.0, 774.0..800.0),
+    ];
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(5));
+        x.ui.step();
+        let moving = x.ui.render().unwrap();
+        let brighter: Vec<(f32, f32)> = still
+            .enumerate_pixels()
+            .zip(moving.pixels())
+            .filter(|((_, _, a), b)| b[1] > a[1].saturating_add(25))
+            .map(|((x, y, _), _)| (x as f32, y as f32))
+            .collect();
+        assert!(
+            !brighter
+                .iter()
+                .any(|(px, py)| input.contains(egui::pos2(*px, *py))),
+            "stars over the text box"
+        );
+        let missing: Vec<&str> = regions
+            .iter()
+            .filter(|(_, xs, ys)| {
+                !brighter
+                    .iter()
+                    .any(|(x, y)| xs.contains(x) && ys.contains(y))
+            })
+            .map(|(name, ..)| *name)
+            .collect();
+        if missing.is_empty() {
+            save(&moving, "stars");
+            break;
+        }
+        assert!(started.elapsed() < LIMIT, "no stars in {missing:?}");
+    }
+}
+
+/// Effects are timed on the user's screen, and one too slow for it is not shown: no animation at
+/// all. Blood once was, on a large screen.
+#[test]
+fn blood_moves_on_a_large_screen() {
+    // Alone, as the others keep the graphics card busy.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    let settings = &xade::i18n::EN.settings;
+    let mut x = Xade::start_prepared_rendered_with_settings(
+        &[],
+        [1280.0, 800.0],
+        egui::Theme::Dark,
+        r#"{"theme_mode":"blood","animations_3d":false}"#,
+        |_| {},
+    );
+    // CI has no graphics card.
+    if std::env::var_os("CI").is_some() {
+        xade::allow_slow_effects();
+    }
+    x.ui.set_pixels_per_point(2.0);
+    let screen = x.ui.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    screen.or_default().monitor_size = Some(egui::vec2(3337.0, 1397.0));
+    x.settle();
+    // Turned on in Settings.
+    x.ui.get_by_label(xade::icons::SETTINGS).click();
+    x.settle();
+    x.type_text("animations_3d");
+    x.ui.get_by_label(settings.sm_enabled).click();
+    x.settle();
+    x.ui.get_by_label(settings.sm_save).click();
+    x.settle();
+    let still = x.ui.render().unwrap();
+    animate(&x, true);
+    let refused = (settings.effect_failed)("");
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(5));
+        x.ui.step();
+        let why = x.ui.query_all_by_label_contains(refused.trim()).next();
+        assert!(why.is_none(), "{:?}", why.unwrap().accesskit_node().value());
+        if reddened(&still, &x.ui.render().unwrap()).len() > 5000 {
+            break;
+        }
+        assert!(started.elapsed() < LIMIT, "nothing moves");
+    }
+}

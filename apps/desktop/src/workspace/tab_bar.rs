@@ -8,6 +8,7 @@ use super::WindowKind;
 use crate::settings::keymap::{self, Action};
 use crate::settings::theme;
 use crate::ui::controls;
+use crate::ui::effects;
 use crate::ui::icons;
 
 pub const TAB_BAR_HEIGHT: f32 = 36.0;
@@ -339,6 +340,7 @@ fn tab_ui(
     } else {
         Color32::TRANSPARENT
     };
+    effects::mark(ui, effects::Kind::Tab, pill, theme::CHIP_RADIUS, active);
     let painter = ui.painter();
     if fill != Color32::TRANSPARENT {
         painter.rect_filled(pill, theme::CHIP_RADIUS, fill);

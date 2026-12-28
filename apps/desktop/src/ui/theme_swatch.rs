@@ -191,8 +191,10 @@ pub fn paint_preview(painter: &Painter, rect: Rect, p: &Palette, picture: Option
         fill(line, if i == 0 { p.text } else { p.text_muted });
     }
 
-    fill(layout.bubble, card(p.bg_raised));
-    fill(layout.bubble_line, p.text);
+    if p.message_containers {
+        fill(layout.bubble, card(p.bg_raised));
+    }
+    fill(layout.bubble_line, p.text_user);
     fill(layout.lines[0], p.text);
     fill(layout.lines[1], p.text_muted);
 

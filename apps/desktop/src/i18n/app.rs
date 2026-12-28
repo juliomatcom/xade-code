@@ -296,6 +296,15 @@ pub struct Strings {
     pub err_restore_window: &'static str,
     /// Title: a file could not be saved.
     pub err_save_file: &'static str,
+    /// The app reopened by itself because its window could no longer be drawn.
+    pub reopened_title: &'static str,
+    /// What that means for the user's work.
+    pub reopened_body: &'static str,
+    /// Added when unsaved files were copied (the folder they are in).
+    pub reopened_kept: fn(&str) -> String,
+    /// It failed again at once, and closes (the logs folder).
+    pub gave_up_title: &'static str,
+    pub gave_up_body: fn(&str) -> String,
     /// Title: a Markdown file could not be formatted; its text is as typed.
     pub err_format_file: &'static str,
     /// Warning: a pasted image could not be saved.
@@ -567,6 +576,11 @@ pub const EN: Strings = Strings {
     err_open_file: "Could not open the file",
     err_restore_window: "Could not reopen window",
     err_save_file: "Could not save the file",
+    gave_up_title: "Xade Code cannot draw its window",
+    gave_up_body: |logs| format!("The graphics card keeps failing. Restarting the computer usually helps. Your chats are saved. The logs are in {logs}"),
+    reopened_title: "Xade Code had to reopen",
+    reopened_body: "The graphics card stopped drawing the window. Your chats are saved, but replies that were still running have stopped.",
+    reopened_kept: |dir| format!("Files with unsaved changes were copied to {dir}"),
     err_format_file: "Could not format the file",
     err_save_image: |e| format!("Could not save the image: {e}"),
     err_saving_disabled: "Saving is disabled",

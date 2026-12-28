@@ -572,3 +572,40 @@ fn stale_git_modal_messages_from_older_generations_are_dropped() {
     assert!(app.git_modal.as_ref().unwrap().diff.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unsaved_files_are_copied_when_the_app_has_to_reopen() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    app.log_dir = Some(dir.join("logs"));
+    let path = dir.join("note.txt");
+    std::fs::write(&path, "on disk").unwrap();
+    app.editors.create(Some(path.clone()), "saved".into());
+    for path in [Some(path.clone()), None] {
+        let id = app.editors.create(path, "typed".into());
+        app.editors.map.get_mut(&id).unwrap().dirty = true;
+    }
+    // A usual exit copies nothing; one with the window gone does, once however often it is told.
+    app.shut_down();
+    assert!(!crate::graphics::kept_dir(&dir).exists());
+    app.graphics.lose();
+    app.shut_down();
+    app.shut_down();
+    assert_eq!(app.graphics.kept(), 2);
+    app.report_reopened(0);
+    let told = |app: &App| app.errors.current().unwrap().0.message.clone();
+    assert!(!told(&app).contains("copied"), "{}", told(&app));
+    app.errors.dismiss();
+    app.report_reopened(2);
+    assert!(told(&app).contains("copied to"), "{}", told(&app));
+    let kept: Vec<_> = std::fs::read_dir(crate::graphics::kept_dir(&dir))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    for copy in &kept {
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "typed");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "on disk");
+    let _ = std::fs::remove_dir_all(dir);
+}

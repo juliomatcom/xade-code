@@ -29,7 +29,7 @@ use crate::app::{App, Bridge, SessionVm};
 use crate::chat::media::MediaCache;
 use crate::settings::config::SendMode;
 use crate::settings::{background, theme};
-use crate::ui::icons;
+use crate::ui::{effects, icons};
 use crate::windows::changes_review_window::{self, ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::database::{self, DatabaseVm};
 use crate::windows::git::{self as git_window, GitWindowVm};
@@ -799,14 +799,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     style_before.visuals.widgets.active.bg_stroke;
                 ctx.set_global_style(Arc::clone(&style_before));
                 if pictured {
-                    let veil = match kind {
+                    let rect = ui.max_rect();
+                    match kind {
                         // Chats back their own text, so the picture stays clear around it.
-                        WindowKind::Session(_) | WindowKind::MultiSession(_) => None,
-                        WindowKind::Terminal(_) => Some(background::terminal_veil(transparency)),
-                        _ => Some(background::reading_veil()),
-                    };
-                    background::paint(ui, ui.max_rect(), veil);
+                        WindowKind::Session(_) | WindowKind::MultiSession(_) => {
+                            background::paint(ui, rect, None);
+                        }
+                        WindowKind::Terminal(_) => {
+                            background::paint_terminal(ui, rect, transparency);
+                        }
+                        _ => background::paint(ui, rect, Some(background::reading_veil())),
+                    }
                 }
+                effects::keep_pane(ui);
+                // Code and terminals stay plain, and only the focused pane moves.
+                let plain = matches!(
+                    kind,
+                    WindowKind::Editor(_) | WindowKind::Terminal(_) | WindowKind::ChangesReview(_)
+                );
+                let effect = if focused && !collapsed && !plain {
+                    let radius = theme::PANE_RADIUS - 1;
+                    effects::begin(ui, effects::Kind::Window, ui.max_rect(), radius)
+                } else {
+                    None
+                };
                 bar_out = egui::Panel::top(wid.with("tabs"))
                     .exact_size(TAB_BAR_HEIGHT)
                     .resizable(false)
@@ -836,6 +852,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         highlights.extend(o.highlight);
                     }
                     Some(Taken::Terminal(id, vm)) => {
+                        // The effect behind the app shows with no picture too.
+                        let clear = pictured && effects::behind();
+                        let fill = if clear {
+                            egui::Color32::TRANSPARENT
+                        } else {
+                            fill
+                        };
                         out = terminal::view::show(ui, *id, vm, focused, fill);
                     }
                     Some(Taken::Guide(vm)) => {
@@ -871,6 +894,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         preview::show(ui, vm, env.media);
                     }
                 }
+                effects::end(ui, effect);
             })
         }));
         ctx.set_global_style(style_before);

@@ -37,7 +37,6 @@ pub(super) fn defaults_json() -> String {
         ),
         ("shared_memory", value(true)),
         ("checks_by_default", value(true)),
-        ("checks_vessels", value(true)),
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
@@ -47,6 +46,7 @@ pub(super) fn defaults_json() -> String {
         ("diff_review_prompt", value(DEFAULT_DIFF_REVIEW_PROMPT_FILE)),
         ("language", value(language_key(None))),
         ("theme_mode", value(Mode::default().key())),
+        ("animations_3d", value(true)),
         (
             "editor",
             json_object([
@@ -90,9 +90,18 @@ pub(super) fn defaults_json() -> String {
 /// `mode`'s default colors as the block settings.json holds them.
 pub(super) fn colors_json(mode: Mode) -> String {
     let entries = Palette::default_entries(mode);
-    let background = Value::from(Palette::preset(mode).background_image);
+    let preset = Palette::preset(mode);
     json_object(
-        std::iter::once((BACKGROUND_KEY, background.to_string())).chain(
+        [
+            (
+                BACKGROUND_KEY,
+                Value::from(preset.background_image).to_string(),
+            ),
+            (EFFECT_KEY, Value::from(preset.effect).to_string()),
+            (CONTAINERS_KEY, preset.message_containers.to_string()),
+        ]
+        .into_iter()
+        .chain(
             entries
                 .into_iter()
                 .map(|(key, hex)| (key, Value::from(hex).to_string())),
@@ -283,10 +292,18 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
     let prompt = |p: &Path| Value::from(p.to_string_lossy().into_owned());
     let colors = |palette: &Palette| {
         Managed::Block(
-            std::iter::once((
-                BACKGROUND_KEY.to_string(),
-                optional(palette.background_image.as_deref()),
-            ))
+            [
+                (
+                    BACKGROUND_KEY.to_string(),
+                    optional(palette.background_image.as_deref()),
+                ),
+                (EFFECT_KEY.to_string(), optional(palette.effect.as_deref())),
+                (
+                    CONTAINERS_KEY.to_string(),
+                    palette.message_containers.into(),
+                ),
+            ]
+            .into_iter()
             .chain(
                 palette
                     .entries()
@@ -335,7 +352,6 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
             "checks_by_default",
             Managed::Value(cfg.checks_by_default.into()),
         ),
-        ("checks_vessels", Managed::Value(cfg.checks_vessels.into())),
         (
             "input_break_all",
             Managed::Value(cfg.input_break_all.into()),
@@ -373,6 +389,7 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ),
         ("language", Managed::Value(text(language_key(cfg.language)))),
         ("theme_mode", Managed::Value(text(cfg.theme_mode.key()))),
+        ("animations_3d", Managed::Value(cfg.animations_3d.into())),
         (
             "editor",
             block(vec![

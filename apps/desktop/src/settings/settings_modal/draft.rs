@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use super::items::Setting;
 use crate::settings::config::{self, Config};
 use crate::settings::keymap::Keymap;
-use crate::settings::theme::{self, Mode, Palette, BACKGROUND_KEY};
+use crate::settings::theme::{self, Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY};
 
 /// The settings typed as text (their id is `Setting::key`).
 fn is_text(s: Setting) -> bool {
@@ -19,6 +19,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::RestoreWindows
             | Setting::ShowFps
             | Setting::ThemeMode
+            | Setting::Animations3d
             | Setting::FontSize
             | Setting::TerminalTransparency
             | Setting::SendOnEnter
@@ -27,7 +28,6 @@ fn is_text(s: Setting) -> bool {
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
-            | Setting::ChecksVessels
             | Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
@@ -98,6 +98,14 @@ impl Draft {
             put(
                 &color_id(mode, BACKGROUND_KEY),
                 palette.background_image.clone().unwrap_or_default(),
+            );
+            put(
+                &color_id(mode, EFFECT_KEY),
+                palette.effect.clone().unwrap_or_default(),
+            );
+            put(
+                &color_id(mode, CONTAINERS_KEY),
+                palette.message_containers.to_string(),
             );
             for (key, hex) in palette.entries() {
                 put(&color_id(mode, key), hex);
@@ -176,6 +184,9 @@ impl Draft {
                 .parse::<u64>()
                 .map_or_else(|_| Value::from(text), Value::from),
             "font_family" | "code_font_family" if text.trim().is_empty() => Value::Null,
+            _ if id.ends_with(CONTAINERS_KEY) => text
+                .parse::<bool>()
+                .map_or_else(|_| Value::from(text), Value::from),
             _ if id.starts_with("shortcuts.") && text.trim().is_empty() => return None,
             _ => Value::from(text),
         })
@@ -263,6 +274,7 @@ impl Draft {
             Setting::RestoreWindows => a.restore_windows == b.restore_windows,
             Setting::ShowFps => a.show_fps == b.show_fps,
             Setting::ThemeMode => a.theme_mode == b.theme_mode,
+            Setting::Animations3d => a.animations_3d == b.animations_3d,
             Setting::FontSize => a.font_size == b.font_size,
             Setting::TerminalTransparency => a.terminal_transparency == b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter == b.send_on_enter,
@@ -271,7 +283,6 @@ impl Draft {
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
             Setting::SharedMemory => a.shared_memory == b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default == b.checks_by_default,
-            Setting::ChecksVessels => a.checks_vessels == b.checks_vessels,
             Setting::WordWrap => a.word_wrap == b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace == b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
@@ -290,6 +301,7 @@ impl Draft {
             Setting::RestoreWindows => a.restore_windows = b.restore_windows,
             Setting::ShowFps => a.show_fps = b.show_fps,
             Setting::ThemeMode => a.theme_mode = b.theme_mode,
+            Setting::Animations3d => a.animations_3d = b.animations_3d,
             Setting::FontSize => a.font_size = b.font_size,
             Setting::TerminalTransparency => a.terminal_transparency = b.terminal_transparency,
             Setting::SendOnEnter => a.send_on_enter = b.send_on_enter,
@@ -298,7 +310,6 @@ impl Draft {
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
             Setting::SharedMemory => a.shared_memory = b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default = b.checks_by_default,
-            Setting::ChecksVessels => a.checks_vessels = b.checks_vessels,
             Setting::WordWrap => a.word_wrap = b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace = b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,
@@ -329,12 +340,14 @@ impl Draft {
         self.reset_text(&color_id(mode, key), d);
     }
 
-    /// Every color of `mode`, and its background picture, back to the preset's.
+    /// Every color of `mode` and the rest of its block, back to the preset's.
     pub fn reset_colors(&mut self, mode: Mode, d: &Draft) {
         for (key, _) in Palette::default_entries(mode) {
             self.reset_color(mode, key, d);
         }
         self.reset_color(mode, BACKGROUND_KEY, d);
+        self.reset_color(mode, EFFECT_KEY, d);
+        self.reset_color(mode, CONTAINERS_KEY, d);
     }
 
     pub fn shortcut_same(&self, name: &str, d: &Draft) -> bool {

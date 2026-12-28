@@ -14,11 +14,12 @@ use egui::{
 use serde_json::{Map, Value};
 
 use crate::settings::{background, config};
+use crate::ui::effects;
 
 /// Whether a picture shows behind the windows (`background::set`).
 static PICTURE: AtomicBool = AtomicBool::new(false);
 /// How much of its own color a surface keeps over the picture.
-const GLASS: f32 = 0.6;
+pub(crate) const GLASS: f32 = 0.6;
 /// The same for the result card, nearly opaque over a background picture.
 const CARD_GLASS: f32 = 0.94;
 /// The result card on a light theme, where nearly opaque reads as a plain white box: close to
@@ -76,6 +77,20 @@ pub fn glass(fill: Color32) -> Color32 {
     } else {
         fill
     }
+}
+
+/// Whether the messages of a chat lie on boxes (`message_containers`).
+pub fn message_containers() -> bool {
+    let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner());
+    palette.1.message_containers
+}
+
+/// Gives the text drawn in `ui` from here on the color of the user's messages.
+pub fn user_text(ui: &mut egui::Ui) {
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = Some(text_user());
+    // Bold text takes this one.
+    visuals.widgets.active.fg_stroke.color = text_user();
 }
 
 /// The fill of a button at rest: `bg_button`, see-through over a picture.
@@ -231,6 +246,10 @@ pub fn mode() -> Mode {
 
 /// The key of a theme block that is not a color: the picture behind windows.
 pub const BACKGROUND_KEY: &str = "background_image";
+/// The key of a theme block that names its effect (`ui::effects`).
+pub const EFFECT_KEY: &str = "effect";
+/// The key of a theme block that says whether the messages of a chat lie on boxes.
+pub const CONTAINERS_KEY: &str = "message_containers";
 
 /// What Abyss changes from the dark preset.
 const ABYSS: &[(&str, &str)] = &[
@@ -252,6 +271,7 @@ const ABYSS: &[(&str, &str)] = &[
     ("border_light", "#7fa3ad"),
     ("border_card", "#d9e8ec47"),
     ("text", "#d9e8ec"),
+    ("text_user", "#d9e8ec"),
     ("text_muted", "#8ba6b0"),
     ("text_ignored", "#66808a"),
     ("accent", "#14a3a0"),
@@ -290,6 +310,7 @@ const BLOOD: &[(&str, &str)] = &[
     ("border_light", "#a8a195"),
     ("border_card", "#f1f1f147"),
     ("text", "#f2f2f2"),
+    ("text_user", "#ffc2ca"),
     ("text_muted", "#a2a2a2"),
     ("text_ignored", "#686868"),
     ("accent", "#dc1f3a"),
@@ -346,6 +367,10 @@ macro_rules! palette {
             /// The picture behind windows: a file, a web address or a shipped one; `None` is the
             /// plain `bg_window`.
             pub background_image: Option<String>,
+            /// The effect drawn on the UI: a shipped one or a WGSL file.
+            pub effect: Option<String>,
+            /// Whether the messages of a chat lie on boxes.
+            pub message_containers: bool,
         }
 
         impl Default for Palette {
@@ -367,6 +392,8 @@ macro_rules! palette {
                 let mut palette = Palette {
                     $($name: pick($dark, $light),)*
                     background_image: None,
+                    effect: (mode == Mode::Blood).then(|| effects::BUILTIN_BLOOD.to_string()),
+                    message_containers: mode != Mode::Blood,
                 };
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
@@ -476,17 +503,35 @@ macro_rules! palette {
                     let [r, g, b, _] = palette.text.to_srgba_unmultiplied();
                     palette.border_card = Color32::from_rgba_unmultiplied(r, g, b, 0x47);
                 }
-                match map.get(BACKGROUND_KEY) {
+                // A theme that gives the user's messages no color of their own keeps it so.
+                if !map.contains_key("text_user") && preset.text_user == preset.text {
+                    palette.text_user = palette.text;
+                }
+                match map.get(CONTAINERS_KEY) {
                     None => {}
-                    Some(Value::Null) => palette.background_image = None,
-                    Some(Value::String(s)) => {
-                        let s = s.trim();
-                        palette.background_image = (!s.is_empty()).then(|| s.to_string());
-                    }
-                    Some(_) => {
-                        return Err(format!(
-                            "{block}.{BACKGROUND_KEY} must be null, a file path or a web address"
-                        ))
+                    Some(Value::Bool(on)) => palette.message_containers = *on,
+                    Some(_) => return Err(format!("{block}.{CONTAINERS_KEY} must be true or false")),
+                }
+                for (key, field, takes) in [
+                    (
+                        BACKGROUND_KEY,
+                        &mut palette.background_image,
+                        "a file path or a web address",
+                    ),
+                    (
+                        EFFECT_KEY,
+                        &mut palette.effect,
+                        "a shipped effect or a file path",
+                    ),
+                ] {
+                    match map.get(key) {
+                        None => {}
+                        Some(Value::Null) => *field = None,
+                        Some(Value::String(s)) => {
+                            let s = s.trim();
+                            *field = (!s.is_empty()).then(|| s.to_string());
+                        }
+                        Some(_) => return Err(format!("{block}.{key} must be null, {takes}")),
                     }
                 }
                 Ok(palette)
@@ -545,6 +590,8 @@ palette! {
     /// The outline of the result card.
     border_card = "#d6dae147", "#161a1f47";
     text = "#d6dae1", "#161a1f";
+    /// The user's own messages in a chat.
+    text_user = "#d6dae1", "#161a1f";
     text_muted = "#8a93a1", "#4a535e";
     /// Sidebar names of files and folders that `.gitignore` excludes: dimmer than `text`.
     text_ignored = "#6f7785", "#5b636e";
@@ -1158,6 +1205,25 @@ mod usage_color_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod palette_tests {
     use super::*;
+
+    #[test]
+    fn only_blood_has_no_message_containers_and_any_theme_can_change_that() {
+        for mode in Mode::ALL {
+            let parse = |json: &str| {
+                let block: Map<String, Value> = serde_json::from_str(json).unwrap();
+                Palette::parse(mode, &block)
+            };
+            let preset = Palette::preset(mode);
+            assert_eq!(preset.message_containers, mode != Mode::Blood);
+            assert_eq!(preset.text_user != preset.text, mode == Mode::Blood);
+            for on in [true, false] {
+                let set = parse(&format!(r#"{{"message_containers":{on}}}"#)).unwrap();
+                assert_eq!(set.message_containers, on);
+            }
+            let error = parse(r#"{"message_containers":"no"}"#).unwrap_err();
+            assert!(error.contains("must be true or false"), "{error}");
+        }
+    }
 
     #[test]
     fn hex_parses_with_or_without_hash_in_any_case_and_with_alpha() {

@@ -384,6 +384,7 @@ pub(super) fn team_feed(
     let out = nav.area(feed_id).show_viewport(ui, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
+        let dims = crate::settings::background::begin_dims(ui);
         egui::Frame::new()
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
@@ -445,6 +446,10 @@ pub(super) fn team_feed(
                         }
                         drawn.response.rect
                     });
+                    if let Some(rect) = drawn {
+                        let kind = crate::ui::effects::Kind::Message;
+                        crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
+                    }
                     if let (Some(f), Some(rect)) = (&chat_find, drawn) {
                         ui.painter()
                             .rect_filled(rect.expand(3.0), 0.0, theme::find_block());
@@ -539,6 +544,7 @@ pub(super) fn team_feed(
                 working::show(ui, &working_clis);
                 rows.end(ui, jump || nav.top || nav.bottom || vm.scroll_to_end);
             });
+        crate::settings::background::end_dims(ui, dims);
         nav.jump_top(ui, content_top);
         if std::mem::take(&mut vm.scroll_to_end) || nav.bottom {
             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -579,6 +585,7 @@ pub(super) fn combined_entry_row(
             theme::glass(theme::bg_hover()),
             egui::Stroke::NONE,
             |ui| {
+                theme::user_text(ui);
                 let to = target
                     .as_deref()
                     .map_or_else(|| tw.multi_to_all.to_string(), |h| (tw.multi_to_handle)(h));

@@ -183,6 +183,7 @@ pub fn show(
     let out = nav.area(scroll_id).show_viewport(ui, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
+        let dims = crate::settings::background::begin_dims(ui);
         egui::Frame::new()
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
@@ -331,6 +332,10 @@ pub fn show(
                                 Role::ToolResult => {}
                             })
                         });
+                        if let Some(rect) = drawn {
+                            let kind = crate::ui::effects::Kind::Message;
+                            crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
+                        }
                         if scroll_review == Some(m.id) {
                             if let Some(rect) = drawn {
                                 ui.scroll_to_rect(rect, Some(egui::Align::Center));
@@ -481,6 +486,7 @@ pub fn show(
                     jump || nav.top || nav.bottom || *scroll_to_end || scroll_review.is_some(),
                 );
             });
+        crate::settings::background::end_dims(ui, dims);
         // After a send: land on the end, which also re-arms `stick_to_bottom`.
         nav.jump_top(ui, content_top);
         if std::mem::take(scroll_to_end) || nav.bottom {

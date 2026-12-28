@@ -61,6 +61,20 @@ fn send_while_running_defaults_to_queue_and_rejects_unknown_values() {
 }
 
 #[test]
+fn one_setting_turns_3d_animations_off_and_follows_its_old_name() {
+    let on = |text: &str| Config::parse(text).unwrap().animations_3d;
+    assert!(on("{}"));
+    assert!(!on(r#"{"animations_3d":false}"#));
+    assert!(!on(r#"{"checks_vessels":false}"#));
+    assert!(on(r#"{"checks_vessels":false,"animations_3d":true}"#));
+    assert!(Config::parse(r#"{"animations_3d":1}"#).is_err());
+    // Saving keeps the choice made under the old name.
+    let old = r#"{"checks_vessels":false}"#;
+    let saved = file::with_config(old, &Config::parse(old).unwrap()).unwrap();
+    assert!(!on(&saved) && saved.contains("animations_3d"));
+}
+
+#[test]
 fn team_send_while_running_defaults_to_queue_round_trips_and_rejects_unknown_values() {
     assert_eq!(Config::default().team_send_while_running, SendMode::Queue);
     assert_eq!(
@@ -1082,7 +1096,7 @@ fn changed_config() -> Config {
         terminal_transparency: 15,
         shared_memory: false,
         checks_by_default: false,
-        checks_vessels: false,
+        animations_3d: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),
         fork_resume_prompt: PathBuf::from("/abs/b.md"),
@@ -1113,6 +1127,8 @@ fn changed_config() -> Config {
         },
         theme_custom: Palette {
             background_image: Some("backgrounds/a.svg".into()),
+            effect: Some("builtin:embers".into()),
+            message_containers: false,
             ..Palette::preset(Mode::Light)
         },
     }

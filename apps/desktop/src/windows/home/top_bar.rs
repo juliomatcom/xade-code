@@ -206,7 +206,7 @@ pub(super) fn ghost_icon_sized(
 pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     let frame = egui::Frame::new()
-        .fill(background::fill_or_clear(ui.ctx(), theme::bg_app()))
+        .fill(background::canvas_fill(ui.ctx()))
         .inner_margin(egui::Margin::symmetric(12, 0));
     egui::Panel::top("top_bar")
         .frame(frame)
@@ -268,7 +268,9 @@ pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     // Right to left: the last provider is drawn first, so the first ends up
                     // leftmost.
                     for (p, groups) in shown.iter().take(fit).rev() {
-                        quota_group(ui, *p, app.provider_name(*p), groups);
+                        let chart = quota_group(ui, *p, app.provider_name(*p), groups);
+                        let radius = theme::CHIP_RADIUS;
+                        crate::ui::effects::mark_quota(ui, *p as u8, chart, radius);
                         ui.add_space(8.0);
                     }
                     let right_start = ui.min_rect().left();

@@ -272,6 +272,8 @@ pub struct App {
     warning: Option<(String, Instant)>,
     /// Where the log files live; `None` in headless tests.
     pub(crate) log_dir: Option<PathBuf>,
+    /// What the graphics card reported about this window.
+    pub(crate) graphics: crate::graphics::Health,
     pub providers: Vec<Arc<dyn AgentProvider>>,
     pub writer: WriterHandle,
     pub reader: StoreReader,
@@ -702,8 +704,12 @@ impl App {
             .as_ref()
             .is_some_and(crate::chat::vessel::init_gpu);
         crate::chat::vessel::set_gpu_available(vessel_gpu);
+        // One setting turns both off, so a driver that cannot draw one gets neither.
+        if let Some(rs) = cc.wgpu_render_state.as_ref().filter(|_| vessel_gpu) {
+            crate::ui::effects::init(rs);
+        }
         if !vessel_gpu {
-            tracing::info!("vessel GPU unavailable; vessels are off");
+            tracing::info!("vessel GPU unavailable; 3D animations are off");
         }
         cc.egui_ctx
             .add_plugin(crate::ui::selection_menu::SelectionWatcher::default());
@@ -808,6 +814,7 @@ impl App {
             errors: ErrorQueue::default(),
             warning: None,
             log_dir: Some(log_dir),
+            graphics: crate::graphics::Health::default(),
             providers,
             writer,
             reader,
@@ -1008,6 +1015,7 @@ impl App {
             errors: ErrorQueue::default(),
             warning: None,
             log_dir: None,
+            graphics: crate::graphics::Health::default(),
             providers: vec![Arc::new(StubProvider::claude())],
             writer,
             reader,
@@ -1206,7 +1214,7 @@ impl App {
         theme::set_font_size(ctx, next.font_size);
         theme::set_palette(next.theme_mode, next.palette().clone());
         theme::refresh(ctx);
-        crate::chat::vessel::set_enabled(next.checks_vessels);
+        crate::chat::vessel::set_enabled(next.animations_3d);
         keymap::set_current(next.shortcuts.clone());
         self.memory.lock().set_enabled(next.shared_memory);
         let _ = self
@@ -1233,6 +1241,7 @@ impl App {
         let restore_changed = next.restore_windows != self.config.restore_windows;
         self.config = next;
         self.sync_background(ctx);
+        self.sync_effect(ctx);
         if restore_changed {
             // The list on disk follows: emptied when off, written from the open windows when on.
             self.save_windows();

@@ -1,6 +1,8 @@
 //! Pure engine behind Configure with AI: prompt building, reply parsing, schema validation,
 //! patch merging, contrast checks, visual-patch filtering and config diffs.
 
+use std::path::Path;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::Color32;
@@ -8,6 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::settings::config::{config_json_value, defaults_schema, Config};
 use crate::settings::theme::{self, Mode, Palette};
+use crate::ui::effects::Current;
 
 /// Top-level settings keys applied to the live app as a visual preview before Save.
 pub const VISUAL_KEYS: &[&str] = &[
@@ -18,6 +21,7 @@ pub const VISUAL_KEYS: &[&str] = &[
     "theme_blood",
     "theme_custom",
     "theme_mode",
+    "animations_3d",
     "font_family",
     "code_font_family",
     "font_size",
@@ -109,12 +113,76 @@ a complete `<svg ...>` string you draw yourself, a web address or file path the 
 - Xade itself dims the picture so text stays readable; do not promise how bright it looks, and do not repeat the image credit, which Xade adds to the note.\n\
 - If the user wants another picture, search again with the same words to get the next result, or other words for a different subject.\n\n";
 
+/// How a reply gives `effect`; `resolve_effects` turns its code into a file.
+const EFFECT_RULES: &str = "\
+- `effect` in a theme block is the moving effect drawn on the UI. In a reply it can be the complete WGSL code of one, as a JSON string (Xade checks it and saves it to a file), a shipped name (`\"builtin:blood\"`, `\"builtin:embers\"`, `\"builtin:stars\"`), a file path the user gave you, or null for none.\n\
+- Users call these 3D surfaces, 3D effects or animations. Write one when they ask for something that moves, drips, falls, burns or glows on a part of the app, and find that part in the table of \"3D surfaces and effects\". For a whole new theme set it to null, unless they want one or the current effect still suits it.\n\
+- To change the current effect, start from its code below, change only what was asked, keep what it does on the other surfaces, and send the whole new code. If it does not work, fix the error given with it; if it is too slow, do less for every pixel: fewer `splash`, `fbm` and layers, and return early where nothing is drawn.\n\
+- If `animations_3d` is false and they want to see an effect, also set it to true and say so in the note. To only turn effects off, set it to false and keep `effect`.\n\
+- When they ask what can be animated or changed, leave `changes` empty and list the surfaces in the note in plain words, with two short requests they could make.\n\
+- A part of the app that is not in the table cannot be drawn on: say so, offer the nearest surface that is, and fill `feature_request`.\n\
+- Follow \"Write your own effect\" in the documentation exactly: only the functions, constants and `fx` values listed there exist, loops are refused, and `active` is a reserved word in WGSL. Prefer the helpers: `hang` for liquid that gathers under a border before it drips, `impact` for a drop landing on one and `run_off` for liquid that gathers on a border, creeps to the nearer side and drips off, or `puddle` when several drops fill it first. Liquid gathers slowly before it moves.\n\
+- It must look right in any window, from a small one to an ultrawide: place things by a surface, or with `fit` and `stretch`, never at fixed positions.\n\
+- The window, the sidebar, the background and each quota chart run on a clock of their own, so never try to time one with another. For several things on one of them, such as every project or message, give each its own delay from `hash21`, so they do not move in step.\n\
+- Give it `@every` with a rest at least as long as the run, unless the user wants it never to stop or it is `@on background`, such as a sky, rain or fog, which looks broken when it comes and goes: keep that slow, sparse and cheap to draw. \"Background\" with something that moves is `effect`; a still picture is `background_image`, and both can be on together, unless the effect is a whole scene of its own: then add `@replaces background_image`. Keep it small and subtle: people read and type over it. Use `fx.accent` or a color of the theme.\n\n";
+
+/// Blocking: turns the effects the reply `raw` gives into files of the data folder. One that does
+/// not work rejects the whole reply, so the model gets the error and tries again; on its
+/// `last_try` the effect is left out and the note says why.
+pub fn resolve_effects(raw: String, data_dir: &Path, last_try: bool) -> String {
+    let Ok(mut reply) = serde_json::from_str::<Value>(extract_json(&raw)) else {
+        return raw;
+    };
+    let mut failed = None;
+    for mode in Mode::ALL {
+        let Some(block) = reply
+            .get_mut("changes")
+            .and_then(|c| c.get_mut(mode.block()))
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(given) = block.get(theme::EFFECT_KEY).and_then(Value::as_str) else {
+            continue;
+        };
+        match crate::ui::effects::keep(given.trim(), data_dir) {
+            Ok(path) => {
+                block.insert(theme::EFFECT_KEY.into(), path.into());
+            }
+            Err(e) if !last_try => {
+                let error = format!("{}.{}: {e}", mode.block(), theme::EFFECT_KEY);
+                return serde_json::json!({ REJECTED_KEY: error }).to_string();
+            }
+            Err(e) => {
+                block.remove(theme::EFFECT_KEY);
+                failed = Some(e);
+            }
+        }
+        if block.is_empty() {
+            if let Some(changes) = reply.get_mut("changes").and_then(Value::as_object_mut) {
+                changes.remove(mode.block());
+            }
+        }
+    }
+    if let (Some(error), Some(reply)) = (failed, reply.as_object_mut()) {
+        let note = reply.get("note").and_then(Value::as_str).unwrap_or("");
+        let why = (crate::i18n::t().settings.effect_failed)(&error);
+        let note = format!("{note}\n{why}").trim().to_string();
+        reply.insert("note".into(), note.into());
+    }
+    reply.to_string()
+}
+
+/// Set by `resolve_effects` in place of a reply: why it cannot be used.
+const REJECTED_KEY: &str = "rejected";
+
 /// The prompt for one Configure with AI turn, embedding the docs, current settings, defaults
 /// schema, previous turns and the optional retry error.
 pub fn build_prompt(
     current_json: &str,
     defaults_json: &str,
     current_mode: Mode,
+    current_effect: Option<&Current>,
     history: &[TurnSummary],
     request: &str,
     retry_error: Option<&str>,
@@ -136,15 +204,17 @@ pub fn build_prompt(
     );
     out.push_str("- `null` is a literal value (for example a key whose default is null), never a delete instruction.\n");
     out.push_str(
-        "- Colors and `background_image` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light and Blood stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
+        "- Colors, `background_image`, `effect` and `message_containers` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light and Blood stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
     );
     out.push_str(
         "- Code syntax highlighting uses fixed themes per mode; it is not configurable.\n",
     );
     out.push_str("- All changes are proposals until the user presses Save; never claim in the note that something was saved.\n");
     out.push_str("- Every changed key must exist in the defaults schema, with the exact key name and block nesting.\n");
-    out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n");
+    out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_user`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n");
+    out.push_str("- `message_containers` in a theme block is true or false: the boxes, bubbles or containers behind chat messages. Set it to false when they ask to remove them or make them transparent. Then give `text_user` a soft tint that is easy to tell from `text`, unless they want one color, as the boxes no longer tell their messages from the replies.\n");
     out.push_str(BACKGROUND_RULES);
+    out.push_str(EFFECT_RULES);
     out.push_str("## Settings documentation\n\n");
     out.push_str(include_str!("../../../../docs/settings.md"));
     out.push_str("\n\n## Current mode\n\n");
@@ -152,6 +222,7 @@ pub fn build_prompt(
     out.push_str(" (");
     out.push_str(current_mode.key());
     out.push_str(")\n\n");
+    push_effect(&mut out, current_effect);
     out.push_str("## Current settings.json\n\n```json\n");
     out.push_str(current_json);
     out.push_str("\n```\n\n## Defaults schema (all valid keys)\n\n```json\n");
@@ -182,6 +253,39 @@ pub fn build_prompt(
     out
 }
 
+/// The effect in use with its code, so a change starts from it, or an example when there is none.
+fn push_effect(out: &mut String, current: Option<&Current>) {
+    out.push_str("## Current effect\n\n");
+    let code = match current {
+        Some(current) => {
+            out.push_str(&format!("`effect` is `{}`.", current.name));
+            if !current.shown {
+                out.push_str(" It is not shown, because `animations_3d` is false.");
+            }
+            if let Some(problem) = &current.problem {
+                out.push_str(&format!(" It does not work: {problem}."));
+            }
+            match &current.code {
+                Some(code) => {
+                    out.push_str(" Its code:");
+                    code.as_str()
+                }
+                None => {
+                    out.push_str(" Its code could not be read, so ask before replacing it. The code of builtin:blood, as an example:");
+                    crate::ui::effects::BLOOD
+                }
+            }
+        }
+        None => {
+            out.push_str("None is on. The code of builtin:blood, as an example:");
+            crate::ui::effects::BLOOD
+        }
+    };
+    out.push_str("\n\n```wgsl\n");
+    out.push_str(code);
+    out.push_str("\n```\n\n");
+}
+
 /// Extracts the JSON object from `raw`: first `{` to last `}`, which also handles fenced
 /// replies and code fences inside string values.
 pub(crate) fn extract_json(raw: &str) -> &str {
@@ -197,6 +301,9 @@ pub fn parse_reply(raw: &str) -> Result<AiReply, String> {
     let value: Value = serde_json::from_str(extract_json(raw))
         .map_err(|e| format!("reply is not valid JSON ({e})"))?;
     let obj = value.as_object().ok_or("reply must be a JSON object")?;
+    if let Some(error) = obj.get(REJECTED_KEY).and_then(Value::as_str) {
+        return Err(error.to_owned());
+    }
     let changes = match obj.get("changes") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
@@ -301,6 +408,12 @@ pub fn into_custom(changes: &mut Map<String, Value>, current: &Config) -> Option
         theme::BACKGROUND_KEY.into(),
         base.background_image.clone().into(),
     );
+    whole.insert(theme::EFFECT_KEY.into(), base.effect.clone().into());
+    whole.insert(theme::CONTAINERS_KEY.into(), base.message_containers.into());
+    // The user's messages follow the text color unless they had one of their own.
+    if let Some(text) = colors.get("text").filter(|_| base.text_user == base.text) {
+        whole.insert("text_user".into(), text.clone());
+    }
     whole.extend(colors);
     changes.insert(custom.into(), Value::Object(whole));
     Some(CustomTheme { base, asked })
@@ -371,6 +484,8 @@ const TEXT_BACKGROUNDS: &[&str] = &[
     "bg_card",
     "bg_button",
 ];
+/// Behind the user's messages, with and without containers.
+const USER_TEXT_BACKGROUNDS: &[&str] = &["bg_window", "bg_hover"];
 const ACCENT_BACKGROUNDS: &[&str] = &["accent", "accent_fill", "danger"];
 
 /// Checks contrast only for color pairs touched by `patch`'s theme blocks.
@@ -382,7 +497,7 @@ pub fn check_contrast(cfg: &Config, patch: &Map<String, Value>) -> Result<(), St
         let Some(Value::Object(touched)) = patch.get(block) else {
             continue;
         };
-        for key in ["text", "text_muted", "on_accent"]
+        for key in ["text", "text_user", "text_muted", "on_accent"]
             .into_iter()
             .chain(TEXT_BACKGROUNDS.iter().copied())
             .chain(ACCENT_BACKGROUNDS.iter().copied())
@@ -400,11 +515,12 @@ pub fn check_contrast(cfg: &Config, patch: &Map<String, Value>) -> Result<(), St
         }
         let touched_key = |key: &str| touched.contains_key(key);
         let opaque = |color: Color32| color.to_srgba_unmultiplied()[3] == 255;
-        for (fg_key, min_contrast) in [
-            ("text", TEXT_MIN_CONTRAST),
-            ("text_muted", MUTED_TEXT_MIN_CONTRAST),
+        for (fg_key, min_contrast, backgrounds) in [
+            ("text", TEXT_MIN_CONTRAST, TEXT_BACKGROUNDS),
+            ("text_user", TEXT_MIN_CONTRAST, USER_TEXT_BACKGROUNDS),
+            ("text_muted", MUTED_TEXT_MIN_CONTRAST, TEXT_BACKGROUNDS),
         ] {
-            for bg in TEXT_BACKGROUNDS {
+            for bg in backgrounds {
                 if !(touched_key(fg_key) || touched_key(bg)) {
                     continue;
                 }
@@ -609,6 +725,87 @@ mod tests {
         let made = into_custom(&mut changes, current);
         let base = config_json_value(current).to_string();
         (apply_and_validate(&base, &[&changes]).unwrap().0, made)
+    }
+
+    #[test]
+    fn an_effect_that_fails_is_retried_then_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let reply = |code: &str| {
+            serde_json::json!({
+                "changes": {"theme_custom": {"effect": code, "text": "#ffffff"}}, "note": "Done."
+            })
+            .to_string()
+        };
+        let bad = reply("fn effect(p: vec2f) -> vec4f { return nope; }");
+        let error = parse_reply(&resolve_effects(bad.clone(), dir.path(), false)).unwrap_err();
+        assert!(error.contains("theme_custom.effect: line 1"), "{error}");
+        let last = parse_reply(&resolve_effects(bad, dir.path(), true)).unwrap();
+        assert_eq!(
+            Value::Object(last.changes),
+            serde_json::json!({"theme_custom": {"text": "#ffffff"}})
+        );
+        assert!(last.note.starts_with("Done.\n"), "{}", last.note);
+        let good = reply(crate::ui::effects::BLOOD);
+        let good = parse_reply(&resolve_effects(good, dir.path(), false)).unwrap();
+        let path = good.changes["theme_custom"]["effect"].as_str().unwrap();
+        assert!(path.starts_with("effects/"), "{path}");
+        assert_eq!(
+            resolve_effects("no json".into(), dir.path(), false),
+            "no json"
+        );
+    }
+
+    #[test]
+    fn a_reply_removes_the_message_containers_of_any_theme() {
+        for mode in Mode::ALL {
+            let current = Config {
+                theme_mode: mode,
+                ..Config::default()
+            };
+            let reply = r##"{"theme_custom":{"message_containers":false}}"##;
+            let (after, _) = custom(reply, &current);
+            assert_eq!(after.theme_mode, Mode::Custom);
+            let expected = Palette {
+                message_containers: false,
+                ..Palette::preset(mode)
+            };
+            assert_eq!(after.theme_custom, expected, "{mode:?}");
+        }
+        // They come back the same way, over a custom theme that had none.
+        let current = custom(r#"{"theme_custom":{"message_containers":false}}"#, &{
+            Config::default()
+        });
+        let (after, _) = custom(
+            r#"{"theme_custom":{"message_containers":true}}"#,
+            &current.0,
+        );
+        assert!(after.theme_custom.message_containers);
+    }
+
+    #[test]
+    fn the_users_messages_follow_new_text_unless_they_had_a_color() {
+        let reply = r##"{"theme_custom":{"text":"#ffeedd"}}"##;
+        let text = Color32::from_rgb(0xff, 0xee, 0xdd);
+        let (dark, _) = custom(reply, &Config::default());
+        assert_eq!(dark.theme_custom.text_user, text);
+        // Again, over the custom theme that made.
+        let (again, _) = custom(r##"{"theme_custom":{"text":"#eeeeee"}}"##, &dark);
+        assert_eq!(again.theme_custom.text_user, again.theme_custom.text);
+        let blood = Config {
+            theme_mode: Mode::Blood,
+            ..Config::default()
+        };
+        let (blood, _) = custom(reply, &blood);
+        assert_eq!(
+            blood.theme_custom.text_user,
+            Palette::preset(Mode::Blood).text_user
+        );
+        let mut patch = theme_patch(Mode::Dark, &["text_user"]);
+        let (cfg, _) = apply_and_validate("{}", &[&patch]).unwrap();
+        let error = check_contrast(&cfg, &patch).unwrap_err();
+        assert!(error.contains("theme.text_user"), "{error}");
+        patch.clear();
+        assert!(check_contrast(&cfg, &patch).is_ok());
     }
 
     #[test]
@@ -1130,5 +1327,37 @@ mod tests {
             missing.is_empty(),
             "docs/settings.md is missing keys: {missing:?}"
         );
+    }
+
+    fn effect_part(current: Option<&Current>) -> String {
+        let prompt = build_prompt("{}", "{}", Mode::Blood, current, &[], "slower", None);
+        let (_, after) = prompt.split_once("## Current effect").unwrap();
+        after
+            .split_once("## Current settings.json")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    #[test]
+    fn the_model_gets_the_effect_in_use_even_when_it_is_off_or_broken() {
+        let mut current = Current {
+            name: "effects/mine.wgsl".into(),
+            code: Some("fn effect() {} // mine".into()),
+            problem: None,
+            shown: true,
+        };
+        let part = effect_part(Some(&current));
+        assert!(part.contains("effects/mine.wgsl") && part.contains("// mine"));
+        assert!(!part.contains("animations_3d") && !part.contains("does not work"));
+        current.shown = false;
+        current.problem = Some("line 1: no honey".into());
+        let part = effect_part(Some(&current));
+        assert!(part.contains("`animations_3d` is false"), "{part}");
+        assert!(part.contains("line 1: no honey") && part.contains("// mine"));
+        current.code = None;
+        assert!(effect_part(Some(&current)).contains("ask before replacing it"));
+        let example = effect_part(None);
+        assert!(example.contains("None is on") && example.contains(crate::ui::effects::BLOOD));
     }
 }

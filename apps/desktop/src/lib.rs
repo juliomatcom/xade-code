@@ -3,6 +3,7 @@ mod app;
 #[cfg(test)]
 mod bench;
 mod chat;
+mod graphics;
 pub mod i18n;
 mod logging;
 pub mod remote;
@@ -27,6 +28,9 @@ use xade_runtime::SessionManager;
 use xade_store::{StoreReader, StoreWriter};
 
 pub use crate::app::{set_snapshot_wait, App};
+/// For tests, whose computers may have no real graphics card: shows theme effects however slow.
+#[doc(hidden)]
+pub use crate::ui::effects::allow_slow as allow_slow_effects;
 pub use crate::ui::icons;
 
 /// Smallest main window that still fits the top bar without overlap.
@@ -232,6 +236,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let logs = logging::log_dir(&dir);
     logging::init(&logs);
     logging::install_panic_hook(logs.clone());
+    let logs_shown = logs.display().to_string();
     logging::log_startup(&dir);
     let (rt, launch) = backend(&dir)?;
     // The runtime must outlive the window: the session manager and its processes run on it.
@@ -247,21 +252,64 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         viewport,
         ..Default::default()
     };
-    let window = eframe::run_native(
+    let started = std::time::Instant::now();
+    let reopened = graphics::was_reopened(&dir);
+    let health = graphics::Health::default();
+    let opened = graphics::Opened::default();
+    let mut events =
+        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    let (watch, open) = (health.clone(), std::rc::Rc::clone(&opened));
+    let window = eframe::create_native(
         "Xade",
         options,
         Box::new(move |cc| {
-            let app = launch.into_app(cc, initial_workspace);
+            // First, as anything after it may use the device.
+            if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                watch.watch(&rs.device, &cc.egui_ctx);
+            }
+            let mut app = launch.into_app(cc, initial_workspace);
+            app.graphics = watch;
+            if let Some(kept) = reopened {
+                app.report_reopened(kept);
+            }
             app.check_for_updates();
+            open.replace(Some(cc.egui_ctx.clone()));
             Ok(Box::new(app))
         }),
+        &events,
+    );
+    let mut window = graphics::Guarded {
+        window,
+        health: health.clone(),
+        opened: std::rc::Rc::clone(&opened),
+    };
+    let ended = winit::platform::run_on_demand::EventLoopExtRunOnDemand::run_app_on_demand(
+        &mut events,
+        &mut window,
     );
     // Bounded: a blocking import or quota call on a hung CLI must not stall quit.
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     // Also when the window loop ended without `on_exit`, such as on an error: nothing this
     // process started may be left behind for launchd to adopt.
     xade_core::proc::kill_descendants();
-    window?;
+    if health.is_gone() {
+        if graphics::may_reopen(reopened.is_some(), started.elapsed()) {
+            graphics::leave_note(&dir, health.kept());
+            settings::update::spawn_same_copy()?;
+        } else {
+            tracing::error!("the window failed again right after reopening; giving up");
+            let t = &i18n::t().app;
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(t.gave_up_title)
+                .set_description((t.gave_up_body)(&logs_shown))
+                .show();
+        }
+    }
+    ended?;
+    if opened.borrow().is_none() {
+        return Err("the window could not be opened; the log says why".into());
+    }
     Ok(())
 }
 

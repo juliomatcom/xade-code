@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.69.0 - 2026-12-28
+
+### New ✨
+- **Moving themes**: a theme can now draw 3D effects on the app: its background, the sidebar, projects, sessions, tabs, chats, the message box and the quota charts. Ask **Configure with AI** for one ("make honey drip from my tabs", "fill my background with moving stars"), pick a ready-made one in **Settings > Colors > Effect**, or write your own.
+- **Blood comes alive**: a heart beats behind the app and pumps through long veins, while blood gathers under your quota charts and the selected session, drips and splashes.
+- **Chats without message boxes**: any theme can remove the boxes behind messages and give yours a color of their own, in **Settings > Colors**, `settings.json` or with **Configure with AI**. Blood does both.
+
+### Improvements 🙌
+- **One switch for 3D animations**: **Settings > Appearance > 3D animations** turns off every effect and the check vessel, whatever the theme. It replaces the check vessel setting and keeps your choice.
+- **Sending while running, in one place**: the Queue or Steer settings for single sessions and teams now sit together in **Settings > Chat**.
+
+### Bug Fixes 🐛
+- **Graphics problems no longer close the app**: Xade recovers from graphics errors, and when it cannot, it reopens once and keeps a copy of your unsaved files.
+
 ## 0.68.0 - 2026-12-28
 
 ### New ✨

@@ -252,10 +252,11 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
     }
     let _ = excess;
 
-    egui::Panel::bottom("status_bar")
+    let bar = egui::Panel::bottom("status_bar")
         .frame(frame)
         .show_separator_line(false)
         .show(ui, |ui| {
+            background::paint_bar(ui, ui.max_rect() + frame.inner_margin);
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -322,6 +323,8 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
                 });
             });
         });
+    let kind = crate::ui::effects::Kind::StatusBar;
+    crate::ui::effects::mark(ui, kind, bar.response.rect, 0, false);
     clicked
 }
 

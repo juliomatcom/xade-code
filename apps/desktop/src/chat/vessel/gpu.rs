@@ -174,7 +174,7 @@ fn install_pipeline(render_state: &egui_wgpu::RenderState, source: &str) -> bool
 }
 
 /// Why the work inside an error scope failed; a scope that never answers counts as a failure.
-fn scope_failure(
+pub(crate) fn scope_failure(
     scope: impl std::future::Future<Output = Option<wgpu::Error>>,
     mut poll_device: impl FnMut() -> bool,
 ) -> Option<String> {

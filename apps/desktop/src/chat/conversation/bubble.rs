@@ -18,6 +18,7 @@ pub(crate) enum Side {
 
 /// A chat bubble shared by single and multi-session chats: rounded on every corner, with an
 /// empty margin on the side opposite the chat row. `body` draws the content, stacked vertically.
+/// A theme without message containers has no `fill`.
 pub(crate) fn bubble<R>(
     ui: &mut egui::Ui,
     side: Side,
@@ -25,7 +26,32 @@ pub(crate) fn bubble<R>(
     stroke: egui::Stroke,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let indent = ui.available_width() * BUBBLE_INDENT;
+    bubble_of(ui, side, fill, stroke, None, body)
+}
+
+/// The room between a bubble's edge and its content.
+const PADDING: i8 = 8;
+
+/// A [`bubble`]; one on the right with content only `width` wide starts further to the right.
+fn bubble_of<R>(
+    ui: &mut egui::Ui,
+    side: Side,
+    fill: Color32,
+    stroke: egui::Stroke,
+    width: Option<f32>,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut indent = ui.available_width() * BUBBLE_INDENT;
+    if let Some(width) = width {
+        let whole = width + 2.0 * f32::from(PADDING);
+        indent = indent.max(ui.available_width() - whole);
+    }
+    let contained = theme::message_containers();
+    let fill = if contained {
+        fill
+    } else {
+        Color32::TRANSPARENT
+    };
     ui.horizontal_top(|ui| {
         let (lead, room) = match side {
             Side::Right => (indent, 0.0),
@@ -36,15 +62,35 @@ pub(crate) fn bubble<R>(
             .fill(fill)
             .stroke(stroke)
             .corner_radius(theme::MESSAGE_BOX_RADIUS)
-            .inner_margin(egui::Margin::same(8))
+            .inner_margin(egui::Margin::same(PADDING))
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - room).max(0.0));
                 // The row is a horizontal layout; the bubble's own content stacks vertically.
-                ui.vertical(body).inner
+                if contained {
+                    ui.vertical(body).inner
+                } else {
+                    crate::settings::background::dimmed(ui, body)
+                }
             });
         framed.inner
     })
     .inner
+}
+
+/// About how wide `text` is when it is short and plain. Without its box, only its place tells that
+/// it lies on the right.
+fn short_width(ui: &egui::Ui, text: &str) -> Option<f32> {
+    const LONGEST: usize = 200;
+    let blocks = ["```", "![", "|", "#"];
+    if text.len() > LONGEST || blocks.iter().any(|b| text.contains(b)) {
+        return None;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    // Inline code and bold are a little wider.
+    Some(galley.size().x * 1.05 + 4.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,12 +109,22 @@ pub(super) fn user_bubble(
     let long = total > USER_PREVIEW_LINES;
     let open_id = egui::Id::unique(("user_expanded", m.id));
     let open = long && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    bubble(
+    // Others have a row or a button as wide as the bubble.
+    let plain = !long && m.sender_handle.is_none() && Delivery::of(m).is_none();
+    let width = (plain && !theme::message_containers())
+        .then(|| short_width(ui, &m.content_text))
+        .flatten();
+    bubble_of(
         ui,
         Side::Right,
         theme::glass(theme::bg_hover()),
         egui::Stroke::NONE,
+        width,
         |ui| {
+            // Another model's message comes in the user's place, but is not theirs.
+            if m.sender_handle.is_none() {
+                theme::user_text(ui);
+            }
             let delivery = Delivery::of(m);
             let shown = if long && !open {
                 let cut = m
@@ -181,8 +237,13 @@ pub(super) fn render_multi_assistant(
                     xade_core::TargetResolution::Only(targets) => targets,
                     xade_core::TargetResolution::Nobody => vec![sender.to_string()],
                 };
+                let fill = if theme::message_containers() {
+                    theme::glass(theme::broadcast_bg())
+                } else {
+                    Color32::TRANSPARENT
+                };
                 egui::Frame::new()
-                    .fill(theme::glass(theme::broadcast_bg()))
+                    .fill(fill)
                     .stroke(egui::Stroke::new(1.0, theme::broadcast_border()))
                     .corner_radius(theme::MESSAGE_BOX_RADIUS)
                     .inner_margin(egui::Margin::same(8))

@@ -10,8 +10,8 @@ use time::OffsetDateTime;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, ImportedMessage, ImportedSession, ModelOption, ProviderError,
-    ProviderEvent, ProviderId, Role, SessionCommand, SessionHandle, SpawnConfig, TaskEnd,
-    TextWeights, TokenCounting, UsageTotals,
+    ProviderEvent, ProviderId, QuotaKind, QuotaWindow, Role, SessionCommand, SessionHandle,
+    SpawnConfig, TaskEnd, TextWeights, TokenCounting, UsageTotals,
 };
 
 /// The note in front of a new conversation's first prompt, as shipped.
@@ -19,6 +19,9 @@ const RICH_OUTPUT: &str = include_str!("../../../../assets/prompts/rich-output.m
 
 /// How the memory note, on by default, ends.
 const END_OF_MEMORY: &str = "[End Xade Memory]";
+
+/// A prompt with this also reports how much of the plan is used.
+pub const QUOTA_PROMPT: &str = "REPORT_QUOTA";
 
 /// A prompt with this is answered by saving a workspace memory.
 pub const REMEMBER_PROMPT: &str = "REMEMBER_TABS";
@@ -125,6 +128,7 @@ pub const CONFIG_MATRIX_PROMPT: &str = "use a matrix theme";
 pub const CONFIG_MIXED_PROMPT: &str = "mix preview and save changes";
 pub const CONFIG_LONG_ERROR_PROMPT: &str = "make an unreadable theme";
 pub const CONFIG_BACKGROUND_PROMPT: &str = "draw a background";
+pub const CONFIG_EFFECT_PROMPT: &str = "make honey drip from the tab";
 pub const CONFIG_HOLD_PROMPT: &str = "preview a slow change";
 
 fn ai_settings_reply(prompt: &str) -> String {
@@ -141,6 +145,17 @@ fn ai_settings_reply(prompt: &str) -> String {
     if prompt.contains(CONFIG_BACKGROUND_PROMPT) {
         return format!(
             r##"{{"changes":{{"{block}":{{"background_image":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 1000'><defs><radialGradient id='g'><stop offset='0' stop-color='#ffd9a0'/><stop offset='1' stop-color='#803060'/></radialGradient></defs><rect width='1600' height='1000' fill='#803060'/><circle cx='1000' cy='350' r='420' fill='url(#g)'/></svg>"}}}},"note":"Drew a sunset."}}"##
+        );
+    }
+    if prompt.contains(CONFIG_EFFECT_PROMPT) {
+        // The first try has a mistake, which the app sends back.
+        let body = if prompt.contains("Your previous reply was rejected") {
+            "let box = find_surface(MESSAGE_BOX, false); return vec4f(fx.accent.rgb, run_off(p, box, box.min.x + 60.0, fx.time, 3.0, 1.0));"
+        } else {
+            "return honey(p);"
+        };
+        return format!(
+            r##"{{"changes":{{"{block}":{{"effect":"// @needs message_box\n// @every 8 3\nfn effect(p: vec2f) -> vec4f {{ {body} }}"}}}},"note":"Honey drips now."}}"##
         );
     }
     if prompt.contains(CONFIG_MIXED_PROMPT) {
@@ -353,6 +368,13 @@ impl AgentProvider for FakeProvider {
                             provider_session_id: psid.clone(),
                             model_id: model_id.clone(),
                         });
+                        if text.contains(QUOTA_PROMPT) {
+                            let _ = ev_tx.send(ProviderEvent::Quota(QuotaWindow {
+                                kind: QuotaKind::FiveHour,
+                                utilization_pct: 40.0,
+                                resets_at: None,
+                            }));
+                        }
                         if text.contains(CONFIG_HOLD_PROMPT) {
                             gate.notified().await;
                         }

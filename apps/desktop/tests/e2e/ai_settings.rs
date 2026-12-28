@@ -8,8 +8,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use crate::fake_provider::{
-    CONFIG_BACKGROUND_PROMPT, CONFIG_HOLD_PROMPT, CONFIG_LONG_ERROR_PROMPT, CONFIG_MATRIX_PROMPT,
-    CONFIG_MIXED_PROMPT,
+    CONFIG_BACKGROUND_PROMPT, CONFIG_EFFECT_PROMPT, CONFIG_HOLD_PROMPT, CONFIG_LONG_ERROR_PROMPT,
+    CONFIG_MATRIX_PROMPT, CONFIG_MIXED_PROMPT,
 };
 use crate::support::Xade;
 
@@ -97,6 +97,20 @@ fn a_drawn_background_is_previewed_and_saved_as_a_file() {
     x.wait_until("settings.json to name the picture", |x| {
         x.read_data("settings.json")
             .is_some_and(|text| text.contains("\"background_image\": \"backgrounds/"))
+    });
+}
+
+#[test]
+fn an_effect_written_by_the_model_is_fixed_previewed_and_saved() {
+    let mut x = Xade::start(&[("README.md", "hello")], [1400.0, 860.0]);
+    open_config(&mut x, Some(CONFIG_EFFECT_PROMPT));
+    x.wait_for("the reply after the retry", |ui| {
+        ui.query_by_label("Honey drips now.").is_some()
+    });
+    x.ui.get_by_label(&(ai().ai_save_changes)(2)).click();
+    x.wait_until("settings.json to name the effect", |x| {
+        x.read_data("settings.json")
+            .is_some_and(|text| text.contains("\"effect\": \"effects/"))
     });
 }
 

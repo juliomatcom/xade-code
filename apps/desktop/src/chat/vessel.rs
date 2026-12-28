@@ -12,6 +12,8 @@ use crate::settings::theme;
 
 mod gpu;
 
+pub(crate) use gpu::scope_failure;
+
 /// Target frame pacing for a visible vessel while the window is focused (60 fps).
 const FRAME: Duration = Duration::from_millis(15);
 /// Target frame pacing for an unfocused window or a vessel holding only clear liquid (about 30 fps).
@@ -33,7 +35,7 @@ thread_local! {
     static GPU_AVAILABLE: Cell<bool> = const { Cell::new(true) };
 }
 
-/// Sets whether result cards have their crystal vessel (`checks_vessels`, on by default).
+/// Sets whether result cards have their crystal vessel (`animations_3d`, on by default).
 pub(crate) fn set_enabled(enabled: bool) {
     ENABLED.set(enabled);
 }

@@ -439,6 +439,7 @@ impl App {
             &base_json,
             &defaults,
             current_mode,
+            crate::ui::effects::current().as_ref(),
             &history,
             &request,
             retry_error,
@@ -479,8 +480,9 @@ impl App {
             let mut result = ask_once(&cmd_tx, provider, &model_id, effort, cwd, prompt).await;
             if let (Ok(raw), Some(dir)) = (&result, data_dir) {
                 let raw = raw.clone();
-                // A picture the reply asks for is fetched or saved before the preview.
+                // An effect or picture the reply asks for is fetched or saved before the preview.
                 result = tokio::task::spawn_blocking(move || {
+                    let raw = ai::resolve_effects(raw, &dir, retried);
                     background::resolve_reply(raw, &dir, &searches)
                 })
                 .await

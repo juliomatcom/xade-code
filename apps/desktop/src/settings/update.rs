@@ -268,6 +268,14 @@ pub fn relaunch_path(
     )
 }
 
+/// The `.app` bundle `exe` is in, or itself.
+fn own_copy(exe: PathBuf) -> PathBuf {
+    let bundle = exe
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"));
+    bundle.map(Path::to_path_buf).unwrap_or(exe)
+}
+
 /// [`relaunch_path`] with the system-wide macOS applications folder given, so tests don't depend
 /// on what is installed on the machine they run on.
 fn relaunch_path_in(
@@ -287,11 +295,7 @@ fn relaunch_path_in(
         if let Some(bundle) = installed.into_iter().flatten().find(|b| b.exists()) {
             return bundle;
         }
-        return exe
-            .ancestors()
-            .find(|a| a.extension().is_some_and(|e| e == "app"))
-            .map(Path::to_path_buf)
-            .unwrap_or(exe);
+        return own_copy(exe);
     }
     let installed = if cfg!(windows) {
         local_app_data.map(|d| d.join(r"Programs\Xade\xade.exe"))
@@ -307,8 +311,17 @@ pub fn spawn_relaunch() -> Result<(), String> {
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = dirs::home_dir();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let target = relaunch_path(&current, home.as_deref(), local.as_deref());
-    let mut cmd = relaunch_command(&target, std::process::id());
+    start_after_exit(&relaunch_path(&current, home.as_deref(), local.as_deref()))
+}
+
+/// The same for the copy that is running, whatever else is installed.
+pub fn spawn_same_copy() -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    start_after_exit(&own_copy(strip_deleted(&current)))
+}
+
+fn start_after_exit(target: &Path) -> Result<(), String> {
+    let mut cmd = relaunch_command(target, std::process::id());
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

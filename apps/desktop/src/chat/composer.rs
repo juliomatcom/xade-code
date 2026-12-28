@@ -263,6 +263,13 @@ pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
             });
         });
     });
+    crate::ui::effects::mark(
+        ui,
+        crate::ui::effects::Kind::MessageBox,
+        input_box.response.rect,
+        crate::settings::theme::MESSAGE_BOX_RADIUS,
+        focused,
+    );
     out.attach = attach;
     if attaching {
         crate::ui::controls::paint_message_box_skeleton(ui, input_box.response.rect, &vm.input);

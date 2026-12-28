@@ -1,6 +1,6 @@
 [package]
 name = "xade"
-version = "0.68.0"
+version = "0.69.0"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -40,6 +40,8 @@ egui_commonmark = { version = "=0.26.0", features = ["better_syntax_highlighting
 egui_extras = { version = "=0.37.0", features = ["syntect", "svg"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 eframe = "=0.37.0"
+# The event loop `graphics.rs` runs eframe in; the version eframe has.
+winit = { version = "=0.30.13", default-features = false }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 rfd = "=0.18.0"
 resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }

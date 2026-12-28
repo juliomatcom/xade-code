@@ -35,8 +35,8 @@ fn every_managed_key_has_a_row_a_color_or_a_shortcut() {
     for (key, value) in config::config_json(&Config::default()) {
         match value {
             serde_json::Value::Object(block) if key.starts_with("theme") => {
-                // Every color, plus the background picture.
-                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len() + 1);
+                // Every color, plus the background picture, the effect and the containers.
+                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len() + 3);
             }
             serde_json::Value::Object(block) if key == "shortcuts" => {
                 assert_eq!(block.len(), keymap::default_shortcuts().len());
@@ -583,14 +583,14 @@ fn no_vessel_gpu_shows_the_toggle_off_and_disabled_and_keeps_the_saved_setting()
     use egui_kittest::kittest::{NodeT as _, Queryable};
     crate::chat::vessel::set_gpu_available(false);
     let draft = Draft::from_config(&Config {
-        checks_vessels: true,
+        animations_3d: true,
         ..Config::default()
     });
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(crate::settings::theme::apply)
         .build_ui_state(
             |ui, draft: &mut Draft| {
-                rows::checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
+                rows::animations_3d_control(ui, &mut draft.cfg.animations_3d);
             },
             draft,
         );
@@ -605,13 +605,26 @@ fn no_vessel_gpu_shows_the_toggle_off_and_disabled_and_keeps_the_saved_setting()
         Some(egui::accesskit::Toggled::False),
         "the toggle shows off while the saved value is true"
     );
-    assert!(h.state().cfg.checks_vessels, "saved value is untouched");
+    assert!(h.state().cfg.animations_3d, "saved value is untouched");
     h.state_mut().cfg.show_fps = true;
     assert!(
-        h.state_mut().build().unwrap().checks_vessels,
-        "saving another setting keeps checks_vessels true"
+        h.state_mut().build().unwrap().animations_3d,
+        "saving another setting keeps animations_3d true"
     );
     crate::chat::vessel::set_gpu_available(true);
+}
+
+#[test]
+fn both_send_settings_are_side_by_side_under_one_heading() {
+    let grouped: Vec<usize> = (0..Setting::ALL.len())
+        .filter(|&i| Setting::ALL[i].group().is_some())
+        .collect();
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(grouped[0] + 1, grouped[1]);
+    // The search finds both by the heading's words.
+    for i in grouped {
+        assert!(items::setting_matches(Setting::ALL[i], "while a turn runs"));
+    }
 }
 
 #[test]

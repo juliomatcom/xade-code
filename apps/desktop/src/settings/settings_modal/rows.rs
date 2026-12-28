@@ -150,6 +150,7 @@ fn count(state: &State, tab: Tab, query: &str) -> usize {
                 .filter(|k| keep(items::color_matches(k, query)))
                 .count()
                 + usize::from(keep(items::background_matches(query)))
+                + usize::from(keep(items::effect_matches(query)))
         }
         Tab::Shortcuts => state
             .shortcuts
@@ -216,8 +217,16 @@ fn tab_rows(
             setting(ui, state, Setting::VoiceCliPath, act);
         }
         _ => {
+            let mut group = None;
             for s in Setting::ALL {
                 if s.tab() == tab && (query.is_empty() || items::setting_matches(s, query)) {
+                    // Once, over the first of its rows shown.
+                    if s.group() != group {
+                        group = s.group();
+                        if let Some(title) = group {
+                            heading(ui, title);
+                        }
+                    }
                     setting(ui, state, s, act);
                 }
             }
@@ -234,9 +243,9 @@ fn tab_rows(
     }
 }
 
-/// The Check vessels toggle: off and disabled when this window has no usable vessel GPU,
+/// The 3D animations toggle: off and disabled when this window has no usable GPU for them,
 /// without touching the saved setting.
-pub(super) fn checks_vessels_control(ui: &mut egui::Ui, on: &mut bool) {
+pub(super) fn animations_3d_control(ui: &mut egui::Ui, on: &mut bool) {
     let t = &crate::i18n::t().settings;
     if crate::chat::vessel::gpu_available() {
         controls::checkbox(ui, on, t.sm_enabled);
@@ -246,10 +255,10 @@ pub(super) fn checks_vessels_control(ui: &mut egui::Ui, on: &mut bool) {
     let response = ui
         .add_enabled_ui(false, |ui| controls::checkbox(ui, &mut off, t.sm_enabled))
         .inner
-        .on_disabled_hover_text(t.sm_checks_vessels_unavailable);
+        .on_disabled_hover_text(t.sm_animations_3d_unavailable);
     let _ = response;
     ui.label(
-        RichText::new(t.sm_checks_vessels_unavailable)
+        RichText::new(t.sm_animations_3d_unavailable)
             .small()
             .color(theme::text_muted()),
     );
@@ -307,8 +316,8 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::ChecksByDefault => {
                 controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
             }
-            Setting::ChecksVessels => {
-                checks_vessels_control(ui, &mut draft.cfg.checks_vessels);
+            Setting::Animations3d => {
+                animations_3d_control(ui, &mut draft.cfg.animations_3d);
             }
             Setting::WordWrap => {
                 controls::checkbox(ui, &mut draft.cfg.word_wrap, t.sm_enabled);
@@ -326,11 +335,13 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
                 controls::checkbox(ui, &mut draft.cfg.remote_port_mapping, t.sm_enabled);
             }
             Setting::ThemeMode => {
-                for m in Mode::ALL {
-                    if controls::toggle(ui, draft.cfg.theme_mode == m, m.label()).clicked() {
-                        draft.cfg.theme_mode = m;
-                    }
-                }
+                egui::ComboBox::from_id_salt("sm_theme_mode")
+                    .selected_text(draft.cfg.theme_mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in Mode::ALL {
+                            ui.selectable_value(&mut draft.cfg.theme_mode, m, m.label());
+                        }
+                    });
             }
             Setting::SendWhileRunning => {
                 send_mode_toggle(ui, &mut draft.cfg.send_while_running, t);
@@ -490,7 +501,17 @@ fn colors(ui: &mut egui::Ui, state: &mut State, query: &str) {
         ui.add_space(4.0);
     }
     if query.is_empty() || items::background_matches(query) {
-        background_row(ui, state, mode);
+        let t = &crate::i18n::t().settings;
+        let texts = (t.sm_background, t.sm_background_desc, t.sm_background_hint);
+        file_row(ui, state, mode, theme::BACKGROUND_KEY, texts);
+    }
+    if query.is_empty() || items::effect_matches(query) {
+        let t = &crate::i18n::t().settings;
+        let texts = (t.sm_effect, t.sm_effect_desc, t.sm_effect_hint);
+        file_row(ui, state, mode, theme::EFFECT_KEY, texts);
+    }
+    if query.is_empty() || items::containers_match(query) {
+        containers_row(ui, state, mode);
     }
     for (group, keys) in COLOR_GROUPS {
         let shown: Vec<&&str> = keys
@@ -507,35 +528,69 @@ fn colors(ui: &mut egui::Ui, state: &mut State, query: &str) {
     }
 }
 
-/// The picture behind windows, typed as a file or a web address.
-fn background_row(ui: &mut egui::Ui, state: &mut State, mode: Mode) {
-    let t = &crate::i18n::t().settings;
+/// The picture behind windows or the effect, typed as a file or a name.
+fn file_row(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    mode: Mode,
+    key: &'static str,
+    (title, desc, hint): (&'static str, &'static str, &'static str),
+) {
     let State {
         draft, defaults, ..
     } = state;
-    let id = color_id(mode, theme::BACKGROUND_KEY);
+    let id = color_id(mode, key);
     let error = draft.error(&id).map(str::to_owned);
     let default = defaults.text(&id);
     let changed = draft.text(&id) != default;
     let reset = row(
         ui,
         Row {
-            title: t.sm_background,
-            key: theme::BACKGROUND_KEY,
-            desc: t.sm_background_desc,
+            title,
+            key,
+            desc,
             error: error.as_deref(),
             changed,
         },
         |ui| {
             ui.add(
                 egui::TextEdit::singleline(draft.text_mut(&id))
-                    .hint_text(t.sm_background_hint)
+                    .hint_text(hint)
                     .desired_width(220.0),
             );
         },
     );
     if reset {
         *draft.text_mut(&id) = default.to_string();
+    }
+}
+
+/// Whether the messages of a chat lie on boxes.
+fn containers_row(ui: &mut egui::Ui, state: &mut State, mode: Mode) {
+    let t = &crate::i18n::t().settings;
+    let State {
+        draft, defaults, ..
+    } = state;
+    let key = theme::CONTAINERS_KEY;
+    let id = color_id(mode, key);
+    let reset = row(
+        ui,
+        Row {
+            title: t.sm_containers,
+            key,
+            desc: t.sm_containers_desc,
+            error: None,
+            changed: draft.text(&id) != defaults.text(&id),
+        },
+        |ui| {
+            let mut on = draft.text(&id) == "true";
+            if controls::checkbox(ui, &mut on, t.sm_enabled).changed() {
+                *draft.text_mut(&id) = on.to_string();
+            }
+        },
+    );
+    if reset {
+        draft.reset_color(mode, key, defaults);
     }
 }
 

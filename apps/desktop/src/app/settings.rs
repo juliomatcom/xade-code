@@ -1,6 +1,7 @@
 //! Settings, backups, theme and update checks.
 
 use super::*;
+use crate::ui::effects;
 
 impl App {
     /// Re-reads `settings.json` when its mtime changed (checked every `config::POLL`).
@@ -345,6 +346,18 @@ impl App {
         if let Some(request) = request {
             self.load_background(request);
         }
+    }
+
+    /// Switches to the effect of the theme in use, not shown while 3D animations are off.
+    pub(super) fn sync_effect(&self, ctx: &egui::Context) {
+        let source = self.config.palette().effect.as_deref();
+        let data_dir = self.review_prefs_path.parent().map(Path::to_path_buf);
+        effects::set(
+            ctx,
+            source,
+            self.config.animations_3d,
+            data_dir.unwrap_or_default(),
+        );
     }
 
     fn load_background(&self, request: background::Request) {
