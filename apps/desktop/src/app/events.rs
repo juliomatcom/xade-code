@@ -824,6 +824,11 @@ impl App {
                     }
                 }
             }
+            (Some(id), AppEventKind::AutoModeChanged { on }) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.session.auto_mode = on;
+                }
+            }
             (_, AppEventKind::MultiCreated { multi, members }) => {
                 let pairs = members.into_iter().map(|s| (s, Vec::new())).collect();
                 self.insert_multi_vm(multi, pairs, Vec::new());

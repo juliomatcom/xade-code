@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleCompletions, hasTeamBody, setTargetPrefix, wireText } from "./team.ts";
+import { handleCompletions, hasTeamBody, wireText } from "./team.ts";
 import { MAX_UPLOAD, UPLOAD_PIECE, Uploads, toBase64 } from "./upload.ts";
 
 const HANDLES = ["opus-1", "neon-1", "sonnet-2"];
@@ -13,13 +13,6 @@ test("@ at the start offers matching handles until a colon or space", () => {
   assert.deepEqual(handleCompletions("hi @ne", HANDLES), []);
   assert.deepEqual(handleCompletions("@zz", HANDLES), []);
   assert.deepEqual(handleCompletions("#ne", HANDLES), []);
-});
-
-test("picking a handle sets the target and keeps the message body", () => {
-  assert.equal(setTargetPrefix("@ne", HANDLES, "neon-1"), "@neon-1: ");
-  assert.equal(setTargetPrefix("@neon-1: review this", HANDLES, "neon-1"), "@neon-1: review this");
-  assert.equal(setTargetPrefix("@opus-1: review this", HANDLES, "neon-1"), "@neon-1: review this");
-  assert.equal(setTargetPrefix("review this", HANDLES, "opus-1"), "@opus-1: review this");
 });
 
 test("a team body ignores only an @known-handle: target", () => {

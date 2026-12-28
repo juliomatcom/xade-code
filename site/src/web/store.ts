@@ -31,6 +31,8 @@ export function cardList(cards: Record<string, RemoteCard> | undefined): RemoteC
 /// A transcript and what is in flight on it: one single session, or one member of a team.
 export interface Thread {
   status: RemoteStatus;
+  /// Auto mode of the thread's session (protocol 8; always false for a Team feed).
+  autoMode: boolean;
   messages: RemoteMessage[];
   liveText: string;
   liveThinking: number | null;
@@ -80,6 +82,7 @@ export const initialState: State = { hello: false, protocol: 0, desktopVersion: 
 
 const emptyThread = (status: RemoteStatus = "idle"): Thread => ({
   status,
+  autoMode: false,
   messages: [],
   liveText: "",
   liveThinking: null,
@@ -111,6 +114,8 @@ function applyToThread(t: Thread, e: RemoteDelta): Thread {
       return { ...t, permissions: [...t.permissions.filter((p) => p.request_id !== e.request.request_id), e.request] };
     case "permission_resolved":
       return { ...t, permissions: t.permissions.filter((p) => p.request_id !== e.request_id) };
+    case "auto_mode_changed":
+      return { ...t, autoMode: e.auto_mode };
     case "card":
       return { ...t, cards: { ...(t.cards ?? {}), [e.card.prompt_id]: e.card } };
     case "turn_complete":
@@ -176,6 +181,7 @@ export function reduce(state: State, msg: HostMsg): State {
           handle: m.handle,
           thread: {
             status: m.status,
+            autoMode: m.auto_mode ?? false,
             messages: m.messages,
             liveText: m.live_text ?? "",
             liveThinking: m.live_thinking ?? null,
@@ -194,6 +200,7 @@ export function reduce(state: State, msg: HostMsg): State {
           kind: msg.kind,
           thread: {
             ...emptyThread(summary?.status ?? "idle"),
+            autoMode: msg.auto_mode ?? false,
             messages: msg.messages,
             liveText: msg.live_text ?? "",
             liveThinking: msg.live_thinking ?? null,

@@ -545,6 +545,7 @@ impl SessionManager {
                 }
                 ManagerCmd::SetAutoMode { session_id, on } => {
                     self.forward(session_id, ActorCmd::SetAutoMode(on)).await;
+                    self.emit(Some(session_id), AppEventKind::AutoModeChanged { on });
                 }
                 ManagerCmd::SetChecksEnabled { session_id, on } => {
                     self.forward(session_id, ActorCmd::SetChecksEnabled(on))

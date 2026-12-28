@@ -4,7 +4,15 @@ import { CodeBlock, Markdown } from "./Markdown.tsx";
 import { rich, useT } from "./useT.ts";
 import { Dot } from "./Sidebar.tsx";
 import { CliIcon } from "./Providers.tsx";
-import { buildTeamFeed, handleCompletions, hasTeamBody, liveMembers, setTargetPrefix, wireText } from "./team.ts";
+import {
+  buildTeamFeed,
+  composeTeamText,
+  effectiveTarget,
+  handleCompletions,
+  hasTeamBody,
+  liveMembers,
+  stripTarget,
+} from "./team.ts";
 import { MAX_UPLOAD } from "./upload.ts";
 import { olderCursors } from "./store.ts";
 import { MicButton, RetryButton, useVoice, VoicePanel } from "./Voice.tsx";
@@ -16,6 +24,9 @@ import { ImageLayoutCtx, RemoteImage } from "./Image.tsx";
 import { toolGroup, toolRuns, toolStatus } from "./tools.ts";
 import type { Opened, Thread } from "./store.ts";
 import type { ClientMsg, OlderCursor, RemoteCard, RemoteMessage, RemotePermission, RemoteSessionSummary } from "./types.ts";
+
+/// Chosen target pills by session, kept only in memory so they survive in-page remounts, not reloads.
+const stickyTargets = new Map<string, string>();
 
 function ToolCard({ call, result }: { call: RemoteMessage; result?: RemoteMessage }) {
   const t = useT();
@@ -172,13 +183,14 @@ function Transcript({
   );
 }
 
-function PermissionBanner({ p, send }: { p: RemotePermission; send(m: ClientMsg): void }) {
+function PermissionBanner({ p, send, handle }: { p: RemotePermission; send(m: ClientMsg): void; handle?: string }) {
   const t = useT();
   const answer = (allow: boolean, enable_auto: boolean) =>
     send({ type: "respond_permission", session_id: p.session_id, request_id: p.request_id, allow, enable_auto });
   return (
     <div className="perm">
       <div>
+        {handle && <div className="sender">@{handle}</div>}
         {rich(t("wants_permission", { tool: p.tool_name }))}
         <div className="muted small perm-sum">{p.summary}</div>
       </div>
@@ -261,7 +273,16 @@ export function ChatView(props: {
     anchor.current = null;
   }, [opened.id, activeTab]);
 
+  const statusLabel = t(`st_${status}`);
+  const showAuto = props.protocol >= 8 && status !== "closed" && (!isMulti || activeTab !== "team");
+
   const [text, setText] = useState("");
+  // The target pill chosen in a multi-session: null is All, per session, in memory only.
+  const [stickyState, setStickyState] = useState<{ id: string; handle: string | null }>(() => ({
+    id: opened.id,
+    handle: stickyTargets.get(opened.id) ?? null,
+  }));
+  const stickyTarget = stickyState.id === opened.id ? stickyState.handle : (stickyTargets.get(opened.id) ?? null);
   const area = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = area.current;
@@ -273,10 +294,26 @@ export function ChatView(props: {
   // `@` at the start of a team message offers the members' handles, as on the desktop.
   const handles = memberIds.map((id) => opened.members[id].handle);
   const completions = isMulti ? handleCompletions(text, handles) : [];
-  const pickHandle = (h: string) => {
-    setText(setTargetPrefix(text, handles, h));
+  const selectedTarget = isMulti ? effectiveTarget(text, handles, stickyTarget) : null;
+  const pickTarget = (handle: string | null) => {
+    if (handle === null) stickyTargets.delete(opened.id);
+    else stickyTargets.set(opened.id, handle);
+    setStickyState({ id: opened.id, handle });
+    setText((prev) => stripTarget(prev, handles));
     area.current?.focus();
   };
+  // Keep the active target pill visible without scrolling the page.
+  const pills = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const wrap = pills.current;
+    if (!wrap) return;
+    const active = wrap.querySelector<HTMLElement>(".target-pill.on");
+    if (!active) return;
+    const wrapRect = wrap.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (activeRect.left < wrapRect.left) wrap.scrollLeft -= wrapRect.left - activeRect.left;
+    else if (activeRect.right > wrapRect.right) wrap.scrollLeft += activeRect.right - wrapRect.right;
+  }, [opened.id, selectedTarget]);
 
   // A transcript lands in the input, then the input gets the focus (it is not on screen while recording).
   const [focusInput, setFocusInput] = useState(0);
@@ -317,7 +354,7 @@ export function ChatView(props: {
     if (!t) return;
     setNote(null);
     voice.forget();
-    const message = isMulti ? wireText(t, handles, props.protocol) : t;
+    const message = isMulti ? composeTeamText(text, handles, stickyTarget, props.protocol) : t;
     send({ type: "send", id: opened.id, kind: opened.kind, text: message, steer: !isMulti && running });
     setText("");
     stick.current = true;
@@ -334,12 +371,32 @@ export function ChatView(props: {
   return (
     <ImageLayoutCtx.Provider value={onImageResize}>
       <section className="chat">
-      <header className="chat-head">
+      <header className={`chat-head${showAuto ? " has-auto-pill" : ""}`}>
         <div className="chat-title">
           <b>{summary?.title || t("session")}</b>
           <span className="muted small">{summary?.workspace}</span>
         </div>
-        <span className="badge status"><Dot status={status} /> {t(`st_${status}`)}</span>
+        <span className="badge status" title={statusLabel}>
+          <Dot status={status} /> <span className="status-text">{statusLabel}</span>
+        </span>
+        {showAuto && (
+          <button
+            type="button"
+            className={`auto-pill${thread.autoMode ? " on" : ""}`}
+            aria-pressed={thread.autoMode}
+            aria-label={t("auto_aria")}
+            title={t("auto_aria")}
+            onClick={() =>
+              send({
+                type: "set_auto_mode",
+                session_id: isMulti ? activeTab : opened.id,
+                on: !thread.autoMode,
+              })
+            }
+          >
+            {t("auto")}
+          </button>
+        )}
         {props.close && (
           <button
             className="icon chat-close"
@@ -468,14 +525,19 @@ export function ChatView(props: {
       </div>
 
       {perms.map((p) => (
-        <PermissionBanner key={p.request_id} p={p} send={send} />
+        <PermissionBanner
+          key={p.request_id}
+          p={p}
+          send={send}
+          handle={isMulti ? opened.members[p.session_id]?.handle : undefined}
+        />
       ))}
 
       <div className="composer-wrap">
         {completions.length > 0 && (
           <div className="handle-pop" role="listbox">
             {completions.map((h) => (
-              <button key={h} type="button" role="option" aria-selected={false} onClick={() => pickHandle(h)}>
+              <button key={h} type="button" role="option" aria-selected={false} onClick={() => pickTarget(h)}>
                 @{h}
               </button>
             ))}
@@ -486,6 +548,33 @@ export function ChatView(props: {
           <p className="muted small attach-note" role="status">
             {voice.notice}
           </p>
+        )}
+        {isMulti && (
+          <div className="target-pills" ref={pills}>
+            <button
+              type="button"
+              className={`target-pill${selectedTarget === null ? " on" : ""}`}
+              aria-pressed={selectedTarget === null}
+              onClick={() => pickTarget(null)}
+            >
+              {t("target_all")}
+            </button>
+            {memberIds.map((id) => {
+              const handle = opened.members[id].handle;
+              const on = selectedTarget?.toLowerCase() === handle.toLowerCase();
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`target-pill${on ? " on" : ""}`}
+                  aria-pressed={on}
+                  onClick={() => pickTarget(handle)}
+                >
+                  @{handle}
+                </button>
+              );
+            })}
+          </div>
         )}
         <form
           className="composer"
@@ -533,7 +622,7 @@ export function ChatView(props: {
               onKeyDown={(e) => {
                 if (completions.length > 0 && (e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
                   e.preventDefault();
-                  pickHandle(completions[0]);
+                  pickTarget(completions[0]);
                   return;
                 }
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia("(hover: hover)").matches) {

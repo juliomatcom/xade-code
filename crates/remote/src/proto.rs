@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use xade_core::ids::ProviderId;
 use xade_core::model::SessionStatus;
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -259,6 +259,9 @@ pub struct RemoteMemberSnapshot {
     /// Cards of the member's finished turns in this page (since protocol 6).
     #[serde(default)]
     pub cards: Vec<RemoteCard>,
+    /// Auto mode of the member's session (since protocol 8).
+    #[serde(default)]
+    pub auto_mode: bool,
 }
 
 /// Where to page back from in one thread of an open session: `thread` is a member's session id,
@@ -339,6 +342,11 @@ pub enum RemoteDelta {
         member_id: Option<String>,
         request_id: String,
     },
+    AutoModeChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_id: Option<String>,
+        auto_mode: bool,
+    },
     TurnComplete {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         member_id: Option<String>,
@@ -405,6 +413,9 @@ pub enum HostMsg {
         has_older: bool,
         #[serde(default)]
         team_has_older: bool,
+        /// Auto mode of a single session (since protocol 8); always false for a multi-session.
+        #[serde(default)]
+        auto_mode: bool,
     },
     SessionEvent {
         id: String,
@@ -499,6 +510,11 @@ pub enum ClientMsg {
         allow: bool,
         #[serde(default)]
         enable_auto: bool,
+    },
+    /// Turns Auto mode on or off for one session. Since protocol 8.
+    SetAutoMode {
+        session_id: String,
+        on: bool,
     },
     ResumeBroadcasts {
         multi_id: String,
@@ -684,6 +700,23 @@ mod tests {
                 broadcast_paused: Some(2),
                 has_older: false,
                 team_has_older: false,
+                auto_mode: true,
+            },
+            HostMsg::SessionEvent {
+                id: "s".into(),
+                kind: SessionKind::Single,
+                event: RemoteDelta::AutoModeChanged {
+                    member_id: None,
+                    auto_mode: true,
+                },
+            },
+            HostMsg::SessionEvent {
+                id: "s".into(),
+                kind: SessionKind::Multi,
+                event: RemoteDelta::AutoModeChanged {
+                    member_id: Some("m".into()),
+                    auto_mode: false,
+                },
             },
             HostMsg::SessionEvent {
                 id: "s".into(),
@@ -774,6 +807,10 @@ mod tests {
             ClientMsg::LoadImage {
                 image_id: "i1".into(),
                 full: true,
+            },
+            ClientMsg::SetAutoMode {
+                session_id: "a".into(),
+                on: true,
             },
             ClientMsg::Disconnect,
         ] {
@@ -899,7 +936,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             old,
-            HostMsg::SessionSnapshot { cards, messages, stale_before: None, .. } if cards.is_empty() && messages[0].body.is_none()
+            HostMsg::SessionSnapshot { cards, messages, stale_before: None, auto_mode: false, .. } if cards.is_empty() && messages[0].body.is_none()
         ));
         let old_page: OlderPage = serde_json::from_value(json!({
             "messages":[],"team_messages":[],"has_older":false
@@ -911,6 +948,7 @@ mod tests {
         }))
         .unwrap();
         assert!(old_member.cards.is_empty());
+        assert!(!old_member.auto_mode);
     }
 
     #[test]
@@ -946,6 +984,7 @@ mod tests {
             broadcast_paused: None,
             has_older: false,
             team_has_older: false,
+            auto_mode: false,
         };
         let json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(
@@ -1025,13 +1064,25 @@ mod tests {
             HostMsg::SessionSnapshot {
                 stale_before,
                 files_before,
+                auto_mode,
                 ..
             } => {
                 assert_eq!(stale_before, Some(1_000));
                 assert_eq!(files_before, None);
+                assert!(!auto_mode);
             }
             other => panic!("not a snapshot: {other:?}"),
         }
+
+        // Protocol 7 member snapshots have no `auto_mode`; they read as off.
+        let old_member: RemoteMemberSnapshot = serde_json::from_value(json!({
+            "session_id": "m",
+            "handle": "a",
+            "status": "idle",
+            "messages": []
+        }))
+        .unwrap();
+        assert!(!old_member.auto_mode);
 
         let old_delta: HostMsg = serde_json::from_value(json!({
             "type": "session_event",

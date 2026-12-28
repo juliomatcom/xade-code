@@ -82,14 +82,35 @@ export function handleCompletions(text: string, handles: string[]): string[] {
 /** A leading `@handle:` target after the text is trimmed. */
 const TARGET_RE = /^@([^\s:]+):\s*/;
 
-/** Points the message at `handle`: `@handle: ` replaces any `@prefix` or existing target. */
-export function setTargetPrefix(text: string, handles: string[], handle: string): string {
+const knownHandle = (raw: string, handles: string[]): string | null =>
+  handles.find((h) => h.toLowerCase() === raw.toLowerCase()) ?? null;
+
+/** The known handle of an inline leading `@handle:` target after the text is trimmed, if any. */
+export function parseTarget(text: string, handles: string[]): string | null {
+  const target = TARGET_RE.exec(text.trimStart());
+  return target ? knownHandle(target[1], handles) : null;
+}
+
+/** Removes a known leading `@handle:` target, or a typed `@prefix` with no target yet. */
+export function stripTarget(text: string, handles: string[]): string {
   const t = text.trimStart();
-  let body = t;
   const target = TARGET_RE.exec(t);
-  if (target && handles.some((h) => h.toLowerCase() === target[1].toLowerCase())) body = t.slice(target[0].length);
-  else if (/^@[^\s:]*$/.test(t)) body = "";
-  return `@${handle}: ${body}`;
+  if (target && knownHandle(target[1], handles)) return t.slice(target[0].length);
+  if (/^@[^\s:]*\s*$/.test(t)) return "";
+  return text;
+}
+
+/** Inline `@handle:` wins, then the sticky pill if its handle is still a member, else All. */
+export function effectiveTarget(text: string, handles: string[], sticky: string | null): string | null {
+  return parseTarget(text, handles) ?? (sticky ? knownHandle(sticky, handles) : null);
+}
+
+/** The team message to send: an inline target stays, else sticky prepends `@handle:`, then wire form. */
+export function composeTeamText(text: string, handles: string[], sticky: string | null, protocol: number): string {
+  const t = text.trim();
+  const stickyHandle = parseTarget(t, handles) ? null : sticky ? knownHandle(sticky, handles) : null;
+  const addressed = stickyHandle ? `@${stickyHandle}: ${t}` : t;
+  return wireText(addressed, handles, protocol);
 }
 
 /** Whether a team input holds message text beyond an optional `@handle:` target prefix. */

@@ -532,6 +532,10 @@ pub enum AppEventKind {
         request_id: String,
         auto_enabled: bool,
     },
+    /// A `SetAutoMode` was handled; windows mirror it on the session's Auto toggle.
+    AutoModeChanged {
+        on: bool,
+    },
     /// What memory holds for a workspace: sent when one of its sessions is created or opened,
     /// and in reply to `ReadMemorySnapshot`. Global event.
     MemorySnapshot(MemorySnapshot),

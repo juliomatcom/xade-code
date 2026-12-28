@@ -90,6 +90,7 @@ fn seed(app: &App) -> Seed {
         id,
         workspace_id: vm.session.workspace_id,
         status: vm.status.clone(),
+        auto_mode: vm.session.auto_mode,
         running_checks: vm.background_checks.clone(),
         pending: vm
             .pending_permission

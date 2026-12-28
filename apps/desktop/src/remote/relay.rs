@@ -77,6 +77,7 @@ pub struct SeedSession {
     pub id: SessionId,
     pub workspace_id: WorkspaceId,
     pub status: SessionStatus,
+    pub auto_mode: bool,
     pub pending: Option<RemotePermission>,
     /// Tool calls whose background command has not ended.
     pub running_checks: HashSet<String>,
@@ -106,6 +107,7 @@ pub struct Deps {
 
 struct Live {
     status: SessionStatus,
+    auto_mode: bool,
     /// The workspace whose folder relative image paths resolve against.
     workspace_id: Option<WorkspaceId>,
     live_text: String,
@@ -125,6 +127,7 @@ impl Live {
     fn new(status: SessionStatus) -> Self {
         Self {
             status,
+            auto_mode: false,
             workspace_id: None,
             live_text: String::new(),
             live_thinking: None,
@@ -920,6 +923,7 @@ impl Relay {
 
     fn seed(&mut self, s: SeedSession, member_of: Option<(MultiSessionId, String)>) {
         let mut live = Live::new(s.status);
+        live.auto_mode = s.auto_mode;
         live.workspace_id = Some(s.workspace_id);
         live.pending.extend(s.pending);
         live.running_checks = s.running_checks;
@@ -1415,6 +1419,10 @@ impl Relay {
                 };
                 skip.extend(tail.into_iter().map(|k| (id, k)));
                 let live = self.live.get(&sid);
+                let auto_mode = live
+                    .map(|l| l.auto_mode)
+                    .or_else(|| session.as_ref().map(|s| s.auto_mode))
+                    .unwrap_or(false);
                 let busy = live.is_some_and(Live::planning_busy);
                 let page_cards = match session {
                     Some(session) => {
@@ -1446,6 +1454,7 @@ impl Relay {
                         broadcast_paused: None,
                         has_older,
                         team_has_older: false,
+                        auto_mode,
                     }
                 });
                 subscribed_stale = Some((cwd, stale_before, files_before));
@@ -1498,6 +1507,7 @@ impl Relay {
                     skip.extend(tail.into_iter().map(|k| (session_id.0, k)));
                     let live = self.live.get(&session_id);
                     let status = status_of(live);
+                    let auto_mode = live.map(|l| l.auto_mode).unwrap_or(session.auto_mode);
                     let busy = live.is_some_and(Live::planning_busy);
                     let live_text = live.map(|l| l.live_text.clone()).filter(|t| !t.is_empty());
                     let live_thinking = live.and_then(|l| l.live_thinking);
@@ -1515,6 +1525,7 @@ impl Relay {
                         live_text,
                         live_thinking,
                         pending_permissions: pending,
+                        auto_mode,
                     });
                 }
                 let snapshot = within_frame(|budget| {
@@ -1550,6 +1561,7 @@ impl Relay {
                         broadcast_paused: paused,
                         has_older: false,
                         team_has_older,
+                        auto_mode: false,
                     }
                 });
                 subscribed_stale = Some((cwd, stale_before, files_before));
@@ -1901,6 +1913,15 @@ impl Relay {
                 }
                 Vec::new()
             }
+            ClientMsg::SetAutoMode { session_id, on } => {
+                if let Ok(uuid) = session_id.parse::<Uuid>() {
+                    let _ = self.deps.cmd_tx.send(ManagerCmd::SetAutoMode {
+                        session_id: SessionId(uuid),
+                        on,
+                    });
+                }
+                Vec::new()
+            }
             ClientMsg::ResumeBroadcasts { multi_id } => {
                 if let Ok(uuid) = multi_id.parse::<Uuid>() {
                     let _ = self.deps.cmd_tx.send(ManagerCmd::ResumeMultiBroadcasts {
@@ -2077,6 +2098,7 @@ impl Relay {
             }
             live
         });
+        live.auto_mode = s.auto_mode;
         live.workspace_id = Some(s.workspace_id);
     }
 
@@ -2113,20 +2135,35 @@ impl Relay {
                 if status == SessionStatus::Closed {
                     self.stop_checks(sid);
                     let is_member = self.live.get(&sid).is_some_and(|l| l.member_of.is_some());
-                    if is_member {
+                    let cleared = if is_member {
                         if let Some(l) = self.live.get_mut(&sid) {
                             l.status = status;
+                            std::mem::take(&mut l.pending)
+                        } else {
+                            Vec::new()
                         }
                     } else {
-                        self.live.remove(&sid);
+                        self.live.remove(&sid).map_or_else(Vec::new, |l| l.pending)
+                    };
+                    let mut out = Vec::new();
+                    for p in cleared {
+                        out.extend(self.event_for(sid, |member_id| {
+                            RemoteDelta::PermissionResolved {
+                                member_id,
+                                request_id: p.request_id,
+                            }
+                        }));
                     }
-                    return Vec::new();
+                    return out;
                 }
                 let Some(l) = self.live.get_mut(&sid) else {
                     return Vec::new();
                 };
                 let mut out = Vec::new();
-                let cleared: Vec<_> = if status == SessionStatus::NeedsApproval {
+                let cleared: Vec<_> = if matches!(
+                    status,
+                    SessionStatus::NeedsApproval | SessionStatus::Streaming
+                ) {
                     Vec::new()
                 } else {
                     std::mem::take(&mut l.pending)
@@ -2189,14 +2226,44 @@ impl Relay {
                 };
                 self.message_event(sid, m)
             }
-            (Some(sid), AppEventKind::PermissionResolved { request_id, .. }) => {
+            (
+                Some(sid),
+                AppEventKind::PermissionResolved {
+                    request_id,
+                    auto_enabled,
+                },
+            ) => {
+                let mut auto_changed = false;
                 if let Some(l) = self.live.get_mut(&sid) {
                     l.pending.retain(|p| p.request_id != request_id);
+                    if auto_enabled {
+                        l.auto_mode = true;
+                        auto_changed = true;
+                    }
                 }
                 self.dirty = true;
-                self.event_for(sid, |member_id| RemoteDelta::PermissionResolved {
+                let mut out = self.event_for(sid, |member_id| RemoteDelta::PermissionResolved {
                     member_id,
                     request_id,
+                });
+                if auto_changed {
+                    out.extend(
+                        self.event_for(sid, |member_id| RemoteDelta::AutoModeChanged {
+                            member_id,
+                            auto_mode: true,
+                        }),
+                    );
+                }
+                out
+            }
+            (Some(sid), AppEventKind::AutoModeChanged { on }) => {
+                let Some(l) = self.live.get_mut(&sid) else {
+                    return Vec::new();
+                };
+                l.auto_mode = on;
+                self.event_for(sid, |member_id| RemoteDelta::AutoModeChanged {
+                    member_id,
+                    auto_mode: on,
                 })
             }
             (Some(sid), AppEventKind::Error(message)) => {
@@ -2556,11 +2623,13 @@ mod tests {
                     live_thinking: None,
                     pending_permissions: Vec::new(),
                     has_older: false,
+                    auto_mode: false,
                 })
                 .collect(),
             broadcast_paused: None,
             has_older: false,
             team_has_older: false,
+            auto_mode: false,
         };
         let bytes = serde_json::to_vec(&msg).unwrap().len();
         assert!(bytes < MAX_FRAME_SIZE, "{bytes}");
@@ -2594,6 +2663,7 @@ mod tests {
                 broadcast_paused: None,
                 has_older: false,
                 team_has_older: false,
+                auto_mode: false,
             }
         });
         assert!(serde_json::to_vec(&msg).unwrap().len() < MAX_FRAME_SIZE);
@@ -3989,6 +4059,7 @@ mod tests {
             id: sid,
             workspace_id: ws,
             status: SessionStatus::Idle,
+            auto_mode: false,
             pending: None,
             running_checks: HashSet::from(["call-1".to_string()]),
         };
@@ -5398,5 +5469,284 @@ mod tests {
             RemoteCheckStatus::Passed,
             "the skipped turn still carried Claude into /other"
         );
+    }
+
+    fn permission(sid: SessionId, id: &str) -> RemotePermission {
+        RemotePermission {
+            request_id: id.into(),
+            session_id: sid.0.to_string(),
+            tool_name: "Edit".into(),
+            summary: "edit a.rs".into(),
+        }
+    }
+
+    #[test]
+    fn pending_permissions_survive_streaming_and_clear_on_idle() {
+        let (mut r, sid, _dir) = relay();
+        let live = r.live.get_mut(&sid).unwrap();
+        live.status = SessionStatus::NeedsApproval;
+        live.pending = vec![permission(sid, "r1"), permission(sid, "r2")];
+        let ev = |kind| AppEvent {
+            session_id: Some(sid),
+            kind,
+        };
+        let resolved = |out: &[HostMsg]| -> Vec<String> {
+            out.iter()
+                .filter_map(|m| match m {
+                    HostMsg::SessionEvent {
+                        event: RemoteDelta::PermissionResolved { request_id, .. },
+                        ..
+                    } => Some(request_id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // One answered request goes; the other banner stays.
+        let out = r.on_event(ev(AppEventKind::PermissionResolved {
+            request_id: "r1".into(),
+            auto_enabled: false,
+        }));
+        assert_eq!(resolved(&out), ["r1"]);
+        assert_eq!(r.live[&sid].pending.len(), 1);
+        assert_eq!(r.live[&sid].pending[0].request_id, "r2");
+        // Streaming keeps the banner.
+        let out = r.on_event(ev(AppEventKind::Status(SessionStatus::Streaming)));
+        assert!(resolved(&out).is_empty());
+        assert_eq!(r.live[&sid].pending.len(), 1);
+        // Idle clears it and tells the phone.
+        let out = r.on_event(ev(AppEventKind::Status(SessionStatus::Idle)));
+        assert_eq!(resolved(&out), ["r2"]);
+        assert!(r.live[&sid].pending.is_empty());
+    }
+
+    #[test]
+    fn auto_mode_change_delta_and_permission_auto_echo() {
+        let (mut r, sid, _dir) = relay();
+        let ev = |kind| AppEvent {
+            session_id: Some(sid),
+            kind,
+        };
+        let out = r.on_event(ev(AppEventKind::AutoModeChanged { on: true }));
+        assert_eq!(
+            out,
+            [HostMsg::SessionEvent {
+                id: sid.0.to_string(),
+                kind: SessionKind::Single,
+                event: RemoteDelta::AutoModeChanged {
+                    member_id: None,
+                    auto_mode: true,
+                },
+            }]
+        );
+        assert!(r.live[&sid].auto_mode);
+        let out = r.on_event(ev(AppEventKind::AutoModeChanged { on: false }));
+        assert!(matches!(
+            out.as_slice(),
+            [HostMsg::SessionEvent {
+                event: RemoteDelta::AutoModeChanged {
+                    member_id: None,
+                    auto_mode: false,
+                },
+                ..
+            }]
+        ));
+        assert!(!r.live[&sid].auto_mode);
+        // A session the relay does not hold is ignored.
+        let out = r.on_event(AppEvent {
+            session_id: Some(SessionId::new()),
+            kind: AppEventKind::AutoModeChanged { on: true },
+        });
+        assert!(out.is_empty());
+        // Approving with Auto resolves the request and echoes the Auto change.
+        let out = r.on_event(ev(AppEventKind::PermissionResolved {
+            request_id: "r1".into(),
+            auto_enabled: true,
+        }));
+        assert!(matches!(
+            out.as_slice(),
+            [
+                HostMsg::SessionEvent {
+                    event: RemoteDelta::PermissionResolved { .. },
+                    ..
+                },
+                HostMsg::SessionEvent {
+                    event: RemoteDelta::AutoModeChanged {
+                        member_id: None,
+                        auto_mode: true,
+                    },
+                    ..
+                }
+            ]
+        ));
+        assert!(r.live[&sid].auto_mode);
+    }
+
+    #[tokio::test]
+    async fn multi_member_auto_mode_delta_is_addressed_to_the_member() {
+        let (mut relay, _sid, _dir) = relay();
+        let mid = MultiSessionId(Uuid::new_v4());
+        let sid = SessionId::new();
+        let mut live = Live::new(SessionStatus::Idle);
+        live.member_of = Some((mid, "neon".into()));
+        relay.live.insert(sid, live);
+        relay.subscribed = Some((mid.0, SessionKind::Multi));
+        let out = relay.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutoModeChanged { on: true },
+        });
+        assert_eq!(
+            out,
+            [HostMsg::SessionEvent {
+                id: mid.0.to_string(),
+                kind: SessionKind::Multi,
+                event: RemoteDelta::AutoModeChanged {
+                    member_id: Some(sid.0.to_string()),
+                    auto_mode: true,
+                },
+            }]
+        );
+        assert!(relay.live[&sid].auto_mode);
+        // A non-live member is ignored.
+        let out = relay.on_event(AppEvent {
+            session_id: Some(SessionId::new()),
+            kind: AppEventKind::AutoModeChanged { on: true },
+        });
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_auto_mode_comes_from_live_then_stored_session() {
+        let (mut relay, _sid, _dir) = relay();
+        let ws = WorkspaceId::new();
+        let root = std::env::temp_dir();
+        let mut session = created_session(ws, ProviderId::Claude);
+        session.auto_mode = true;
+        let sid = session.id;
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: ws,
+                root_path: root,
+                display_name: "repo".into(),
+                last_opened_at: time::OffsetDateTime::now_utc(),
+                is_open: true,
+            }))
+            .unwrap();
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::InsertSessionWithMessages {
+                session,
+                messages: Vec::new(),
+            })
+            .unwrap();
+        let subscribe = || ClientMsg::Subscribe {
+            id: sid.0.to_string(),
+            kind: SessionKind::Single,
+        };
+        let auto_of = |msg: &HostMsg| match msg {
+            HostMsg::SessionSnapshot { auto_mode, .. } => *auto_mode,
+            other => panic!("not a snapshot: {other:?}"),
+        };
+        // No live entry: the stored session's Auto state is used.
+        let out = relay.on_client(subscribe()).await;
+        assert!(auto_of(&out[0]));
+        // A live session overrides it.
+        let mut live = Live::new(SessionStatus::Idle);
+        live.auto_mode = false;
+        relay.live.insert(sid, live);
+        let out = relay.on_client(subscribe()).await;
+        assert!(!auto_of(&out[0]));
+        // The runtime event refreshes the live state for later snapshots.
+        relay.on_event(AppEvent {
+            session_id: Some(sid),
+            kind: AppEventKind::AutoModeChanged { on: true },
+        });
+        let out = relay.on_client(subscribe()).await;
+        assert!(auto_of(&out[0]));
+    }
+
+    #[tokio::test]
+    async fn multi_snapshot_auto_mode_comes_from_member_live_then_stored_session() {
+        let (mut relay, _sid, _dir) = relay();
+        let ws = WorkspaceId::new();
+        let mid = MultiSessionId(Uuid::new_v4());
+        let now = time::OffsetDateTime::now_utc();
+        let multi = xade_core::MultiSession {
+            id: mid,
+            workspace_id: ws,
+            title: "team".into(),
+            preview_snippet: String::new(),
+            created_at: now,
+            updated_at: now,
+            team_id: None,
+            archived: false,
+        };
+        let mut member = created_session(ws, ProviderId::Claude);
+        member.multi_session_id = Some(mid);
+        member.agent_handle = Some("neon".into());
+        member.auto_mode = true;
+        let sid = member.id;
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::UpsertWorkspace(xade_core::Workspace {
+                id: ws,
+                root_path: std::env::temp_dir(),
+                display_name: "repo".into(),
+                last_opened_at: now,
+                is_open: true,
+            }))
+            .unwrap();
+        relay
+            .deps
+            .writer
+            .send(xade_store::WriteOp::InsertMultiSession {
+                multi,
+                members: vec![member],
+            })
+            .unwrap();
+        let subscribe = || ClientMsg::Subscribe {
+            id: mid.0.to_string(),
+            kind: SessionKind::Multi,
+        };
+        let auto_of = |msg: &HostMsg| match msg {
+            HostMsg::SessionSnapshot {
+                member_snapshots, ..
+            } => member_snapshots[0].auto_mode,
+            other => panic!("not a snapshot: {other:?}"),
+        };
+        // No live entry: the stored member's Auto state is used.
+        let out = relay.on_client(subscribe()).await;
+        assert!(auto_of(&out[0]));
+        // A live member overrides it.
+        let mut live = Live::new(SessionStatus::Idle);
+        live.member_of = Some((mid, "neon".into()));
+        live.auto_mode = false;
+        relay.live.insert(sid, live);
+        let out = relay.on_client(subscribe()).await;
+        assert!(!auto_of(&out[0]));
+    }
+
+    #[tokio::test]
+    async fn phone_auto_toggle_forwards_to_runtime_and_waits_for_echo() {
+        let mut l = launching();
+        let sid = Uuid::new_v4();
+        let out = l
+            .relay
+            .on_client(ClientMsg::SetAutoMode {
+                session_id: sid.to_string(),
+                on: true,
+            })
+            .await;
+        assert!(out.is_empty());
+        match l.cmds.try_recv().expect("set auto mode") {
+            ManagerCmd::SetAutoMode { session_id, on } => {
+                assert_eq!(session_id, SessionId(sid));
+                assert!(on);
+            }
+            _ => panic!("not a set auto mode"),
+        }
     }
 }

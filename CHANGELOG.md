@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.68.0 - 2026-12-28
+
+### New ✨
+- **Remote Auto toggle**: the Remote Relay page now has an Auto switch in the session header, so you can turn Auto on or off from your phone and see the same state on the desktop.
+- **Team target pills on the phone**: in a multi-model team, a row of pills above the message box (`All` or a teammate's `@handle`) lets you aim prompts at one member without typing the prefix, staying selected until you change it.
+
+### Bug Fixes 🐛
+- **Several permission prompts on the phone**: answering one permission no longer hides the others still waiting, so the agent no longer gets stuck.
+
 ## 0.67.0 - 2026-12-28
 
 ### New ✨

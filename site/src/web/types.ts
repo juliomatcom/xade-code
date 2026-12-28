@@ -129,6 +129,8 @@ export interface RemoteMemberSnapshot {
   pending_permissions: RemotePermission[];
   /// Older messages are stored than the snapshot holds (protocol 3).
   has_older?: boolean;
+  /// Auto mode of the member's session (protocol 8).
+  auto_mode?: boolean;
 }
 
 /// Where to page back from: a member's session id, or none for the single thread or Team feed.
@@ -156,6 +158,7 @@ export type RemoteDelta =
   | { type: "broadcast_paused"; paused: boolean; hops: number }
   | { type: "permission_requested"; member_id?: string; request: RemotePermission }
   | { type: "permission_resolved"; member_id?: string; request_id: string }
+  | { type: "auto_mode_changed"; member_id?: string; auto_mode: boolean }
   | { type: "turn_complete"; member_id?: string }
   | { type: "error"; member_id?: string; message: string };
 
@@ -184,6 +187,8 @@ export type HostMsg =
       broadcast_paused?: number | null;
       has_older?: boolean;
       team_has_older?: boolean;
+      /// Auto mode of a single session (protocol 8); always false for a multi-session.
+      auto_mode?: boolean;
     }
   | { type: "session_event"; id: string; kind: SessionKind; event: RemoteDelta }
   | { type: "uploaded"; upload_id: string; mention: string }
@@ -198,6 +203,7 @@ export type ClientMsg =
   | { type: "send"; id: string; kind: SessionKind; text: string; steer: boolean }
   | { type: "interrupt"; id: string; kind: SessionKind }
   | { type: "respond_permission"; session_id: string; request_id: string; allow: boolean; enable_auto: boolean }
+  | { type: "set_auto_mode"; session_id: string; on: boolean }
   | { type: "resume_broadcasts"; multi_id: string }
   | { type: "ping" }
   | { type: "pause" }
