@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.67.0 - 2026-12-28
+
+### New ✨
+- **Blood theme**: a new black and crimson theme with faint veins behind your windows. Pick it from **Theme** in the top-left menu.
+
 ## 0.66.0 - 2026-12-28
 
 ### New ✨

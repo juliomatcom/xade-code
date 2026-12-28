@@ -1107,6 +1107,10 @@ fn changed_config() -> Config {
             background_image: None,
             ..Palette::preset(Mode::Sunset)
         },
+        theme_blood: Palette {
+            background_image: None,
+            ..Palette::preset(Mode::Blood)
+        },
         theme_custom: Palette {
             background_image: Some("backgrounds/a.svg".into()),
             ..Palette::preset(Mode::Light)

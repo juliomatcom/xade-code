@@ -82,6 +82,7 @@ pub(super) fn defaults_json() -> String {
         (Mode::Light.block(), colors_json(Mode::Light)),
         (Mode::Abyss.block(), colors_json(Mode::Abyss)),
         (Mode::Sunset.block(), colors_json(Mode::Sunset)),
+        (Mode::Blood.block(), colors_json(Mode::Blood)),
         (Mode::Custom.block(), colors_json(Mode::Custom)),
     ])
 }
@@ -114,6 +115,7 @@ pub fn reset_appearance(text: &str) -> Result<String, String> {
         (Mode::Light.block(), block(Mode::Light)),
         (Mode::Abyss.block(), block(Mode::Abyss)),
         (Mode::Sunset.block(), block(Mode::Sunset)),
+        (Mode::Blood.block(), block(Mode::Blood)),
     ];
     let mut out = defaults
         .iter()
@@ -413,6 +415,7 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (Mode::Light.block(), colors(&cfg.theme_light)),
         (Mode::Abyss.block(), colors(&cfg.theme_abyss)),
         (Mode::Sunset.block(), colors(&cfg.theme_sunset)),
+        (Mode::Blood.block(), colors(&cfg.theme_blood)),
         (Mode::Custom.block(), colors(&cfg.theme_custom)),
     ]
 }

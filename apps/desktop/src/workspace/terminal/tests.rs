@@ -257,7 +257,9 @@ fn colors_follow_the_theme_the_palette_and_the_cube() {
     assert_eq!(theme::terminal_bg(), theme::bg_file());
     assert_eq!(theme::terminal_cursor(), theme::accent());
     let ansi = match theme::mode() {
-        theme::Mode::Dark | theme::Mode::Abyss | theme::Mode::Custom => &theme::ANSI_DARK,
+        theme::Mode::Dark | theme::Mode::Abyss | theme::Mode::Blood | theme::Mode::Custom => {
+            &theme::ANSI_DARK
+        }
         theme::Mode::Light | theme::Mode::Sunset => &theme::ANSI_LIGHT,
     };
     assert_eq!(color(Color::Idx(0)), ansi[0]);

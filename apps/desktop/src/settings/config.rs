@@ -195,6 +195,8 @@ pub struct Config {
     pub theme_abyss: Palette,
     /// The `theme_sunset` block: the same for Sunset.
     pub theme_sunset: Palette,
+    /// The `theme_blood` block: the same for Blood.
+    pub theme_blood: Palette,
     /// The `theme_custom` block: the user's own theme, on the dark preset.
     pub theme_custom: Palette,
 }
@@ -217,6 +219,7 @@ impl Config {
             Mode::Light => &self.theme_light,
             Mode::Abyss => &self.theme_abyss,
             Mode::Sunset => &self.theme_sunset,
+            Mode::Blood => &self.theme_blood,
             Mode::Custom => &self.theme_custom,
         }
     }
@@ -269,6 +272,7 @@ impl Default for Config {
             theme_light: Palette::preset(Mode::Light),
             theme_abyss: Palette::preset(Mode::Abyss),
             theme_sunset: Palette::preset(Mode::Sunset),
+            theme_blood: Palette::preset(Mode::Blood),
             theme_custom: Palette::preset(Mode::Custom),
         }
     }
@@ -551,7 +555,7 @@ impl Config {
                 cfg.theme_mode = Mode::ALL
                     .into_iter()
                     .find(|m| v.as_str() == Some(m.key()))
-                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\" or \"custom\"")?;
+                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\", \"blood\" or \"custom\"")?;
             }
         }
         match obj.get("theme") {
@@ -574,6 +578,11 @@ impl Config {
             None => {}
             Some(Value::Object(map)) => cfg.theme_sunset = Palette::parse(Mode::Sunset, map)?,
             Some(_) => return Err("theme_sunset must be an object of hex colors".into()),
+        }
+        match obj.get("theme_blood") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_blood = Palette::parse(Mode::Blood, map)?,
+            Some(_) => return Err("theme_blood must be an object of hex colors".into()),
         }
         match obj.get("theme_custom") {
             None => {}

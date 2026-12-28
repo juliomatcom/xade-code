@@ -20,6 +20,10 @@ const ABYSS: &[u8] = include_bytes!("../../../../assets/backgrounds/abyss.jpg");
 pub const BUILTIN_SUNSET: &str = "builtin:sunset";
 const SUNSET: &[u8] = include_bytes!("../../../../assets/backgrounds/sunset.svg");
 
+/// The picture shipped with the Blood theme.
+pub const BUILTIN_BLOOD: &str = "builtin:blood";
+const BLOOD: &[u8] = include_bytes!("../../../../assets/backgrounds/blood.svg");
+
 /// The folder beside `settings.json` that keeps downloaded and drawn pictures.
 const FOLDER: &str = "backgrounds";
 /// What every GPU holds, and enough for a window.
@@ -58,6 +62,8 @@ fn load_with(request: &Request, max_side: u32, may_download: bool) -> Result<Col
         media::decode_picture(ABYSS, false, max_side)?
     } else if source == BUILTIN_SUNSET {
         media::decode_picture(SUNSET, true, max_side)?
+    } else if source == BUILTIN_BLOOD {
+        media::decode_picture(BLOOD, true, max_side)?
     } else {
         let path = if media::is_web_url(source) {
             let kept = cached(&request.data_dir, source);
@@ -744,7 +750,7 @@ mod tests {
 
     #[test]
     fn the_shipped_pictures_load() {
-        for mode in [Mode::Abyss, Mode::Sunset] {
+        for mode in [Mode::Abyss, Mode::Sunset, Mode::Blood] {
             let p = Palette::preset(mode);
             let image = load(&Request {
                 source: p.background_image.unwrap(),

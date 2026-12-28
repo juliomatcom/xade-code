@@ -151,7 +151,13 @@ fn theme_menu_lists_every_mode_and_a_click_applies_it() {
     let mut x = Xade::start_with_settings([1280.0, 800.0], "{}");
     open_theme_menu(&mut x);
     let s = t();
-    for name in [s.theme_dark, s.theme_light, s.theme_abyss, s.theme_sunset] {
+    for name in [
+        s.theme_dark,
+        s.theme_light,
+        s.theme_abyss,
+        s.theme_sunset,
+        s.theme_blood,
+    ] {
         assert!(x.ui.query_by_label(name).is_some(), "{name} is listed");
     }
     assert!(

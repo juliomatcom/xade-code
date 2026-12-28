@@ -1,6 +1,6 @@
 //! Theme tokens, dark and light; the only place that names colors. Each one can be overridden in
 //! settings.json: the `theme` block for dark, `theme_light`,
-//! `theme_abyss`, `theme_sunset` and `theme_custom` for the others.
+//! `theme_abyss`, `theme_sunset`, `theme_blood` and `theme_custom` for the others.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
@@ -139,17 +139,20 @@ pub enum Mode {
     Abyss,
     /// The light colors with a sunset glow behind the windows.
     Sunset,
+    /// Black and crimson with veins behind the windows.
+    Blood,
     /// The user's own theme, where Configure with AI puts the colors it makes. Dark or light by
     /// its colors.
     Custom,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [
+    pub const ALL: [Mode; 6] = [
         Mode::Dark,
         Mode::Light,
         Mode::Abyss,
         Mode::Sunset,
+        Mode::Blood,
         Mode::Custom,
     ];
 
@@ -160,6 +163,7 @@ impl Mode {
             Mode::Light => "light",
             Mode::Abyss => "abyss",
             Mode::Sunset => "sunset",
+            Mode::Blood => "blood",
             Mode::Custom => "custom",
         }
     }
@@ -171,6 +175,7 @@ impl Mode {
             Mode::Light => crate::i18n::t().settings.theme_light,
             Mode::Abyss => crate::i18n::t().settings.theme_abyss,
             Mode::Sunset => crate::i18n::t().settings.theme_sunset,
+            Mode::Blood => crate::i18n::t().settings.theme_blood,
             Mode::Custom => crate::i18n::t().settings.theme_custom,
         }
     }
@@ -182,13 +187,14 @@ impl Mode {
             Mode::Light => "theme_light",
             Mode::Abyss => "theme_abyss",
             Mode::Sunset => "theme_sunset",
+            Mode::Blood => "theme_blood",
             Mode::Custom => "theme_custom",
         }
     }
 
     fn egui(self) -> Theme {
         match self {
-            Mode::Dark | Mode::Abyss | Mode::Custom => Theme::Dark,
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Theme::Dark,
             Mode::Light | Mode::Sunset => Theme::Light,
         }
     }
@@ -264,6 +270,60 @@ const ABYSS: &[(&str, &str)] = &[
     ("broadcast_border", "#54497f"),
 ];
 
+/// What Blood changes from the dark preset.
+const BLOOD: &[(&str, &str)] = &[
+    ("bg_app", "#0a0a0a"),
+    ("bg_sidebar", "#070707"),
+    ("bg_status", "#090909"),
+    ("bg_panel", "#141414"),
+    ("bg_window", "#0c0c0c"),
+    ("bg_selected", "#4b1a26"),
+    ("bg_row_selected", "#dc1c3924"),
+    ("bg_file", "#090909"),
+    ("bg_raised", "#191816"),
+    ("bg_card", "#1c1c1c"),
+    ("bg_hover", "#222222"),
+    ("bg_button", "#191816"),
+    ("bg_terminal", "#0a0a0a"),
+    ("border", "#262626"),
+    ("border_strong", "#505050"),
+    ("border_light", "#a8a195"),
+    ("border_card", "#f1f1f147"),
+    ("text", "#f2f2f2"),
+    ("text_muted", "#a2a2a2"),
+    ("text_ignored", "#686868"),
+    ("accent", "#dc1f3a"),
+    ("accent_fill", "#b81830"),
+    ("accent_hover", "#f23652"),
+    ("ok", "#9ccb7e"),
+    ("ok_bg", "#1f2e17"),
+    ("warn", "#d1bc8c"),
+    ("warn_bg", "#2b2416"),
+    ("danger", "#ff4258"),
+    ("indicator_ok", "#9ccb7e"),
+    ("indicator_spinner", "#9ccb7e"),
+    ("indicator_active", "#dc1f3a"),
+    ("indicator_warn", "#d1bc8c"),
+    ("indicator_danger", "#ff4258"),
+    ("indicator_idle", "#8a8a8a"),
+    ("indicator_track", "#505050"),
+    ("cache_fresh", "#9ccb7e"),
+    ("find_match", "#db203b38"),
+    ("find_current", "#ff4258"),
+    ("find_block", "#dd223c26"),
+    ("whitespace", "#343434"),
+    ("diff_add_bg", "#202e18"),
+    ("diff_del_bg", "#3b141c"),
+    ("broadcast_bg", "#1c1215"),
+    ("broadcast_border", "#5a2236"),
+    ("chart_orange", "#d1bc8c"),
+    ("chart_aqua", "#9ccb7e"),
+    ("chart_yellow", "#c08a9b"),
+    ("chart_magenta", "#ff4258"),
+    ("chart_green", "#86b36a"),
+    ("chart_violet", "#a8a195"),
+];
+
 /// What Sunset changes from the light preset: darker text, which lies right on the picture in the
 /// bars and the sidebar.
 const SUNSET: &[(&str, &str)] = &[
@@ -299,7 +359,7 @@ macro_rules! palette {
             pub fn preset(mode: Mode) -> Palette {
                 let pick = |dark, light| {
                     let hex = match mode {
-                        Mode::Dark | Mode::Abyss | Mode::Custom => dark,
+                        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => dark,
                         Mode::Light | Mode::Sunset => light,
                     };
                     parse_hex(hex).unwrap_or(Color32::MAGENTA)
@@ -311,6 +371,7 @@ macro_rules! palette {
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
                     Mode::Sunset => (SUNSET, Some(background::BUILTIN_SUNSET)),
+                    Mode::Blood => (BLOOD, Some(background::BUILTIN_BLOOD)),
                     Mode::Dark | Mode::Light | Mode::Custom => (&[][..], None),
                 };
                 for (key, hex) in changes {
@@ -375,22 +436,23 @@ macro_rules! palette {
                     palette.bg_card =
                         palette.bg_window.blend(Color32::from_rgba_unmultiplied(r, g, b, 20));
                 }
-                // On dark themes an indicator the block leaves out is its base color, so a block
-                // that recolors `ok` or `accent` recolors the shapes too. Light themes keep the
-                // light preset's, as their base colors are the dark ones text needs.
+                // On dark themes an indicator the block leaves out follows its base color when
+                // the block recolors it, so recoloring `ok` or `accent` recolors the shapes too.
+                // Light themes keep the light preset's, as their base colors are the dark ones
+                // text needs.
                 let light = matches!(mode, Mode::Light | Mode::Sunset)
                     || (mode == Mode::Custom && is_light(palette.bg_window));
                 if !light {
-                    for (key, base) in [
-                        ("indicator_ok", palette.ok),
-                        ("indicator_spinner", palette.ok),
-                        ("indicator_active", palette.accent),
-                        ("indicator_warn", palette.warn),
-                        ("indicator_danger", palette.danger),
-                        ("indicator_idle", palette.text_muted),
-                        ("indicator_track", palette.border_strong),
+                    for (key, base_key, base) in [
+                        ("indicator_ok", "ok", palette.ok),
+                        ("indicator_spinner", "ok", palette.ok),
+                        ("indicator_active", "accent", palette.accent),
+                        ("indicator_warn", "warn", palette.warn),
+                        ("indicator_danger", "danger", palette.danger),
+                        ("indicator_idle", "text_muted", palette.text_muted),
+                        ("indicator_track", "border_strong", palette.border_strong),
                     ] {
-                        if !map.contains_key(key) {
+                        if !map.contains_key(key) && map.contains_key(base_key) {
                             palette.set_color(key, base);
                         }
                     }
@@ -770,7 +832,7 @@ pub fn refresh(ctx: &egui::Context) {
 
 fn visuals(mode: Mode) -> Visuals {
     let mut v = match mode {
-        Mode::Dark | Mode::Abyss | Mode::Custom => Visuals::dark(),
+        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Visuals::dark(),
         Mode::Light | Mode::Sunset => Visuals::light(),
     };
     // Subpixel binning blurs vertical stems on 1x/fractional-DPI displays; snap glyphs instead.
@@ -880,7 +942,7 @@ pub fn terminal_color(color: vt100::Color, fg: bool) -> Color32 {
         vt100::Color::Default => terminal_bg(),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(i @ 0..=15) => match mode() {
-            Mode::Dark | Mode::Abyss | Mode::Custom => ANSI_DARK[usize::from(i)],
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => ANSI_DARK[usize::from(i)],
             Mode::Light | Mode::Sunset => ANSI_LIGHT[usize::from(i)],
         },
         // The 6×6×6 color cube.
@@ -1165,9 +1227,10 @@ mod palette_tests {
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
             let preset = Palette::preset(mode);
-            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset);
+            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset | Mode::Blood);
             assert_eq!(preset.background_image.is_some(), pictured);
             assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
+            assert_eq!(Palette::parse(mode, &Map::new()).unwrap(), preset);
             assert!(luminance(preset.bg_sidebar) < luminance(preset.bg_window));
         }
         let p = Palette::default();
@@ -1252,6 +1315,7 @@ mod palette_tests {
             (Mode::Dark, ANSI_DARK),
             (Mode::Light, ANSI_LIGHT),
             (Mode::Abyss, ANSI_DARK),
+            (Mode::Blood, ANSI_DARK),
         ] {
             let bg = Palette::preset(mode).bg_file;
             // Black (0 and 8) is meant to sit close to the background.
@@ -1274,7 +1338,13 @@ mod palette_tests {
             let (a, b) = (luminance(a), luminance(b));
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         };
-        for mode in [Mode::Dark, Mode::Light, Mode::Abyss, Mode::Sunset] {
+        for mode in [
+            Mode::Dark,
+            Mode::Light,
+            Mode::Abyss,
+            Mode::Sunset,
+            Mode::Blood,
+        ] {
             let p = Palette::preset(mode);
             let fill = card_fill_for(&p, true);
             let mut worst = [f32::MAX; 5];

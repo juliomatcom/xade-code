@@ -93,6 +93,8 @@ pub struct Strings {
     pub theme_abyss: &'static str,
     /// The light theme with a sunset glow behind the windows.
     pub theme_sunset: &'static str,
+    /// The black and crimson theme.
+    pub theme_blood: &'static str,
     /// Theme menu entry: the user's own theme.
     pub theme_custom: &'static str,
     /// Composer hint verb: queue the message.
@@ -544,6 +546,7 @@ pub const EN: Strings = Strings {
     theme_light: "Light",
     theme_abyss: "Abyss",
     theme_sunset: "Sunset Light",
+    theme_blood: "Blood",
     theme_custom: "Custom",
     send_queue: "queue",
     send_steer: "steer",
