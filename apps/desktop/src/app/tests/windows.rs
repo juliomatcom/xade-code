@@ -273,23 +273,6 @@ fn renaming_updates_the_window_and_card_and_sends_one_command() {
 }
 
 #[test]
-fn drop_target_prefers_the_window_under_the_pointer() {
-    let (a, b) = (SessionId::new(), SessionId::new());
-    let rect = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(100.0, 100.0));
-    let rects = [(a, rect(0.0)), (b, rect(100.0))];
-    assert_eq!(
-        drop_target(Some(egui::pos2(150.0, 5.0)), &rects, Some(a)),
-        Some(b)
-    );
-    assert_eq!(
-        drop_target(Some(egui::pos2(500.0, 5.0)), &rects, Some(a)),
-        Some(a)
-    );
-    assert_eq!(drop_target(None, &rects, Some(b)), Some(b));
-    assert_eq!(drop_target(None, &rects, None), None);
-}
-
-#[test]
 fn closing_the_window_waits_for_shutdown_without_panicking() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);

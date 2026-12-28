@@ -97,8 +97,6 @@ use xade_proof::{newest_edit_time, LastEdit};
 use crate::windows::changes_review_window::{ChangesReviewId, ChangesReviewWindowVm};
 use crate::windows::git::GitWindowVm;
 pub use files::{CutFile, FileChange};
-#[cfg(test)]
-use frame::drop_target;
 pub use git::GitScan;
 use git::RepoEntry;
 pub use msg::{Bridge, UiMsg};
@@ -282,6 +280,10 @@ pub struct App {
     pub raise: Option<PaneId>,
     /// The tab being dragged between windows.
     pub tab_drag: Option<crate::workspace::tab_drag::TabDrag>,
+    /// The file being dragged from the sidebar onto a chat.
+    pub file_drag: Option<crate::workspace::file_drag::FileDrag>,
+    /// This frame's pane geometry, back to front, for drop hit testing.
+    pub pane_geoms: Vec<crate::workspace::tab_drag::PaneGeom>,
     pub config: Config,
     /// The settings.json config on disk, the base for the AI Settings preview and Save.
     pub(crate) disk_config: Config,
@@ -775,6 +777,8 @@ impl App {
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
+            file_drag: None,
+            pane_geoms: Vec::new(),
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),
             deferred_restore: None,
@@ -976,6 +980,8 @@ impl App {
             restore_plan: None,
             pending_new_window: None,
             tab_drag: None,
+            file_drag: None,
+            pane_geoms: Vec::new(),
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),
             deferred_restore: None,

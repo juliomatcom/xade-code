@@ -386,6 +386,11 @@ impl App {
                 self.ask_name(Naming::Rename(path), name);
             }
             TreeAction::Delete(path) => self.pending_file = Some(PendingFile::Delete(path)),
+            TreeAction::DragStart { path, name } => {
+                if self.view == View::Workspace {
+                    self.file_drag = Some(crate::workspace::file_drag::FileDrag { path, name });
+                }
+            }
         }
     }
 
@@ -425,6 +430,36 @@ impl App {
             target,
             paths: vec![path],
         });
+    }
+
+    /// Adds `paths` as mentions in `target`'s composer, activating it and focusing its input.
+    /// Returns `false` when `target` is not an open chat.
+    pub(crate) fn attach_paths_to(&mut self, target: WindowKind, paths: &[PathBuf]) -> bool {
+        let attached = match target {
+            WindowKind::Session(id) => match self.sessions.get_mut(&id) {
+                Some(vm) => {
+                    composer::insert_mentions(vm, paths);
+                    true
+                }
+                None => false,
+            },
+            WindowKind::MultiSession(id) => match self.multi_sessions.get_mut(&id) {
+                Some(mvm) => {
+                    if let Some(msg) = composer::append_mentions(&mut mvm.input, &mvm.cwd, paths) {
+                        mvm.attach_note = Some((msg, std::time::Instant::now()));
+                    }
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if !attached {
+            return false;
+        }
+        self.activate(target);
+        self.request_composer_focus(target);
+        true
     }
 
     /// Puts the file itself on the system clipboard, so Paste works here and in other apps.

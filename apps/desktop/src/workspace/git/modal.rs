@@ -405,6 +405,7 @@ fn draw_dir(
             false,
             None,
             false,
+            egui::Sense::click(),
         );
         if resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -429,6 +430,7 @@ fn draw_dir(
             selected,
             Some((file.status.letter(), color)),
             false,
+            egui::Sense::click(),
         );
         let resp = resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)

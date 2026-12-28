@@ -3,6 +3,7 @@
 pub mod changes_review;
 pub mod diff;
 pub mod editor;
+pub mod file_drag;
 pub mod file_ops;
 pub mod file_tree;
 pub mod find;
@@ -1169,7 +1170,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if new_drag.is_some() {
         app.tab_drag = new_drag;
     }
-    tab_drag::drive(app, &ctx, geoms);
+    tab_drag::sort_by_layer(&ctx, &mut geoms);
+    tab_drag::drive(app, &ctx, &geoms);
+    app.pane_geoms = geoms;
+    file_drag::drive(app, &ctx);
     if let Some(pane) = new_session {
         app.layout.focus_pane(pane);
         app.run_action(crate::settings::keymap::Action::NewSession);

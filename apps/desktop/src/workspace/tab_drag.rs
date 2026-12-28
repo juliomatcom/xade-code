@@ -129,6 +129,61 @@ fn half(body: Rect, dir: SplitDir) -> Rect {
     }
 }
 
+/// Sorts `panes` from back to front in the order their windows were drawn this frame.
+pub fn sort_by_layer(ctx: &egui::Context, panes: &mut [PaneGeom]) {
+    let layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    panes.sort_by_key(|p| {
+        let layer = LayerId::new(Order::Middle, super::pane_win_id(p.id));
+        layers.iter().position(|l| *l == layer)
+    });
+}
+
+/// Paints the accent wash and frame showing where a dragged thing would land.
+pub fn paint_wash(ctx: &egui::Context, rect: Rect) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("drag_drop_wash")));
+    let accent = theme::accent();
+    painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.18));
+    painter.rect_stroke(
+        rect.shrink(0.75),
+        0.0,
+        Stroke::new(1.5, accent),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Paints the floating label that follows a drag, with an optional smaller second line.
+pub fn paint_ghost(
+    ctx: &egui::Context,
+    id: &'static str,
+    pos: Pos2,
+    label: &str,
+    subtitle: Option<&str>,
+) {
+    let accent = theme::accent();
+    egui::Area::new(Id::unique(id))
+        .order(Order::Tooltip)
+        .fixed_pos(pos + vec2(14.0, 16.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(theme::bg_raised())
+                .stroke(Stroke::new(1.0, accent))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    // The area offers the last label's width, which would wrap a longer one.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.label(egui::RichText::new(label).color(theme::text()));
+                    if let Some(subtitle) = subtitle {
+                        ui.label(
+                            egui::RichText::new(subtitle)
+                                .small()
+                                .color(theme::text_muted()),
+                        );
+                    }
+                });
+        });
+}
+
 /// Draws the drop preview and the tab following the pointer.
 pub fn paint(
     ctx: &egui::Context,
@@ -141,15 +196,6 @@ pub fn paint(
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("tab_drop_preview")));
     let accent = theme::accent();
     let geom = |id: PaneId| panes.iter().find(|p| p.id == id);
-    let wash = |rect: Rect| {
-        painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.18));
-        painter.rect_stroke(
-            rect.shrink(0.75),
-            0.0,
-            Stroke::new(1.5, accent),
-            egui::StrokeKind::Inside,
-        );
-    };
     match target {
         Some(DropTarget::TabBar { pane, insert_at }) => {
             if let Some(p) = geom(pane) {
@@ -167,39 +213,25 @@ pub fn paint(
         }
         Some(DropTarget::Split { pane, dir }) => {
             if let Some(p) = geom(pane) {
-                wash(half(
-                    Rect::from_min_max(pos2(p.rect.left(), p.bar.bottom()), p.rect.max),
-                    dir,
-                ));
+                paint_wash(
+                    ctx,
+                    half(
+                        Rect::from_min_max(pos2(p.rect.left(), p.bar.bottom()), p.rect.max),
+                        dir,
+                    ),
+                );
             }
         }
         Some(DropTarget::PaneCenter { pane }) => {
             if let Some(p) = geom(pane) {
-                wash(p.rect);
+                paint_wash(ctx, p.rect);
             }
         }
         Some(DropTarget::Detach { .. }) | None => {}
     }
-    egui::Area::new(Id::unique("tab_drag_ghost"))
-        .order(Order::Tooltip)
-        .fixed_pos(pos + vec2(14.0, 16.0))
-        .interactable(false)
-        .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(theme::bg_raised())
-                .stroke(Stroke::new(1.0, accent))
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new(&drag.title).color(theme::text()));
-                    if matches!(target, Some(DropTarget::Detach { .. })) {
-                        ui.label(
-                            egui::RichText::new(crate::i18n::t().windows.tab_drop_new_window)
-                                .small()
-                                .color(theme::text_muted()),
-                        );
-                    }
-                });
-        });
+    let subtitle = matches!(target, Some(DropTarget::Detach { .. }))
+        .then_some(crate::i18n::t().windows.tab_drop_new_window);
+    paint_ghost(ctx, "tab_drag_ghost", pos, &drag.title, subtitle);
 }
 
 /// Cancels a drag on Esc before any shortcut sees the key (Find's bar, a modal) and uses it up.
@@ -212,8 +244,9 @@ pub fn cancel_on_escape(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Follows a drag already started: shows where it would land, and on release drops it there
-/// (or lets it go when it was cancelled or lands nowhere). `panes` is what the frame drew.
-pub fn drive(app: &mut App, ctx: &egui::Context, mut panes: Vec<PaneGeom>) {
+/// (or lets it go when it was cancelled or lands nowhere). `panes` is what the frame drew,
+/// sorted back to front by `sort_by_layer`.
+pub fn drive(app: &mut App, ctx: &egui::Context, panes: &[PaneGeom]) {
     let Some(drag) = app.tab_drag.clone() else {
         return;
     };
@@ -231,16 +264,11 @@ pub fn drive(app: &mut App, ctx: &egui::Context, mut panes: Vec<PaneGeom>) {
         app.tab_drag = None;
         return;
     }
-    let layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
-    panes.sort_by_key(|p| {
-        let layer = LayerId::new(Order::Middle, super::pane_win_id(p.id));
-        layers.iter().position(|l| *l == layer)
-    });
     let pos = ctx.pointer_latest_pos();
-    let target = pos.and_then(|p| hit_test(p, drag.from, &panes));
+    let target = pos.and_then(|p| hit_test(p, drag.from, panes));
     if down {
         if let Some(pos) = pos {
-            paint(ctx, &drag, target, &panes, pos);
+            paint(ctx, &drag, target, panes, pos);
         }
         ctx.request_repaint();
         return;

@@ -11,17 +11,6 @@ fn shader_window(owner: ShaderOwner) -> Option<WindowKind> {
     }
 }
 
-/// The window under `pointer`, else `fallback`.
-pub(super) fn drop_target<T: Copy>(
-    pointer: Option<egui::Pos2>,
-    rects: &[(T, egui::Rect)],
-    fallback: Option<T>,
-) -> Option<T> {
-    pointer
-        .and_then(|p| rects.iter().find(|(_, r)| r.contains(p)).map(|(id, _)| *id))
-        .or(fallback)
-}
-
 impl eframe::App for App {
     /// Drains the bridge and runs timers; no painting here.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -258,6 +247,11 @@ impl App {
         self.media.canvases.live.release_if_unfocused(ctx);
         self.guard_close(ctx);
         crate::workspace::tab_drag::cancel_on_escape(self, ctx);
+        crate::workspace::file_drag::cancel_on_escape(self, ctx);
+        if self.view != View::Workspace {
+            self.file_drag = None;
+            self.pane_geoms.clear();
+        }
         self.handle_shortcuts(ctx);
         self.handle_drops(ctx);
         self.reload_config(ctx);
@@ -332,9 +326,9 @@ impl App {
         }
     }
 
-    /// Files dropped on the window become mentions in a session's input. macOS reports no
-    /// pointer position while a file is dragged in, so the target falls back to the focused
-    /// (or only) session.
+    /// Files dropped on the window become mentions in a chat's input. macOS reports no pointer
+    /// position while a file is dragged in, so the target falls back to the focused (or only)
+    /// chat.
     pub(super) fn handle_drops(&mut self, ctx: &egui::Context) {
         let (dropped, pointer): (Vec<PathBuf>, _) = ctx.input(|i| {
             let files = i.raw.dropped_files.iter();
@@ -346,57 +340,36 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        let target = if self.view == View::Workspace {
-            // Build z-ordered rects across all open Session and MultiSession windows so a drop over
-            // a MultiSession is never hijacked by a focused standalone session.
-            let rects: Vec<(WindowKind, egui::Rect)> = self
-                .layout
-                .panes
-                .iter()
-                .rev()
-                .filter(|p| !p.collapsed)
-                .filter_map(|p| Some((p.active_tab()?, p.window_rect?)))
-                .filter(|(k, _)| matches!(k, WindowKind::Session(_) | WindowKind::MultiSession(_)))
-                .collect();
-            let chat_windows: Vec<WindowKind> = self
-                .layout
-                .all_kinds()
-                .filter(|k| matches!(k, WindowKind::Session(_) | WindowKind::MultiSession(_)))
-                .collect();
-            let only = (chat_windows.len() == 1).then(|| chat_windows[0]);
-            let fallback = self
-                .focused_session()
-                .map(WindowKind::Session)
-                .or_else(|| self.focused_multi_session().map(WindowKind::MultiSession))
-                .or(only);
-            drop_target(pointer, &rects, fallback)
-        } else {
-            None
-        };
-        match target {
-            Some(WindowKind::Session(id)) => {
-                if let Some(vm) = self.sessions.get_mut(&id) {
-                    composer::insert_mentions(vm, &dropped);
+        if self.view == View::Workspace {
+            let fallback = self.os_drop_fallback();
+            let hit = crate::workspace::file_drag::os_drop_target(
+                pointer,
+                &self.pane_geoms,
+                &self.layout,
+                fallback,
+            );
+            if let Some(hit) = hit {
+                if self.attach_paths_to(hit.target, &dropped) {
                     return;
                 }
             }
-            Some(WindowKind::MultiSession(mid)) => {
-                if let Some(mvm) = self.multi_sessions.get_mut(&mid) {
-                    let before = mvm.input.len();
-                    let rejected =
-                        crate::chat::composer::append_mentions(&mut mvm.input, &mvm.cwd, &dropped);
-                    if mvm.input.len() > before {
-                        mvm.focus_input = true;
-                    }
-                    if let Some(msg) = rejected {
-                        mvm.attach_note = Some((msg, std::time::Instant::now()));
-                    }
-                    return;
-                }
-            }
-            _ => {}
         }
         self.warn(crate::i18n::t().app.warn_drop_files);
+    }
+
+    /// The chat an OS file drop goes to when the pointer says nothing: the focused session,
+    /// then a focused multi-session, then the only open chat window.
+    pub(crate) fn os_drop_fallback(&self) -> Option<WindowKind> {
+        let chat_windows: Vec<WindowKind> = self
+            .layout
+            .all_kinds()
+            .filter(|k| matches!(k, WindowKind::Session(_) | WindowKind::MultiSession(_)))
+            .collect();
+        let only = (chat_windows.len() == 1).then(|| chat_windows[0]);
+        self.focused_session()
+            .map(WindowKind::Session)
+            .or_else(|| self.focused_multi_session().map(WindowKind::MultiSession))
+            .or(only)
     }
 
     /// True while startup is still waiting to know whether a saved window or initial-workspace

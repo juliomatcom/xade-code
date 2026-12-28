@@ -85,6 +85,11 @@ pub enum TreeAction {
     Rename(PathBuf),
     /// Ask before moving to the Trash.
     Delete(PathBuf),
+    /// Start dragging this file or folder onto a chat's composer.
+    DragStart {
+        path: PathBuf,
+        name: String,
+    },
 }
 
 /// A folder is expanded exactly when it has a node.
@@ -562,8 +567,9 @@ pub fn paint_row(
     highlighted: bool,
     badge: Option<(&str, egui::Color32)>,
     scroll_to: bool,
+    sense: Sense,
 ) -> egui::Response {
-    let (rect, resp) = row_rect(ui, Sense::click());
+    let (rect, resp) = row_rect(ui, sense);
     if scroll_to {
         resp.scroll_to_me(Some(egui::Align::Center));
     }
@@ -637,11 +643,30 @@ fn row(
         theme::text()
     };
     let dir = e.kind.is_dir().then_some(open);
-    let resp = paint_row(ui, depth, &e.name, dir, color, highlighted, None, scroll_to);
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(&e.name);
+    let resp = paint_row(
+        ui,
+        depth,
+        &e.name,
+        dir,
+        color,
+        highlighted,
+        None,
+        scroll_to,
+        Sense::click_and_drag(),
+    );
     let mut action = None;
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        action = Some(TreeAction::DragStart {
+            path: e.path.clone(),
+            name: e.name.clone(),
+        });
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = if resp.dragged() {
+        resp
+    } else {
+        resp.on_hover_text(&e.name)
+    };
     resp.context_menu(|ui| {
         if !e.kind.is_dir() {
             if ui
@@ -996,6 +1021,108 @@ mod tests {
         frame(vec![button(true)]);
         let out = frame(vec![button(false)]);
         assert_eq!(out, vec![TreeAction::Open(file.path)]);
+    }
+
+    /// Moving past the drag threshold on a row starts a file drag, not an open.
+    #[test]
+    fn dragging_a_file_row_emits_drag_start() {
+        let mut tree = FileTree::default();
+        let root = PathBuf::from("/r");
+        tree.toggle(&root);
+        let file = entry("a.txt", Kind::File);
+        tree.loaded(
+            &root,
+            Ok(Listing {
+                entries: vec![file.clone()],
+                more: 0,
+            }),
+        );
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            let mut full = ctx.run_ui(input, |ui| {
+                show(ui, &tree, &root, 0, None, None, &mut out);
+            });
+            full.textures_delta.clear();
+            out
+        };
+        let pos = egui::pos2(40.0, 8.0);
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(pos, true)]);
+        let mut out = Vec::new();
+        for step in 1..=3 {
+            let at = pos + egui::vec2(20.0 * step as f32, 0.0);
+            out.extend(frame(vec![egui::Event::PointerMoved(at)]));
+        }
+        let end = pos + egui::vec2(60.0, 0.0);
+        out.extend(frame(vec![button(end, false)]));
+        assert_eq!(
+            out,
+            vec![TreeAction::DragStart {
+                path: file.path,
+                name: file.name,
+            }]
+        );
+    }
+
+    /// A plain click on a folder row still toggles it.
+    #[test]
+    fn clicking_a_folder_row_emits_toggle() {
+        let mut tree = FileTree::default();
+        let root = PathBuf::from("/r");
+        tree.toggle(&root);
+        let dir = entry("sub", Kind::Dir);
+        tree.loaded(
+            &root,
+            Ok(Listing {
+                entries: vec![dir.clone()],
+                more: 0,
+            }),
+        );
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            let mut full = ctx.run_ui(input, |ui| {
+                show(ui, &tree, &root, 0, None, None, &mut out);
+            });
+            full.textures_delta.clear();
+            out
+        };
+        let pos = egui::pos2(40.0, 8.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        let out = frame(vec![button(false)]);
+        assert_eq!(out, vec![TreeAction::Toggle(dir.path)]);
     }
 
     #[test]

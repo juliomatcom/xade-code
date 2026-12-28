@@ -212,6 +212,77 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
 }
 
 #[test]
+fn escape_cancels_a_sidebar_file_drag_and_home_keeps_none() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let path = dir.join("a.rs");
+    let action = || TreeAction::DragStart {
+        path: path.clone(),
+        name: "a.rs".into(),
+    };
+    app.tree_action(action());
+    assert!(
+        app.file_drag.is_none(),
+        "dragging a sidebar row on Home starts nothing"
+    );
+    app.view = View::Workspace;
+    app.tree_action(action());
+    assert_eq!(
+        app.file_drag,
+        Some(crate::workspace::file_drag::FileDrag {
+            path,
+            name: "a.rs".into(),
+        })
+    );
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    ctx.run_pass(raw, |ctx| app.update(ctx))
+        .drop_without_applying_deltas();
+    assert!(app.file_drag.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leaving_the_workspace_view_clears_a_file_drag_and_pane_geometries() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut App| {
+        ctx.run_pass(egui::RawInput::default(), |ctx| app.update(ctx))
+            .drop_without_applying_deltas();
+    };
+    app.view = View::Workspace;
+    app.file_drag = Some(crate::workspace::file_drag::FileDrag {
+        path: dir.join("a.rs"),
+        name: "a.rs".into(),
+    });
+    app.pane_geoms.push(crate::workspace::tab_drag::PaneGeom {
+        id: PaneId(0),
+        rect: egui::Rect::NOTHING,
+        bar: egui::Rect::NOTHING,
+        collapsed: false,
+        tab_rects: Vec::new(),
+        tabs: 0,
+    });
+    frame(&mut app);
+    assert!(app.file_drag.is_some(), "still dragging in the workspace");
+    app.view = View::Home;
+    frame(&mut app);
+    assert!(app.file_drag.is_none());
+    assert!(app.pane_geoms.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unchanged_editor_poll_is_silent_and_a_changed_file_reloads() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);

@@ -1289,3 +1289,179 @@ fn sidebar_splitter_drag_resizes_and_retiles_immediately_without_debounce() {
     frame(&mut app, vec![button(egui::pos2(0.0, target.y), false)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Presses and releases the primary button at `target` while a file is being dragged.
+fn drag_file_to(ctx: &egui::Context, app: &mut App, screen: Rect, target: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    workspace_frame(
+        ctx,
+        app,
+        screen,
+        vec![egui::Event::PointerMoved(target), button(true)],
+    );
+    workspace_frame(ctx, app, screen, vec![button(false)]);
+}
+
+#[test]
+fn dropping_a_sidebar_file_on_an_inactive_session_tab_activates_and_expands_it() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let (mut app, dir) = test_app(&rt, &ctx);
+    app.view = crate::app::View::Workspace;
+    let mut session = vm();
+    let id = session.session.id;
+    session.cwd = dir.clone();
+    app.sessions.insert(id, session);
+    let editor = app.editors.create(None, "editor".into());
+    let pane_id = app.layout.add_tab(WindowKind::Editor(editor));
+    app.layout.add_tab(WindowKind::Session(id));
+    app.layout.focus_tab_index(pane_id, 0);
+    run_workspace(&ctx, &mut app, screen, 6);
+    // Collapse the pane after the tiling frame settles so it stays collapsed.
+    app.layout.pane_mut(pane_id).unwrap().collapsed = true;
+    app.layout.pane_mut(pane_id).unwrap().active = 0;
+    run_workspace(&ctx, &mut app, screen, 4);
+    let geom = app
+        .pane_geoms
+        .iter()
+        .find(|p| p.id == pane_id)
+        .expect("the pane was drawn");
+    assert!(geom.collapsed);
+    let session_idx = app
+        .layout
+        .pane(pane_id)
+        .unwrap()
+        .tabs
+        .iter()
+        .position(|k| *k == WindowKind::Session(id))
+        .expect("session tab");
+    let tab_rect = geom
+        .tab_rects
+        .iter()
+        .find(|(i, _)| *i == session_idx)
+        .expect("session tab drawn")
+        .1;
+    let file = dir.join("a.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.tree_action(crate::workspace::file_tree::TreeAction::DragStart {
+        path: file,
+        name: "a.rs".into(),
+    });
+    drag_file_to(&ctx, &mut app, screen, tab_rect.center());
+    let pane = app.layout.pane(pane_id).unwrap();
+    assert_eq!(pane.active_tab(), Some(WindowKind::Session(id)));
+    assert!(!pane.collapsed);
+    assert_eq!(app.sessions[&id].input, "draft #a.rs ");
+    assert!(app.sessions[&id].focus_input);
+    assert!(app.file_drag.is_none());
+    assert!(app.warning_text().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dropping_a_sidebar_file_on_a_multi_session_pane_appends_a_mention() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let (mut app, dir) = test_app(&rt, &ctx);
+    app.view = crate::app::View::Workspace;
+    let mut member = vm();
+    let member_id = member.session.id;
+    member.cwd = dir.clone();
+    app.sessions.insert(member_id, member);
+    let now = OffsetDateTime::now_utc();
+    let mid = xade_core::MultiSessionId::new();
+    let multi = xade_core::MultiSession {
+        id: mid,
+        workspace_id: WorkspaceId::new(),
+        title: "team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+    };
+    app.multi_sessions.insert(
+        mid,
+        crate::windows::multi::MultiSessionVm::new(multi, dir.clone(), vec![member_id], Vec::new()),
+    );
+    app.layout.add_tab(WindowKind::MultiSession(mid));
+    run_workspace(&ctx, &mut app, screen, 6);
+    let target = app
+        .pane_geoms
+        .iter()
+        .find(|p| p.rect.contains(egui::pos2(100.0, 100.0)))
+        .expect("the pane was drawn")
+        .rect
+        .center();
+    let file = dir.join("b.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.tree_action(crate::workspace::file_tree::TreeAction::DragStart {
+        path: file,
+        name: "b.rs".into(),
+    });
+    drag_file_to(&ctx, &mut app, screen, target);
+    assert_eq!(app.multi_sessions[&mid].input, "#b.rs ");
+    assert!(app.multi_sessions[&mid].focus_input);
+    assert!(app.file_drag.is_none());
+    assert!(app.warning_text().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn releasing_a_sidebar_file_drag_off_target_does_nothing_and_does_not_warn() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let ctx = egui::Context::default();
+    crate::settings::theme::apply(&ctx);
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let (mut app, dir) = test_app(&rt, &ctx);
+    app.view = crate::app::View::Workspace;
+    let (s1, s2) = (vm(), vm());
+    let (id1, id2) = (s1.session.id, s2.session.id);
+    app.sessions.insert(id1, s1);
+    app.sessions.insert(id2, s2);
+    app.layout.add_tab(WindowKind::Session(id1));
+    app.layout
+        .open_in_new_window(WindowKind::Session(id2), Some(SplitDir::Right));
+    run_workspace(&ctx, &mut app, screen, 6);
+    let left = app
+        .pane_geoms
+        .iter()
+        .find(|p| p.rect.contains(egui::pos2(100.0, 100.0)))
+        .expect("left pane")
+        .rect;
+    let right = app
+        .pane_geoms
+        .iter()
+        .find(|p| p.rect.contains(egui::pos2(1200.0, 100.0)))
+        .expect("right pane")
+        .rect;
+    assert!(left.right() < right.left(), "a gap between panes");
+    let gap = egui::pos2((left.right() + right.left()) * 0.5, left.center().y);
+    let file = dir.join("a.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.tree_action(crate::workspace::file_tree::TreeAction::DragStart {
+        path: file.clone(),
+        name: "a.rs".into(),
+    });
+    drag_file_to(&ctx, &mut app, screen, gap);
+    assert!(app.file_drag.is_none());
+    assert_eq!(app.sessions[&id1].input, "draft");
+    assert_eq!(app.sessions[&id2].input, "draft");
+    assert!(app.warning_text().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
