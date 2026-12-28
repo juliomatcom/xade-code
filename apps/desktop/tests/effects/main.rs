@@ -371,11 +371,19 @@ fn short_messages_without_containers_lie_on_the_right() {
     x.write_where(w.multi_tab_team, "say hello");
     x.press(Modifiers::COMMAND, Key::Enter);
     x.settle();
-    // It reaches the feed through the store.
+    // The models then answer each other, which scrolls the message out of sight: go back up.
     let started = Instant::now();
-    let mut team = ends(&mut x, "right-team");
+    let mut team = Vec::new();
     while team.is_empty() && started.elapsed() < LIMIT {
         std::thread::sleep(Duration::from_millis(20));
+        x.ui.event(egui::Event::PointerMoved(egui::pos2(780.0, 350.0)));
+        x.ui.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 10_000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
         x.settle();
         team = ends(&mut x, "right-team");
     }
@@ -625,8 +633,10 @@ fn stars_show_behind_the_whole_app_but_not_the_message_box() {
 }
 
 /// Effects are timed on the user's screen, and one too slow for it is not shown: no animation at
-/// all. Blood once was, on a large screen.
+/// all. Blood once was, on a large screen. Run by hand, with a graphics card that draws with Vulkan:
+/// `cargo test -p xade --test effects --locked -- --ignored blood_moves_on_a_large_screen`
 #[test]
+#[ignore = "times an effect on a real graphics card"]
 fn blood_moves_on_a_large_screen() {
     // Alone, as the others keep the graphics card busy.
     let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
@@ -638,10 +648,6 @@ fn blood_moves_on_a_large_screen() {
         r#"{"theme_mode":"blood","animations_3d":false}"#,
         |_| {},
     );
-    // CI has no graphics card.
-    if std::env::var_os("CI").is_some() {
-        xade::allow_slow_effects();
-    }
     x.ui.set_pixels_per_point(2.0);
     let screen = x.ui.input_mut().viewports.entry(egui::ViewportId::ROOT);
     screen.or_default().monitor_size = Some(egui::vec2(3337.0, 1397.0));
