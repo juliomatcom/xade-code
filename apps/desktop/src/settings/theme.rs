@@ -109,6 +109,17 @@ pub fn active_fill() -> Color32 {
     }
 }
 
+/// The fill and outline of a selected button in the bars: the theme's own color for it with no
+/// outline, or else `fill` and `outline`.
+pub fn selected_button(fill: Color32, outline: Color32) -> (Color32, Stroke) {
+    let own = bg_button_selected();
+    if own.a() > 0 {
+        (own, Stroke::NONE)
+    } else {
+        (fill, Stroke::new(1.0, outline))
+    }
+}
+
 /// One sRGB channel as linear light, for WCAG luminance.
 pub(crate) fn linear_channel(v: u8) -> f32 {
     let v = f32::from(v) / 255.0;
@@ -304,6 +315,7 @@ const BLOOD: &[(&str, &str)] = &[
     ("bg_card", "#1c1c1c"),
     ("bg_hover", "#222222"),
     ("bg_button", "#191816"),
+    ("bg_button_selected", "#7d1526"),
     ("bg_terminal", "#0a0a0a"),
     ("border", "#262626"),
     ("border_strong", "#505050"),
@@ -573,6 +585,8 @@ palette! {
     bg_hover = "#26272c", "#dde1e6";
     /// Fill of a chip-like button at rest (dropdown triggers, toggles).
     bg_button = "#1d1e22", "#ffffff";
+    /// The selected button of the top bar and the sidebar; clear for the neutral lift each has.
+    bg_button_selected = "#00000000", "#00000000";
     /// The active tab pill and the selected segment of a segmented control: a lift over whatever
     /// it sits on.
     bg_active = "#ffffff14", "#ffffff";
@@ -701,6 +715,12 @@ pub const WARN_STOP_CLASS: ClassName = ClassName::from_static("xade::warn_stop")
 /// on hover.
 pub const SECONDARY_CLASS: ClassName = ClassName::from_static("xade::secondary");
 
+/// Class of a pill button (`controls::pill_button`), made to the measure of a badge.
+pub const PILL_CLASS: ClassName = ClassName::from_static("xade::pill");
+
+/// Inside every badge and pill button.
+pub const PILL_PADDING: egui::Vec2 = egui::vec2(8.0, 2.0);
+
 /// Class of a button with its own fill: no outline at rest, a stronger outline on hover and press.
 pub const TINTED_CLASS: ClassName = ClassName::from_static("xade::tinted");
 
@@ -773,6 +793,15 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
         }
         if !in_menu {
             frame.corner_radius = CornerRadius::same(BUTTON_RADIUS);
+        }
+        if args.classes.has_class(PILL_CLASS.as_str()) {
+            style.atom_layout.min_size = egui::Vec2::ZERO;
+            style.atom_layout.text_style =
+                egui::widget_style::TextVisuals::new(args.style, TextStyle::Small, text_muted());
+            let frame = &mut style.atom_layout.frame;
+            frame.inner_margin = PILL_PADDING.into();
+            frame.corner_radius = CornerRadius::same(CHIP_RADIUS);
+            return style;
         }
         if args.classes.has_class(STOP_CLASS.as_str()) {
             frame.stroke.color = if idle {

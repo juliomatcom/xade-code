@@ -4,6 +4,7 @@ pub mod attach;
 pub mod canvas;
 pub mod changes_summary;
 pub mod checks;
+pub mod column;
 pub mod composer;
 pub mod conversation;
 pub mod media;

@@ -278,9 +278,11 @@ pub fn show(
                 if awaiting {
                     review = ui
                         .add(
-                            egui::Button::new(icons::with(icons::REVIEW, t.tool_review))
-                                .small()
-                                .wrap(),
+                            crate::ui::controls::pill_button(icons::with(
+                                icons::REVIEW,
+                                t.tool_review,
+                            ))
+                            .wrap(),
                         )
                         .clicked();
                 }
@@ -305,7 +307,11 @@ pub fn show(
                 };
                 let lang = output_lang(name, input);
                 markdown(ui, cache, (id, "out"), &fenced(lang, shown));
-                if cut && ui.small_button(t.tool_show_all).clicked() {
+                if cut
+                    && ui
+                        .add(crate::ui::controls::pill_button(t.tool_show_all))
+                        .clicked()
+                {
                     ui.data_mut(|d| d.insert_temp(all_id, true));
                 }
             });

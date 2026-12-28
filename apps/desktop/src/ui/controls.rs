@@ -476,8 +476,10 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
             egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, *label)
         });
         let is_selected = i == selected;
+        let (selected_fill, outline) =
+            theme::selected_button(theme::glass(theme::bg_hover()), theme::border_strong());
         let fill = if is_selected {
-            theme::glass(theme::bg_hover())
+            selected_fill
         } else if resp.hovered() {
             theme::bg_hover()
         } else {
@@ -487,12 +489,7 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
             painter.rect_filled(segment, segment_radius, fill);
         }
         if is_selected {
-            painter.rect_stroke(
-                segment,
-                segment_radius,
-                egui::Stroke::new(1.0, theme::border_strong()),
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_stroke(segment, segment_radius, outline, egui::StrokeKind::Inside);
         }
         if resp.has_focus() {
             painter.rect_stroke(
@@ -528,15 +525,48 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
 /// Corner radius of every badge.
 pub const BADGE_RADIUS: u8 = theme::CHIP_RADIUS;
 
+/// The one look of every badge: a small tinted pill, with an `outline` or none. Its size is that of
+/// a [`pill_button`].
+fn pill(ui: &mut egui::Ui, text: RichText, color: egui::Color32, outline: bool) {
+    let (fill, line) = if outline { (0.16, 0.45) } else { (0.14, 0.0) };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(fill))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(line)))
+        .corner_radius(BADGE_RADIUS)
+        .inner_margin(theme::PILL_PADDING)
+        .show(ui, |ui| {
+            ui.label(text.small().color(color));
+        });
+}
+
+/// How wide a pill with `text` in it is.
+pub fn pill_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, theme::text_muted());
+    galley.size().x + 2.0 * (theme::PILL_PADDING.x + 1.0)
+}
+
+/// How tall every pill is.
+pub fn pill_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Small) + 2.0 * (theme::PILL_PADDING.y + 1.0)
+}
+
 /// A small tinted, borderless pill, like the session origin badge.
 pub fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.14))
-        .corner_radius(BADGE_RADIUS)
-        .inner_margin(egui::Margin::symmetric(6, 0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(color));
-        });
+    pill(ui, RichText::new(text), color, false);
+}
+
+/// The same with an outline, for what stands out among badges.
+pub fn outlined_badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    pill(ui, RichText::new(text), color, true);
+}
+
+/// The one small button that goes along with text: neutral, and as tall as a badge.
+pub fn pill_button<'a>(text: impl Into<String>) -> egui::Button<'a> {
+    // Its own color, or that of the text around it would win.
+    egui::Button::new(RichText::new(text).color(theme::text_muted())).with_class(theme::PILL_CLASS)
 }
 
 /// A padded pill showing how a prompt reached a busy member.
@@ -546,14 +576,17 @@ pub fn delivery_badge(ui: &mut egui::Ui, delivery: xade_core::Delivery) {
         xade_core::Delivery::Queued => (tc.bubble_queued, theme::text_muted()),
         xade_core::Delivery::Steered => (tc.bubble_steering, theme::warn()),
     };
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.16))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
-        .corner_radius(theme::CHIP_RADIUS)
-        .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label).small().strong().color(color));
-        });
+    pill(ui, RichText::new(label).strong(), color, true);
+}
+
+/// About how wide a [`delivery_badge`] or a [`queued_steer_pill`] is.
+pub fn delivery_badge_width(ui: &egui::Ui) -> f32 {
+    let tc = &crate::i18n::t().chat;
+    let labels = [tc.bubble_queued, tc.bubble_steering, tc.composer_steer];
+    labels
+        .map(|l| pill_width(ui, l))
+        .into_iter()
+        .fold(0.0, f32::max)
 }
 
 /// A padded pill for a waiting Team feed message: it reads "Queued" at rest like
@@ -571,7 +604,7 @@ pub fn queued_steer_pill(ui: &mut egui::Ui) -> bool {
         .painter()
         .layout_no_wrap(tc.composer_steer.to_owned(), font, hover_color);
     let text_size = rest_galley.size().max(hover_galley.size());
-    let margin = egui::vec2(8.0, 2.0);
+    let margin = theme::PILL_PADDING;
     let border = 1.0;
     let size = text_size + 2.0 * (margin + egui::vec2(border, border));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -609,6 +642,34 @@ pub fn header_badge(ui: &mut egui::Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_badge_and_pill_button_has_the_same_size() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut sizes = Vec::new();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            sizes.clear();
+            let color = theme::text_muted();
+            let size = |ui: &mut egui::Ui, add: &dyn Fn(&mut egui::Ui)| {
+                let drawn = ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    ui.scope(|ui| add(ui)).response.rect.size()
+                });
+                drawn.inner
+            };
+            sizes.push(size(ui, &|ui| badge(ui, "Queued", color)));
+            sizes.push(size(ui, &|ui| outlined_badge(ui, "Queued", color)));
+            sizes.push(size(ui, &|ui| {
+                ui.add(pill_button("Queued"));
+            }));
+            sizes.push(egui::vec2(pill_width(ui, "Queued"), pill_height(ui)));
+        });
+        out.drop_without_applying_deltas();
+        for size in &sizes {
+            assert!((*size - sizes[0]).abs().max_elem() < 1.0, "{sizes:?}");
+        }
+    }
 
     #[test]
     fn the_message_box_border_shows_focus_without_changing_size() {

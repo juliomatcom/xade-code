@@ -165,13 +165,9 @@ fn sidebar_tab_pill(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
             egui::WidgetInfo::selected(egui::Role::Button, true, i == selected, label.as_str())
         });
         if i == selected {
-            painter.rect_filled(segment, radius, theme::active_fill());
-            painter.rect_stroke(
-                segment,
-                radius,
-                egui::Stroke::new(1.0, theme::border()),
-                egui::StrokeKind::Inside,
-            );
+            let (fill, outline) = theme::selected_button(theme::active_fill(), theme::border());
+            painter.rect_filled(segment, radius, fill);
+            painter.rect_stroke(segment, radius, outline, egui::StrokeKind::Inside);
         } else if resp.hovered() {
             painter.rect_filled(segment, radius, theme::bg_hover());
         }

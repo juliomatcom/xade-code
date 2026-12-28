@@ -275,15 +275,31 @@ fn a_theme_removes_the_message_containers() {
         x.press(Modifiers::NONE, Key::Enter);
         x.settle();
         let image = picture(&mut x, "containers");
+        let input_rect =
+            x.ui.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+                .next()
+                .unwrap()
+                .rect();
         // The messages, below the title of the chat.
         let chat = image.enumerate_pixels();
         let chat = chat.filter(|(x, y, _)| *x > 290 && (130..620).contains(y));
-        let (mut boxed, mut text) = (0, None);
-        for (x, _, p) in chat {
-            boxed += usize::from(p[2] > 150 && p[0] < 40 && p[1] < 40);
+        let (mut boxed, mut text, mut right) = (0, None, 0);
+        let (mut top, mut bottom) = (u32::MAX, 0);
+        for (x, y, p) in chat {
+            if p[2] > 150 && p[0] < 40 && p[1] < 40 {
+                boxed += 1;
+                right = right.max(x);
+            }
             if p[1] > 200 && p[0] < 60 {
                 text = Some(text.map_or(x, |left: u32| left.min(x)));
+                (top, bottom) = (top.min(y), bottom.max(y));
             }
+        }
+        assert!(bottom - top < 20, "more than one line: {top} to {bottom}");
+        if boxed > 0 {
+            // Messages and the message box, which has a margin, end at the same place.
+            let input = input_rect.right() + 14.0;
+            assert!((right as f32 - input).abs() < 6.0, "{right} {input}");
         }
         (boxed, text.unwrap())
     };
@@ -291,7 +307,122 @@ fn a_theme_removes_the_message_containers() {
     assert!(boxed > 5000 && left < 600, "{boxed} {left}");
     // As Blood is: a short message lies on the right, as nothing else shows that it is there.
     let (boxed, left) = drawn("");
-    assert!(boxed == 0 && left > 1100, "{boxed} {left}");
+    assert!(boxed == 0 && left > 1000, "{boxed} {left}");
+}
+
+/// Without its box, only its place tells that a message is the user's: a short one lies on the
+/// right, also with a badge, over several lines and in a team.
+#[test]
+fn short_messages_without_containers_lie_on_the_right() {
+    // Alone, as the colors it sets are the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    let theme = r##"{"background_image":null,"effect":null,"text_user":"#00ff00"}"##;
+    // Where every line of the user's text ends, from the top.
+    let ends = |x: &mut Xade, name: &str| {
+        let image = picture(x, name);
+        let green = |p: &image::Rgba<u8>| p[1] > 150 && p[0] < 60 && p[2] < 60;
+        let mut ends: Vec<u32> = Vec::new();
+        let mut last = 0;
+        for y in 130..620 {
+            let row = (290..1260).filter(|x| green(image.get_pixel(*x, y)));
+            let Some(end) = row.max() else { continue };
+            match ends.last_mut() {
+                Some(line) if y < last + 4 => *line = end.max(*line),
+                _ => ends.push(end),
+            }
+            last = y;
+        }
+        ends
+    };
+    let mut x = start_with(theme);
+    // Answered over a second and a half, so the next two wait in the queue.
+    x.write(fake_provider::RATE_PROMPT);
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    x.write("make the buttons follow the theme");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    x.write("- one\n- two\n- three");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    let stop = xade::i18n::EN.chat.composer_stop;
+    x.wait_for("all three turns", |ui| {
+        ui.query_all_by_label_contains("Echo: - one")
+            .next()
+            .is_some()
+            && ui.query_by_label(stop).is_none()
+    });
+    x.settle();
+    let single = ends(&mut x, "right-single");
+    // The last one shows two of its lines; the button under them is not in the user's color.
+    assert_eq!(single.len(), 4, "{single:?}");
+    assert!(single.iter().all(|end| *end > 1000), "{single:?}");
+
+    let w = &xade::i18n::EN.windows;
+    let mut x = start_with(theme);
+    x.ui.get_by_label(w.top_multi).click();
+    x.settle();
+    x.ui.get_by_label(w.mm_start).click();
+    x.wait_for("the team", |ui| {
+        ui.query_by_label(w.multi_tab_team).is_some()
+    });
+    x.write_where(w.multi_tab_team, "say hello");
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.settle();
+    let team = ends(&mut x, "right-team");
+    assert_eq!(team.len(), 1, "{team:?}");
+    assert!(team[0] > 1000, "{team:?}");
+}
+
+/// The room for the pictures of a message counts wherever they are named: on a line of their own,
+/// which is no heading, and on a line that is still folded away.
+#[test]
+fn messages_with_pictures_without_containers_lie_on_the_right() {
+    // Alone, as the colors it sets are the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    let theme = r##"{"background_image":null,"effect":null,"text_user":"#00ff00"}"##;
+    for (name, text) in [
+        ("pictures-short", "look\n#gone.png here"),
+        ("pictures-folded", "look\nhere\n#gone.png and here"),
+    ] {
+        let mut x = start_with(theme);
+        x.write(text);
+        x.press(Modifiers::NONE, Key::Enter);
+        x.settle();
+        let image = picture(&mut x, name);
+        let left = image
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                *x > 290 && (130..620).contains(y) && p[1] > 150 && p[0] < 60 && p[2] < 60
+            })
+            .map(|(x, _, _)| x)
+            .min()
+            .unwrap();
+        // As wide as the pictures: not the whole column, and not only the few words.
+        assert!((700..900).contains(&left), "{name}: {left}");
+    }
+}
+
+/// The selected buttons of the bars take their color from the theme in `settings.json`.
+#[test]
+fn a_theme_colors_the_selected_buttons() {
+    // Alone, as the colors it sets are the whole process's.
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    let colored = |own: &str| {
+        let theme = format!(r#"{{"background_image":null,"effect":null{own}}}"#);
+        let mut x = start_with(&theme);
+        x.settle();
+        let image = picture(&mut x, "buttons");
+        // Session, Workspace and, in the sidebar, Sessions.
+        [(195..290, 8..36), (610..730, 8..36), (24..120, 60..86)].map(|(xs, ys)| {
+            let all = image.enumerate_pixels();
+            all.filter(|(x, y, p)| xs.contains(x) && ys.contains(y) && p.0 == [0, 0, 200, 255])
+                .count()
+        })
+    };
+    let own = colored(r##","bg_button_selected":"#0000c8""##);
+    assert!(own.iter().all(|n| *n > 500), "{own:?}");
+    assert_eq!(colored(""), [0; 3]);
 }
 
 /// A terminal lets the heart through as it did the picture, also in a theme with no picture.

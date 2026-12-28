@@ -5084,3 +5084,19 @@ fn playing_a_check_keeps_the_triggered_by_footer() {
         "Play leaves the turn's footer time alone"
     );
 }
+
+#[test]
+fn an_attached_path_is_no_heading() {
+    for heading in ["# One", "  ###### Six", "##", "#\tTab"] {
+        assert!(bubble::is_heading(heading), "{heading:?}");
+    }
+    for other in [
+        "#shot.png",
+        "#\"my shot.png\"",
+        "####### Seven",
+        "a # b",
+        "",
+    ] {
+        assert!(!bubble::is_heading(other), "{other:?}");
+    }
+}

@@ -713,6 +713,7 @@ fn color_desc(key: &str) -> &'static str {
         "bg_card" => "The result card at the end of a turn, and its files list.",
         "bg_hover" => "The fill under the pointer.",
         "bg_button" => "A button at rest.",
+        "bg_button_selected" => "The selected buttons of the top bar and the sidebar. Fully transparent for a neutral look.",
         "bg_code_inline" => "A faint fill behind inline code.",
         "bg_terminal" => "Tool and command cards, and code blocks in chat.",
         "border" => "Borders and dividers.",

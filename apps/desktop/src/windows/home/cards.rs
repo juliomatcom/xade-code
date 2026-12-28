@@ -407,14 +407,7 @@ pub(super) fn card_ui(
     };
     row(ui, badges, &mut |ui| {
         if card.multi_id().is_some() {
-            egui::Frame::new()
-                .fill(theme::bg_app())
-                .stroke(egui::Stroke::new(1.0, theme::accent()))
-                .corner_radius(crate::ui::controls::BADGE_RADIUS)
-                .inner_margin(egui::Margin::symmetric(5, 1))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(t.top_multi).small().color(theme::accent()));
-                });
+            crate::ui::controls::outlined_badge(ui, t.top_multi, theme::accent());
             if let Some(team) = card.team_id.and_then(|id| app.saved_team(id)) {
                 let mut label: String = team.name.chars().take(18).collect();
                 if label.len() < team.name.len() {

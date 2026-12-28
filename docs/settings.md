@@ -185,6 +185,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | `bg_card` | `#292a2d` | `#e4e5e6` | The result card at the end of a turn, and its files list. |
 | `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and your message bubbles (while `message_containers` is on); one step away from `bg_raised` and `bg_button`. |
 | `bg_button` | `#1d1e22` | `#ffffff` | Chip-like buttons and dropdowns at rest. |
+| `bg_button_selected` | `#00000000` | `#00000000` | The selected buttons of the top bar and the sidebar (Session, Workspace, Files). Fully transparent for a neutral look; a deep red in Blood. |
 | `bg_active` | `#ffffff14` | `#ffffff` | The active tab and the selected part of a segmented control: a lift over its background. |
 | `bg_code_inline` | `#ffffff12` | `#0000000f` | Faint fill behind inline code. |
 | `bg_terminal` | `#111214` | `#eceef1` | Tool and command cards and code blocks in the chat: darker than the window around them. |

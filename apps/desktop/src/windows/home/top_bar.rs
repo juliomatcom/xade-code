@@ -395,7 +395,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                     .add_enabled(
                         enabled,
                         egui::Button::new(icons::with(icons::NEW_SESSION, t.top_session))
-                            .fill(theme::active_fill())
+                            .fill(theme::selected_button(theme::active_fill(), theme::border()).0)
                             .with_class(theme::TINTED_CLASS)
                             .min_size(egui::vec2(0.0, inner_h)),
                     )

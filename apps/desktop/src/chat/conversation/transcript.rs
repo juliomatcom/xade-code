@@ -111,7 +111,7 @@ pub(super) fn estimate(m: &Message, grouped: bool, width: f32) -> f32 {
     match m.role {
         Role::User | Role::Assistant if !grouped => {
             let lines = m.content_text.len() as f32 / (width / 8.0).max(20.0);
-            (36.0 + lines * 18.0).clamp(44.0, 600.0)
+            (42.0 + lines * 18.0).clamp(50.0, 606.0)
         }
         _ => 34.0,
     }
@@ -179,29 +179,22 @@ pub(crate) fn with_time_and<R>(
             .clone()
     });
     if let Some((clock, full, _)) = labels {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        // As tall with the button as without, so the message stays where it is.
+        let line = egui::vec2(ui.available_width(), crate::ui::controls::pill_height(ui));
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(line, layout, |ui| {
+            ui.set_min_height(line.y);
             ui.add(egui::Label::new(
                 RichText::new(clock).small().color(theme::text_muted()),
             ))
             .on_hover_text(full);
             if let Some(rewind) = rewind {
                 let t = &crate::i18n::t().chat;
-                let label = RichText::new(crate::ui::icons::with(
-                    crate::ui::icons::REWIND,
-                    t.bubble_rewind,
-                ))
-                .small()
-                .color(theme::text_muted());
+                let label = crate::ui::icons::with(crate::ui::icons::REWIND, t.bubble_rewind);
                 let button = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
-                        // Small: as tall as its text, which this top-aligned line would otherwise
-                        // draw above the middle of a full-height button.
-                        ui.add(egui::Button::new(label).small())
-                            .on_hover_text(t.bubble_rewind_tip)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    })
-                    .inner;
+                    .add(crate::ui::controls::pill_button(label))
+                    .on_hover_text(t.bubble_rewind_tip)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 *rewind |= button.clicked();
             }
         });

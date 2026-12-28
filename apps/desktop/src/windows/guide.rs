@@ -282,7 +282,7 @@ fn command(ui: &mut egui::Ui, step: &str, text: &str) {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .small_button(icons::COPY)
+                            .add(crate::ui::controls::pill_button(icons::COPY))
                             .on_hover_text(crate::i18n::t().windows.guide_copy)
                             .clicked()
                         {

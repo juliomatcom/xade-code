@@ -258,6 +258,7 @@ fn highlight(font: &egui::FontId, plain: Color32, mode: Mode, lang: &str, code: 
 /// A fenced code block as the viewer draws one (a read-only text edit on `extreme_bg_color` with a
 /// copy button), from a cached highlight. When `find` is set (Markdown Preview), matches inside
 /// the code block are tinted and the current one is scrolled to on `jump`.
+#[allow(clippy::disallowed_methods)] // The copy icon has no frame, so it is no pill.
 fn code_view(ui: &mut egui::Ui, lang: &str, code: &str, find: Option<BlockFind<'_>>) {
     let mut text = code.strip_suffix('\n').unwrap_or(code);
     // The code font itself, not chat's inline one: its rows are taller, for prose lines.

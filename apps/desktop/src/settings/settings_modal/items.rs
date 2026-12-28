@@ -311,6 +311,7 @@ pub const COLOR_GROUPS: [(Text, &[&str]); 5] = [
             "bg_card",
             "bg_hover",
             "bg_button",
+            "bg_button_selected",
             "bg_active",
             "bg_terminal",
             "bg_code_inline",

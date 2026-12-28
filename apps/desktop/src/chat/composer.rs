@@ -537,7 +537,7 @@ fn queued_rows(ui: &mut egui::Ui, vm: &mut SessionVm, can_steer: bool) -> Option
                         if close.on_hover_text(t.composer_cancel_queued).clicked() {
                             cancel = Some(i);
                         }
-                        let button = egui::Button::new(t.composer_steer).small();
+                        let button = crate::ui::controls::pill_button(t.composer_steer);
                         if ui
                             .add_enabled(can_steer, button)
                             .on_hover_text(t.composer_steer_tip)

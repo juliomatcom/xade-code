@@ -80,8 +80,10 @@ pub fn show(
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(ui, |ui| {
-            banner(ui, vm, env);
-            let c = composer::show(ui, vm, env);
+            let c = crate::chat::column::show(ui, |ui| {
+                banner(ui, vm, env);
+                composer::show(ui, vm, env)
+            });
             out.attach = c.attach;
             out.index_files = c.index;
             out.pasted_image = c.pasted_image;
@@ -721,7 +723,9 @@ fn fork_strips(ui: &mut egui::Ui, vm: &SessionVm) -> bool {
                             .small()
                             .color(theme::warn()),
                     );
-                    reload = ui.small_button(tr.session_reload).clicked();
+                    reload = ui
+                        .add(crate::ui::controls::pill_button(tr.session_reload))
+                        .clicked();
                 });
             });
     }

@@ -188,20 +188,20 @@ pub fn show(
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let width = ui.available_width();
-                let mut rows = row_heights.begin(ui, content_top.y, viewport);
-                for (i, m) in messages.iter().enumerate() {
-                    let run = transcript.run_of[i].as_ref();
-                    // A group is drawn once, with its first call.
-                    let draw = run.is_none_or(|(a, _)| *a == i)
-                        && !(m.role == Role::Assistant
-                            && plans
-                                .of_message(i)
-                                .is_some_and(|plan| plan.hidden_message == Some(m.id)));
-                    if draw {
-                        // The current message marks its own matches as it draws.
-                        let mut chat_find =
-                            find_mark
+                crate::chat::column::show(ui, |ui| {
+                    let width = ui.available_width();
+                    let mut rows = row_heights.begin(ui, content_top.y, viewport);
+                    for (i, m) in messages.iter().enumerate() {
+                        let run = transcript.run_of[i].as_ref();
+                        // A group is drawn once, with its first call.
+                        let draw = run.is_none_or(|(a, _)| *a == i)
+                            && !(m.role == Role::Assistant
+                                && plans
+                                    .of_message(i)
+                                    .is_some_and(|plan| plan.hidden_message == Some(m.id)));
+                        if draw {
+                            // The current message marks its own matches as it draws.
+                            let mut chat_find = find_mark
                                 .as_ref()
                                 .filter(|_| current == Some(i))
                                 .map(|mark| ChatFind {
@@ -211,280 +211,288 @@ pub fn show(
                                     seen: 0,
                                     jump,
                                 });
-                        let spec = RowSpec {
-                            key: scroll_list::key((m.id, "message")),
-                            estimate: estimate(m, run.is_some(), width),
-                            force: current == Some(i) || scroll_review == Some(m.id),
-                        };
-                        let drawn = rows.row(ui, spec, |ui| {
-                            row(ui, |ui| match m.role {
-                                _ if run.is_some() => {
-                                    let (a, b) = *run.unwrap_or(&(i, i));
-                                    let calls: Vec<tool_card::GroupCall> = messages[a..=b]
-                                        .iter()
-                                        .filter(|c| c.role == Role::ToolCall)
-                                        .map(|call| {
-                                            let (result, status) = outcome(call);
-                                            tool_card::GroupCall {
-                                                call,
-                                                result,
-                                                status,
-                                            }
-                                        })
-                                        .collect();
-                                    tool_card::group(ui, md_cache, &calls);
-                                }
-                                Role::User => {
-                                    let mut rewind = false;
-                                    let can_rewind = rewindable.contains(&m.id);
-                                    let rewind_btn = can_rewind.then_some(&mut rewind);
-                                    let clicked =
-                                        with_time_and(ui, m.created_at, rewind_btn, |ui| {
-                                            user_bubble(
-                                                ui,
-                                                md_cache,
-                                                path_links,
-                                                media,
-                                                cwd,
-                                                shader_owner,
-                                                m,
-                                                chat_find.as_mut(),
-                                            )
-                                        });
-                                    if rewind {
-                                        rewind_click = Some(m.id);
-                                    }
-                                    open = open.take().or(clicked);
-                                }
-                                Role::Assistant => {
-                                    let id = m.id;
-                                    let text = &m.content_text;
-                                    let is_multi = vm_multi;
-                                    let clicked = with_time(ui, m.created_at, |ui| {
-                                        assistant(ui, avatar_provider(m, provider), |ui| {
-                                            if is_diff_review(m) {
-                                                review_header(ui, m, provider_names);
-                                            }
-                                            let plan = plans.of_message(i);
-                                            let skip_media: &[MediaKey] = plan
-                                                .map_or(&[], |plan| plan.suppress_media.as_slice());
-                                            let hide_checks =
-                                                plan.is_some_and(|plan| plan.hide_checks);
-                                            let mut view = RichView {
-                                                md_cache,
-                                                links: path_links,
-                                                blocks: rich_blocks,
-                                                media,
-                                                cwd,
-                                                find: chat_find.as_mut(),
-                                                shader_owner,
-                                                skip_media,
-                                                hide_checks,
-                                            };
-                                            let chat = Chat {
-                                                place: &place,
-                                                session_id: Some(session_id),
-                                                multi_id,
-                                            };
-                                            let opened = if is_multi {
-                                                render_multi_assistant(
-                                                    ui,
-                                                    &mut view,
-                                                    &chat,
-                                                    id,
-                                                    text,
-                                                    (&my_handle, team_handles),
-                                                )
-                                            } else {
-                                                card::message(ui, &mut view, &chat, id, text)
-                                            };
-                                            if is_diff_review(m) {
-                                                use_prompt = use_prompt
-                                                    .take()
-                                                    .or(suggested_prompt_card(ui, m));
-                                            }
-                                            opened
-                                        })
-                                    });
-                                    open = open.take().or(clicked);
-                                }
-                                Role::ToolCall => {
-                                    let (result, card_status) = outcome(m);
-                                    let awaiting = pending_permission.as_ref().is_some_and(|p| {
-                                        m.tool_use_id.as_deref() == Some(&*p.tool_use_id)
-                                    });
-                                    if tool_card::show(
-                                        ui,
-                                        md_cache,
-                                        m,
-                                        result,
-                                        card_status,
-                                        awaiting,
-                                    ) {
-                                        review = m.tool_use_id.clone();
-                                    }
-                                }
-                                Role::System => {
-                                    ui.label(
-                                        RichText::new(&m.content_text).color(theme::text_muted()),
-                                    );
-                                }
-                                Role::ToolResult => {}
-                            })
-                        });
-                        if let Some(rect) = drawn {
-                            let kind = crate::ui::effects::Kind::Message;
-                            crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
-                        }
-                        if scroll_review == Some(m.id) {
-                            if let Some(rect) = drawn {
-                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                            }
-                        }
-                        if let (Some(f), Some(rect)) = (&chat_find, drawn) {
-                            // Only the current message is tinted, not every one that matches.
-                            ui.painter()
-                                .rect_filled(rect.expand(3.0), 0.0, theme::find_block());
-                            // The word was scrolled to as it drew; the message when none was.
-                            if jump && f.seen <= f.nth {
-                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                            }
-                        }
-                    }
-                    // Results draw nothing; cards of one run sit close together.
-                    let next_call = transcript.next_is_call[i];
-                    let end = run.map_or(i, |(_, b)| *b);
-                    if i == end && (run.is_some() || m.role != Role::ToolResult) {
-                        ui.add_space(if m.role == Role::ToolCall && next_call {
-                            2.0
-                        } else {
-                            6.0
-                        });
-                    }
-                    // A finished turn ends before the next user message, or at the last one once idle.
-                    // A guest's review follows its turn without ending or splitting it.
-                    if let Some(plan) = plans.ending_at(i) {
-                        let turn = TurnView {
-                            messages,
-                            plan,
-                            cwd,
-                            provider,
-                            reviewers,
-                            provider_names,
-                            review_running: *review_running,
-                            owner: shader_owner,
-                            checks_enabled,
-                            busy,
-                            running_checks: &active_checks,
-                            local_check_name: local_check_name.as_deref(),
-                            run_all: run_all.is_some(),
-                            local_check_error: local_check_error.as_ref(),
-                            can_ask_agent,
-                            local_runs: local_check_runs,
-                            checks_loading,
-                            workspace_last_edit,
-                            app_started_at,
-                        };
-                        let caches = TurnCaches {
-                            changes,
-                            result_cards,
-                            turn_files,
-                            running: background_checks,
-                        };
-                        if let Some(click) = turn.show(ui, &mut rows, media, caches) {
-                            card_click = click;
-                        }
-                    }
-                }
-                ghost::show(
-                    ui,
-                    &rewind.fading,
-                    now,
-                    ghost::Surroundings {
-                        md_cache,
-                        path_links,
-                        rich_blocks,
-                        media,
-                        cwd,
-                        place: &place,
-                        provider,
-                        session_id,
-                        shader_owner,
-                    },
-                );
-                if !live_text.is_empty() {
-                    ui.scope(|ui| {
-                        assistant(ui, provider, |ui| {
-                            let mut view = RichView {
-                                md_cache,
-                                links: path_links,
-                                blocks: rich_blocks,
-                                media,
-                                cwd,
-                                find: None,
-                                shader_owner,
-                                skip_media: &[],
-                                hide_checks: false,
+                            let spec = RowSpec {
+                                key: scroll_list::key((m.id, "message")),
+                                estimate: estimate(m, run.is_some(), width),
+                                force: current == Some(i) || scroll_review == Some(m.id),
                             };
-                            view.live(ui, session_id.0, live_text);
-                            None
-                        });
-                    });
-                }
-                // What the provider says it is doing wins over the thinking estimate.
-                let progress = status_text
-                    .clone()
-                    .or_else(|| thinking_tokens.map(t.conversation_thinking));
-                if let (Some(text), true) = (progress, live_text.is_empty()) {
-                    ui.horizontal(|ui| {
-                        crate::ui::spinner(ui, 12.0);
-                        ui.label(RichText::new(text).color(theme::text_muted()));
-                    });
-                }
-                // When the model last answered; from the stored timestamp, so it survives a
-                // restart. Hidden while a turn runs.
-                let last_reply = transcript.last_reply.map(|r| &messages[r]);
-                if let (Some(m), false) = (last_reply, busy) {
-                    ui.label(
-                        RichText::new((t.conversation_last_reply)(
-                            &crate::windows::home::relative_time(m.created_at),
-                        ))
-                        .small()
-                        .color(theme::text_muted()),
-                    )
-                    .on_hover_text(m.created_at.to_string());
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs(30));
-                }
-                if let Some(e) = error {
-                    error_block(ui, session_id, e);
-                }
-                let session = (provider, &*status, live_text.as_str());
-                // The reviewer's CLI works too while its review runs.
-                let reviewer = review_running.map(|r| (r, &SessionStatus::Streaming, ""));
-                working::show(ui, &working::clis(std::iter::once(session).chain(reviewer)));
-                if *background > 0 {
-                    let text = RichText::new((t.chat_agents_running)(*background))
-                        .small()
-                        .color(theme::text_muted());
-                    let galley = egui::WidgetText::from(text.clone()).into_galley(
+                            let drawn = rows.row(ui, spec, |ui| {
+                                row(ui, |ui| match m.role {
+                                    _ if run.is_some() => {
+                                        let (a, b) = *run.unwrap_or(&(i, i));
+                                        let calls: Vec<tool_card::GroupCall> = messages[a..=b]
+                                            .iter()
+                                            .filter(|c| c.role == Role::ToolCall)
+                                            .map(|call| {
+                                                let (result, status) = outcome(call);
+                                                tool_card::GroupCall {
+                                                    call,
+                                                    result,
+                                                    status,
+                                                }
+                                            })
+                                            .collect();
+                                        tool_card::group(ui, md_cache, &calls);
+                                    }
+                                    Role::User => {
+                                        let mut rewind = false;
+                                        let can_rewind = rewindable.contains(&m.id);
+                                        let rewind_btn = can_rewind.then_some(&mut rewind);
+                                        let clicked =
+                                            with_time_and(ui, m.created_at, rewind_btn, |ui| {
+                                                user_bubble(
+                                                    ui,
+                                                    md_cache,
+                                                    path_links,
+                                                    media,
+                                                    cwd,
+                                                    shader_owner,
+                                                    m,
+                                                    chat_find.as_mut(),
+                                                )
+                                            });
+                                        if rewind {
+                                            rewind_click = Some(m.id);
+                                        }
+                                        open = open.take().or(clicked);
+                                    }
+                                    Role::Assistant => {
+                                        let id = m.id;
+                                        let text = &m.content_text;
+                                        let is_multi = vm_multi;
+                                        let clicked = with_time(ui, m.created_at, |ui| {
+                                            assistant(ui, avatar_provider(m, provider), |ui| {
+                                                if is_diff_review(m) {
+                                                    review_header(ui, m, provider_names);
+                                                }
+                                                let plan = plans.of_message(i);
+                                                let skip_media: &[MediaKey] = plan
+                                                    .map_or(&[], |plan| {
+                                                        plan.suppress_media.as_slice()
+                                                    });
+                                                let hide_checks =
+                                                    plan.is_some_and(|plan| plan.hide_checks);
+                                                let mut view = RichView {
+                                                    md_cache,
+                                                    links: path_links,
+                                                    blocks: rich_blocks,
+                                                    media,
+                                                    cwd,
+                                                    find: chat_find.as_mut(),
+                                                    shader_owner,
+                                                    skip_media,
+                                                    hide_checks,
+                                                };
+                                                let chat = Chat {
+                                                    place: &place,
+                                                    session_id: Some(session_id),
+                                                    multi_id,
+                                                };
+                                                let opened = if is_multi {
+                                                    render_multi_assistant(
+                                                        ui,
+                                                        &mut view,
+                                                        &chat,
+                                                        id,
+                                                        text,
+                                                        (&my_handle, team_handles),
+                                                    )
+                                                } else {
+                                                    card::message(ui, &mut view, &chat, id, text)
+                                                };
+                                                if is_diff_review(m) {
+                                                    use_prompt = use_prompt
+                                                        .take()
+                                                        .or(suggested_prompt_card(ui, m));
+                                                }
+                                                opened
+                                            })
+                                        });
+                                        open = open.take().or(clicked);
+                                    }
+                                    Role::ToolCall => {
+                                        let (result, card_status) = outcome(m);
+                                        let awaiting =
+                                            pending_permission.as_ref().is_some_and(|p| {
+                                                m.tool_use_id.as_deref() == Some(&*p.tool_use_id)
+                                            });
+                                        if tool_card::show(
+                                            ui,
+                                            md_cache,
+                                            m,
+                                            result,
+                                            card_status,
+                                            awaiting,
+                                        ) {
+                                            review = m.tool_use_id.clone();
+                                        }
+                                    }
+                                    Role::System => {
+                                        ui.label(
+                                            RichText::new(&m.content_text)
+                                                .color(theme::text_muted()),
+                                        );
+                                    }
+                                    Role::ToolResult => {}
+                                })
+                            });
+                            if let Some(rect) = drawn {
+                                let kind = crate::ui::effects::Kind::Message;
+                                crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
+                            }
+                            if scroll_review == Some(m.id) {
+                                if let Some(rect) = drawn {
+                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                }
+                            }
+                            if let (Some(f), Some(rect)) = (&chat_find, drawn) {
+                                // Only the current message is tinted, not every one that matches.
+                                ui.painter().rect_filled(
+                                    rect.expand(3.0),
+                                    0.0,
+                                    theme::find_block(),
+                                );
+                                // The word was scrolled to as it drew; the message when none was.
+                                if jump && f.seen <= f.nth {
+                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                }
+                            }
+                        }
+                        // Results draw nothing; cards of one run sit close together.
+                        let next_call = transcript.next_is_call[i];
+                        let end = run.map_or(i, |(_, b)| *b);
+                        if i == end && (run.is_some() || m.role != Role::ToolResult) {
+                            ui.add_space(if m.role == Role::ToolCall && next_call {
+                                2.0
+                            } else {
+                                6.0
+                            });
+                        }
+                        // A finished turn ends before the next user message, or at the last one once idle.
+                        // A guest's review follows its turn without ending or splitting it.
+                        if let Some(plan) = plans.ending_at(i) {
+                            let turn = TurnView {
+                                messages,
+                                plan,
+                                cwd,
+                                provider,
+                                reviewers,
+                                provider_names,
+                                review_running: *review_running,
+                                owner: shader_owner,
+                                checks_enabled,
+                                busy,
+                                running_checks: &active_checks,
+                                local_check_name: local_check_name.as_deref(),
+                                run_all: run_all.is_some(),
+                                local_check_error: local_check_error.as_ref(),
+                                can_ask_agent,
+                                local_runs: local_check_runs,
+                                checks_loading,
+                                workspace_last_edit,
+                                app_started_at,
+                            };
+                            let caches = TurnCaches {
+                                changes,
+                                result_cards,
+                                turn_files,
+                                running: background_checks,
+                            };
+                            if let Some(click) = turn.show(ui, &mut rows, media, caches) {
+                                card_click = click;
+                            }
+                        }
+                    }
+                    ghost::show(
                         ui,
-                        Some(egui::TextWrapMode::Extend),
-                        f32::INFINITY,
-                        egui::TextStyle::Small,
+                        &rewind.fading,
+                        now,
+                        ghost::Surroundings {
+                            md_cache,
+                            path_links,
+                            rich_blocks,
+                            media,
+                            cwd,
+                            place: &place,
+                            provider,
+                            session_id,
+                            shader_owner,
+                        },
                     );
-                    let spinner = 10.0;
-                    let width = spinner + ui.spacing().item_spacing.x + galley.size().x;
-                    ui.horizontal(|ui| {
-                        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                        crate::ui::spinner_in(ui, spinner, theme::indicator_warn());
-                        ui.label(text);
-                    });
-                }
-                rows.end(
-                    ui,
-                    jump || nav.top || nav.bottom || *scroll_to_end || scroll_review.is_some(),
-                );
+                    if !live_text.is_empty() {
+                        ui.scope(|ui| {
+                            assistant(ui, provider, |ui| {
+                                let mut view = RichView {
+                                    md_cache,
+                                    links: path_links,
+                                    blocks: rich_blocks,
+                                    media,
+                                    cwd,
+                                    find: None,
+                                    shader_owner,
+                                    skip_media: &[],
+                                    hide_checks: false,
+                                };
+                                view.live(ui, session_id.0, live_text);
+                                None
+                            });
+                        });
+                    }
+                    // What the provider says it is doing wins over the thinking estimate.
+                    let progress = status_text
+                        .clone()
+                        .or_else(|| thinking_tokens.map(t.conversation_thinking));
+                    if let (Some(text), true) = (progress, live_text.is_empty()) {
+                        ui.horizontal(|ui| {
+                            crate::ui::spinner(ui, 12.0);
+                            ui.label(RichText::new(text).color(theme::text_muted()));
+                        });
+                    }
+                    // When the model last answered; from the stored timestamp, so it survives a
+                    // restart. Hidden while a turn runs.
+                    let last_reply = transcript.last_reply.map(|r| &messages[r]);
+                    if let (Some(m), false) = (last_reply, busy) {
+                        ui.label(
+                            RichText::new((t.conversation_last_reply)(
+                                &crate::windows::home::relative_time(m.created_at),
+                            ))
+                            .small()
+                            .color(theme::text_muted()),
+                        )
+                        .on_hover_text(m.created_at.to_string());
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(30));
+                    }
+                    if let Some(e) = error {
+                        error_block(ui, session_id, e);
+                    }
+                    let session = (provider, &*status, live_text.as_str());
+                    // The reviewer's CLI works too while its review runs.
+                    let reviewer = review_running.map(|r| (r, &SessionStatus::Streaming, ""));
+                    working::show(ui, &working::clis(std::iter::once(session).chain(reviewer)));
+                    if *background > 0 {
+                        let text = RichText::new((t.chat_agents_running)(*background))
+                            .small()
+                            .color(theme::text_muted());
+                        let galley = egui::WidgetText::from(text.clone()).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Small,
+                        );
+                        let spinner = 10.0;
+                        let width = spinner + ui.spacing().item_spacing.x + galley.size().x;
+                        ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                            crate::ui::spinner_in(ui, spinner, theme::indicator_warn());
+                            ui.label(text);
+                        });
+                    }
+                    rows.end(
+                        ui,
+                        jump || nav.top || nav.bottom || *scroll_to_end || scroll_review.is_some(),
+                    );
+                })
             });
         crate::settings::background::end_dims(ui, dims);
         // After a send: land on the end, which also re-arms `stick_to_bottom`.

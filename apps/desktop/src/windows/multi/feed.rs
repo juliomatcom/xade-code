@@ -389,160 +389,164 @@ pub(super) fn team_feed(
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let width = ui.available_width();
-                let mut rows = vm.row_heights.begin(ui, content_top.y, viewport);
-                if entries.is_empty() && !any_live {
-                    let clis: Vec<_> = vm
-                        .member_ids
-                        .iter()
-                        .filter_map(|id| members.get(id))
-                        .map(|m| m.session.provider_id)
-                        .collect();
-                    crate::chat::welcome::show(ui, &clis, tw.multi_team_ready);
-                }
-                for (i, entry) in entries.iter().enumerate() {
-                    while let Some(at) = cards.next(Some(entry.created_at)) {
+                crate::chat::column::show(ui, |ui| {
+                    let width = ui.available_width();
+                    let mut rows = vm.row_heights.begin(ui, content_top.y, viewport);
+                    if entries.is_empty() && !any_live {
+                        let clis: Vec<_> = vm
+                            .member_ids
+                            .iter()
+                            .filter_map(|id| members.get(id))
+                            .map(|m| m.session.provider_id)
+                            .collect();
+                        crate::chat::welcome::show(ui, &clis, tw.multi_team_ready);
+                    }
+                    for (i, entry) in entries.iter().enumerate() {
+                        while let Some(at) = cards.next(Some(entry.created_at)) {
+                            card_click = card_click
+                                .take()
+                                .or(cards.show(ui, &mut rows, at, members, owner, env));
+                        }
+                        let lines = entry.text.len() as f32 / (width / 8.0).max(20.0);
+                        let spec = RowSpec {
+                            key: scroll_list::key(entry.id),
+                            estimate: (58.0 + lines * 18.0).clamp(66.0, 622.0),
+                            force: current == Some(i),
+                        };
+                        let mut chat_find =
+                            find_mark
+                                .as_ref()
+                                .filter(|_| current == Some(i))
+                                .map(|mark| ChatFind {
+                                    query: mark.query.clone(),
+                                    len: mark.len,
+                                    nth: mark.current - mark.matches.partition_point(|&x| x < i),
+                                    seen: 0,
+                                    jump,
+                                });
+                        let plan = cards.plan(entry, members);
+                        let drawn = rows.row(ui, spec, |ui| {
+                            let mut view = RichView {
+                                md_cache: &mut *md_cache,
+                                links: &mut vm.path_links,
+                                blocks: &mut vm.rich_blocks,
+                                media,
+                                cwd: &vm.cwd,
+                                find: chat_find.as_mut(),
+                                shader_owner: ShaderOwner::Multi(vm.multi.id),
+                                skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
+                                hide_checks: plan.is_some_and(|plan| plan.hide_checks),
+                            };
+                            let pending = vm.pending_messages.contains(&entry.id);
+                            let drawn = ui.scope(|ui| {
+                                let chat = (&place, vm.multi.id);
+                                combined_entry_row(ui, &mut view, chat, entry, pending, env)
+                            });
+                            if open_file.is_none() {
+                                open_file = drawn.inner;
+                            }
+                            drawn.response.rect
+                        });
+                        if let Some(rect) = drawn {
+                            let kind = crate::ui::effects::Kind::Message;
+                            crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
+                        }
+                        if let (Some(f), Some(rect)) = (&chat_find, drawn) {
+                            ui.painter()
+                                .rect_filled(rect.expand(3.0), 0.0, theme::find_block());
+                            // The word was scrolled to as it drew; the message when none was.
+                            if jump && f.seen <= f.nth {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            }
+                        }
+                        ui.add_space(8.0);
+                    }
+                    while let Some(at) = cards.next(None) {
                         card_click = card_click
                             .take()
                             .or(cards.show(ui, &mut rows, at, members, owner, env));
                     }
-                    let lines = entry.text.len() as f32 / (width / 8.0).max(20.0);
-                    let spec = RowSpec {
-                        key: scroll_list::key(entry.id),
-                        estimate: (52.0 + lines * 18.0).clamp(60.0, 616.0),
-                        force: current == Some(i),
-                    };
-                    let mut chat_find =
-                        find_mark
-                            .as_ref()
-                            .filter(|_| current == Some(i))
-                            .map(|mark| ChatFind {
-                                query: mark.query.clone(),
-                                len: mark.len,
-                                nth: mark.current - mark.matches.partition_point(|&x| x < i),
-                                seen: 0,
-                                jump,
-                            });
-                    let plan = cards.plan(entry, members);
-                    let drawn = rows.row(ui, spec, |ui| {
-                        let mut view = RichView {
-                            md_cache: &mut *md_cache,
-                            links: &mut vm.path_links,
-                            blocks: &mut vm.rich_blocks,
-                            media,
-                            cwd: &vm.cwd,
-                            find: chat_find.as_mut(),
-                            shader_owner: ShaderOwner::Multi(vm.multi.id),
-                            skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
-                            hide_checks: plan.is_some_and(|plan| plan.hide_checks),
+                    // Show live streaming output or thinking state for busy members at the bottom.
+                    for sid in &vm.member_ids {
+                        let Some(member) = members.get(sid) else {
+                            continue;
                         };
-                        let pending = vm.pending_messages.contains(&entry.id);
-                        let drawn = ui.scope(|ui| {
-                            let chat = (&place, vm.multi.id);
-                            combined_entry_row(ui, &mut view, chat, entry, pending, env)
-                        });
-                        if open_file.is_none() {
-                            open_file = drawn.inner;
+                        if member.live_text.is_empty()
+                            && member.thinking_tokens.is_none()
+                            && member.status_text.is_none()
+                            && member.live_rate(now).is_none()
+                        {
+                            continue;
                         }
-                        drawn.response.rect
-                    });
-                    if let Some(rect) = drawn {
-                        let kind = crate::ui::effects::Kind::Message;
-                        crate::ui::effects::mark(ui, kind, rect, theme::CARD_RADIUS, false);
-                    }
-                    if let (Some(f), Some(rect)) = (&chat_find, drawn) {
-                        ui.painter()
-                            .rect_filled(rect.expand(3.0), 0.0, theme::find_block());
-                        // The word was scrolled to as it drew; the message when none was.
-                        if jump && f.seen <= f.nth {
-                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                        }
-                    }
-                    ui.add_space(8.0);
-                }
-                while let Some(at) = cards.next(None) {
-                    card_click = card_click
-                        .take()
-                        .or(cards.show(ui, &mut rows, at, members, owner, env));
-                }
-                // Show live streaming output or thinking state for busy members at the bottom.
-                for sid in &vm.member_ids {
-                    let Some(member) = members.get(sid) else {
-                        continue;
-                    };
-                    if member.live_text.is_empty()
-                        && member.thinking_tokens.is_none()
-                        && member.status_text.is_none()
-                        && member.live_rate(now).is_none()
-                    {
-                        continue;
-                    }
-                    let handle = member.session.agent_handle.as_deref().unwrap_or("agent");
-                    let provider = member.session.provider_id;
-                    ui.horizontal_top(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                        if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
-                            egui::Image::new(&tex).paint_at(ui, rect);
-                        }
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("@{handle}"))
-                                        .small()
-                                        .strong()
-                                        .color(theme::text()),
-                                );
-                                ui.label(
-                                    RichText::new(tw.multi_responding)
-                                        .small()
-                                        .color(theme::text_muted()),
-                                );
-                                if let Some((rate, remaining)) = member.live_rate(now) {
-                                    ui.ctx().request_repaint_after(remaining);
+                        let handle = member.session.agent_handle.as_deref().unwrap_or("agent");
+                        let provider = member.session.provider_id;
+                        ui.horizontal_top(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                            if let Some(tex) = conversation::cli_symbol(ui.ctx(), provider) {
+                                egui::Image::new(&tex).paint_at(ui, rect);
+                            }
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("\u{b7}").small().color(theme::text_muted()),
-                                    );
-                                    ui.add(egui::Label::new(
-                                        RichText::new(composer::format_rate(rate))
+                                        RichText::new(format!("@{handle}"))
                                             .small()
                                             .strong()
                                             .color(theme::text()),
-                                    ))
-                                    .on_hover_text(crate::i18n::t().chat.meters_rate_tip_live);
+                                    );
+                                    ui.label(
+                                        RichText::new(tw.multi_responding)
+                                            .small()
+                                            .color(theme::text_muted()),
+                                    );
+                                    if let Some((rate, remaining)) = member.live_rate(now) {
+                                        ui.ctx().request_repaint_after(remaining);
+                                        ui.label(
+                                            RichText::new("\u{b7}")
+                                                .small()
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.add(egui::Label::new(
+                                            RichText::new(composer::format_rate(rate))
+                                                .small()
+                                                .strong()
+                                                .color(theme::text()),
+                                        ))
+                                        .on_hover_text(crate::i18n::t().chat.meters_rate_tip_live);
+                                    }
+                                });
+                                if !member.live_text.is_empty() {
+                                    let mut view = RichView {
+                                        md_cache: &mut *md_cache,
+                                        links: &mut vm.path_links,
+                                        blocks: &mut vm.rich_blocks,
+                                        media,
+                                        cwd: &vm.cwd,
+                                        find: None,
+                                        shader_owner: ShaderOwner::Multi(vm.multi.id),
+                                        skip_media: &[],
+                                        hide_checks: false,
+                                    };
+                                    background::backed(ui, |ui| {
+                                        view.live(ui, ("team_live", sid.0), &member.live_text);
+                                    });
+                                } else if let Some(text) =
+                                    member.status_text.clone().or_else(|| {
+                                        member.thinking_tokens.map(tw.multi_thinking_tokens)
+                                    })
+                                {
+                                    ui.horizontal(|ui| {
+                                        crate::ui::spinner(ui, 12.0);
+                                        ui.label(RichText::new(text).color(theme::text_muted()));
+                                    });
                                 }
                             });
-                            if !member.live_text.is_empty() {
-                                let mut view = RichView {
-                                    md_cache: &mut *md_cache,
-                                    links: &mut vm.path_links,
-                                    blocks: &mut vm.rich_blocks,
-                                    media,
-                                    cwd: &vm.cwd,
-                                    find: None,
-                                    shader_owner: ShaderOwner::Multi(vm.multi.id),
-                                    skip_media: &[],
-                                    hide_checks: false,
-                                };
-                                background::backed(ui, |ui| {
-                                    view.live(ui, ("team_live", sid.0), &member.live_text);
-                                });
-                            } else if let Some(text) = member
-                                .status_text
-                                .clone()
-                                .or_else(|| member.thinking_tokens.map(tw.multi_thinking_tokens))
-                            {
-                                ui.horizontal(|ui| {
-                                    crate::ui::spinner(ui, 12.0);
-                                    ui.label(RichText::new(text).color(theme::text_muted()));
-                                });
-                            }
                         });
-                    });
-                    ui.add_space(8.0);
-                }
-                working::show(ui, &working_clis);
-                rows.end(ui, jump || nav.top || nav.bottom || vm.scroll_to_end);
+                        ui.add_space(8.0);
+                    }
+                    working::show(ui, &working_clis);
+                    rows.end(ui, jump || nav.top || nav.bottom || vm.scroll_to_end);
+                })
             });
         crate::settings::background::end_dims(ui, dims);
         nav.jump_top(ui, content_top);
@@ -579,49 +583,70 @@ pub(super) fn combined_entry_row(
 ) -> Option<ChatLink> {
     let tw = &crate::i18n::t().windows;
     conversation::with_time(ui, entry.created_at, |ui| match &entry.kind {
-        CombinedKind::User { target, delivery } => conversation::bubble(
-            ui,
-            conversation::Side::Right,
-            theme::glass(theme::bg_hover()),
-            egui::Stroke::NONE,
-            |ui| {
-                theme::user_text(ui);
-                let to = target
-                    .as_deref()
-                    .map_or_else(|| tw.multi_to_all.to_string(), |h| (tw.multi_to_handle)(h));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(to).small().strong().color(theme::accent()));
-                    if pending {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::ui::controls::queued_steer_pill(ui) {
-                                let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
-                                    multi_id,
-                                    message_id: entry.id,
-                                });
-                            }
-                        });
-                    } else if let Some(d) = delivery {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::ui::controls::delivery_badge(ui, *d);
-                        });
-                    }
-                });
-                let find = view.find.as_deref_mut();
-                let clicked =
-                    view.links
-                        .markdown(ui, view.md_cache, view.cwd, entry.id, &entry.text, find);
-                crate::chat::rich::message::attached_image_previews(
-                    ui,
-                    view.md_cache,
-                    view.media,
-                    view.cwd,
-                    view.shader_owner,
-                    entry.id,
-                    &entry.text,
-                );
-                clicked
-            },
-        ),
+        CombinedKind::User { target, delivery } => {
+            let to = target
+                .as_deref()
+                .map_or_else(|| tw.multi_to_all.to_string(), |h| (tw.multi_to_handle)(h));
+            let beside = conversation::Beside {
+                header: Some(&to),
+                badge: pending || delivery.is_some(),
+                button: None,
+                pictures: crate::chat::rich::message::has_attached_images(&entry.text),
+            };
+            let width = conversation::snug_width(ui, &entry.text, beside);
+            conversation::bubble_of(
+                ui,
+                conversation::Side::Right,
+                theme::glass(theme::bg_hover()),
+                egui::Stroke::NONE,
+                width,
+                |ui| {
+                    theme::user_text(ui);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&to).small().strong().color(theme::accent()));
+                        if pending {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::ui::controls::queued_steer_pill(ui) {
+                                        let _ = env.cmd_tx.send(ManagerCmd::SteerTeamMessage {
+                                            multi_id,
+                                            message_id: entry.id,
+                                        });
+                                    }
+                                },
+                            );
+                        } else if let Some(d) = delivery {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    crate::ui::controls::delivery_badge(ui, *d);
+                                },
+                            );
+                        }
+                    });
+                    let find = view.find.as_deref_mut();
+                    let clicked = view.links.markdown(
+                        ui,
+                        view.md_cache,
+                        view.cwd,
+                        entry.id,
+                        &entry.text,
+                        find,
+                    );
+                    crate::chat::rich::message::attached_image_previews(
+                        ui,
+                        view.md_cache,
+                        view.media,
+                        view.cwd,
+                        view.shader_owner,
+                        entry.id,
+                        &entry.text,
+                    );
+                    clicked
+                },
+            )
+        }
         CombinedKind::MemberReply {
             handle, provider, ..
         } => {

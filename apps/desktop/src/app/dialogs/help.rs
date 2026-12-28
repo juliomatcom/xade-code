@@ -145,7 +145,10 @@ fn entry(ui: &mut egui::Ui, e: &Entry) -> Option<HelpAction> {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for a in e.actions {
-                if ui.small_button(a.label()).clicked() {
+                if ui
+                    .add(crate::ui::controls::pill_button(a.label()))
+                    .clicked()
+                {
                     clicked = Some(*a);
                 }
             }

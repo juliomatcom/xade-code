@@ -33,7 +33,7 @@ pub(crate) fn bubble<R>(
 const PADDING: i8 = 8;
 
 /// A [`bubble`]; one on the right with content only `width` wide starts further to the right.
-fn bubble_of<R>(
+pub(crate) fn bubble_of<R>(
     ui: &mut egui::Ui,
     side: Side,
     fill: Color32,
@@ -77,20 +77,76 @@ fn bubble_of<R>(
     .inner
 }
 
-/// About how wide `text` is when it is short and plain. Without its box, only its place tells that
-/// it lies on the right.
-fn short_width(ui: &egui::Ui, text: &str) -> Option<f32> {
-    const LONGEST: usize = 200;
-    let blocks = ["```", "![", "|", "#"];
-    if text.len() > LONGEST || blocks.iter().any(|b| text.contains(b)) {
+/// What a message on the right shows besides its text.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Beside<'a> {
+    /// A small line above the text.
+    pub header: Option<&'a str>,
+    /// A delivery badge at the right end of the header, or of the text without one.
+    pub badge: bool,
+    /// A button under the text.
+    pub button: Option<&'a str>,
+    /// Pictures under the text, also those named in lines that are folded away.
+    pub pictures: bool,
+}
+
+/// Whether Markdown shows `line` as a heading. An attached `#path` is none.
+pub(super) fn is_heading(line: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - rest.len()))
+        && rest.chars().next().is_none_or(char::is_whitespace)
+}
+
+/// About how wide a message on the right is, in a theme without message containers: with no box to
+/// see, only its place tells that it lies there. `None` for one as wide as there is room.
+pub(crate) fn snug_width(ui: &egui::Ui, text: &str, beside: Beside<'_>) -> Option<f32> {
+    /// Longer than any line that is not wrapped.
+    const LONGEST: usize = 2000;
+    /// Room for the pictures of a message.
+    const PICTURES: f32 = 420.0;
+    /// The bullet or number of a list.
+    const LIST: f32 = 30.0;
+    if theme::message_containers() || text.len() > LONGEST || text.contains("```") {
         return None;
     }
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
-    // Inline code and bold are a little wider.
-    Some(galley.size().x * 1.05 + 4.0)
+    let starts = |marks: &[char]| text.lines().any(|l| l.trim_start().starts_with(marks));
+    // Headings and tables have sizes of their own.
+    if starts(&['|']) || text.lines().any(is_heading) {
+        return None;
+    }
+    let measure = |text: &str, style: egui::TextStyle| {
+        let font = style.resolve(ui.style());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+        // Bold and inline code are a little wider.
+        galley.size().x * 1.05
+    };
+    let gap = ui.spacing().item_spacing.x;
+    // Markdown wraps a little before the edge.
+    let mut width = measure(text, egui::TextStyle::Body) + 2.0 * gap;
+    if starts(&[
+        '-', '*', '+', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    ]) {
+        width += LIST;
+    }
+    let badge = if beside.badge {
+        crate::ui::controls::delivery_badge_width(ui) + gap
+    } else {
+        0.0
+    };
+    match beside.header {
+        Some(header) => width = width.max(measure(header, egui::TextStyle::Small) + gap + badge),
+        None => width += badge,
+    }
+    if let Some(button) = beside.button {
+        width = width.max(crate::ui::controls::pill_width(ui, button));
+    }
+    if beside.pictures {
+        width = width.max(PICTURES);
+    }
+    Some(width)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,11 +165,35 @@ pub(super) fn user_bubble(
     let long = total > USER_PREVIEW_LINES;
     let open_id = egui::Id::unique(("user_expanded", m.id));
     let open = long && ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    // Others have a row or a button as wide as the bubble.
-    let plain = !long && m.sender_handle.is_none() && Delivery::of(m).is_none();
-    let width = (plain && !theme::message_containers())
-        .then(|| short_width(ui, &m.content_text))
-        .flatten();
+    let delivery = Delivery::of(m);
+    let shown = if long && !open {
+        let cut = m
+            .content_text
+            .match_indices('\n')
+            .nth(USER_PREVIEW_LINES - 1)
+            .map_or(m.content_text.len(), |(i, _)| i);
+        &m.content_text[..cut]
+    } else {
+        m.content_text.as_str()
+    };
+    let header = m
+        .sender_handle
+        .as_ref()
+        .map(|s| (t.bubble_broadcast_from)(s));
+    let toggle = long.then(|| {
+        if open {
+            t.bubble_show_less.to_string()
+        } else {
+            (t.bubble_show_all)(total)
+        }
+    });
+    let beside = Beside {
+        header: header.as_deref(),
+        badge: delivery.is_some(),
+        button: toggle.as_deref(),
+        pictures: crate::chat::rich::message::has_attached_images(&m.content_text),
+    };
+    let width = snug_width(ui, shown, beside);
     bubble_of(
         ui,
         Side::Right,
@@ -125,21 +205,10 @@ pub(super) fn user_bubble(
             if m.sender_handle.is_none() {
                 theme::user_text(ui);
             }
-            let delivery = Delivery::of(m);
-            let shown = if long && !open {
-                let cut = m
-                    .content_text
-                    .match_indices('\n')
-                    .nth(USER_PREVIEW_LINES - 1)
-                    .map_or(m.content_text.len(), |(i, _)| i);
-                &m.content_text[..cut]
-            } else {
-                m.content_text.as_str()
-            };
-            let clicked = if let Some(sender) = &m.sender_handle {
+            let clicked = if let Some(header) = &header {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new((t.bubble_broadcast_from)(sender))
+                        RichText::new(header)
                             .small()
                             .strong()
                             .color(theme::accent()),
@@ -163,13 +232,9 @@ pub(super) fn user_bubble(
             } else {
                 links.markdown(ui, cache, cwd, m.id, shown, find)
             };
-            if long {
-                let label = if open {
-                    t.bubble_show_less.to_string()
-                } else {
-                    (t.bubble_show_all)(total)
-                };
-                if ui.small_button(label).clicked() {
+            if let Some(label) = &toggle {
+                ui.add_space(4.0);
+                if ui.add(crate::ui::controls::pill_button(label)).clicked() {
                     ui.data_mut(|d| d.insert_temp(open_id, !open));
                 }
             }

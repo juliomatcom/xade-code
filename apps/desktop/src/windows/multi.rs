@@ -272,14 +272,16 @@ pub fn show(
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(ui, |ui| {
-            if let MultiTab::Member(sid) = vm.active_tab {
-                if let Some(member) = members.get_mut(&sid) {
-                    session::banner(ui, member, env);
-                    member.transcript.sync(&member.messages);
-                    composer::cost_notes(ui, member, env);
+            crate::chat::column::show(ui, |ui| {
+                if let MultiTab::Member(sid) = vm.active_tab {
+                    if let Some(member) = members.get_mut(&sid) {
+                        session::banner(ui, member, env);
+                        member.transcript.sync(&member.messages);
+                        composer::cost_notes(ui, member, env);
+                    }
                 }
-            }
-            unified_composer(ui, vm, &handles, members, any_busy, env, &mut out);
+                unified_composer(ui, vm, &handles, members, any_busy, env, &mut out);
+            });
         });
 
     egui::CentralPanel::default()

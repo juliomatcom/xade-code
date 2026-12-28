@@ -321,10 +321,16 @@ pub(super) fn disk_bar(ui: &mut egui::Ui, vm: &mut EditorVm) -> Option<String> {
                 .small()
                 .color(theme::text_muted()),
         );
-        if ui.small_button(t.editor_reload).clicked() {
+        if ui
+            .add(crate::ui::controls::pill_button(t.editor_reload))
+            .clicked()
+        {
             err = vm.reload().err();
         }
-        if ui.small_button(t.editor_keep_mine).clicked() {
+        if ui
+            .add(crate::ui::controls::pill_button(t.editor_keep_mine))
+            .clicked()
+        {
             vm.disk_changed = false;
             vm.disk_mtime = vm.path.as_deref().and_then(mtime);
         }

@@ -259,14 +259,22 @@ pub fn notice(ui: &mut egui::Ui, window: WindowKind) {
         ui.horizontal_wrapped(|ui| {
             controls::badge(ui, t.memory_badge, color);
             ui.label(RichText::new(text).small().color(theme::text()));
-            if notice.can_undo && ui.small_button(t.memory_undo).clicked() {
+            if notice.can_undo
+                && ui
+                    .add(crate::ui::controls::pill_button(t.memory_undo))
+                    .clicked()
+            {
                 let mut state = memory.lock();
                 state.undo(None, &notice.place, notice.scope, key, None);
                 state.clear_notice(window);
             }
             // Without a saved team there is no team file to open.
             let has_file = notice.scope != MemoryScope::Team || notice.place.team.is_some();
-            if has_file && ui.small_button(t.memory_open).clicked() {
+            if has_file
+                && ui
+                    .add(crate::ui::controls::pill_button(t.memory_open))
+                    .clicked()
+            {
                 memory.lock().open(notice.scope, notice.place.clone());
                 ui.ctx().request_repaint();
             }

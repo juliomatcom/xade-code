@@ -796,6 +796,7 @@ pub(crate) fn local_check_error_block_height(
 
 /// An action row button: the shared bordered secondary button with an icon, compact height,
 /// plain-text accessibility label and focus ring.
+#[allow(clippy::disallowed_methods)] // It has a height of its own.
 fn action_button(ui: &mut egui::Ui, label: &str, icon: &str) -> bool {
     let padding = ui.spacing().button_padding;
     let response = ui

@@ -61,7 +61,10 @@ pub(super) fn approval_jump_strip(
                         .color(theme::warn()),
                 );
                 for (sid, handle) in awaiting {
-                    if ui.small_button((tw.multi_review)(&handle)).clicked() {
+                    if ui
+                        .add(crate::ui::controls::pill_button((tw.multi_review)(&handle)))
+                        .clicked()
+                    {
                         vm.active_tab = MultiTab::Member(sid);
                     }
                 }

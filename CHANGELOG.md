@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.70.0 - 2026-12-28
+
+### New ✨
+- **Color for selected buttons**: a theme can now color the selected buttons of the top bar and the sidebar, in **Settings > Colors**, `settings.json` or with **Configure with AI**. In Blood they are red.
+
+### Improvements 🙌
+- **Easier to read chats**: in every theme, messages, team chats and the message box now share one centered column instead of stretching across a wide window.
+- **Matching pills**: small badges and buttons in chats, such as **Show all** and **Steering**, now have the same size and neutral look.
+
+### Bug Fixes 🐛
+- **Your messages stay on the right**: in themes without message boxes, such as Blood, short messages with a badge, a list or an attached image no longer jump to the left, and team messages follow the same rule.
+
 ## 0.69.0 - 2026-12-28
 
 ### New ✨
