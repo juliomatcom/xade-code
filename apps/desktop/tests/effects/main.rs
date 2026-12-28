@@ -371,7 +371,14 @@ fn short_messages_without_containers_lie_on_the_right() {
     x.write_where(w.multi_tab_team, "say hello");
     x.press(Modifiers::COMMAND, Key::Enter);
     x.settle();
-    let team = ends(&mut x, "right-team");
+    // It reaches the feed through the store.
+    let started = Instant::now();
+    let mut team = ends(&mut x, "right-team");
+    while team.is_empty() && started.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(20));
+        x.settle();
+        team = ends(&mut x, "right-team");
+    }
     assert_eq!(team.len(), 1, "{team:?}");
     assert!(team[0] > 1000, "{team:?}");
 }
