@@ -19,6 +19,7 @@ pub const VISUAL_KEYS: &[&str] = &[
     "theme_abyss",
     "theme_sunset",
     "theme_blood",
+    "theme_circuit",
     "theme_custom",
     "theme_mode",
     "animations_3d",
@@ -107,7 +108,7 @@ pub struct TurnSummary {
 const BACKGROUND_RULES: &str = "\
 - `background_image` in a theme block is the picture behind windows. In a reply it can be: \
 `\"search:<2 to 4 English words>\"` for a photo or artwork from the internet (Xade searches openly licensed images and downloads one; never invent an image address; for a dark theme add a word such as night or dark), \
-a complete `<svg ...>` string you draw yourself, a web address or file path the user gave you, `\"builtin:abyss\"` (dark jellyfish), `\"builtin:sunset\"` (soft sunset glow in a blue sky), `\"builtin:blood\"` (crimson veins on black), or null for a plain color.\n\
+a complete `<svg ...>` string you draw yourself, a web address or file path the user gave you, `\"builtin:abyss\"` (dark jellyfish), `\"builtin:sunset\"` (soft sunset glow in a blue sky), `\"builtin:blood\"` (crimson veins on black), `\"builtin:circuit\"` (a dark green computer board), or null for a plain color.\n\
 - Set `background_image` when the user asks for a background, and with every whole new theme unless they want it plain. Use a search when they want a photo, a real subject or something from the internet; otherwise draw an SVG in the theme's own colors.\n\
 - A drawn background is `viewBox=\\\"0 0 1600 1000\\\"` with `preserveAspectRatio=\\\"xMidYMid slice\\\"`, fills the whole canvas, uses gradients, blur and simple shapes, has no text, scripts or external images, and stays under 6000 characters. Keep it calm, and close to `bg_window` near the bottom, where the message box is.\n\
 - Xade itself dims the picture so text stays readable; do not promise how bright it looks, and do not repeat the image credit, which Xade adds to the note.\n\
@@ -115,7 +116,7 @@ a complete `<svg ...>` string you draw yourself, a web address or file path the 
 
 /// How a reply gives `effect`; `resolve_effects` turns its code into a file.
 const EFFECT_RULES: &str = "\
-- `effect` in a theme block is the moving effect drawn on the UI. In a reply it can be the complete WGSL code of one, as a JSON string (Xade checks it and saves it to a file), a shipped name (`\"builtin:blood\"`, `\"builtin:embers\"`, `\"builtin:stars\"`), a file path the user gave you, or null for none.\n\
+- `effect` in a theme block is the moving effect drawn on the UI. In a reply it can be the complete WGSL code of one, as a JSON string (Xade checks it and saves it to a file), a shipped name (`\"builtin:blood\"`, `\"builtin:circuit\"`, `\"builtin:embers\"`, `\"builtin:stars\"`), a file path the user gave you, or null for none.\n\
 - Users call these 3D surfaces, 3D effects or animations. Write one when they ask for something that moves, drips, falls, burns or glows on a part of the app, and find that part in the table of \"3D surfaces and effects\". For a whole new theme set it to null, unless they want one or the current effect still suits it.\n\
 - To change the current effect, start from its code below, change only what was asked, keep what it does on the other surfaces, and send the whole new code. If it does not work, fix the error given with it; if it is too slow, do less for every pixel: fewer `splash`, `fbm` and layers, and return early where nothing is drawn.\n\
 - If `animations_3d` is false and they want to see an effect, also set it to true and say so in the note. To only turn effects off, set it to false and keep `effect`.\n\
@@ -124,7 +125,8 @@ const EFFECT_RULES: &str = "\
 - Follow \"Write your own effect\" in the documentation exactly: only the functions, constants and `fx` values listed there exist, loops are refused, and `active` is a reserved word in WGSL. Prefer the helpers: `hang` for liquid that gathers under a border before it drips, `impact` for a drop landing on one and `run_off` for liquid that gathers on a border, creeps to the nearer side and drips off, or `puddle` when several drops fill it first. Liquid gathers slowly before it moves.\n\
 - It must look right in any window, from a small one to an ultrawide: place things by a surface, or with `fit` and `stretch`, never at fixed positions.\n\
 - The window, the sidebar, the background and each quota chart run on a clock of their own, so never try to time one with another. For several things on one of them, such as every project or message, give each its own delay from `hash21`, so they do not move in step.\n\
-- Give it `@every` with a rest at least as long as the run, unless the user wants it never to stop or it is `@on background`, such as a sky, rain or fog, which looks broken when it comes and goes: keep that slow, sparse and cheap to draw. \"Background\" with something that moves is `effect`; a still picture is `background_image`, and both can be on together, unless the effect is a whole scene of its own: then add `@replaces background_image`. Keep it small and subtle: people read and type over it. Use `fx.accent` or a color of the theme.\n\n";
+- Give it `@every` with a rest at least as long as the run, unless the user wants it never to stop or it is `@on background`, such as a sky, rain or fog, which looks broken when it comes and goes: keep that slow, sparse and cheap to draw. \"Background\" with something that moves is `effect`; a still picture is `background_image`, and both can be on together, unless the effect is a whole scene of its own: then add `@replaces background_image`. Keep it small and subtle: people read and type over it. Use `fx.accent` or a color of the theme.\n\
+- An effect can show how busy the computer is (`fx.load`, `fx.flow`, `core_band`, `usage_color`) and what each provider does (`fx.providers`, `provider_place`, `provider_logo`). Draw a value of -1 unlit, and move things by `fx.flow`, never by `fx.time` times a load. Under a bright scene that fills the whole app, set `message_containers` to true, so chats stay readable over it.\n\n";
 
 /// Blocking: turns the effects the reply `raw` gives into files of the data folder. One that does
 /// not work rejects the whole reply, so the model gets the error and tries again; on its
@@ -204,7 +206,7 @@ pub fn build_prompt(
     );
     out.push_str("- `null` is a literal value (for example a key whose default is null), never a delete instruction.\n");
     out.push_str(
-        "- Colors, `background_image`, `effect` and `message_containers` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light and Blood stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
+        "- Colors, `background_image`, `effect` and `message_containers` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light, Blood and Circuit stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
     );
     out.push_str(
         "- Code syntax highlighting uses fixed themes per mode; it is not configurable.\n",
@@ -266,6 +268,10 @@ fn push_effect(out: &mut String, current: Option<&Current>) {
                 out.push_str(&format!(" It does not work: {problem}."));
             }
             match &current.code {
+                Some(_) if current.name == crate::ui::effects::BUILTIN_CIRCUIT => {
+                    out.push_str(" It is a scene with pictures of its own, so its code cannot be changed: keep it by its name, or write another effect. The code of builtin:blood, as an example:");
+                    crate::ui::effects::BLOOD
+                }
                 Some(code) => {
                     out.push_str(" Its code:");
                     code.as_str()

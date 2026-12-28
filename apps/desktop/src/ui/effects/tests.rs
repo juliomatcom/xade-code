@@ -46,7 +46,7 @@ fn install(ctx: &egui::Context, render_state: &RenderState, source: &str) {
     }
 }
 
-fn render_state() -> RenderState {
+pub(super) fn render_state() -> RenderState {
     egui_kittest::wgpu::create_render_state(
         egui_kittest::wgpu::default_wgpu_setup(),
         eframe::egui_wgpu::RendererOptions::PREDICTABLE,
@@ -748,7 +748,13 @@ fn an_effect_too_slow_for_the_computer_is_refused() {
     }
     let verdict = |code: &str, screen: (egui::Vec2, f32)| {
         let checked = program::check(code).unwrap();
-        let pipeline = gpu::compile(&rs.device, rs.target_format, &checked.wgsl).unwrap();
+        let pipeline = gpu::compile(
+            &rs.device,
+            rs.target_format,
+            &checked.wgsl,
+            Default::default(),
+        )
+        .unwrap();
         let format = rs.target_format;
         budget::try_on(
             &rs.device,
@@ -798,10 +804,11 @@ fn a_slow_computer_draws_the_background_with_fewer_pixels() {
 #[ignore = "measures this computer"]
 fn effects_on_this_computer() {
     let rs = render_state();
-    let load = |code: &str| {
-        let checked = program::check(code).unwrap();
+    let load = |name: &str, code: &str| {
+        let checked = program::check_named(name, code).unwrap();
+        let pictures = pictures(name, checked.reads_providers).unwrap();
         let started = Instant::now();
-        let pipeline = gpu::compile(&rs.device, rs.target_format, &checked.wgsl).unwrap();
+        let pipeline = gpu::compile(&rs.device, rs.target_format, &checked.wgsl, pictures).unwrap();
         let format = rs.target_format;
         // A 6.7K ultrawide.
         let screen = (vec2(3337.0, 1397.0), 2.0);
@@ -816,12 +823,14 @@ fn effects_on_this_computer() {
         (started.elapsed(), slow)
     };
     let stars = program::read("builtin:stars", std::path::Path::new("")).unwrap();
+    let circuit = program::read(BUILTIN_CIRCUIT, std::path::Path::new("")).unwrap();
     for (name, code) in [
+        (BUILTIN_CIRCUIT, &circuit[..]),
         ("blood", BLOOD),
         ("stars", &stars),
         ("heaviest", &heavy(12)),
     ] {
-        println!("{name}: {:?}", load(code));
+        println!("{name}: {:?}", load(name, code));
     }
     // What the UI thread does for a frame, while another thread loads effects or not.
     let send = || {
@@ -834,7 +843,7 @@ fn effects_on_this_computer() {
         std::thread::scope(|scope| {
             let work = scope.spawn(|| {
                 if loading {
-                    let _ = load(&heavy(11));
+                    let _ = load("heavy", &heavy(11));
                 } else {
                     std::thread::sleep(Duration::from_millis(400));
                 }
@@ -991,7 +1000,8 @@ fn compiling_off_the_ui_thread_hides_no_error_of_the_ui_thread() {
     let code = program::check(BLOOD).unwrap().wgsl;
     let mut caused = 0;
     std::thread::scope(|scope| {
-        let compile = || gpu::compile(&rs.device, rs.target_format, &code).map(drop);
+        let compile =
+            || gpu::compile(&rs.device, rs.target_format, &code, Default::default()).map(drop);
         let loads: Vec<_> = (0..3).map(|_| scope.spawn(compile)).collect();
         while loads.iter().any(|l| !l.is_finished()) {
             let _ = rs.device.create_buffer(&wgpu::BufferDescriptor {

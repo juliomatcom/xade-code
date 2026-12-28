@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.71.0 - 2026-12-29
+
+### New ✨
+- **Circuit theme**: a dark circuit board behind the app shows how busy your computer is. The processor's blocks rise with its load, memory and graphics card fill with bubbling liquid, the fans speed up with your local models, and each provider with an open session has its own server, whose line moves while it answers. Colors go from green to yellow to red as a part, or a provider's 5-hour quota, fills up. Choose it in the **Theme** menu.
+- **Themes that know your computer**: any moving effect, also one you ask **Configure with AI** for, can now show the load of the processor, memory and graphics card, and what each provider is doing. The numbers stay on your computer and are never saved.
+
 ## 0.70.2 - 2026-12-28
 
 ### Bug Fixes 🐛

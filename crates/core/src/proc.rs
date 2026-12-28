@@ -316,9 +316,16 @@ where
 /// `v`), or `None` when it fails, times out or prints no version number.
 pub fn cli_version(binary: &Path) -> Option<String> {
     const TIMEOUT: Duration = Duration::from_secs(3);
+    let mut command = Command::new(binary);
+    command.arg("--version");
+    parse_cli_version(&output_within(command, TIMEOUT)?)
+}
+
+/// Runs a short `command` and returns the start of what it prints, or `None` when it fails or takes
+/// longer than `timeout`. It never waits longer than that, not even for one the system cannot end.
+pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> {
     const MAX_STDOUT: u64 = 4096;
-    let mut child = Command::new(binary)
-        .arg("--version")
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -333,23 +340,22 @@ pub fn cli_version(binary: &Path) -> Option<String> {
         }
         String::from_utf8_lossy(&buf).into_owned()
     });
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
+            Ok(Some(st)) => break st,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
             Ok(None) | Err(_) => {
                 kill_group(child.id(), true);
                 let _ = child.kill();
-                let _ = child.wait();
-                break None;
+                // One stuck in a driver only ends when that lets go of it.
+                std::thread::spawn(move || child.wait());
+                return None;
             }
         }
     };
     let stdout = reader.join().unwrap_or_default();
-    status
-        .filter(|st| st.success())
-        .and_then(|_| parse_cli_version(&stdout))
+    status.success().then_some(stdout)
 }
 
 /// Ends whatever this process still has running under it: every descendant's group gets SIGTERM,
@@ -1000,6 +1006,22 @@ mod tests {
     #[test]
     fn an_unused_pid_is_not_alive() {
         assert!(!pid_alive(u32::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_is_given_up() {
+        let run = |script: &str, timeout| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            output_within(command, timeout)
+        };
+        let long = Duration::from_secs(20);
+        assert_eq!(run("echo 5", long).as_deref(), Some("5\n"));
+        assert_eq!(run("echo 5; exit 1", long), None);
+        let started = Instant::now();
+        assert_eq!(run("sleep 30", Duration::from_millis(100)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

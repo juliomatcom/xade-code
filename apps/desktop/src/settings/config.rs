@@ -198,6 +198,8 @@ pub struct Config {
     pub theme_sunset: Palette,
     /// The `theme_blood` block: the same for Blood.
     pub theme_blood: Palette,
+    /// The `theme_circuit` block: the same for Circuit.
+    pub theme_circuit: Palette,
     /// The `theme_custom` block: the user's own theme, on the dark preset.
     pub theme_custom: Palette,
 }
@@ -221,6 +223,7 @@ impl Config {
             Mode::Abyss => &self.theme_abyss,
             Mode::Sunset => &self.theme_sunset,
             Mode::Blood => &self.theme_blood,
+            Mode::Circuit => &self.theme_circuit,
             Mode::Custom => &self.theme_custom,
         }
     }
@@ -274,6 +277,7 @@ impl Default for Config {
             theme_abyss: Palette::preset(Mode::Abyss),
             theme_sunset: Palette::preset(Mode::Sunset),
             theme_blood: Palette::preset(Mode::Blood),
+            theme_circuit: Palette::preset(Mode::Circuit),
             theme_custom: Palette::preset(Mode::Custom),
         }
     }
@@ -561,7 +565,7 @@ impl Config {
                 cfg.theme_mode = Mode::ALL
                     .into_iter()
                     .find(|m| v.as_str() == Some(m.key()))
-                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\", \"blood\" or \"custom\"")?;
+                    .ok_or("theme_mode must be \"dark\", \"light\", \"abyss\", \"sunset\", \"blood\", \"circuit\" or \"custom\"")?;
             }
         }
         match obj.get("theme") {
@@ -589,6 +593,11 @@ impl Config {
             None => {}
             Some(Value::Object(map)) => cfg.theme_blood = Palette::parse(Mode::Blood, map)?,
             Some(_) => return Err("theme_blood must be an object of hex colors".into()),
+        }
+        match obj.get("theme_circuit") {
+            None => {}
+            Some(Value::Object(map)) => cfg.theme_circuit = Palette::parse(Mode::Circuit, map)?,
+            Some(_) => return Err("theme_circuit must be an object of hex colors".into()),
         }
         match obj.get("theme_custom") {
             None => {}

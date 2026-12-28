@@ -6,16 +6,22 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use eframe::egui::{self, Color32, Rect, Shape};
 use eframe::egui_wgpu::{self, wgpu, Callback, CallbackResources, ScreenDescriptor};
 
+use super::feed::{self, Feed};
 use super::{Surface, MAX_SURFACES};
 
 const SURFACE_FLOATS: usize = 8;
 /// Floats before the surfaces: time to is_srgb, the host, four colors and the count.
 const HEAD_FLOATS: usize = 4 + SURFACE_FLOATS + 4 * 4 + 4;
-pub(super) const FLOATS: usize = HEAD_FLOATS + MAX_SURFACES * SURFACE_FLOATS;
+/// Where what `Feed` tells starts.
+const FEED_AT: usize = HEAD_FLOATS + MAX_SURFACES * SURFACE_FLOATS;
+pub(super) const FLOATS: usize = FEED_AT + feed::FLOATS;
 
 pub(super) struct Pipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// The logos, the board and the light of `harness.wgsl`.
+    pictures: [Still; 3],
     format: wgpu::TextureFormat,
     behind: Behind,
     /// Most pixels to draw the background with, for the graphics card to keep up.
@@ -40,6 +46,79 @@ pub(super) fn least_pixels(points: egui::Vec2, pixels_per_point: f32) -> f32 {
     (points.x * points.y * scale * scale).min(LEAST_PIXELS)
 }
 
+/// A picture an effect reads, as rows of RGBA. A copy shares them.
+#[derive(Clone, Default)]
+pub(super) struct Pixels {
+    pub(super) size: [u32; 2],
+    pub(super) rgba: Arc<Vec<u8>>,
+}
+
+impl Pixels {
+    /// A dot nothing shows of, for an effect without that picture.
+    fn or_dot(self) -> Self {
+        if self.rgba.is_empty() {
+            return Self {
+                size: [1, 1],
+                rgba: vec![0; 4].into(),
+            };
+        }
+        self
+    }
+}
+
+/// One on the graphics card, sent there by the first draw: only that has a queue it may use.
+struct Still {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    unsent: Mutex<Option<Pixels>>,
+}
+
+impl Still {
+    fn new(device: &wgpu::Device, pixels: Pixels) -> Self {
+        let pixels = pixels.or_dot();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("theme effect picture"),
+            size: extent(pixels.size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Self {
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            texture,
+            unsent: Mutex::new(Some(pixels)),
+        }
+    }
+
+    fn view(&self, queue: &wgpu::Queue) -> &wgpu::TextureView {
+        let mut unsent = self.unsent.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Pixels { size, rgba }) = unsent.take() {
+            queue.write_texture(
+                self.texture.as_image_copy(),
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size[0] * 4),
+                    rows_per_image: None,
+                },
+                extent(size),
+            );
+        }
+        &self.view
+    }
+}
+
+fn extent([width, height]: [u32; 2]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
 /// Draws an effect behind the app once, for every region to copy its part.
 struct Behind {
     copy: wgpu::RenderPipeline,
@@ -61,38 +140,14 @@ impl Behind {
             label: Some("theme effect behind"),
             source: wgpu::ShaderSource::Wgsl(include_str!("behind.wgsl").into()),
         });
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty,
-            count: None,
-        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("theme effect behind"),
-            entries: &[
-                entry(0, UNIFORM),
-                entry(
-                    1,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    2,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
+            entries: &[entry(0, UNIFORM), entry(1, TEXTURE), entry(2, SAMPLER)],
         });
         Self {
             copy: pipeline(device, &shader, ["vs", "fs"], &layout, format),
             layout,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            }),
+            sampler: smooth(device),
             picture: Mutex::default(),
         }
     }
@@ -103,6 +158,30 @@ const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
     has_dynamic_offset: false,
     min_binding_size: None,
 };
+
+const TEXTURE: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+const SAMPLER: wgpu::BindingType = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+
+fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    }
+}
+
+fn smooth(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
+}
 
 fn uniform_buffer(device: &wgpu::Device, queue: &wgpu::Queue, floats: &[f32]) -> wgpu::Buffer {
     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
@@ -137,13 +216,22 @@ pub(super) fn bind(
     floats: &[f32; FLOATS],
 ) -> wgpu::BindGroup {
     let buffer = uniform_buffer(device, queue, floats);
+    let [logos, board, light] = &pipeline.pictures;
+    let resources = [
+        buffer.as_entire_binding(),
+        wgpu::BindingResource::Sampler(&pipeline.sampler),
+        wgpu::BindingResource::TextureView(logos.view(queue)),
+        wgpu::BindingResource::TextureView(board.view(queue)),
+        wgpu::BindingResource::TextureView(light.view(queue)),
+    ];
+    let entries: Vec<_> = (0..)
+        .zip(resources)
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+        .collect();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("theme effect"),
         layout: &pipeline.layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
+        entries: &entries,
     })
 }
 
@@ -186,11 +274,13 @@ fn pipeline(
     })
 }
 
-/// Blocking: compiles `wgsl`, checked before.
+/// Blocking: compiles `wgsl`, checked before, to be drawn with `pictures`: the logos, the board and
+/// the light.
 pub(super) fn compile(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     wgsl: &str,
+    pictures: [Pixels; 3],
 ) -> Result<Pipeline, String> {
     let scopes = [
         wgpu::ErrorFilter::Validation,
@@ -204,15 +294,17 @@ pub(super) fn compile(
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("theme effect"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: UNIFORM,
-            count: None,
-        }],
+        entries: &[
+            entry(0, UNIFORM),
+            entry(1, SAMPLER),
+            entry(2, TEXTURE),
+            entry(3, TEXTURE),
+            entry(4, TEXTURE),
+        ],
     });
     let made = pipeline(device, &shader, ["_fx_vs", "_fx_fs"], &layout, format);
     let behind = Behind::new(device, format);
+    let pictures = pictures.map(|pixels| Still::new(device, pixels));
     let mut failure = None;
     for scope in scopes.into_iter().rev() {
         failure = failure.or(crate::chat::vessel::scope_failure(scope.pop(), || {
@@ -226,6 +318,8 @@ pub(super) fn compile(
         None => Ok(Pipeline {
             pipeline: made,
             layout,
+            sampler: smooth(device),
+            pictures,
             format,
             behind,
             behind_pixels: f32::INFINITY,
@@ -467,13 +561,14 @@ pub(super) fn uniforms(
     colors: [Color32; 4],
     host: &Surface,
     surfaces: &[Surface],
+    feed: &Feed,
 ) -> [f32; FLOATS] {
     let surfaces = &surfaces[..surfaces.len().min(MAX_SURFACES)];
     let head = [time, cycle, 1.0, 0.0]
         .into_iter()
         .chain(floats_of(host))
         .chain(colors.into_iter().flat_map(color))
-        .chain([surfaces.len() as f32, 0.0, 0.0, 0.0]);
+        .chain([surfaces.len() as f32, feed.core_count(), 0.0, 0.0]);
     let mut floats = [0.0; FLOATS];
     for (to, from) in floats
         .iter_mut()
@@ -481,6 +576,7 @@ pub(super) fn uniforms(
     {
         *to = from;
     }
+    floats[FEED_AT..].copy_from_slice(&feed.floats());
     floats
 }
 
@@ -550,5 +646,8 @@ mod tests {
         assert_eq!((offset("host"), offset("accent")), (4, 12));
         assert_eq!(offset("count"), 28);
         assert_eq!(offset("surfaces"), HEAD_FLOATS);
+        assert_eq!((offset("load"), offset("flow")), (FEED_AT, FEED_AT + 4));
+        assert_eq!(offset("_fx_cores"), FEED_AT + 8);
+        assert_eq!(offset("providers"), FEED_AT + 8 + 64);
     }
 }

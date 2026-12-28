@@ -25,6 +25,10 @@ const SUNSET: &[u8] = include_bytes!("../../../../assets/backgrounds/sunset.svg"
 pub const BUILTIN_BLOOD: &str = "builtin:blood";
 const BLOOD: &[u8] = include_bytes!("../../../../assets/backgrounds/blood.svg");
 
+/// The picture shipped with the Circuit theme, a still of its effect.
+pub const BUILTIN_CIRCUIT: &str = "builtin:circuit";
+const CIRCUIT: &[u8] = include_bytes!("../../../../assets/backgrounds/circuit.webp");
+
 /// The folder beside `settings.json` that keeps downloaded and drawn pictures.
 const FOLDER: &str = "backgrounds";
 /// What every GPU holds, and enough for a window.
@@ -67,6 +71,8 @@ fn load_with(request: &Request, max_side: u32, may_download: bool) -> Result<Col
         media::decode_picture(SUNSET, true, max_side)?
     } else if source == BUILTIN_BLOOD {
         media::decode_picture(BLOOD, true, max_side)?
+    } else if source == BUILTIN_CIRCUIT {
+        media::decode_picture(CIRCUIT, false, max_side)?
     } else {
         let path = if media::is_web_url(source) {
             let kept = cached(&request.data_dir, source);
@@ -107,6 +113,8 @@ pub(crate) const READING_VEIL: f32 = 0.4;
 /// runs on from one window to the next. The picture alone is already readable.
 pub(crate) const CANVAS_VEIL: f32 = 0.12;
 pub(crate) const SIDEBAR_VEIL: f32 = 0.3;
+/// The same over a bright scene (`theme::bright_scene`).
+pub(crate) const SIDEBAR_VEIL_BRIGHT: f32 = 0.68;
 
 /// Darkens the picture (lightens it in a light theme) until text is readable on every pixel of it:
 /// evenly by what suits 95% of it, then more on the pixels that still need it.
@@ -319,7 +327,7 @@ pub fn backed<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R 
             egui::epaint::RectShape::filled(
                 drawn.response.rect.expand2(BACKING_MARGIN),
                 CornerRadius::same(theme::CARD_RADIUS),
-                theme::bg_window().gamma_multiply(theme::GLASS),
+                theme::bg_window().gamma_multiply(theme::glass_strength()),
             ),
         );
     }
@@ -415,7 +423,12 @@ pub fn paint(ui: &egui::Ui, rect: Rect, veil: Option<Color32>) {
 /// Its frame's own fill is the plain color, which stays when there is no picture.
 pub fn paint_sidebar(ui: &egui::Ui, rect: Rect) {
     effects::mark_sidebar(rect, theme::PANE_RADIUS);
-    let veil = theme::bg_sidebar().gamma_multiply(SIDEBAR_VEIL);
+    let veil = if theme::bright_scene() {
+        SIDEBAR_VEIL_BRIGHT
+    } else {
+        SIDEBAR_VEIL
+    };
+    let veil = theme::bg_sidebar().gamma_multiply(veil);
     cover(ui, rect, theme::PANE_RADIUS, Some(veil));
 }
 
@@ -936,7 +949,7 @@ mod tests {
 
     #[test]
     fn the_shipped_pictures_load() {
-        for mode in [Mode::Abyss, Mode::Sunset, Mode::Blood] {
+        for mode in [Mode::Abyss, Mode::Sunset, Mode::Blood, Mode::Circuit] {
             let p = Palette::preset(mode);
             let image = load(&Request {
                 source: p.background_image.unwrap(),

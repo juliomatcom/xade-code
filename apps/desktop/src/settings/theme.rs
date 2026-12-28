@@ -1,6 +1,6 @@
 //! Theme tokens, dark and light; the only place that names colors. Each one can be overridden in
 //! settings.json: the `theme` block for dark, `theme_light`,
-//! `theme_abyss`, `theme_sunset`, `theme_blood` and `theme_custom` for the others.
+//! `theme_abyss`, `theme_sunset`, `theme_blood`, `theme_circuit` and `theme_custom` for the others.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
@@ -20,6 +20,8 @@ use crate::ui::effects;
 static PICTURE: AtomicBool = AtomicBool::new(false);
 /// How much of its own color a surface keeps over the picture.
 pub(crate) const GLASS: f32 = 0.6;
+/// The same over a bright scene ([`bright_scene`]).
+pub(crate) const GLASS_BRIGHT: f32 = 0.82;
 /// The same for the result card, nearly opaque over a background picture.
 const CARD_GLASS: f32 = 0.94;
 /// The result card on a light theme, where nearly opaque reads as a plain white box: close to
@@ -73,10 +75,25 @@ pub fn overlay_text() -> Color32 {
 /// picture shows behind the window. Never for popups and modals, which cover other content.
 pub fn glass(fill: Color32) -> Color32 {
     if PICTURE.load(Ordering::Relaxed) {
-        fill.gamma_multiply(GLASS)
+        fill.gamma_multiply(glass_strength())
     } else {
         fill
     }
+}
+
+/// How much of its own color such a fill keeps: more over a bright scene.
+pub(crate) fn glass_strength() -> f32 {
+    if bright_scene() {
+        GLASS_BRIGHT
+    } else {
+        GLASS
+    }
+}
+
+/// Whether the scene of Circuit is behind the app, also in a custom theme made from it.
+pub(crate) fn bright_scene() -> bool {
+    let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner());
+    palette.1.effect.as_deref() == Some(effects::BUILTIN_CIRCUIT)
 }
 
 /// Whether the messages of a chat lie on boxes (`message_containers`).
@@ -167,18 +184,20 @@ pub enum Mode {
     Sunset,
     /// Black and crimson with veins behind the windows.
     Blood,
+    Circuit,
     /// The user's own theme, where Configure with AI puts the colors it makes. Dark or light by
     /// its colors.
     Custom,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
         Mode::Dark,
         Mode::Light,
         Mode::Abyss,
         Mode::Sunset,
         Mode::Blood,
+        Mode::Circuit,
         Mode::Custom,
     ];
 
@@ -190,6 +209,7 @@ impl Mode {
             Mode::Abyss => "abyss",
             Mode::Sunset => "sunset",
             Mode::Blood => "blood",
+            Mode::Circuit => "circuit",
             Mode::Custom => "custom",
         }
     }
@@ -202,6 +222,7 @@ impl Mode {
             Mode::Abyss => crate::i18n::t().settings.theme_abyss,
             Mode::Sunset => crate::i18n::t().settings.theme_sunset,
             Mode::Blood => crate::i18n::t().settings.theme_blood,
+            Mode::Circuit => crate::i18n::t().settings.theme_circuit,
             Mode::Custom => crate::i18n::t().settings.theme_custom,
         }
     }
@@ -214,13 +235,14 @@ impl Mode {
             Mode::Abyss => "theme_abyss",
             Mode::Sunset => "theme_sunset",
             Mode::Blood => "theme_blood",
+            Mode::Circuit => "theme_circuit",
             Mode::Custom => "theme_custom",
         }
     }
 
     fn egui(self) -> Theme {
         match self {
-            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Theme::Dark,
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => Theme::Dark,
             Mode::Light | Mode::Sunset => Theme::Light,
         }
     }
@@ -357,6 +379,60 @@ const BLOOD: &[(&str, &str)] = &[
     ("chart_violet", "#a8a195"),
 ];
 
+/// What Circuit changes from the dark preset: the greens of a board, with success told from the
+/// accent by its cooler tone.
+const CIRCUIT: &[(&str, &str)] = &[
+    ("bg_app", "#070907"),
+    ("bg_sidebar", "#050705"),
+    ("bg_status", "#070907"),
+    ("bg_panel", "#101410"),
+    ("bg_window", "#0a0c0a"),
+    ("bg_selected", "#2b3f0c"),
+    ("bg_row_selected", "#76b90026"),
+    ("bg_file", "#080a08"),
+    ("bg_raised", "#141814"),
+    ("bg_card", "#181c18"),
+    ("bg_hover", "#1e241d"),
+    ("bg_button", "#141814"),
+    ("bg_button_selected", "#35520a"),
+    ("bg_terminal", "#080a08"),
+    ("border", "#232a22"),
+    ("border_strong", "#4c5a48"),
+    ("border_light", "#9fae9a"),
+    ("border_card", "#eef3ec47"),
+    ("text", "#eef2ec"),
+    ("text_user", "#d3f59a"),
+    ("text_muted", "#a3ada0"),
+    ("text_ignored", "#6d776a"),
+    ("accent", "#76b900"),
+    ("accent_fill", "#76b900"),
+    ("accent_hover", "#8fd614"),
+    ("on_accent", "#0a0f02"),
+    ("ok", "#5fd6a0"),
+    ("ok_bg", "#12301f"),
+    ("warn", "#e3b341"),
+    ("warn_bg", "#31270e"),
+    ("danger", "#ff5a52"),
+    ("indicator_ok", "#5fd6a0"),
+    ("indicator_spinner", "#76b900"),
+    ("indicator_active", "#76b900"),
+    ("indicator_warn", "#e3b341"),
+    ("indicator_danger", "#ff5a52"),
+    ("indicator_idle", "#869082"),
+    ("indicator_track", "#3d493a"),
+    ("cache_fresh", "#8dbb6a"),
+    ("find_match", "#76b90038"),
+    ("find_current", "#8fd614"),
+    ("find_block", "#76b90024"),
+    ("whitespace", "#2f362e"),
+    ("diff_add_bg", "#173322"),
+    ("diff_del_bg", "#43191b"),
+    ("broadcast_bg", "#10170f"),
+    ("broadcast_border", "#3f5c22"),
+    ("chart_green", "#76b900"),
+    ("chart_aqua", "#2fb391"),
+];
+
 /// What Sunset changes from the light preset: darker text, which lies right on the picture in the
 /// bars and the sidebar.
 const SUNSET: &[(&str, &str)] = &[
@@ -397,7 +473,7 @@ macro_rules! palette {
             pub fn preset(mode: Mode) -> Palette {
                 let pick = |dark, light| {
                     let hex = match mode {
-                        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => dark,
+                        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => dark,
                         Mode::Light | Mode::Sunset => light,
                     };
                     parse_hex(hex).unwrap_or(Color32::MAGENTA)
@@ -405,13 +481,19 @@ macro_rules! palette {
                 let mut palette = Palette {
                     $($name: pick($dark, $light),)*
                     background_image: None,
-                    effect: (mode == Mode::Blood).then(|| effects::BUILTIN_BLOOD.to_string()),
-                    message_containers: false,
+                    effect: match mode {
+                        Mode::Blood => Some(effects::BUILTIN_BLOOD.to_string()),
+                        Mode::Circuit => Some(effects::BUILTIN_CIRCUIT.to_string()),
+                        _ => None,
+                    },
+                    // Its scene is too bright and busy for text with nothing behind it.
+                    message_containers: mode == Mode::Circuit,
                 };
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
                     Mode::Sunset => (SUNSET, Some(background::BUILTIN_SUNSET)),
                     Mode::Blood => (BLOOD, Some(background::BUILTIN_BLOOD)),
+                    Mode::Circuit => (CIRCUIT, Some(background::BUILTIN_CIRCUIT)),
                     Mode::Dark | Mode::Light | Mode::Custom => (&[][..], None),
                 };
                 for (key, hex) in changes {
@@ -909,7 +991,7 @@ pub fn refresh(ctx: &egui::Context) {
 
 fn visuals(mode: Mode) -> Visuals {
     let mut v = match mode {
-        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => Visuals::dark(),
+        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => Visuals::dark(),
         Mode::Light | Mode::Sunset => Visuals::light(),
     };
     // Subpixel binning blurs vertical stems on 1x/fractional-DPI displays; snap glyphs instead.
@@ -1019,7 +1101,9 @@ pub fn terminal_color(color: vt100::Color, fg: bool) -> Color32 {
         vt100::Color::Default => terminal_bg(),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(i @ 0..=15) => match mode() {
-            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => ANSI_DARK[usize::from(i)],
+            Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => {
+                ANSI_DARK[usize::from(i)]
+            }
             Mode::Light | Mode::Sunset => ANSI_LIGHT[usize::from(i)],
         },
         // The 6×6×6 color cube.
@@ -1237,14 +1321,14 @@ mod palette_tests {
     use super::*;
 
     #[test]
-    fn no_theme_has_message_containers_and_any_can_bring_them_back() {
+    fn only_circuit_has_message_containers_and_any_theme_can_change_that() {
         for mode in Mode::ALL {
             let parse = |json: &str| {
                 let block: Map<String, Value> = serde_json::from_str(json).unwrap();
                 Palette::parse(mode, &block)
             };
             let preset = Palette::preset(mode);
-            assert!(!preset.message_containers);
+            assert_eq!(preset.message_containers, mode == Mode::Circuit);
             // The color tells the user's messages from the replies.
             assert_ne!(preset.text_user, preset.text);
             let own = parse(r##"{"text":"#777777"}"##).unwrap();
@@ -1326,7 +1410,10 @@ mod palette_tests {
                 .values()
                 .all(|v| v.as_str().is_some_and(|s| s.starts_with('#'))));
             let preset = Palette::preset(mode);
-            let pictured = matches!(mode, Mode::Abyss | Mode::Sunset | Mode::Blood);
+            let pictured = matches!(
+                mode,
+                Mode::Abyss | Mode::Sunset | Mode::Blood | Mode::Circuit
+            );
             assert_eq!(preset.background_image.is_some(), pictured);
             assert_eq!(Palette::parse(mode, &map).unwrap(), preset);
             assert_eq!(Palette::parse(mode, &Map::new()).unwrap(), preset);
@@ -1415,6 +1502,7 @@ mod palette_tests {
             (Mode::Light, ANSI_LIGHT),
             (Mode::Abyss, ANSI_DARK),
             (Mode::Blood, ANSI_DARK),
+            (Mode::Circuit, ANSI_DARK),
         ] {
             let bg = Palette::preset(mode).bg_file;
             // Black (0 and 8) is meant to sit close to the background.
@@ -1443,6 +1531,7 @@ mod palette_tests {
             Mode::Abyss,
             Mode::Sunset,
             Mode::Blood,
+            Mode::Circuit,
         ] {
             let p = Palette::preset(mode);
             let fill = card_fill_for(&p, true);

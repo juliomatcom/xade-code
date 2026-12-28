@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{pos2, Color32, Pos2, Rect, Vec2};
 use eframe::egui_wgpu::wgpu;
 
+use super::feed::Feed;
 use super::gpu::{self, Pipeline};
 use super::program::{Host, Pace};
 use super::{Kind, Surface};
@@ -23,6 +24,9 @@ const GOOD: Duration = Duration::from_millis(6);
 /// rest runs slowly, and only a longer try wakes it. Each go is at most about twice as long, so
 /// the app's own frames never wait long behind one.
 const SIDE: u32 = 512;
+/// The same behind the app: about as many pixels to a point as a screen has. Squeezed into fewer, a
+/// scene is all edges and small details, and looks more than twice as slow as it is.
+const SIDE_BEHIND: u32 = 1536;
 const ENOUGH: Duration = Duration::from_millis(4);
 const MOST_TIMES: u32 = 256;
 /// The best of these counts, as other work on the GPU only makes it look slower.
@@ -41,21 +45,28 @@ pub(super) fn try_on(
     on: &[Host],
     screen: (Vec2, f32),
 ) -> Result<f32, String> {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("theme effect try"),
-        size: wgpu::Extent3d {
-            width: SIDE,
-            height: SIDE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let square = |side| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("theme effect try"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    let has = |behind| on.iter().any(|h| (h.kind == Kind::Background) == behind);
+    let views = [
+        has(false).then(|| square(SIDE)),
+        has(true).then(|| square(SIDE_BEHIND)),
+    ];
     let (points, pixels_per_point) = screen;
     let full = points.x * points.y * pixels_per_point * pixels_per_point;
     let mut least = (Duration::MAX, Duration::ZERO);
@@ -63,7 +74,7 @@ pub(super) fn try_on(
         if round > 0 {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let Some((rest, behind)) = cost(device, queue, pipeline, on, full, &view) else {
+        let Some((rest, behind)) = cost(device, queue, pipeline, on, full, &views) else {
             return Err("the graphics card did not finish drawing it".into());
         };
         if rest + behind < least.0.saturating_add(least.1) {
@@ -96,11 +107,13 @@ fn cost(
     pipeline: &Pipeline,
     on: &[Host],
     pixels: f32,
-    view: &wgpu::TextureView,
+    views: &[Option<wgpu::TextureView>; 2],
 ) -> Option<(Duration, Duration)> {
     // All of them may run in the same frame.
     let (mut rest, mut behind) = (Duration::ZERO, Duration::ZERO);
     for host in on {
+        let view = views[usize::from(host.kind == Kind::Background)].as_ref()?;
+        let side = side(host.kind);
         let mut worst = Duration::ZERO;
         for part in [0.15, 0.4, 0.65, 0.9] {
             let time = match host.pace {
@@ -119,7 +132,7 @@ fn cost(
             }
             worst = worst.max(took / times);
         }
-        let all = worst.mul_f32(share(host.kind) * pixels / SIDE.pow(2) as f32);
+        let all = worst.mul_f32(share(host.kind) * pixels / side.pow(2) as f32);
         if host.kind == Kind::Background {
             behind += all;
         } else {
@@ -127,6 +140,14 @@ fn cost(
         }
     }
     Some((rest, behind))
+}
+
+fn side(kind: Kind) -> u32 {
+    if kind == Kind::Background {
+        SIDE_BEHIND
+    } else {
+        SIDE
+    }
 }
 
 /// How much of the screen an effect on `kind` fills at most.
@@ -182,8 +203,8 @@ fn scene(kind: Kind, time: f32) -> [f32; gpu::FLOATS] {
         ));
     }
     let colors = [Color32::RED, Color32::RED, Color32::WHITE, Color32::BLACK];
-    let mut floats = gpu::uniforms(time, 1.0, colors, &host, &surfaces);
-    floats[2] = SIDE as f32 / WIDTH;
+    let mut floats = gpu::uniforms(time, 1.0, colors, &host, &surfaces, &Feed::full());
+    floats[2] = side(kind) as f32 / WIDTH;
     floats
 }
 

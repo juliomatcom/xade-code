@@ -157,6 +157,7 @@ fn theme_menu_lists_every_mode_and_a_click_applies_it() {
         s.theme_abyss,
         s.theme_sunset,
         s.theme_blood,
+        s.theme_circuit,
     ] {
         assert!(x.ui.query_by_label(name).is_some(), "{name} is listed");
     }

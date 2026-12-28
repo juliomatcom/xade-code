@@ -33,6 +33,7 @@ mod tests;
 mod top_bar;
 
 pub use cards::*;
+pub(crate) use quota::providers_at_work;
 use quota::*;
 pub use sidebar::*;
 pub use top_bar::*;

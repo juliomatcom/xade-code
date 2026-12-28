@@ -18,10 +18,14 @@ use eframe::egui_wgpu::{wgpu, RenderState};
 use crate::settings::theme;
 
 mod budget;
+mod circuit;
+mod feed;
 mod gpu;
 mod program;
 
-pub use program::{keep, BLOOD, BUILTIN_BLOOD};
+use feed::Feed;
+pub use feed::{Provider, ORDER, PROVIDERS};
+pub use program::{keep, BLOOD, BUILTIN_BLOOD, BUILTIN_CIRCUIT};
 use program::{Clock, Host, Pace};
 
 /// The frame pacing of an effect that runs now and then (60 fps), and of one that never stops.
@@ -141,6 +145,8 @@ struct Program {
     pipeline: Arc<gpu::Pipeline>,
     on: Vec<Host>,
     replaces_picture: bool,
+    reads_load: bool,
+    reads_providers: bool,
 }
 
 /// What reading and compiling an effect off the UI thread gave.
@@ -189,6 +195,12 @@ struct Engine {
     /// The clock of an effect that never stops: it stands still while the app is in the background.
     clock: f64,
     ticked: Option<f64>,
+    /// What the effect knows about the computer and the providers.
+    feed: Feed,
+    providers: [Provider; PROVIDERS],
+    /// The frame of the background it last moved on for, and the time gone by since.
+    fed: f32,
+    unfed: f32,
     /// What the surface being drawn holds.
     surfaces: Vec<Surface>,
     /// Where the background takes the sidebar to be, the same for every part of a frame.
@@ -257,12 +269,51 @@ fn screen(ctx: &egui::Context) -> (egui::Vec2, f32) {
     )
 }
 
+thread_local! {
+    /// What effects are told instead of what this computer does, for a steady picture in tests.
+    static PRETENDED: RefCell<Option<(crate::metrics::Reading, [Provider; PROVIDERS])>> =
+        const { RefCell::new(None) };
+}
+
+/// For the app of this thread: `cores`, then memory, graphics card and its memory from 0 to 1, and
+/// for each provider whether it works and its quota, `None` for one that is not connected.
+#[doc(hidden)]
+pub fn pretend(cores: Vec<f32>, rest: [f32; 3], providers: [Option<(bool, Option<f32>)>; 6]) {
+    let [memory, gpu, gpu_memory] = rest.map(Some);
+    let reading = crate::metrics::Reading {
+        cores,
+        memory,
+        gpu,
+        gpu_memory,
+    };
+    let providers = providers.map(|provider| {
+        provider.map_or_else(Provider::default, |(busy, quota)| Provider {
+            connected: true,
+            busy,
+            quota,
+        })
+    });
+    PRETENDED.set(Some((reading, providers)));
+}
+
 fn seed() -> u64 {
     if cfg!(test) {
         return 0;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |now| now.as_micros() as u64)
+}
+
+/// Blocking: the providers' logos, when the effect `source` reads about them, and what a scene of
+/// ours has besides.
+fn pictures(source: &str, reads_providers: bool) -> Result<[gpu::Pixels; 3], String> {
+    let logos = reads_providers.then(feed::logos).unwrap_or_default();
+    let [board, light] = if source == BUILTIN_CIRCUIT {
+        circuit::pictures()?
+    } else {
+        Default::default()
+    };
+    Ok([logos, board, light])
 }
 
 /// Switches to the effect named `source` (`None` for none), read and compiled off the UI thread.
@@ -296,7 +347,7 @@ pub fn set(ctx: &egui::Context, source: Option<&str>, shown: bool, data_dir: Pat
             let read = program::read(&source, &data_dir);
             let code = read.as_ref().ok().cloned();
             let program = read.and_then(|code| {
-                let checked = program::check(&code)?;
+                let checked = program::check_named(&source, &code)?;
                 let Some((adapter, device, format)) = gpu else {
                     return Ok(None);
                 };
@@ -304,17 +355,24 @@ pub fn set(ctx: &egui::Context, source: Option<&str>, shown: bool, data_dir: Pat
                 let own = limited
                     .then(|| gpu::own_device(&adapter, &device))
                     .transpose()?;
-                let mut pipeline = gpu::compile(&device, format, &checked.wgsl)?;
+                let pictures = pictures(&source, checked.reads_providers)?;
                 let on = checked.on;
-                if let Some((own, queue)) = own {
-                    let trial = gpu::compile(&own, format, &checked.wgsl)?;
-                    pipeline.behind_pixels =
-                        budget::try_on(&own, &queue, format, &trial, &on, screen)?;
+                // The try ends, and gives its memory back, before the app's own device gets any.
+                let tried = own.map(|(own, queue)| {
+                    let trial = gpu::compile(&own, format, &checked.wgsl, pictures.clone())?;
+                    budget::try_on(&own, &queue, format, &trial, &on, screen)
+                });
+                let tried = tried.transpose()?;
+                let mut pipeline = gpu::compile(&device, format, &checked.wgsl, pictures)?;
+                if let Some(pixels) = tried {
+                    pipeline.behind_pixels = pixels;
                 }
                 Ok(Some(Program {
                     pipeline: Arc::new(pipeline),
                     on,
                     replaces_picture: checked.replaces_picture,
+                    reads_load: checked.reads_load,
+                    reads_providers: checked.reads_providers,
                 }))
             });
             // Fails only when another effect was chosen meanwhile.
@@ -451,8 +509,45 @@ impl Engine {
             };
             self.runs.push((host.kind, number, run));
         }
+        self.feed(step as f32);
         !self.runs.is_empty()
     }
+
+    /// Moves what the effect knows on, in step with the background: that is drawn again only when
+    /// something it is given changed.
+    fn feed(&mut self, step: f32) {
+        let Some(program) = &self.program else { return };
+        if !program.reads_load && !program.reads_providers {
+            return;
+        }
+        self.unfed += step;
+        let time = self
+            .run(Kind::Background)
+            .map_or(self.clock as f32, |run| run.time);
+        let frame = (time * BEHIND_RATE).round();
+        if frame == self.fed {
+            return;
+        }
+        self.fed = frame;
+        let step = std::mem::take(&mut self.unfed);
+        if let Some((reading, providers)) = PRETENDED.with_borrow(Clone::clone) {
+            self.feed.advance(step, &reading, &providers);
+            return;
+        }
+        let reading = program.reads_load.then(crate::metrics::latest).flatten();
+        self.feed
+            .advance(step, &reading.unwrap_or_default(), &self.providers);
+    }
+}
+
+/// Whether the running effect shows the providers, so [`set_providers`] is worth calling.
+pub fn wants_providers() -> bool {
+    ENGINE.with_borrow(|e| e.program.as_ref().is_some_and(|p| p.reads_providers))
+}
+
+/// Tells the effect what each provider of [`ORDER`] is doing.
+pub fn set_providers(providers: [Provider; PROVIDERS]) {
+    ENGINE.with_borrow_mut(|e| e.providers = providers);
 }
 
 fn ask_for_next(ctx: &egui::Context, run: Run) {
@@ -660,7 +755,7 @@ pub fn end_canvas(ctx: &egui::Context) {
                 radius: 0.0,
                 ..*chart
             };
-            let floats = gpu::uniforms(run.time, run.cycle, colors(), &host, &surfaces);
+            let floats = gpu::uniforms(run.time, run.cycle, colors(), &host, &surfaces, &e.feed);
             let parts = column(chart.rect, rect, landing);
             let shapes = |clip: Rect| {
                 let parts = parts.map(|part| part.intersect(clip));
@@ -738,7 +833,7 @@ pub fn paint_behind(ui: &egui::Ui, rect: Rect, radius: u8) {
         };
         // The same for a moment, so frames asked for by typing or scrolling do not draw it again.
         let time = (run.time * BEHIND_RATE).round() / BEHIND_RATE;
-        let floats = gpu::uniforms(time, run.cycle, colors(), &app, &surfaces);
+        let floats = gpu::uniforms(time, run.cycle, colors(), &app, &surfaces, &e.feed);
         ui.painter().add(gpu::shape_behind(
             &program.pipeline,
             app.rect.size(),
@@ -802,7 +897,7 @@ pub fn end(ui: &egui::Ui, layer: Option<Layer>) {
         if !needs.flat_map(|h| &h.needs).all(has) || !ui.is_rect_visible(host.rect) {
             return;
         }
-        let floats = gpu::uniforms(run.time, run.cycle, colors(), &host, &e.surfaces);
+        let floats = gpu::uniforms(run.time, run.cycle, colors(), &host, &e.surfaces, &e.feed);
         let shape = gpu::shape(&program.pipeline, host.rect, floats);
         let mut clip = ui.clip_rect();
         if host.kind == Kind::Sidebar {

@@ -1125,6 +1125,11 @@ fn changed_config() -> Config {
             background_image: None,
             ..Palette::preset(Mode::Blood)
         },
+        theme_circuit: Palette {
+            background_image: None,
+            message_containers: false,
+            ..Palette::preset(Mode::Circuit)
+        },
         theme_custom: Palette {
             background_image: Some("backgrounds/a.svg".into()),
             effect: Some("builtin:embers".into()),

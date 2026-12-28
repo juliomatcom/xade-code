@@ -27,6 +27,26 @@ struct Surface {
     _fx_pad: f32,
 }
 
+/// How busy the computer is, each from 0 to 1, or -1 when it does not tell.
+struct Load {
+    cpu: f32,
+    memory: f32,
+    gpu: f32,
+    gpu_memory: f32,
+}
+
+/// A provider of models, such as Claude.
+struct Provider {
+    /// From 0 to 1 as it appears, while it has an open session, and back when it has none.
+    shown: f32,
+    /// 1 while one of its sessions works, 0 at rest.
+    busy: f32,
+    /// How much of its 5-hour quota is used, from 0 to 1, or -1 when it reports none.
+    quota: f32,
+    /// Seconds spent busy: a clock that stands still at rest.
+    flow: f32,
+}
+
 struct _FxUniforms {
     /// Seconds since this run of the effect began (`@every`), or since the app started.
     time: f32,
@@ -40,12 +60,76 @@ struct _FxUniforms {
     danger: vec4f,
     text: vec4f,
     background: vec4f,
-    /// How many surfaces there are.
+    /// How many surfaces there are, then cores.
     count: vec4f,
     surfaces: array<Surface, 32>,
+    load: Load,
+    /// Clocks that run as fast as each load is high.
+    flow: Load,
+    _fx_cores: array<vec4f, 16>,
+    providers: array<Provider, 6>,
 }
 
 @group(0) @binding(0) var<uniform> fx: _FxUniforms;
+@group(0) @binding(1) var _fx_smooth: sampler;
+@group(0) @binding(2) var _fx_logos: texture_2d<f32>;
+/// Pictures made beforehand, for a shipped scene.
+@group(0) @binding(3) var _fx_board: texture_2d<f32>;
+@group(0) @binding(4) var _fx_light: texture_2d<f32>;
+
+/// How many cores the processor has, 0 while that is not known.
+fn core_count() -> i32 {
+    return i32(fx.count.y);
+}
+
+/// The load of the core `i`, from 0 to 1, or -1 when there is no such core.
+fn core_load(i: i32) -> f32 {
+    let at = clamp(i, 0, 63);
+    return select(-1.0, fx._fx_cores[at / 4][at % 4], i == at);
+}
+
+/// The load of the band `i` when all cores are shared out over `bands` of them, 4 to 64: from 0 to
+/// 1, or -1 while it is not known. With fewer cores than bands, some show the same core.
+fn core_band(i: i32, bands: i32) -> f32 {
+    let count = core_count();
+    if (count <= 0) {
+        return -1.0;
+    }
+    let all = clamp(bands, 4, 64);
+    let at = clamp(i, 0, all - 1);
+    let first = at * count / all;
+    let last = max((at + 1) * count / all, first + 1);
+    var sum = 0.0;
+    for (var k = first; k < last; k++) {
+        sum += core_load(k);
+    }
+    return sum / f32(last - first);
+}
+
+/// The color of something that fills up, `usage` from 0 to 1: green, yellow from about 0.7 and red
+/// from about 0.9.
+fn usage_color(usage: f32) -> vec3f {
+    let warm = mix(vec3f(0.46, 0.89, 0.08), vec3f(0.98, 0.79, 0.10), smoothstep(0.55, 0.75, usage));
+    return mix(warm, vec3f(0.98, 0.25, 0.14), smoothstep(0.78, 0.92, usage));
+}
+
+/// Where the provider `i` stands among those shown: its place, counted from 0, and how many there
+/// are. Both glide as one appears or goes, so a row of them closes up smoothly.
+fn provider_place(i: i32) -> vec2f {
+    var place = vec2f(0.0);
+    for (var k = 0; k < 6; k++) {
+        let shown = fx.providers[k].shown;
+        place += vec2f(select(0.0, shown, k < i), shown);
+    }
+    return place;
+}
+
+/// The logo of the provider `i` at `at`, which goes from 0 to 1 over its square.
+fn provider_logo(i: i32, at: vec2f) -> vec4f {
+    let x = (f32(clamp(i, 0, 5)) + clamp(at.x, 0.0, 1.0)) / 6.0;
+    let logo = textureSampleLevel(_fx_logos, _fx_smooth, vec2f(x, clamp(at.y, 0.0, 1.0)), 0.0);
+    return logo * step(0.0, min(at.x, at.y)) * step(max(at.x, at.y), 1.0);
+}
 
 /// The first surface of `kind` (only the active one when `only_active`).
 fn find_surface(kind: f32, only_active: bool) -> Surface {

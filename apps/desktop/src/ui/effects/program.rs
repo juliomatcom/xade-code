@@ -15,6 +15,13 @@ const EMBERS: &str = include_str!("../../../../../assets/effects/embers.wgsl");
 const STARS: &str = include_str!("../../../../../assets/effects/stars.wgsl");
 /// The effect shipped with the Blood theme.
 pub const BUILTIN_BLOOD: &str = "builtin:blood";
+/// The scene of the Circuit theme. Its light is worked out beforehand by `circuit.rs`, with the same
+/// `scene.wgsl`.
+pub const BUILTIN_CIRCUIT: &str = "builtin:circuit";
+const CIRCUIT: &str = concat!(
+    include_str!("../../../../../assets/effects/circuit/scene.wgsl"),
+    include_str!("../../../../../assets/effects/circuit/draw.wgsl"),
+);
 /// Rising sparks, for any theme.
 pub const BUILTIN_EMBERS: &str = "builtin:embers";
 /// A drifting sky behind the whole app, for any theme.
@@ -22,8 +29,10 @@ pub const BUILTIN_STARS: &str = "builtin:stars";
 
 const MAX_BYTES: u64 = 64 * 1024;
 /// Harness functions with a loop, and how many times it runs at most, which is fixed there.
-const HARNESS_LOOPS: [(&str, u64); 4] = [
+const HARNESS_LOOPS: [(&str, u64); 6] = [
     ("cells", 9),
+    ("core_band", 16),
+    ("provider_place", 6),
     ("find_surface", 32),
     ("surface_at", 32),
     ("splash", 9),
@@ -108,11 +117,14 @@ pub(super) struct Source {
     pub on: Vec<Host>,
     /// It takes the place of the background picture, which is then its still version.
     pub replaces_picture: bool,
+    /// It shows how busy the computer is.
+    pub reads_load: bool,
+    pub reads_providers: bool,
 }
 
 /// Blocking: reads and checks the effect named `source`.
 pub(super) fn load(source: &str, data_dir: &Path) -> Result<Source, String> {
-    check(&read(source, data_dir)?)
+    check_named(source, &read(source, data_dir)?)
 }
 
 /// Blocking: the code of the effect named `source`: a shipped one or a file, relative to
@@ -120,6 +132,7 @@ pub(super) fn load(source: &str, data_dir: &Path) -> Result<Source, String> {
 pub(super) fn read(source: &str, data_dir: &Path) -> Result<String, String> {
     match source {
         BUILTIN_BLOOD => Ok(BLOOD.into()),
+        BUILTIN_CIRCUIT => Ok(CIRCUIT.into()),
         BUILTIN_EMBERS => Ok(EMBERS.into()),
         BUILTIN_STARS => Ok(STARS.into()),
         _ if source.starts_with("builtin:") => Err(format!("there is no {source}")),
@@ -164,13 +177,24 @@ pub fn keep(given: &str, data_dir: &Path) -> Result<String, String> {
 
 /// Checks `user`, an effect's code, and adds the harness to it.
 pub(super) fn check(user: &str) -> Result<Source, String> {
+    check_as(user, false)
+}
+
+/// The same for the code of `source`: a scene of ours has loops, which end.
+pub(super) fn check_named(source: &str, code: &str) -> Result<Source, String> {
+    check_as(code, source == BUILTIN_CIRCUIT)
+}
+
+fn check_as(user: &str, ours: bool) -> Result<Source, String> {
     let (on, replaces_picture) = directives(user)?;
     let wgsl = format!("{user}\n{HARNESS}");
     let module = naga::front::wgsl::parse_str(&wgsl).map_err(|e| {
         let line = e.location(&wgsl).map_or(0, |at| at.line_number);
         format!("line {line}: {}", e.message())
     })?;
-    limit(&module)?;
+    if !ours {
+        limit(&module)?;
+    }
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
@@ -180,10 +204,13 @@ pub(super) fn check(user: &str) -> Result<Source, String> {
         let line = e.location(&wgsl).map_or(0, |at| at.line_number);
         format!("line {line}: {}", e.as_inner())
     })?;
+    let reads = |names: &[&str]| names.iter().any(|name| user.contains(name));
     Ok(Source {
         wgsl,
         on,
         replaces_picture,
+        reads_load: reads(&[".load", ".flow", "core_"]),
+        reads_providers: reads(&[".providers", "provider_"]),
     })
 }
 
@@ -276,7 +303,8 @@ fn limit(module: &naga::Module) -> Result<(), String> {
     if module.entry_points.len() != 2 || !module.overrides.is_empty() {
         return Err("an effect has no entry points or overrides of its own".into());
     }
-    let own = |g: &naga::GlobalVariable| g.name.as_deref() == Some("fx");
+    let known = ["fx", "_fx_smooth", "_fx_logos", "_fx_board", "_fx_light"];
+    let own = |g: &naga::GlobalVariable| g.name.as_deref().is_some_and(|n| known.contains(&n));
     if module
         .global_variables
         .iter()
@@ -392,6 +420,12 @@ mod tests {
         let stars = load(BUILTIN_STARS, Path::new("")).unwrap();
         assert_eq!(stars.on, [host(Kind::Background, &[])]);
         assert!(!stars.replaces_picture);
+        let circuit = load(BUILTIN_CIRCUIT, Path::new("")).unwrap();
+        assert_eq!(circuit.on, [host(Kind::Background, &[])]);
+        assert!(circuit.replaces_picture && circuit.reads_load && circuit.reads_providers);
+        assert!(!blood.reads_load && !stars.reads_providers);
+        // Only by its name: the same code from anybody else is refused.
+        assert!(check(CIRCUIT).is_err());
         assert!(load("builtin:nope", Path::new("")).is_err());
     }
 
@@ -410,6 +444,25 @@ mod tests {
     }
 
     /// Users and models learn what there is only from the docs, which the prompt embeds.
+    #[test]
+    fn anybodys_effect_can_show_the_computer_and_its_providers() {
+        let of = |light: &str| {
+            let code = format!("fn effect(p: vec2f) -> vec4f {{ return vec4f({light}); }}");
+            let checked = check(&code).unwrap();
+            (checked.reads_load, checked.reads_providers)
+        };
+        // Eight bands, as a model would write them without a loop.
+        let bands: Vec<String> = (0..8).map(|i| format!("core_band({i}, 8)")).collect();
+        assert_eq!(of(&bands.join(" + ")), (true, false));
+        assert_eq!(
+            of("usage_color(fx.load.gpu), provider_place(2).x"),
+            (true, true)
+        );
+        // Each alone is enough to be given what it needs.
+        assert_eq!(of("provider_logo(0, p)"), (false, true));
+        assert_eq!(of("1.0"), (false, false));
+    }
+
     #[test]
     fn the_docs_list_every_surface_and_helper() {
         for line in HARNESS.lines() {

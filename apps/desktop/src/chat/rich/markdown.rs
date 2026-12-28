@@ -173,7 +173,7 @@ pub(crate) fn blocks(text: &str) -> Vec<Block> {
 /// Token colors of code blocks on the `mode` preset; no background, the block keeps its own.
 pub fn load_code_theme(mode: Mode) -> Option<Theme> {
     let file = match mode {
-        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => CODE_THEME_FILE,
+        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => CODE_THEME_FILE,
         Mode::Light | Mode::Sunset => CODE_THEME_LIGHT_FILE,
     };
     ThemeSet::load_from_reader(&mut std::io::Cursor::new(file))
@@ -230,7 +230,9 @@ fn highlight(font: &egui::FontId, plain: Color32, mode: Mode, lang: &str, code: 
         .unwrap_or("");
     let syntax = ps.find_syntax_by_token(token);
     let theme = match mode {
-        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Custom => CODE_THEME_DARK_SET.as_ref(),
+        Mode::Dark | Mode::Abyss | Mode::Blood | Mode::Circuit | Mode::Custom => {
+            CODE_THEME_DARK_SET.as_ref()
+        }
         Mode::Light | Mode::Sunset => CODE_THEME_LIGHT_SET.as_ref(),
     };
     let (Some(theme), Some(syntax)) = (theme, syntax) else {

@@ -95,6 +95,7 @@ pub struct Strings {
     pub theme_sunset: &'static str,
     /// The black and crimson theme.
     pub theme_blood: &'static str,
+    pub theme_circuit: &'static str,
     /// Theme menu entry: the user's own theme.
     pub theme_custom: &'static str,
     /// Composer hint verb: queue the message.
@@ -501,7 +502,7 @@ pub const EN: Strings = Strings {
     sm_background_desc: "A picture behind chats and other windows, dimmed so text stays readable. Files and diffs stay plain. Configure with AI can find or draw one.",
     sm_background_hint: "File or web address",
     sm_effect: "Effect",
-    sm_effect_desc: "What the theme draws behind the text of the whole app, the quota charts, tabs, chats, the message box, the sidebar and its sessions: builtin:blood, builtin:embers, builtin:stars or a shader file of your own. Configure with AI can write or change one for you. Empty for none.",
+    sm_effect_desc: "What the theme draws behind the text of the whole app, the quota charts, tabs, chats, the message box, the sidebar and its sessions: builtin:blood, builtin:circuit, builtin:embers, builtin:stars or a shader file of your own. Configure with AI can write or change one for you. Empty for none.",
     sm_effect_hint: "builtin:embers or a .wgsl file",
     sm_containers: "Message containers",
     sm_containers_desc: "The boxes behind the messages of a chat. Without them only the text shows, with yours on the right in a color of its own, and a moving background is dimmed softly around it. Off by default.",
@@ -561,6 +562,7 @@ pub const EN: Strings = Strings {
     theme_abyss: "Abyss",
     theme_sunset: "Sunset Light",
     theme_blood: "Blood",
+    theme_circuit: "Circuit",
     theme_custom: "Custom",
     send_queue: "queue",
     send_steer: "steer",

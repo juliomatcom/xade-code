@@ -1,6 +1,7 @@
 //! The provider quota chips in the top bar.
 
 use super::*;
+use crate::ui::effects;
 
 /// A provider's quota chip: its symbol, then one bar pair per model group; with several groups
 /// the pairs are narrower so the chip stays small. Gaps: symbol to bars, between pairs, after it.
@@ -68,6 +69,36 @@ pub(super) fn quota_groups_that_fit(room: f32, toggle: f32, widths: &[f32]) -> u
         n += 1;
     }
     n
+}
+
+/// What the theme's effect is told about each provider with models elsewhere, in its order.
+pub(crate) fn providers_at_work(app: &App) -> [effects::Provider; effects::PROVIDERS] {
+    let now = OffsetDateTime::now_utc();
+    effects::ORDER.map(|provider| {
+        let own = app.sessions.values();
+        let mut open = own
+            .filter(|vm| vm.session.provider_id == provider)
+            .map(|vm| vm.shown_status())
+            .filter(|s| !matches!(s, SessionStatus::Closed | SessionStatus::Error(_)))
+            .peekable();
+        let connected = open.peek().is_some();
+        // Only read for those that show it.
+        let groups = if connected {
+            quota_groups(app, provider)
+        } else {
+            Vec::new()
+        };
+        let windows = groups.iter().flat_map(|g| &g.windows);
+        effects::Provider {
+            connected,
+            busy: open.any(|s| matches!(s, SessionStatus::Streaming | SessionStatus::Starting)),
+            // The fullest, when it has one for each group of models.
+            quota: windows
+                .filter(|q| q.kind == QuotaKind::FiveHour)
+                .map(|q| (quota_pct(q, now) / 100.0).clamp(0.0, 1.0))
+                .reduce(f32::max),
+        }
+    })
 }
 
 /// Everything known about one provider's quota: the windows its events reported (one unnamed

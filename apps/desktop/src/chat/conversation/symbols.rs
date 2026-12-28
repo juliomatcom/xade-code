@@ -74,6 +74,12 @@ pub(crate) fn company_symbol(
     symbol(ctx, name, png)
 }
 
+/// The same logo as an image, for a picture made of several. Blocking: it is decoded every time.
+pub(crate) fn company_image(provider: ProviderId) -> Option<egui::ColorImage> {
+    let (name, _, png) = company_source(provider);
+    decode(name, png)
+}
+
 /// A provider's company symbol as a white alpha mask, for tinting single-tone.
 pub(crate) fn company_symbol_mono(
     ctx: &egui::Context,

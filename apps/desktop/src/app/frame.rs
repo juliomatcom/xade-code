@@ -415,6 +415,9 @@ impl App {
     /// Draws the whole window except the error modal.
     pub(super) fn draw(&mut self, ui: &mut egui::Ui) {
         self.note_computer_input(ui.ctx());
+        if crate::ui::effects::wants_providers() {
+            crate::ui::effects::set_providers(home::providers_at_work(self));
+        }
         if let Some(error) = crate::ui::effects::begin_frame(ui.ctx()) {
             self.warn((crate::i18n::t().settings.effect_failed)(&error));
         }

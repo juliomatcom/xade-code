@@ -1993,3 +1993,52 @@ fn the_remote_button_counts_connected_devices_only_when_there_are_some() {
     assert_eq!(one.y, idle.y);
     assert_eq!(texts, vec![icons::REMOTE_RELAY, "1"]);
 }
+
+/// A server in the Circuit theme stands for a provider with a session whose CLI is there, and turns
+/// red only with its 5-hour quota.
+#[test]
+fn effects_are_told_which_providers_are_at_work() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.path().join("workspace.db"));
+    let mut open = |provider, status| {
+        let mut vm = crate::chat::composer::test_support::vm(String::new());
+        vm.session.provider_id = provider;
+        vm.status = status;
+        app.sessions.insert(vm.session.id, vm);
+    };
+    open(ProviderId::Claude, SessionStatus::Idle);
+    open(ProviderId::Claude, SessionStatus::Streaming);
+    open(ProviderId::Antigravity, SessionStatus::Idle);
+    open(ProviderId::Codex, SessionStatus::Closed);
+    open(ProviderId::Grok, SessionStatus::Error("gone".into()));
+    open(ProviderId::Copilot, SessionStatus::NeedsApproval);
+    open(ProviderId::Local, SessionStatus::Streaming);
+    let now = OffsetDateTime::now_utc();
+    let weekly = QuotaWindow {
+        kind: QuotaKind::SevenDay,
+        ..window(99.0, None, now)
+    };
+    app.quota = vec![
+        (ProviderId::Claude, window(42.0, None, now)),
+        (ProviderId::Claude, weekly),
+    ];
+    let group = |pct| QuotaGroup {
+        name: "models".into(),
+        windows: vec![window(pct, None, now)],
+    };
+    app.provider_quota
+        .insert(ProviderId::Antigravity, vec![group(10.0), group(70.0)]);
+    let [claude, antigravity, codex, opencode, grok, copilot] = providers_at_work(&app);
+    assert!(claude.connected && claude.busy);
+    assert_eq!(claude.quota, Some(0.42));
+    assert!(antigravity.connected && !antigravity.busy);
+    assert_eq!(antigravity.quota, Some(0.7));
+    for gone in [codex, opencode, grok] {
+        assert_eq!(gone, Default::default());
+    }
+    assert!(copilot.connected && !copilot.busy && copilot.quota.is_none());
+}

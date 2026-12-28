@@ -125,6 +125,7 @@ fn background_screenshot() {
     for (name, theme) in [
         ("abyss", egui::Theme::Dark),
         ("blood", egui::Theme::Dark),
+        ("circuit", egui::Theme::Dark),
         ("dark", egui::Theme::Dark),
         ("light", egui::Theme::Light),
         ("sunset", egui::Theme::Light),
@@ -136,7 +137,7 @@ fn background_screenshot() {
             &format!(r#"{{"theme_mode":"{name}"}}"#),
             |_| {},
         );
-        // Abyss, Sunset and Blood ship with a picture.
+        // Abyss, Sunset, Blood and Circuit ship with a picture.
         if name == "dark" {
             open_config(&mut x, Some(CONFIG_BACKGROUND_PROMPT));
             x.wait_for("the background reply", |ui| {

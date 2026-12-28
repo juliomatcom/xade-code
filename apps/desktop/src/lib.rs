@@ -6,6 +6,7 @@ mod chat;
 mod graphics;
 pub mod i18n;
 mod logging;
+mod metrics;
 pub mod remote;
 mod settings;
 mod ui;
@@ -31,6 +32,9 @@ pub use crate::app::{set_snapshot_wait, App};
 /// For tests, whose computers may have no real graphics card: shows theme effects however slow.
 #[doc(hidden)]
 pub use crate::ui::effects::allow_slow as allow_slow_effects;
+/// For tests: what theme effects are told about the computer and the providers.
+#[doc(hidden)]
+pub use crate::ui::effects::pretend as pretend_effect_data;
 pub use crate::ui::icons;
 
 /// Smallest main window that still fits the top bar without overlap.

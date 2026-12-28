@@ -675,3 +675,61 @@ fn blood_moves_on_a_large_screen() {
         assert!(started.elapsed() < LIMIT, "nothing moves");
     }
 }
+
+/// The app over the Circuit theme's scene, told a steady load and two providers.
+#[test]
+fn circuit_shows_the_computer_behind_a_readable_app() {
+    let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
+    xade::allow_slow_effects();
+    let start = |load: f32| {
+        let cores = (0..16).map(|n| load * (0.6 + 0.03 * n as f32)).collect();
+        let claude = Some((true, Some(load)));
+        xade::pretend_effect_data(
+            cores,
+            [load; 3],
+            [claude, None, Some((false, None)), None, None, None],
+        );
+        let mut x = Xade::start_prepared_rendered_with_settings(
+            &[("README.md", "hello")],
+            [1440.0, 900.0],
+            egui::Theme::Dark,
+            r#"{"theme_mode":"circuit"}"#,
+            |_| {},
+        );
+        x.write("How busy is this computer?");
+        x.press(Modifiers::NONE, Key::Enter);
+        x.settle();
+        x
+    };
+    let mut shown = Vec::new();
+    for (load, name) in [(0.35, "circuit-calm"), (1.0, "circuit-busy")] {
+        let mut x = start(load);
+        animate(&x, true);
+        // Right of the board, where only the live scene has something: Claude's server.
+        let server = |image: &RgbaImage| {
+            let part = (1340..1420).flat_map(|px| (330..400).map(move |py| (px, py)));
+            let lit =
+                part.filter(|(px, py)| image.get_pixel(*px, *py).0[..3].iter().any(|c| *c > 45));
+            lit.count() > 500
+        };
+        let started = Instant::now();
+        while !server(&x.ui.render().unwrap()) {
+            assert!(started.elapsed() < LIMIT, "{name} never showed");
+            std::thread::sleep(Duration::from_millis(5));
+            x.ui.step();
+        }
+        // Until every value has settled.
+        for _ in 0..40 {
+            x.ui.step();
+        }
+        let moving = x.ui.render().unwrap();
+        save(&moving, name);
+        shown.push(moving);
+    }
+    // A part at full load is red, one at rest is not.
+    let red = |image: &RgbaImage| {
+        let red = image.pixels().filter(|p| p[0] > 70 && p[1] < p[0] / 2);
+        red.count()
+    };
+    assert!(red(&shown[1]) > red(&shown[0]) + 2000);
+}
