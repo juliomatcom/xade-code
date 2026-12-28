@@ -699,21 +699,11 @@ fn a_bubble_stays_inside_the_width_on_either_side() {
     }
 }
 
+/// In every theme, with boxes or without. It sets none: tests at the same time share the palette, so
+/// it knows the bubble by its outline, which both have.
 #[test]
-fn a_short_user_bubble_stays_snug_on_the_right_with_message_containers() {
-    use crate::settings::theme::{self, Mode, Palette};
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            theme::set_palette(Mode::Dark, Palette::preset(Mode::Dark));
-        }
-    }
-    let _restore = Restore;
-    theme::set_palette(Mode::Circuit, Palette::preset(Mode::Circuit));
-    assert!(theme::message_containers());
-
+fn a_short_user_bubble_stays_snug_on_the_right() {
     let ctx = egui::Context::default();
-    theme::apply(&ctx);
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -721,23 +711,23 @@ fn a_short_user_bubble_stays_snug_on_the_right_with_message_containers() {
         )),
         ..Default::default()
     };
-    let fill = Color32::from_rgb(20, 30, 20);
+    let outline = egui::Stroke::new(1.0, Color32::from_rgb(20, 30, 20));
     let mut width = None;
     let out = ctx.run_ui(input, |ui| {
         width = snug_width(ui, "hey", Beside::default());
-        bubble_of(ui, Side::Right, fill, egui::Stroke::NONE, width, |ui| {
+        bubble_of(ui, Side::Right, Color32::BLACK, outline, width, |ui| {
             ui.label("hey");
         });
     });
     let box_rect = out.shapes.iter().find_map(|clipped| match &clipped.shape {
-        egui::Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+        egui::Shape::Rect(rect) if rect.stroke == outline => Some(rect.rect),
         _ => None,
     });
     out.drop_without_applying_deltas();
 
-    let w = width.expect("short user message should get a snug width with message_containers");
+    let w = width.expect("short user message should get a snug width");
     assert!(w < 120.0, "expected snug width, got {w}");
-    let rect = box_rect.expect("filled user bubble rect");
+    let rect = box_rect.expect("user bubble rect");
     assert!(
         rect.width() < 150.0 && rect.left() > 400.0,
         "short user bubble should hug the right edge, got {rect:?}"
