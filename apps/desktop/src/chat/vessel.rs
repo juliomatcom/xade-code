@@ -1,7 +1,7 @@
 //! The crystal vessel at the bottom of a result card's first row: a faceted tube of glass that
 //! fills left to right with green for confirmed passes and red for failures, each colour sized by
-//! its share of the card's checks. It flows while a fill moves or a full single colour rests, and
-//! sways and simmers gently at rest; empty or hidden vessels cost no frames.
+//! its share of the card's checks, and clear liquid fills the rest. It flows while a fill moves or a full
+//! single colour rests, and sways and simmers gently at rest; hidden vessels cost no frames.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -14,7 +14,7 @@ mod gpu;
 
 /// Target frame pacing for a visible vessel while the window is focused (60 fps).
 const FRAME: Duration = Duration::from_millis(15);
-/// Target frame pacing for an unfocused window (about 30 fps).
+/// Target frame pacing for an unfocused window or a vessel holding only clear liquid (about 30 fps).
 const IDLE_FRAME: Duration = Duration::from_millis(33);
 /// The height the card's vessel takes under its first row, the gap around it included.
 const SPACE: f32 = 14.0;
@@ -83,8 +83,6 @@ struct FillState {
     started_at: f64,
     duration: f64,
     delay: f64,
-    /// When the liquid last started from empty, so waves stay alive through level changes.
-    colored_since: f64,
     /// Direction of the current flow: +1 left to right, -1 right to left.
     dir: f32,
 }
@@ -96,7 +94,6 @@ pub(crate) struct Motion {
     fill_end: f32,
     target_fill: f32,
     moving: bool,
-    flow_in: f32,
     flow_mode: f32,
     hover: f32,
 }
@@ -159,7 +156,6 @@ fn advance(prev: Option<FillState>, targets: VesselTargets, now: f64) -> FillSta
             started_at: now,
             duration: fill_duration(0.0, target_green, 0.0, target_fill),
             delay: if target_fill > 0.001 { DELAY } else { 0.0 },
-            colored_since: now,
             dir: 1.0,
         };
     };
@@ -175,9 +171,6 @@ fn advance(prev: Option<FillState>, targets: VesselTargets, now: f64) -> FillSta
         state.dir = dg.signum();
     } else if df.abs() > 0.001 {
         state.dir = df.signum();
-    }
-    if fill_now <= 0.001 && target_fill > 0.001 {
-        state.colored_since = now;
     }
     state.from_green = green_now;
     state.target_green = target_green;
@@ -207,18 +200,11 @@ fn snapshot(state: FillState, now: f64, hover: f32) -> Motion {
     let moving = (green_end - state.target_green).abs() > 0.001
         || (fill_end - state.target_fill).abs() > 0.001;
     let flow_mode = flow_target(&state, fill_end, moving);
-    let colored = state.target_fill > 0.001 || fill_end > 0.001;
-    let flow_in = if colored {
-        ((now - state.colored_since - DELAY - FILL) / 0.4).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
     Motion {
         green_end,
         fill_end,
         target_fill: state.target_fill,
         moving,
-        flow_in,
         flow_mode,
         hover,
     }
@@ -237,7 +223,7 @@ pub(crate) fn motion(ui: &egui::Ui, card: egui::Id, rows: Rect, targets: VesselT
     let mut motion = snapshot(state, now, hover);
     let flow_id = card.with("vessel_flow");
     motion.flow_mode = if motion.is_empty() {
-        // Snap the flow animation to rest so an empty vessel never asks for a frame.
+        // Snap the flow animation to rest: clear liquid alone has no flow to ease out.
         ui.ctx().animate_value_with_time(flow_id, 0.0, 0.0)
     } else {
         ui.ctx()
@@ -252,10 +238,10 @@ pub(crate) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
         return;
     }
     gpu::paint(ui, slot, motion);
-    if slot.width() <= MIN_WIDTH || motion.is_empty() {
+    if slot.width() <= MIN_WIDTH {
         return;
     }
-    let frame = if ui.input(|i| i.focused) {
+    let frame = if ui.input(|i| i.focused) && !motion.is_empty() {
         FRAME
     } else {
         IDLE_FRAME
@@ -280,7 +266,6 @@ mod tests {
             fill_end,
             target_fill: fill_end,
             moving: false,
-            flow_in: 1.0,
             flow_mode,
             hover: 0.0,
         }
@@ -500,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn a_same_color_level_move_never_jumps_and_keeps_flowing() {
+    fn a_same_color_level_move_never_jumps() {
         let full = advance(None, targets(1.0, 1.0), 0.0);
         let t0 = 3.0;
         assert!((ends_at(&full, t0).1 - 1.0).abs() < 1e-4);
@@ -513,11 +498,6 @@ mod tests {
             assert!(fill <= last + 1e-5 && fill >= 0.5 - 1e-4, "{fill} at {at}");
             assert!(green <= fill + 1e-5);
             last = fill;
-            let motion = snapshot(to_half, at, 0.0);
-            assert!(
-                (motion.flow_in - 1.0).abs() < 1e-4,
-                "flow stays alive during a level change"
-            );
         }
         // Midway reversal continues from where it was.
         let mid_at = t0 + 0.3;
@@ -532,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_pacing_is_fast_focused_slow_unfocused_and_off_when_empty() {
+    fn frame_pacing_is_fast_with_liquid_slow_with_clear_liquid_alone_or_unfocused() {
         let slot = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
 
         // Focused flowing vessel: FRAME.
@@ -599,7 +579,7 @@ mod tests {
             }
         }
 
-        // Empty: no frames.
+        // Clear liquid alone: IDLE_FRAME.
         let empty_ctx = egui::Context::default();
         let empty_card = egui::Id::unique("vessel_empty");
         for time in [1.0, 5.0] {
@@ -607,7 +587,7 @@ mod tests {
         }
         assert_eq!(
             frame(&empty_ctx, empty_card, 6.0, None, targets(0.0, 0.0), slot).1,
-            Duration::MAX
+            IDLE_FRAME
         );
 
         // Hidden: no frames.
@@ -681,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_vessel_adds_a_callback_and_requests_no_repaint() {
+    fn an_empty_vessel_draws_and_simmers_at_the_slow_pace() {
         let ctx = egui::Context::default();
         let slot = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
         let mut last = None;
@@ -704,13 +684,13 @@ mod tests {
         let output = last.expect("ran frames");
         assert_eq!(
             output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
-            Duration::MAX,
-            "an empty vessel asks for no frames"
+            IDLE_FRAME,
+            "clear liquid alone moves at ~30 fps"
         );
     }
 
     #[test]
-    fn red_to_empty_drains_then_requests_no_frames() {
+    fn red_to_empty_drains_then_leaves_only_clear_liquid() {
         let ctx = egui::Context::default();
         let card = egui::Id::unique("vessel_drain");
         let slot = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(300.0, SPACE));
@@ -725,9 +705,8 @@ mod tests {
             let (fill, delay) = frame(&ctx, card, time, None, targets(0.0, 0.0), slot);
             if fill <= 0.001 {
                 assert_eq!(
-                    delay,
-                    Duration::MAX,
-                    "an empty tube requests no frames at {time}"
+                    delay, IDLE_FRAME,
+                    "a drained tube keeps only its clear liquid moving at {time}"
                 );
                 empty = true;
             }

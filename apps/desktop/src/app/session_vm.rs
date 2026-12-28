@@ -75,6 +75,8 @@ pub struct SessionVm {
     pub local_check: Option<crate::app::local_check::RunningLocalCheck>,
     /// The card asked to run this check locally.
     pub run_local_check: Option<crate::app::local_check::LocalCheckRequest>,
+    /// A "run all checks" in progress: the checks still to start, one after another.
+    pub run_all: Option<std::collections::VecDeque<crate::app::local_check::LocalCheckRequest>>,
     /// Stored local check reruns of this session, oldest first.
     pub local_check_runs: Vec<xade_core::LocalCheckRun>,
     /// Why the last local check could not run, shown on the current card; never stored.

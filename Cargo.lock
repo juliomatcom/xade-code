@@ -6945,7 +6945,7 @@ dependencies = [
 
 [[package]]
 name = "xade"
-version = "0.65.1"
+version = "0.66.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",

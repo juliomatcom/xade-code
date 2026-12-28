@@ -237,6 +237,8 @@ pub enum ResultCardAction {
     ScrollReview(Uuid),
     /// Run the checks once for this turn.
     RunChecks,
+    /// Run these checks locally, one after another.
+    RunAll(Vec<crate::app::local_check::LocalCheckRequest>),
     /// Draft a prompt asking the model to fix the failed checks into the composer.
     FixFailed { prompt: String },
     /// Send a visible message asking the agent to run one check that could not run locally.
@@ -803,6 +805,8 @@ pub struct CardView<'a> {
     pub running_checks: &'a [String],
     /// The local check currently running on this card's row, if any.
     pub local_check_name: Option<&'a str>,
+    /// A "run all checks" is in progress on this card.
+    pub run_all: bool,
     /// The current card's local check failure, shown under its expanded rows.
     pub local_check_error: Option<&'a crate::app::local_check::LocalCheckError>,
     /// Whether the session is idle and can send a visible agent prompt now.
@@ -1779,6 +1783,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     );
     let mut checks_off_rect = None;
     let mut scroll_bar_rect = None;
+    let mut run_all_rect = None;
     if view.data.checks.is_empty() {
         if off {
             let width = CHECK_DOT + CHECK_DOT_GAP + text_width(ui, t.checks_off, &body_font(ui));
@@ -1821,7 +1826,50 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
             Some(view.cwd),
         );
         let folder_tip = closed_rows_folder_tip(&view.data.checks, Some(view.cwd));
-        scroll_bar_rect = show_closed_items(ui, left_rect, view.id, &items, folder_tip.as_deref());
+        // The button follows the counts: a spinner while running all, else Play if a row has one.
+        let requests = if view.run_all
+            || !view.current
+            || view.busy
+            || !view.running_checks.is_empty()
+            || view.local_check_name.is_some()
+        {
+            Vec::new()
+        } else {
+            checks::run_all_requests(
+                &view.data.checks,
+                view.workspace_last_edit,
+                view.app_started_at,
+                view.checks_loading,
+            )
+        };
+        let running_all = view.current && view.run_all;
+        let button = running_all || !requests.is_empty();
+        let mut items_rect = left_rect;
+        if button {
+            let room = items_rect.max.x - checks::RUN_BUTTON_SIZE - changes_summary::CARD_GAP;
+            items_rect.max.x = room.max(items_rect.min.x);
+        }
+        scroll_bar_rect = show_closed_items(ui, items_rect, view.id, &items, folder_tip.as_deref());
+        if button {
+            let folder = folder_tip
+                .as_ref()
+                .map_or(0.0, |_| FOLDER_MARK + CHECK_ITEM_GAP);
+            let end = items_rect.left() + folder + closed_items_width(ui, &items);
+            let left = end.min(items_rect.right()) + changes_summary::CARD_GAP;
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, row_rect.center().y - checks::RUN_BUTTON_SIZE / 2.0),
+                egui::Vec2::splat(checks::RUN_BUTTON_SIZE),
+            );
+            run_all_rect = Some(rect);
+            let id = egui::Id::unique(("result_run_all", view.id));
+            if checks::run_all_button(ui, rect, id, running_all) {
+                out.action = Some(if running_all {
+                    ResultCardAction::CancelLocalCheck
+                } else {
+                    ResultCardAction::RunAll(requests)
+                });
+            }
+        }
     }
 
     if has_files {
@@ -1893,6 +1941,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         checks_off_rect.is_some_and(|r| r.contains(pos))
             || layout.review.is_some_and(|r| r.contains(pos))
             || layout.arrow.contains(pos)
+            || run_all_rect.is_some_and(|r| r.contains(pos))
             || scroll_bar_rect.is_some_and(|r| r.contains(pos))
     });
     let hit_hovered = row_resp.contains_pointer()
@@ -1996,6 +2045,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                     view.checks_loading,
                     view.running_checks,
                     view.local_check_name,
+                    view.current && view.run_all,
                     egui::Id::unique(("result_checks", view.id)),
                 ) {
                     Some(checks::ExpandedClick::FixFailed) => {
@@ -3287,6 +3337,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -3382,6 +3433,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -3482,6 +3534,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -3616,6 +3669,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -3752,6 +3806,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -3944,6 +3999,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -4550,6 +4606,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -4963,6 +5020,7 @@ mod tests {
                                         checks_loading: false,
                                         running_checks: &[],
                                         local_check_name: None,
+                                        run_all: false,
                                         local_check_error: None,
                                         can_ask_agent: true,
                                         triggered_by: None,
@@ -4991,6 +5049,7 @@ mod tests {
                                         checks_loading: false,
                                         running_checks: &[],
                                         local_check_name: None,
+                                        run_all: false,
                                         local_check_error: None,
                                         can_ask_agent: true,
                                         triggered_by: None,
@@ -5126,6 +5185,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -5259,6 +5319,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: state.current && !state.busy,
                                 triggered_by: None,
@@ -5379,6 +5440,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -5498,6 +5560,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: state.current && !state.busy,
                                 triggered_by: None,
@@ -5597,6 +5660,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -5743,6 +5807,7 @@ mod tests {
                                     checks_loading: false,
                                     running_checks: &[],
                                     local_check_name: None,
+                                    run_all: false,
                                     local_check_error: None,
                                     can_ask_agent: true,
                                     triggered_by: None,
@@ -5838,6 +5903,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -5940,6 +6006,7 @@ mod tests {
         checks_loading: bool,
         workspace_last_edit: Option<LastEdit>,
         app_started_at: OffsetDateTime,
+        run_all: bool,
         action: Option<ResultCardAction>,
     }
 
@@ -5987,6 +6054,7 @@ mod tests {
             checks_loading,
             workspace_last_edit,
             app_started_at,
+            run_all: false,
             action: None,
         };
         let mut h = egui_kittest::Harness::builder()
@@ -6019,6 +6087,7 @@ mod tests {
                                 &[]
                             },
                             local_check_name: None,
+                            run_all: state.run_all,
                             local_check_error: None,
                             can_ask_agent: state.current
                                 && !state.busy
@@ -6034,6 +6103,74 @@ mod tests {
             );
         h.run_steps(2);
         h
+    }
+
+    #[test]
+    fn run_all_shows_in_the_closed_row_only_with_something_to_run() {
+        use egui_kittest::kittest::{NodeT as _, Queryable};
+        let t = crate::i18n::EN.chat;
+        let commandless = CheckRow {
+            detail_is_command: false,
+            ..run_row(CheckStatus::NotRun, "suite", "before release")
+        };
+        for rows in [
+            vec![run_row(CheckStatus::Passed, "build", "cargo build")],
+            vec![commandless.clone()],
+        ] {
+            let h = run_card_harness(
+                TurnResultData {
+                    checks: rows,
+                    ..Default::default()
+                },
+                true,
+                false,
+            );
+            assert!(h.query_by_label(t.checks_run_all_tip).is_none());
+        }
+
+        let mut h = run_card_harness(
+            TurnResultData {
+                checks: vec![
+                    run_row(CheckStatus::Failed, "tests", "cargo test"),
+                    run_row(CheckStatus::Passed, "build", "cargo build"),
+                    run_row(CheckStatus::NotRun, "lint", "cargo clippy"),
+                    commandless,
+                ],
+                ..Default::default()
+            },
+            true,
+            false,
+        );
+        h.get_by_label(t.checks_run_all_tip).click();
+        h.run_steps(2);
+        let request =
+            |name: &str, command: &str, was_failed| crate::app::local_check::LocalCheckRequest {
+                name: name.to_string(),
+                command: command.to_string(),
+                was_failed,
+            };
+        assert_eq!(
+            h.state().action,
+            Some(ResultCardAction::RunAll(vec![
+                request("tests", "cargo test", true),
+                request("lint", "cargo clippy", false),
+            ]))
+        );
+
+        h.get_by_label(t.result_show_checks_files).click();
+        h.state_mut().run_all = true;
+        h.state_mut().running_checks = vec!["tests".to_string()];
+        h.run_steps(2);
+        assert!(h.query_by_label(t.checks_run_all_tip).is_none());
+        let queued = (t.checks_run_local_tip)("lint", "cargo clippy");
+        assert!(h.get_by_label(&queued).accesskit_node().is_disabled());
+        h.state_mut().action = None;
+        h.get_by_label(&queued).click();
+        h.run_steps(2);
+        assert_eq!(h.state().action, None, "a queued row cannot be started");
+        h.get_by_label(t.checks_cancel_all_tip).click();
+        h.run_steps(2);
+        assert_eq!(h.state().action, Some(ResultCardAction::CancelLocalCheck));
     }
 
     fn run_row(status: CheckStatus, name: &str, detail: &str) -> CheckRow {
@@ -6235,6 +6372,7 @@ mod tests {
                                 checks_loading: false,
                                 running_checks: &[],
                                 local_check_name: None,
+                                run_all: false,
                                 local_check_error: None,
                                 can_ask_agent: true,
                                 triggered_by: None,
@@ -6349,6 +6487,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: None,
@@ -7020,6 +7159,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: state.error.as_ref(),
                             can_ask_agent: state.can_ask_agent,
                             triggered_by: None,
@@ -7183,6 +7323,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: state.error.as_ref(),
                             can_ask_agent: true,
                             triggered_by: Some((ProviderId::Claude, state.model, state.created_at)),
@@ -7264,6 +7405,7 @@ mod tests {
                             checks_loading: false,
                             running_checks: &[],
                             local_check_name: None,
+                            run_all: false,
                             local_check_error: None,
                             can_ask_agent: true,
                             triggered_by: state.triggered_by,
@@ -7878,6 +8020,7 @@ mod tests {
                                     checks_loading: false,
                                     running_checks: &[],
                                     local_check_name: None,
+                                    run_all: false,
                                     local_check_error: state.error.as_ref(),
                                     can_ask_agent: true,
                                     triggered_by: Some((

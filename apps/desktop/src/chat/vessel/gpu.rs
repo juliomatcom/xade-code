@@ -23,7 +23,6 @@ pub(super) struct Uniforms {
     pub pixels_per_point: f32,
     pub time: f32,
     pub level: f32,
-    pub flow_in: f32,
     pub hover: f32,
     pub green_end: f32,
     pub is_light: f32,
@@ -32,6 +31,7 @@ pub(super) struct Uniforms {
     pub flow_mode: f32,
     pub rush: f32,
     pub is_srgb: f32,
+    pub pad: f32,
     pub color_from: [f32; 4],
     pub color_to: [f32; 4],
 }
@@ -47,7 +47,6 @@ impl Uniforms {
             self.pixels_per_point,
             self.time,
             self.level,
-            self.flow_in,
             self.hover,
             self.green_end,
             self.is_light,
@@ -56,6 +55,7 @@ impl Uniforms {
             self.flow_mode,
             self.rush,
             self.is_srgb,
+            self.pad,
             self.color_from[0],
             self.color_from[1],
             self.color_from[2],
@@ -286,7 +286,6 @@ pub(super) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
         pixels_per_point: 0.0,
         time: time_uniform(now),
         level: motion.fill_end,
-        flow_in: motion.flow_in,
         hover: motion.hover,
         green_end: motion.green_end,
         is_light,
@@ -295,6 +294,7 @@ pub(super) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
         flow_mode: motion.flow_mode,
         rush,
         is_srgb: 0.0,
+        pad: 0.0,
         color_from: rgba(green_color()),
         color_to: rgba(red_color()),
     };
@@ -313,14 +313,18 @@ pub(super) fn paint(ui: &egui::Ui, slot: Rect, motion: Motion) {
 mod tests {
     use super::*;
 
-    fn validated_module() -> wgpu::naga::Module {
-        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("valid WGSL");
+    fn validated(source: &str) -> wgpu::naga::Module {
+        let module = wgpu::naga::front::wgsl::parse_str(source).expect("valid WGSL");
         let mut validator = wgpu::naga::valid::Validator::new(
             wgpu::naga::valid::ValidationFlags::all(),
             wgpu::naga::valid::Capabilities::all(),
         );
         validator.validate(&module).expect("validated WGSL");
         module
+    }
+
+    fn validated_module() -> wgpu::naga::Module {
+        validated(SHADER)
     }
 
     #[test]
@@ -369,7 +373,6 @@ mod tests {
             ),
             ("time", std::mem::offset_of!(Uniforms, time)),
             ("level", std::mem::offset_of!(Uniforms, level)),
-            ("flow_in", std::mem::offset_of!(Uniforms, flow_in)),
             ("hover", std::mem::offset_of!(Uniforms, hover)),
             ("green_end", std::mem::offset_of!(Uniforms, green_end)),
             ("is_light", std::mem::offset_of!(Uniforms, is_light)),
@@ -378,6 +381,7 @@ mod tests {
             ("flow_mode", std::mem::offset_of!(Uniforms, flow_mode)),
             ("rush", std::mem::offset_of!(Uniforms, rush)),
             ("is_srgb", std::mem::offset_of!(Uniforms, is_srgb)),
+            ("_pad", std::mem::offset_of!(Uniforms, pad)),
             ("color_from", std::mem::offset_of!(Uniforms, color_from)),
             ("color_to", std::mem::offset_of!(Uniforms, color_to)),
         ];
@@ -394,7 +398,6 @@ mod tests {
             pixels_per_point: 5.0,
             time: 6.0,
             level: 7.0,
-            flow_in: 8.0,
             hover: 9.0,
             green_end: 10.0,
             is_light: 11.0,
@@ -403,6 +406,7 @@ mod tests {
             flow_mode: 14.0,
             rush: 15.0,
             is_srgb: 16.0,
+            pad: 0.0,
             color_from: [0.1, 0.2, 0.3, 0.4],
             color_to: [0.5, 0.6, 0.7, 0.8],
         };
@@ -415,7 +419,6 @@ mod tests {
             fill_end,
             target_fill: fill_end,
             moving: false,
-            flow_in: 1.0,
             flow_mode,
             hover: 0.0,
         }
@@ -601,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn a_third_green_a_third_red_and_a_third_empty() {
+    fn a_third_green_a_third_red_and_a_third_clear() {
         let image = render_at(
             3.0,
             test_motion(1.0 / 3.0, 2.0 / 3.0, 0.0),
@@ -610,16 +613,16 @@ mod tests {
         );
         let green = mean_rgba(&image, inner_band(0.08, 0.26));
         let red = mean_rgba(&image, inner_band(0.40, 0.60));
-        let empty = mean_rgba(&image, inner_band(0.72, 0.90));
+        let clear = mean_rgba(&image, inner_band(0.72, 0.90));
         assert!(green[1] > green[0] + 8.0, "left third is green: {green:?}");
         assert!(red[0] > red[1] + 8.0, "middle third is red: {red:?}");
         assert!(
-            (empty[0] - empty[1]).abs() < 12.0,
-            "right third is empty glass: {empty:?}"
+            clear[2] > clear[1] && clear[1] - clear[0] < 20.0,
+            "right third is colorless liquid: {clear:?}"
         );
         assert!(
-            empty[0] < red[0] - 8.0,
-            "right third is not red: empty {empty:?}, red {red:?}"
+            clear[0] < red[0] - 8.0,
+            "right third is not red: clear {clear:?}, red {red:?}"
         );
     }
 
@@ -706,6 +709,45 @@ mod tests {
             }
         }
         assert!(changed > 100, "boil frames barely differ: {changed} pixels");
+    }
+
+    #[test]
+    fn clear_liquid_fills_an_empty_vessel_end_to_end_and_keeps_moving() {
+        let time = std::rc::Rc::new(std::cell::Cell::new(1.0));
+        let clock = time.clone();
+        let mut harness = gpu_harness(SLOT_WIDTH + 20.0, 40.0, theme::Mode::Dark, move |ui| {
+            ui.ctx().input_mut(|i| i.time = clock.get());
+            super::super::paint(ui, slot(), test_motion(0.0, 0.0, 0.0));
+        });
+        let mut frame = |at: f64| {
+            time.set(at);
+            harness.step();
+            harness.render().unwrap()
+        };
+        let first = frame(1.0);
+        let mut later = first.clone();
+        for step in 1..=120 {
+            later = frame(1.0 + f64::from(step) / 30.0);
+        }
+        for tenth in 1..9 {
+            let part = inner_band(tenth as f32 / 10.0, (tenth + 1) as f32 / 10.0);
+            let clear = mean_rgba(&later, part);
+            assert!(clear[2] > 35.0, "no liquid in tenth {tenth}: {clear:?}");
+            assert!(clear[2] >= clear[0], "tenth {tenth} has a color: {clear:?}");
+        }
+        let changed = first
+            .pixels()
+            .zip(later.pixels())
+            .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
+            .count();
+        assert!(
+            changed > 200,
+            "the clear liquid barely moves: {changed} pixels"
+        );
+        if let Some(dir) = std::env::var_os("XADE_SHOT_DIR").map(std::path::PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            later.save(dir.join("vessel-clear.png")).unwrap();
+        }
     }
 
     #[test]
@@ -881,6 +923,7 @@ mod tests {
         let cases: Vec<(&str, &str, Motion)> = vec![
             ("all-green", "all green", test_motion(1.0, 1.0, 1.0)),
             ("all-red", "all red", test_motion(0.0, 1.0, 1.0)),
+            ("clear", "all clear", test_motion(0.0, 0.0, 0.0)),
             (
                 "green-red-empty",
                 "1/3 green + 1/3 red + 1/3 empty",

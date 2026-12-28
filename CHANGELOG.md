@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.66.0 - 2026-12-28
+
+### New ✨
+- **Run all checks in one click**: a Play button next to the check counts on the latest card runs every check that is not green, one after another. Click its spinner to cancel.
+
+### Improvements 🙌
+- **Clear liquid in the check vessel**: the part that used to look empty (checks that are out of date, skipped, not run or still running) now holds clear, bubbling liquid that swirls into the green and red, and all liquid fills the whole height of the vessel.
+
 ## 0.65.1 - 2026-12-27
 
 ### Bug Fixes 🐛

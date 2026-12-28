@@ -325,6 +325,8 @@ pub(crate) struct TurnView<'a> {
     pub running_checks: &'a [String],
     /// The local check currently running on this card's row, if any.
     pub local_check_name: Option<&'a str>,
+    /// A "run all checks" is in progress on the current card.
+    pub run_all: bool,
     /// The current card's local check failure, shown under its expanded rows.
     pub local_check_error: Option<&'a crate::app::local_check::LocalCheckError>,
     /// Whether the session is idle and can send a visible agent prompt now.
@@ -361,6 +363,13 @@ impl CardClick {
         match self.action {
             Some(ResultCardAction::ScrollReview(id)) => vm.scroll_to_message = Some(id),
             Some(ResultCardAction::RunChecks) => vm.run_checks = true,
+            Some(ResultCardAction::RunAll(requests)) => {
+                let mut queue = std::collections::VecDeque::from(requests);
+                if let Some(first) = queue.pop_front() {
+                    vm.run_local_check = Some(first);
+                    vm.run_all = Some(queue);
+                }
+            }
             Some(ResultCardAction::FixFailed { prompt }) => {
                 if !vm.rewind.sending && !vm.rewind.busy {
                     vm.fix_failed = Some(prompt);
@@ -605,6 +614,7 @@ impl TurnView<'_> {
                                 } else {
                                     None
                                 },
+                                run_all: current && self.run_all,
                                 local_check_error: if current {
                                     self.local_check_error
                                 } else {

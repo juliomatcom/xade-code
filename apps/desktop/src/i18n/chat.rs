@@ -405,6 +405,8 @@ pub struct Strings {
     pub checks_switch_off_tip: &'static str,
     /// Tooltip of the off badge: run checks once for the current turn.
     pub checks_run_once_tip: &'static str,
+    pub checks_run_all_tip: &'static str,
+    pub checks_cancel_all_tip: &'static str,
     /// Checks report: how many reported rows were cut over the cap.
     pub checks_cut: fn(usize) -> String,
     /// Checks report: chip label for a multi-line shell script (line count).
@@ -690,6 +692,8 @@ pub const EN: Strings = Strings {
     checks_switch_off_tip:
         "Checks are off. Click to run the smallest relevant checks after changes.",
     checks_run_once_tip: "Run checks once for this turn",
+    checks_run_all_tip: "Run all checks that are not green, one at a time",
+    checks_cancel_all_tip: "Cancel the running checks",
     checks_cut: |n| {
         if n == 1 {
             "1 more check not shown".to_string()

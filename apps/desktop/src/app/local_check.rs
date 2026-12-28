@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use time::OffsetDateTime;
 use xade_core::proc::LeadGroup;
-use xade_core::{LocalCheckRun, SessionId};
+use xade_core::{LocalCheckRun, SessionId, SessionStatus};
 use xade_proof::{CheckDir, PrintError, TreePrint};
 
 use super::{App, Bridge, LastEdit, SessionVm, UiMsg, WriteOp};
@@ -88,8 +88,10 @@ pub struct LocalCheckRequest {
 }
 
 impl SessionVm {
-    /// Cancels the local check of this session, if one runs: its late done message is dropped.
+    /// Cancels the local check of this session, if one runs, and any checks queued after it: the
+    /// late done message is dropped.
     pub fn cancel_local_check(&mut self) {
+        self.run_all = None;
         if let Some(running) = self.local_check.take() {
             running.cancel_now();
         }
@@ -1009,6 +1011,31 @@ impl App {
         self.request_editor_check();
     }
 
+    /// Starts the next check of a "run all", or ends it: when none is left or a turn started.
+    fn run_next_check(&mut self, session: SessionId, root: &Path) {
+        let take_prints = !self.tree_print_timed_out(root);
+        let bridge = self.bridge.clone();
+        let Some(vm) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let busy = matches!(
+            vm.status,
+            SessionStatus::Streaming | SessionStatus::NeedsApproval
+        ) || !vm.running_checks.is_empty();
+        let next = vm
+            .run_all
+            .as_mut()
+            .filter(|_| !busy)
+            .and_then(VecDeque::pop_front);
+        match next {
+            Some(request) => {
+                let take_prints = take_prints && vm.cwd == root;
+                vm.local_check = Some(start(bridge, session, vm.cwd.clone(), take_prints, request));
+            }
+            None => vm.run_all = None,
+        }
+    }
+
     pub(super) fn on_local_check_done(
         &mut self,
         session: SessionId,
@@ -1140,6 +1167,7 @@ impl App {
                 });
             }
         }
+        self.run_next_check(session, &root);
     }
 }
 

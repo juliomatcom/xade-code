@@ -295,6 +295,7 @@ impl FeedCards {
             busy,
             running_checks: &active_checks,
             local_check_name: local_check_name.as_deref(),
+            run_all: m.run_all.is_some(),
             local_check_error: m.local_check_error.as_ref(),
             can_ask_agent,
             local_runs: &m.local_check_runs,

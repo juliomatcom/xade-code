@@ -160,6 +160,8 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
                 request,
             );
             vm.local_check = Some(running);
+        } else {
+            vm.run_all = None;
         }
     }
     if let Some((text, names)) = vm.ask_agent.take() {

@@ -247,7 +247,8 @@ fn checks_show_passed_out_of_date_and_not_confirmed() {
 }
 
 /// Clicking a non-green check's Play button runs its real command locally: it fails first, then
-/// turns green once the file exists, creates no extra model turn, and persists across a restart.
+/// turns green through "run all" once the file exists, creates no extra model turn, and persists
+/// across a restart.
 #[cfg(unix)]
 #[test]
 fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
@@ -313,10 +314,10 @@ fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
 
     // Let the newly shown "Last updated" footer settle layout/scroll before clicking Play again.
     x.ui.run_steps(2);
-    // Creating the marker outside the workspace makes the next Play click pass in place.
+    // Creating the marker outside the workspace makes the closed row's "run all" pass in place.
     std::fs::write(&marker, b"ok").unwrap();
-    x.ui.get_by_label(&play_lint).click();
-    x.wait_for("the second local check spinner", |ui| {
+    x.ui.get_by_label(t.checks_run_all_tip).click();
+    x.wait_for("the run-all check spinner", |ui| {
         ui.query_by_label(&cancel_lint).is_some()
             || (ui.query_by_label(&two_passed).is_some() && ui.query_by_label(&failed).is_none())
     });
@@ -325,6 +326,10 @@ fn per_check_play_runs_locally_without_a_model_turn_and_persists() {
     });
     assert_eq!(x.prompts().len(), 1, "no extra model turn was created");
     assert!(x.ui.query_by_label(&play_lint).is_none());
+    x.wait_for("run all to leave once everything is green", |ui| {
+        ui.query_by_label(t.checks_run_all_tip).is_none()
+            && ui.query_by_label(t.checks_cancel_all_tip).is_none()
+    });
     assert_eq!(
         x.ui.query_all_by_label(t.result_hide_checks_files).count(),
         1,

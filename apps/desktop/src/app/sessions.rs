@@ -839,6 +839,7 @@ impl App {
             ask_agent: None,
             local_check: None,
             run_local_check: None,
+            run_all: None,
             local_check_runs: Vec::new(),
             local_check_error: None,
             turn_models: Vec::new(),

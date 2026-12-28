@@ -1,5 +1,5 @@
 //! The photorealistic crystal vessel: a faceted glass tube with segmented green and red liquid,
-//! standing or flowing waves, caustics, bubbles and a rushing fill head.
+//! caustics, bubbles and a rushing fill head; the rest of the tube holds clear liquid.
 
 struct Uniforms {
     rect_min: vec2f,
@@ -7,7 +7,6 @@ struct Uniforms {
     pixels_per_point: f32,
     time: f32,
     level: f32,
-    flow_in: f32,
     hover: f32,
     green_end: f32,
     is_light: f32,
@@ -16,6 +15,7 @@ struct Uniforms {
     flow_mode: f32,
     rush: f32,
     is_srgb: f32,
+    _pad: f32,
     color_from: vec4f,
     color_to: vec4f,
 }
@@ -31,8 +31,10 @@ const BUBBLE_SPAN: f32 = 480.0;
 /// How far resting liquid sways to each side, and how far its edges follow.
 const SWAY_REACH: f32 = 8.0;
 const EDGE_SWAY: f32 = 1.5;
-/// Strength of the faint light resting liquid throws into the air beside it.
-const AIR_LIGHT: f32 = 0.2;
+/// The clear liquid: its glint, how little light it absorbs, and how much of it hides the glass.
+const CLEAR_TINT: vec3f = vec3f(0.80, 0.88, 0.95);
+const CLEAR_ABSORB: vec3f = vec3f(0.16, 0.14, 0.11);
+const CLEAR_OPACITY: f32 = 0.34;
 /// Boiling bubbles repeat over a shorter length, so even a narrow segment simmers.
 const BOIL_SPAN: f32 = 240.0;
 
@@ -167,17 +169,29 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     mix_s = mix_s * mix_s * (3.0 - 2.0 * mix_s);
     let tint_from = u.color_from.rgb;
     let tint_to = u.color_to.rgb;
-    let tint_glow = mix(tint_from, tint_to, mix_s);
 
     let dark_bg = vec3f(0.065, 0.072, 0.088);
     let light_bg = vec3f(0.86, 0.88, 0.91);
     let bg = mix(dark_bg, light_bg, u.is_light);
 
-    // The air edge barely follows, less when the liquid or the air beside it is narrow.
+    // The colored edge barely follows, less when the color or the clear liquid beside it is narrow.
     let edge_room = min(level, 1.0 - level) * (2.0 * hw);
     let edge_sway = min(EDGE_SWAY, edge_room * 0.15) * sway;
     let front_x = mix(-hw, hw, level) + edge_sway;
     let front_edge = mix(-hw - 6.0, hw + 6.0, level) + edge_sway;
+    // The colors meet the clear liquid along the same eddying seam they meet each other.
+    let rest_feather = max(min(SEAM_FEATHER, edge_room * 0.22), 0.001);
+    let rest_reach = min(SEAM_REACH, min(hw * 0.3, edge_room * 0.25));
+    let rest_x = p.x + rest_reach * eddies(p + vec2f(37.0, 3.0), wt);
+    var rest = clamp((rest_x - front_x) / (2.0 * rest_feather) + 0.5, 0.0, 1.0);
+    rest = rest * rest * (3.0 - 2.0 * rest);
+    if (level <= 0.001) {
+        rest = 1.0;
+    } else if (level >= 0.999) {
+        rest = 0.0;
+    }
+    let color_glow = mix(tint_from, tint_to, mix_s);
+    let tint_glow = mix(color_glow, CLEAR_TINT, rest);
     let has_liquid = clamp(u.has_liquid, 0.0, 1.0);
     let under_liq = fade(front_edge - 14.0, front_edge + 14.0, p.x) * has_liquid;
     let drop_d = max(p.y - h, 0.0);
@@ -206,52 +220,22 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         let in_ny = refr_y / max(inner_h, 0.001);
         let inside_cavity = fade(0.88, 1.04, abs(in_ny));
 
-        let flow_in = clamp(u.flow_in, 0.0, 1.0);
         let lively = 0.6 + 0.4 * clamp(u.hover, 0.0, 1.0);
-        let wave_env = smoothstep(0.0, 18.0, h * 2.0) * flow_in * (0.7 + 0.3 * lively);
 
-        // Flow waves on the mirrored input, with the derivative mirrored back by `dir`.
-        let fw1 = sin(fx * 0.055 - wt * 2520.0);
-        let fw2 = sin(fx * 0.125 + wt * 1662.0);
-        let fw3 = sin(fx * 0.23 - wt * 3495.0);
-        let flow_wave = (fw1 * 0.09 + fw2 * 0.045 + fw3 * 0.025) * wave_env;
-        let flow_dw_dx = (cos(fx * 0.055 - wt * 2520.0) * 0.055 * 0.09
-            + cos(fx * 0.125 + wt * 1662.0) * 0.125 * 0.045
-            + cos(fx * 0.23 - wt * 3495.0) * 0.23 * 0.025)
-            * wave_env * dir;
-
-        // Boil waves stand in place at about half the flow speeds.
-        let bw1 = cos(wt * 1300.0);
-        let bw2 = cos(wt * 860.0);
-        let bw3 = cos(wt * 1750.0);
-        let boil_wave = (sin(sx * 0.055) * bw1 * 0.09
-            + sin(sx * 0.125) * bw2 * 0.045
-            + sin(sx * 0.23) * bw3 * 0.025) * wave_env;
-        let boil_dw_dx = (cos(sx * 0.055) * bw1 * 0.055 * 0.09
-            + cos(sx * 0.125) * bw2 * 0.125 * 0.045
-            + cos(sx * 0.23) * bw3 * 0.23 * 0.025) * wave_env;
-
-        let wave = mix(boil_wave, flow_wave, m);
-        let dw_dx = mix(boil_dw_dx, flow_dw_dx, m);
-        // The surface climbs toward the side the liquid leans to.
-        let along = clamp((p.x + hw) / max(level * 2.0 * hw, 1.0), 0.0, 1.0) * 2.0 - 1.0;
-        let surf = -0.58 + wave - 0.05 * sway * along * flow_in;
-
-        let liq_edge = front_edge - (1.0 - nz) * 6.7;
-        let liq_x = fade(liq_edge - 3.8, liq_edge + 5.8, p.x);
-        let liq_y = smoothstep(surf - 0.10, surf + 0.05, in_ny);
-        let liq = liq_y * liq_x * inside_cavity * has_liquid;
+        let liq = inside_cavity;
 
         let chord = sqrt(max(1.0 - clamp(in_ny * in_ny, 0.0, 1.0), 0.0)) * 2.0;
-        let depth_t = clamp((in_ny - surf) / max(1.0 - surf, 0.15), 0.0, 1.0);
+        let depth_t = clamp(0.5 + 0.5 * in_ny, 0.0, 1.0);
         let depth = 0.45 + chord * 0.75 + depth_t * 0.65;
         // Mixing the light that comes through, not the absorption, keeps the seam from going black.
         let seam = 4.0 * mix_s * (1.0 - mix_s);
-        let transmit = mix(
+        let colored = mix(
             exp(-absorption(tint_from) * depth),
             exp(-absorption(tint_to) * depth),
             mix_s,
         ) * (1.0 + 0.45 * seam);
+        let clear = exp(-CLEAR_ABSORB * depth) * (1.0 + 1.8 * rest * (1.0 - rest));
+        let transmit = mix(colored, clear, rest);
         let back_light = vec3f(0.32, 0.36, 0.42) + tint_glow * 0.55;
         var fluid = back_light * transmit * 1.45;
         let caust_flow = caustic_pattern(vec2f(fx, refr_y), wt);
@@ -260,12 +244,6 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
         fluid = fluid + (tint_glow * 0.85 + vec3f(0.25)) * caust * (0.55 + 0.45 * lively);
 
         let L = normalize(vec3f(-0.22, -0.78, 0.58));
-        let N_surf = normalize(vec3f(-dw_dx * 14.0, -1.0, 0.55));
-        let H_surf = normalize(L + V);
-        let surf_spec = pow(max(dot(N_surf, H_surf), 0.0), 28.0);
-        let menis_band = exp(-pow((in_ny - surf) * 10.0, 2.0)) * liq_x * inside_cavity;
-        fluid = fluid + (tint_glow * 0.65 + vec3f(0.55)) * menis_band
-            * (0.45 + 0.9 * surf_spec * lively);
 
         var bubble_dark = 1.0;
         var bubble_light = vec3f(0.0);
@@ -306,7 +284,7 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 let bubble_x = (fract((sx - bx) / BOIL_SPAN + 0.5) - 0.5) * BOIL_SPAN;
                 let wobble_w = 500.0 + floor(hash21(vec2f(fi, 5.9)) * 200.0);
                 let wobble_x = 1.5 * sin(wt * wobble_w + fi * 1.7);
-                let bubble_y = mix(inner_h, surf * inner_h, rise);
+                let bubble_y = mix(inner_h, -inner_h, rise);
                 let growth = 0.9 + 0.5 * rise;
                 let r = (0.95 + hash21(vec2f(fi, 13.1)) * 1.45) * layer * growth;
                 let bp = vec2f(bubble_x + wobble_x, refr_y - bubble_y) / vec2f(r * 1.25, r);
@@ -327,15 +305,12 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 }
             }
         }
-        fluid = fluid * bubble_dark + bubble_light;
+        fluid = fluid * bubble_dark;
 
-        // Light the liquid throws into the air beside it, fading with distance.
-        let air_far = max(p.x - front_edge, 0.0);
-        let air_light = caust_boil * (0.25 + 0.75 * exp(-air_far * 0.02)) * (1.0 - m)
-            * inside_cavity * has_liquid;
-        let empty_col = bg * 0.65 + studio_env(refr) * 0.22
-            + (tint_glow * 0.5 + vec3f(0.2)) * air_light * AIR_LIGHT;
-        col = mix(empty_col, fluid, liq);
+        // Clear liquid lets the glass through; its bubbles keep their full light.
+        let glass = (bg * 0.65 + studio_env(refr) * 0.22) * mix(1.0, bubble_dark, rest * liq);
+        col = mix(glass, fluid, liq * mix(1.0, CLEAR_OPACITY, rest))
+            + bubble_light * (1.0 + 0.6 * rest) * liq;
 
         let wall_ring = exp(-pow((abs(ny) - (1.0 - wall_t)) * 14.0, 2.0));
         col = col * (1.0 - wall_ring * 0.30)
@@ -359,7 +334,7 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                 let head_core = fade(0.25, 1.0, head_r);
                 let head_trail = exp(-max(head_x, 0.0) * 0.35 + min(head_x, 0.0) * 0.035)
                     * exp(-head_y * head_y * 1.8);
-                let glow_col = tint_glow * 0.85 + vec3f(0.45);
+                let glow_col = color_glow * 0.85 + vec3f(0.45);
                 col = col + glow_col * (head_core * 0.7 + head_trail * 0.35) * rush;
                 for (var i = 0; i < 3; i = i + 1) {
                     let fi = f32(i);
@@ -373,16 +348,8 @@ fn fs_main(@builtin(position) frag: vec4f) -> @location(0) vec4f {
                     let drop_d2 = length(vec2f(p.x - drop_x, p.y - drop_y))
                         / max(0.9 - fi * 0.15, 0.3);
                     let drop = fade(0.0, 1.0, drop_d2) * (1.0 - ahead) * rush;
-                    col = col + (tint_glow * 0.8 + vec3f(0.5)) * drop * 0.8;
+                    col = col + (color_glow * 0.8 + vec3f(0.5)) * drop * 0.8;
                 }
-            } else if (level < 0.999) {
-                let rx = max(inside_h * 0.35, 0.3);
-                let cap_d = length(vec2f(
-                    (p.x - (front_x - rx)) / max(rx, 0.001),
-                    p.y / max(inside_h, 0.001),
-                ));
-                let cap_mask = fade(0.55, 1.0, cap_d) * inside_cavity;
-                col = mix(col, tint_glow * 0.75 + vec3f(0.25), cap_mask * 0.65);
             }
         }
     }

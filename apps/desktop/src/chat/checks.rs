@@ -39,7 +39,6 @@ const ROW_SPINNER_GAP: f32 = 5.0;
 /// Below this width the command is dropped so the description keeps the room.
 const COMMAND_MIN_WIDTH: f32 = 460.0;
 /// The trailing per-check Run button and the gap before it.
-const RUN_BUTTON_SIZE: f32 = 22.0;
 const RUN_BUTTON_GAP: f32 = 4.0;
 /// The spinner in the Run slot, matching the `Thinking…` spinner.
 const RUN_SPINNER: f32 = 12.0;
@@ -628,6 +627,7 @@ pub fn show_rows_with_cut(
         None,
         None,
         false,
+        false,
         id,
     );
 }
@@ -667,6 +667,7 @@ pub(crate) fn show_expanded_rows(
     checks_loading: bool,
     running_checks: &[String],
     local_check_name: Option<&str>,
+    run_all: bool,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
     let allow_run = current && !busy && running_checks.is_empty() && local_check_name.is_none();
@@ -684,6 +685,7 @@ pub(crate) fn show_expanded_rows(
         local_check_name,
         local_check_error,
         can_ask_agent,
+        run_all,
         id,
     )
 }
@@ -885,6 +887,7 @@ fn show_cut_and_rows(
     local_check_name: Option<&str>,
     local_check_error: Option<&crate::app::local_check::LocalCheckError>,
     can_ask_agent: bool,
+    run_all: bool,
     id: egui::Id,
 ) -> Option<ExpandedClick> {
     if cut > 0 {
@@ -933,6 +936,7 @@ fn show_cut_and_rows(
                 run_slot,
                 running_checks,
                 local_check_name,
+                run_all,
                 id,
                 index,
             );
@@ -961,6 +965,111 @@ fn show_cut_and_rows(
     }
     None
 }
+
+/// The local run a row offers: not green, not running, its folder known and its command one safe
+/// line.
+fn run_request(
+    row: &CheckRow,
+    workspace_last_edit: Option<LastEdit>,
+    app_started_at: OffsetDateTime,
+    checks_loading: bool,
+) -> Option<crate::app::local_check::LocalCheckRequest> {
+    let status = row.shown_status(workspace_last_edit, app_started_at);
+    if check_loading(row, checks_loading, app_started_at)
+        || !play_available(row)
+        || !run_button_eligible(status)
+    {
+        return None;
+    }
+    let command = safe_single_line_command(row)?;
+    Some(crate::app::local_check::LocalCheckRequest {
+        name: row.name.clone(),
+        command: command.to_string(),
+        was_failed: status == CheckStatus::Failed,
+    })
+}
+
+/// What "run all" runs: every row's own local run, each command once, in card order.
+pub(crate) fn run_all_requests(
+    rows: &[CheckRow],
+    workspace_last_edit: Option<LastEdit>,
+    app_started_at: OffsetDateTime,
+    checks_loading: bool,
+) -> Vec<crate::app::local_check::LocalCheckRequest> {
+    let mut requests: Vec<crate::app::local_check::LocalCheckRequest> = Vec::new();
+    for row in rows {
+        let request = run_request(row, workspace_last_edit, app_started_at, checks_loading);
+        if let Some(request) = request {
+            if !requests.iter().any(|old| old.command == request.command) {
+                requests.push(request);
+            }
+        }
+    }
+    requests
+}
+
+/// A spinner in a Run button's slot; returns whether a clickable one was clicked.
+fn spinner_slot(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    tip: &str,
+    clickable: bool,
+) -> bool {
+    if ui.is_rect_visible(rect) {
+        crate::ui::paint_spinner(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(RUN_SPINNER)),
+        );
+    }
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense).on_hover_text(tip);
+    response.widget_info(|| {
+        let role = if clickable {
+            egui::Role::Button
+        } else {
+            egui::Role::Label
+        };
+        egui::WidgetInfo::labeled(role, true, tip)
+    });
+    clickable
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+}
+
+/// A Run button: muted, in the primary color under the pointer.
+fn play_slot(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id, tip: &str) -> bool {
+    let color = if ui.rect_contains_pointer(rect) {
+        theme::ok()
+    } else {
+        theme::text_muted()
+    };
+    controls::card_icon_button(ui, rect, id, icons::PLAY, tip, color)
+}
+
+/// The closed row's button: plays every check that has its own Run button, then spins until they
+/// are done; a click on the spinner cancels them. Returns whether it was clicked.
+pub(crate) fn run_all_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    running: bool,
+) -> bool {
+    let t = &crate::i18n::t().chat;
+    if running {
+        spinner_slot(ui, rect, id, t.checks_cancel_all_tip, true)
+    } else {
+        play_slot(ui, rect, id, t.checks_run_all_tip)
+    }
+}
+
+/// The width and height of [`run_all_button`].
+pub(crate) const RUN_BUTTON_SIZE: f32 = 22.0;
 
 /// Whether a row gets the per-check Run button: not green and not already running.
 fn run_button_eligible(status: CheckStatus) -> bool {
@@ -1328,6 +1437,7 @@ fn expanded_row(
     run_slot: bool,
     running_checks: &[String],
     local_check_name: Option<&str>,
+    run_all: bool,
     id: egui::Id,
     index: usize,
 ) -> Option<ExpandedClick> {
@@ -1650,78 +1760,36 @@ fn expanded_row(
     let spinning = !loading
         && check_in_progress(row, status, running_checks)
         && status != CheckStatus::Running;
+    let button_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
+        egui::Vec2::splat(RUN_BUTTON_SIZE),
+    );
     if run_slot && spinning {
-        let button_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
-            egui::Vec2::splat(RUN_BUTTON_SIZE),
-        );
-        if ui.is_rect_visible(button_rect) {
-            crate::ui::paint_spinner(
-                ui.painter(),
-                egui::Rect::from_center_size(button_rect.center(), egui::Vec2::splat(RUN_SPINNER)),
-            );
-        }
         let local = local_check_name.is_some_and(|name| name == row.name);
         let tip = if local {
             (crate::i18n::t().chat.checks_cancel_local_tip)(&row.name)
         } else {
             crate::i18n::t().chat.checks_running.to_string()
         };
-        let sense = if local {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let response = ui
-            .interact(button_rect, id.with(("check_spin", index)), sense)
-            .on_hover_text(&tip);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                if local {
-                    egui::Role::Button
-                } else {
-                    egui::Role::Label
-                },
-                true,
-                &tip,
-            )
-        });
-        if local {
-            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.clicked() {
-                clicked = Some(ExpandedClick::CancelLocalCheck);
-            }
+        if spinner_slot(ui, button_rect, id.with(("check_spin", index)), &tip, local) {
+            clicked = Some(ExpandedClick::CancelLocalCheck);
         }
-    } else if run_slot
-        && allow_run
-        && !loading
-        && run_button_eligible(status)
-        && play_available(row)
-    {
-        if let Some(command) = safe_single_line_command(row) {
-            let button_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - RUN_BUTTON_SIZE / 2.0, rect.center().y),
-                egui::Vec2::splat(RUN_BUTTON_SIZE),
-            );
-            let hovered = ui.rect_contains_pointer(button_rect);
-            let color = if hovered {
-                theme::ok()
-            } else {
-                theme::text_muted()
-            };
-            let tip = (crate::i18n::t().chat.checks_run_local_tip)(&row.name, command);
-            if controls::card_icon_button(
-                ui,
-                button_rect,
-                id.with(("check_run", index)),
-                icons::PLAY,
-                &tip,
-                color,
-            ) {
+    } else if run_slot && (allow_run || run_all) {
+        let request = run_request(row, workspace_last_edit, app_started_at, checks_loading);
+        if let Some(request) = request {
+            let tip = (crate::i18n::t().chat.checks_run_local_tip)(&row.name, &request.command);
+            if run_all {
+                // Queued behind "run all": shown, but not to be started by hand.
+                let size = egui::TextStyle::Button.resolve(ui.style()).size;
+                let color = theme::text_muted().gamma_multiply(0.4);
+                controls::paint_centered_glyph(ui, button_rect, icons::PLAY, size, color);
+                ui.interact(button_rect, id.with(("check_run", index)), Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &tip));
+            } else if play_slot(ui, button_rect, id.with(("check_run", index)), &tip) {
                 clicked = Some(ExpandedClick::RunLocal {
-                    name: row.name.clone(),
-                    command: command.to_string(),
-                    was_failed: status == CheckStatus::Failed,
+                    name: request.name,
+                    command: request.command,
+                    was_failed: request.was_failed,
                 });
             }
         }
@@ -2150,6 +2218,7 @@ mod tests {
                 false,
                 &[],
                 None,
+                false,
                 egui::Id::unique("row_test"),
                 0,
             );
@@ -2164,6 +2233,7 @@ mod tests {
                 false,
                 &[],
                 None,
+                false,
                 egui::Id::unique("row_test"),
                 1,
             );
@@ -2803,6 +2873,7 @@ mod tests {
                             false,
                             &[],
                             None,
+                            false,
                             egui::Id::unique("inline_rows"),
                         );
                     },
@@ -2927,6 +2998,7 @@ mod tests {
                         false,
                         &[],
                         None,
+                        false,
                         egui::Id::unique("duplicate_rows"),
                     );
                 },

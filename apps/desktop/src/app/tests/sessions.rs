@@ -2886,6 +2886,50 @@ fn running_local(
 }
 
 #[test]
+fn run_all_starts_each_queued_check_after_the_one_before_it() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let queued = |command: &str| crate::app::local_check::LocalCheckRequest {
+        name: command.into(),
+        command: command.into(),
+        was_failed: false,
+    };
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.cwd = dir.clone();
+    vm.local_check = Some(running_local("run-1", "tests", "cargo test"));
+    vm.run_all = Some([queued("exit 0")].into());
+    app.sessions.insert(sid, vm);
+    let now = OffsetDateTime::now_utc();
+
+    let run = local_run_fixture(sid, "run-1", "cargo test", Some(1), now);
+    app.on_msg(local_done(sid, "run-1", run));
+    let next = app.sessions[&sid].local_check.clone().expect("next starts");
+    assert_eq!(next.command, "exit 0", "a failure does not stop the rest");
+    assert!(app.sessions[&sid].run_all.is_some(), "the last is running");
+
+    let run = local_run_fixture(sid, &next.id, "exit 0", Some(0), now);
+    app.on_msg(local_done(sid, &next.id, run));
+    assert!(app.sessions[&sid].local_check.is_none());
+    assert!(app.sessions[&sid].run_all.is_none());
+
+    // Cancelling drops the queue, and so does a turn that started meanwhile.
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    vm.local_check = Some(running_local("run-2", "tests", "cargo test"));
+    vm.run_all = Some([queued("exit 0")].into());
+    vm.cancel_local_check();
+    assert!(vm.run_all.is_none());
+    vm.local_check = Some(running_local("run-3", "tests", "cargo test"));
+    vm.run_all = Some([queued("exit 0")].into());
+    vm.status = SessionStatus::Streaming;
+    let run = local_run_fixture(sid, "run-3", "cargo test", Some(0), now);
+    app.on_msg(local_done(sid, "run-3", run));
+    assert!(app.sessions[&sid].local_check.is_none());
+    assert!(app.sessions[&sid].run_all.is_none());
+}
+
+#[test]
 fn a_local_run_in_a_subfolder_leaves_the_roots_tree_print_unchanged() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
