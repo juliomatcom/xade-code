@@ -2125,6 +2125,40 @@ mod tests {
     }
 
     #[test]
+    fn many_shader_sliders_wrap_inside_the_card() {
+        use egui::accesskit::Role;
+        let names = [
+            "speed".to_owned(),
+            "block_style".to_owned(),
+            "gpu_memory".to_owned(),
+            "wide_range".to_owned(),
+            "temperature".to_owned(),
+            "a_very_long_name_".repeat(12),
+        ];
+        let directives: String = names
+            .iter()
+            .map(|name| format!("// @slider {name} -1000.0 1000.0 -999.5\n"))
+            .collect();
+        let text = format!(
+            "```shader\n{directives}fn image(pixel: vec2f) -> vec4f {{ return vec4f(params.speed); }}\n```\n\n{}",
+            "after ".repeat(80)
+        );
+        let mut h = chat(Box::leak(text.into_boxed_str()));
+        for width in [800.0, 420.0] {
+            h.set_size(egui::vec2(width, 900.0));
+            h.run_steps(3);
+            let sliders: Vec<_> = h.get_all_by_role(Role::Slider).map(|n| n.rect()).collect();
+            assert_eq!(sliders.len(), names.len());
+            let fields = h.get_all_by_role(Role::SpinButton).map(|n| n.rect());
+            let after = h.get_by_label_contains("after after").rect();
+            for rect in sliders.iter().copied().chain(fields).chain([after]) {
+                assert!(rect.right() <= width, "{rect:?} leaves a {width} wide chat");
+            }
+            assert!(sliders[5].top() > sliders[0].bottom(), "they wrap");
+        }
+    }
+
+    #[test]
     fn a_picture_off_screen_is_not_loaded() {
         let text = Box::leak(format!("{}![x](x.png)", "line\n\n".repeat(80)).into_boxed_str());
         let h = chat(text);

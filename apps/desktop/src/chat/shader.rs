@@ -27,6 +27,7 @@ const CARD_MARGIN_X: f32 = 12.0;
 const CARD_MARGIN_Y: f32 = 10.0;
 /// Keeps a whole card (640x360 view, header, sliders) on screen in a laptop-size window.
 const MAX_DISPLAY_W: f32 = 640.0;
+const SLIDER_W: f32 = 96.0;
 const MAX_RENDER_W: u32 = 1280;
 const MAX_RENDER_H: u32 = 720;
 const LOW_RENDER_W: u32 = 640;
@@ -448,6 +449,44 @@ fn pointer_to_render(pos: egui::Pos2, rect: egui::Rect, render_size: (u32, u32))
 fn viewport_display_size(available_width: f32) -> egui::Vec2 {
     let width = available_width.clamp(1.0, MAX_DISPLAY_W);
     egui::vec2(width, width * 9.0 / 16.0)
+}
+
+/// Draws the sliders in rows of equal cells. A `Slider` never wraps by itself: it lays out in a row
+/// of its own, and one past the edge would widen the chat for every message after it.
+fn slider_rows(ui: &mut egui::Ui, sliders: &[xade_sandbox::Slider], values: &mut [f32]) {
+    let text_width = |ui: &egui::Ui, text: String, style: egui::TextStyle| {
+        let font = style.resolve(ui.style());
+        let galley = ui.painter().layout_no_wrap(text, font, theme::text());
+        galley.size().x
+    };
+    let mut value_width = ui.spacing().interact_size.x;
+    let mut name_width = 0.0_f32;
+    for slider in sliders {
+        for end in [slider.min, slider.max] {
+            let text = text_width(ui, format!("{end:.2}"), egui::TextStyle::Button);
+            value_width = value_width.max(text + ui.spacing().button_padding.x * 2.0);
+        }
+        name_width = name_width.max(text_width(ui, slider.name.clone(), egui::TextStyle::Body));
+    }
+    let gap = ui.spacing().item_spacing.x;
+    let cell = egui::vec2(
+        (SLIDER_W + value_width + name_width + gap * 2.0)
+            .ceil()
+            .min(ui.available_width()),
+        ui.spacing().interact_size.y,
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().slider_width = SLIDER_W;
+        for (slider, value) in sliders.iter().zip(values.iter_mut()) {
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(cell, layout, |ui| {
+                ui.set_min_width(cell.x);
+                let control = ui.add(egui::Slider::new(value, slider.min..=slider.max));
+                let name = ui.add(egui::Label::new(&slider.name).truncate());
+                control.labelled_by(name.id);
+            });
+        }
+    });
 }
 
 fn secondary_button(label: &str) -> egui::Button<'_> {
@@ -970,17 +1009,7 @@ impl ShaderHost {
                                         .map(|slider| slider.default)
                                         .collect();
                                 }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().slider_width = 96.0;
-                                    for (slider, value) in
-                                        program.sliders.iter().zip(values.iter_mut())
-                                    {
-                                        ui.add(
-                                            egui::Slider::new(value, slider.min..=slider.max)
-                                                .text(&slider.name),
-                                        );
-                                    }
-                                });
+                                slider_rows(ui, &program.sliders, &mut values);
                                 if let Some(card) = inner.cards.get_mut(&id) {
                                     card.slider_values = values;
                                 }
