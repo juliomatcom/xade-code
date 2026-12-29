@@ -1,13 +1,19 @@
 #!/bin/sh
 # Re-records the website, README and docs media from the real app with scripted models
-# (apps/desktop/tests/demo). Needs ffmpeg, ImageMagick, git and a GPU or Mesa.
+# (apps/desktop/tests/demo). Needs ffmpeg, ImageMagick, git, a GPU or Mesa, and signed-in
+# `claude` and `agy` CLIs, whose real start screens the terminals picture shows.
 set -eu
 cd "$(dirname "$0")/.."
 
 out="$(pwd)/target/demo-media"
 rm -rf "$out"
 # One at a time: each test sets `HOME` and `PATH` for the whole process.
-XADE_DEMO_OUT="$out" XADE_DEMO_FFMPEG="$(command -v ffmpeg)" cargo test -p xade --release --test demo -- --ignored --test-threads=1 --skip record_computer_use
+demo() {
+  XADE_DEMO_OUT="$out" XADE_DEMO_FFMPEG="$(command -v ffmpeg)" cargo test -p xade --release --test demo -- --ignored --test-threads=1 "$@"
+}
+# First and in its own process: it needs the real `HOME` and `PATH`, which the other tests replace.
+demo --exact record_terminals
+demo --skip record_terminals --skip record_computer_use
 
 web=site/public
 docs=docs/images
@@ -33,6 +39,10 @@ magick "$out/team.png" -resize 1480x -quality 80 "$web/app-poster.webp"
 still home "$web/app-home.webp" 2960x
 still terminals "$web/app-terminals.webp" 2960x
 still usage "$web/app-usage.webp" 2960x
+# The Themes slide: smaller, as six load for one tab.
+for theme in abyss sunset blood circuit dark light; do
+  still "theme-$theme" "$web/app-theme-$theme.webp" 1920x
+done
 # Shown at two thirds of the carousel's width, beside the phone.
 still remote "$web/app-remote.webp" 2400x
 # The New Multi-Session dialog alone, cut from the middle of its frame.

@@ -152,13 +152,17 @@
         "alt": "Xade Code 介紹影片。水晶吉祥物抓出模型聲稱「All tests pass」背後的失敗檢查並讓它修好，接著比較 Xade、T3 Code 與 Orca 的熱啟動、閒置記憶體、串流時的 CPU 用量和下載大小",
         "link": "查看完整基準測試"
       },
+      "themes": {
+        "label": "主題",
+        "alt": "Xade Code 的 Multi-Session 已完成，並展開其檢查卡片，依序在 Abyss、日落淺色、Blood、Circuit、深色與淺色主題中呈現"
+      },
       "multi": {
         "label": "Demo",
         "alt": "Xade Code 示範：由 @neon-1（Antigravity）、@opus-1（Claude Code）與 @v4-flash-1（OpenCode）組成的 Multi-Session，在同一視窗中規劃、撰寫並測試功能，旁邊的單一工作階段執行即時水波著色器。最後呈現即時結帳預覽，以及四項檢查全部通過的卡片"
       },
       "terminals": {
         "label": "終端機",
-        "alt": "Xade Code 的四個並排視窗：剛修改完結帳功能的 Claude Code 工作階段，旁邊是三個分別執行測試、開發伺服器與 git 的終端機"
+        "alt": "Xade Code 的四個並排視窗：剛修改完結帳功能的 Claude Code 工作階段，旁邊是三個分別執行測試、Claude Code CLI 與 Antigravity CLI 的終端機"
       },
       "usage": {
         "label": "用量",

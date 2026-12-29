@@ -152,13 +152,17 @@
         "alt": "Film wprowadzający do Xade Code. Kryształowa maskotka wyłapuje nieudany test ukryty za komunikatem modelu „All tests pass” i doprowadza do jego naprawy, po czym Xade jest porównywany z T3 Code i Orca: ciepły start, pamięć w spoczynku, CPU podczas strumieniowania i rozmiar pobierania",
         "link": "Zobacz pełny benchmark"
       },
+      "themes": {
+        "label": "Motywy",
+        "alt": "Xade Code z ukończoną Multi-Session i otwartą kartą sprawdzeń, pokazany kolejno w motywach Abyss, Jasny zachód słońca, Blood, Circuit, Ciemny i Jasny"
+      },
       "multi": {
         "label": "Demo",
         "alt": "Demo Xade Code: Multi-Session z @neon-1 na Antigravity, @opus-1 na Claude Code i @v4-flash-1 na OpenCode planuje, koduje i testuje funkcję w jednym oknie, obok samodzielnej sesji z shaderem wody na żywo. Na koniec widać podgląd płatności na żywo i kartę z czterema zaliczonymi testami"
       },
       "terminals": {
         "label": "Terminale",
-        "alt": "Xade Code z czterema oknami obok siebie: sesja Claude Code po edycji checkoutu oraz trzy terminale z testami, serwerem deweloperskim i gitem"
+        "alt": "Xade Code z czterema oknami obok siebie: sesja Claude Code po edycji checkoutu oraz trzy terminale uruchamiające testy, CLI Claude Code i CLI Antigravity"
       },
       "usage": {
         "label": "Użycie",

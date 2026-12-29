@@ -6,13 +6,17 @@ import Phone from "./Phone";
 import RemoteSlide from "./RemoteSlide";
 
 // A video slide shows `src` until it plays: keep that still small, it is the largest paint of the page.
-type SlideIcon = "intro" | "multi" | "terminals" | "sessions" | "usage" | "anywhere";
+type SlideIcon = "intro" | "themes" | "multi" | "terminals" | "sessions" | "usage" | "anywhere";
 // A slide without `src` is drawn in HTML (RemoteSlide). A video with `phone` plays in front of that
 // capture of the same session on a phone. A `full` video fills the frame by itself: MP4 only, no captions.
-type Slide = { label: string; src?: string; alt: string; icon: SlideIcon; video?: string; phone?: string; full?: boolean };
+// A slide with `frames` shows each of them in turn.
+type Slide = { label: string; src?: string; alt: string; icon: SlideIcon; video?: string; phone?: string; full?: boolean; frames?: string[] };
+
+const THEMES = ["abyss", "sunset", "blood", "circuit", "dark", "light"];
 
 const getSlides = (t: TFunction): Slide[] => [
   { label: t("home.carousel.intro.label"), src: "/intro-poster.webp", icon: "intro", video: "/intro", full: true, alt: t("home.carousel.intro.alt") },
+  { label: t("home.carousel.themes.label"), src: `/app-theme-${THEMES[0]}.webp`, icon: "themes", frames: THEMES.map((theme) => `/app-theme-${theme}.webp`), alt: t("home.carousel.themes.alt") },
   { label: t("home.carousel.multi.label"), src: "/app-poster.webp", icon: "multi", video: "/multi-session", phone: "/app-team-phone.webp", alt: t("home.carousel.multi.alt") },
   { label: t("home.carousel.anywhere.label"), icon: "anywhere", alt: t("home.carousel.anywhere.alt") },
   { label: t("home.carousel.terminals.label"), src: "/app-terminals.webp", icon: "terminals", alt: t("home.carousel.terminals.alt") },
@@ -37,6 +41,14 @@ function TabIcon({ kind }: { kind: SlideIcon }) {
       <svg {...props}>
         <circle cx="12" cy="12" r="9" />
         <path d="m10 8.5 5.5 3.5-5.5 3.5z" />
+      </svg>
+    );
+  }
+  if (kind === "themes") {
+    return (
+      <svg {...props}>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" />
       </svg>
     );
   }
@@ -81,6 +93,7 @@ function TabIcon({ kind }: { kind: SlideIcon }) {
 const WIDTH = 2960;
 const HEIGHT = 1620;
 const STILL_MS = 6000;
+const FRAME_MS = 2000;
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -93,6 +106,7 @@ export default function Carousel() {
   const [i, setI] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [frameAt, setFrameAt] = useState(0); // the picture shown by a slide with `frames`
   const videos = useRef<Record<number, HTMLVideoElement | null>>({});
   const stopped = useRef(false); // the visitor pressed pause
   const tabs = useRef<HTMLDivElement>(null);
@@ -125,6 +139,7 @@ export default function Carousel() {
 
   useEffect(() => {
     shown.current = 0;
+    setFrameAt(0);
   }, [i]);
 
   // Draws the progress bar from the video's own time, or from how long a still has been up, and
@@ -139,7 +154,9 @@ export default function Carousel() {
         progress = v?.duration ? v.currentTime / v.duration : 0;
       } else {
         if (!hovered && !reducedMotion()) shown.current += now - last;
-        progress = Math.min(shown.current / STILL_MS, 1);
+        const frames = slides[i].frames;
+        progress = Math.min(shown.current / (frames ? frames.length * FRAME_MS : STILL_MS), 1);
+        if (frames) setFrameAt(Math.min(Math.floor(shown.current / FRAME_MS), frames.length - 1));
       }
       last = now;
       if (bar.current) bar.current.style.scale = `${progress} 1`;
@@ -250,6 +267,12 @@ export default function Carousel() {
                   {!s.full && <track kind="captions" src={`/captions${s.video}.${vttLang}.vtt`} srcLang={locale} label={s.label} default />}
                   <img src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} />
                 </video>
+              </div>
+            ) : s.frames ? (
+              <div key={s.label} role="img" aria-label={s.alt} aria-hidden={n !== i} className={layer(n)}>
+                {s.frames.map((src, f) => (
+                  <img key={src} src={src} alt="" width={WIDTH} height={HEIGHT} loading="lazy" className={`absolute inset-0 size-full transition-opacity duration-300 ${f === frameAt ? "opacity-100" : "opacity-0"}`} />
+                ))}
               </div>
             ) : (
               <img key={s.label} src={s.src} alt={s.alt} width={WIDTH} height={HEIGHT} loading="lazy" aria-hidden={n !== i} className={layer(n)} />

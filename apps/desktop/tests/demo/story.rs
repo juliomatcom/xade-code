@@ -188,22 +188,6 @@ with `Retry-After`. A spike of `429`s usually means a client is retrying
 without waiting.
 "#;
 
-const MIGRATION_SQL: &str = r#"CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
-CREATE INDEX CONCURRENTLY products_name_trgm
-    ON products USING gin (name gin_trgm_ops);
-"#;
-
-const SEARCH_RS: &str = r#"pub async fn search(db: &Db, term: &str) -> Result<Vec<Product>> {
-    db.query(
-        "SELECT id, name, price FROM products
-         WHERE name ILIKE $1 ORDER BY similarity(name, $2) DESC LIMIT 20",
-        &[&format!("%{term}%"), &term],
-    )
-    .await
-}
-"#;
-
 /// The solo session's live preview: a wave equation on a grid, lit from its slopes. It drops
 /// rain by frame count, so it moves at the video's pace however long a frame takes to render.
 const WATER: &str = r#"// @state 400 225
@@ -328,6 +312,8 @@ pub fn record(out: &Path) {
 
     team_and_solo(&mut cam, &shop_dir, out);
     home(&mut cam, out);
+    // Last: it closes windows and turns animations on.
+    themes(&mut cam, &root.join("data"), out);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -472,6 +458,76 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     cam.still(&out.join("team-done.png"));
     cam.run(3 * FPS);
     cam.cut();
+}
+
+/// The finished team alone, checks card open, once in each built-in theme with its 3D effect, for
+/// the site's Themes slide.
+fn themes(cam: &mut Camera, data: &Path, out: &Path) {
+    cam.click(&icons::with(icons::WORKSPACE, "Workspace"));
+    cam.run(FPS);
+    close_all_but(cam, "Add rate limiting");
+    // Tests run without animations, which stops every effect, and may draw on a GPU the app
+    // would time as too slow for one.
+    xade::allow_slow_effects();
+    cam.ui.ctx.all_styles_mut(|s| s.animation_time = 0.1);
+    // A busy computer for Circuit to show, the same on every machine.
+    let cores = (0..16).map(|n| 0.35 + 0.03 * n as f32).collect();
+    let working = |quota| Some((true, Some(quota)));
+    xade::pretend_effect_data(
+        cores,
+        [0.6, 0.75, 0.5],
+        [working(0.2), working(0.35), working(0.15), None, None, None],
+    );
+    for (mode, visuals) in [
+        ("abyss", egui::Theme::Dark),
+        ("sunset", egui::Theme::Light),
+        ("blood", egui::Theme::Dark),
+        ("circuit", egui::Theme::Dark),
+        ("light", egui::Theme::Light),
+        ("dark", egui::Theme::Dark),
+    ] {
+        let settings = serde_json::json!({ "theme_mode": mode }).to_string();
+        std::fs::write(data.join("settings.json"), settings).unwrap();
+        cam.ui.ctx.set_theme(visuals);
+        // The app notices the file, then loads the theme's picture or starts its effect, which
+        // compiles on a thread of its own and fades in.
+        for _ in 0..12 * FPS {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cam.run(1);
+        }
+        cam.still(&out.join(format!("theme-{mode}.png")));
+    }
+}
+
+/// Closes every window of the workspace except the one whose tab starts with `keep`.
+fn close_all_but(cam: &mut Camera, keep: &str) {
+    loop {
+        let tabs: Vec<(String, egui::Rect)> = cam
+            .ui
+            .get_all_by_role(egui::accesskit::Role::Tab)
+            .map(|n| {
+                let label = NodeT::accesskit_node(&n).label().unwrap_or_default();
+                (label, n.rect())
+            })
+            .collect();
+        // The windows' tabs are the top row; a team's members have their own below.
+        let top = tabs.iter().map(|t| t.1.top()).fold(f32::MAX, f32::min);
+        let Some((_, tab)) = tabs
+            .iter()
+            .find(|(label, r)| (r.top() - top).abs() < 2.0 && !label.starts_with(keep))
+        else {
+            break;
+        };
+        cam.click_at(tab.center());
+        cam.press(Modifiers::COMMAND, Key::W);
+        cam.run(10);
+        // A session still at work asks first.
+        let confirm = EN.app.close_busy_button;
+        if cam.ui.query_by_label(confirm).is_some() {
+            cam.click(confirm);
+            cam.run(10);
+        }
+    }
 }
 
 /// @neon-1 makes the follow-up change, runs every check, commits and closes with the report.
@@ -765,38 +821,70 @@ cargo() {
       "test charge_is_skipped_when_limited  ${g}ok${r}" \
       "" \
       "test result: ${g}ok${r}. 6 passed; 0 failed; finished in 0.02s"
-  else
-    printf '%b\n' \
-      "${G}    Finished${r} \`dev\` profile in 0.62s" \
-      "${G}     Running${r} \`target/debug/acme-store\`" \
-      "" \
-      " ${g}INFO${r} listening on ${c}http://127.0.0.1:3000${r}" \
-      "" \
-      " ${c}GET ${r} /products?q=lamp  ${g}200${r}  ${d}11ms${r}" \
-      " ${c}GET ${r} /cart             ${g}200${r}  ${d} 3ms${r}" \
-      " ${y}POST${r} /checkout         ${g}201${r}  ${d}42ms${r}" \
-      " ${c}GET ${r} /orders/1042      ${g}200${r}  ${d} 5ms${r}" \
-      " ${y}POST${r} /checkout         \033[31m429\033[0m  ${d} 1ms${r}" \
-      " ${y}WARN${r} rate limited customer=4821 retry_after=60" \
-      " ${c}GET ${r} /health           ${g}200${r}  ${d} 0ms${r}"
-    # A server stays in the foreground.
-    sleep 600
   fi
 }
 "#;
 
-/// One session and three terminals, tiled two by two: the carousel's terminal screenshot.
+/// One session and three terminals (tests, Claude Code and Antigravity), tiled two by two: the
+/// carousel's terminal screenshot. The two CLIs are the real ones installed on this machine.
 pub fn record_terminals(out: &Path) {
     std::fs::create_dir_all(out).unwrap();
+    // Read before `isolate` hides them: `agy` needs the real home to be signed in.
+    let real_home = std::env::var("HOME").expect("HOME");
+    let user = std::env::var("USER").expect("USER");
+    let claude = installed("claude");
+    let agy = installed("agy");
+    let private = private_words(&user);
     let home = isolate();
-    std::fs::write(home.join(".profile"), PROFILE).unwrap();
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("demo-terminals");
+    // Claude Code starts from an empty config folder with a made-up key and nowhere to send it,
+    // so it has no account, organization or announcement to show.
+    let config = home.join("claude");
+    std::fs::create_dir_all(&config).unwrap();
+    let seeded = serde_json::json!({
+        "hasCompletedOnboarding": true,
+        "theme": "dark",
+        "customApiKeyResponses": { "approved": [&DEMO_KEY[DEMO_KEY.len() - 20..]] },
+        "projects": { "/private/tmp/xade-demo/acme-store": { "hasTrustDialogAccepted": true } },
+    });
+    std::fs::write(config.join(".claude.json"), seeded.to_string()).unwrap();
+    // `agy` shows the signed-in account, so its screen passes through a filter.
+    let redact = home.join("redact.py");
+    std::fs::write(&redact, include_str!("redact.py")).unwrap();
+    // Each CLI starts from a clean environment and clears the command line that started it.
+    let cli = |name: &str, command: String, vars: String| {
+        format!(
+            "{name}() {{ clear; env -i USER=demo PATH=\"$PATH\" TERM=xterm-256color \
+             COLORTERM=truecolor LANG=en_US.UTF-8 {vars} {command}; }}\n",
+        )
+    };
+    let claude_vars = format!(
+        "HOME='{0}' CLAUDE_CONFIG_DIR='{0}' ANTHROPIC_API_KEY={DEMO_KEY} \
+         ANTHROPIC_BASE_URL=http://127.0.0.1:9 IS_DEMO=1",
+        config.display()
+    );
+    let agy_vars = format!("HOME='{real_home}' USER='{user}'");
+    let profile = [
+        PROFILE,
+        &cli("claude", format!("'{}'", claude.display()), claude_vars),
+        &cli(
+            "agy",
+            format!(
+                "/usr/bin/python3 -I '{}' '{}'",
+                redact.display(),
+                agy.display()
+            ),
+            agy_vars,
+        ),
+    ]
+    .concat();
+    std::fs::write(home.join(".profile"), profile).unwrap();
+    // A path the CLIs can show in a public picture.
+    let root = PathBuf::from("/tmp/xade-demo");
     let _ = std::fs::remove_dir_all(&root);
     let data = root.join("data");
     std::fs::create_dir_all(&data).unwrap();
     let root = std::fs::canonicalize(root).unwrap();
     let shop = shop(&root);
-    history_graph(&shop);
     std::fs::write(
         data.join("settings.json"),
         r#"{"terminal_shell": "/bin/sh"}"#,
@@ -897,24 +985,50 @@ pub fn record_terminals(out: &Path) {
         .map(|(_, r)| r.center() + egui::vec2(0.0, 120.0))
         .collect();
     tiles.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap());
+    // Under the session, top right, bottom right.
     for (tile, (command, shown)) in tiles.into_iter().zip([
         ("cargo test", "test result"),
-        ("cargo run", "/health"),
-        (
-            "git status -s && git log --oneline --graph -7",
-            "Initial commit",
-        ),
+        ("claude", "Claude Code"),
+        ("agy", "Antigravity"),
     ]) {
         cam.click_at(tile);
-        cam.type_text("clear", 200);
-        cam.press(Modifiers::NONE, Key::Enter);
-        cam.run(10);
+        if command == "cargo test" {
+            cam.type_text("clear", 200);
+            cam.press(Modifiers::NONE, Key::Enter);
+            cam.run(10);
+        }
         cam.type_text(command, 200);
         cam.press(Modifiers::NONE, Key::Enter);
         cam.run_until_ui(command, |c| {
             let screens = c.ui.state().terminal_screens();
-            screens.iter().any(|(_, text)| text.contains(shown))
+            screens
+                .iter()
+                .any(|(_, text)| text.contains(shown) || text.contains("trust"))
         });
+        cam.run(3 * FPS);
+        // A CLI asks once whether to trust a new folder; the default answer is yes.
+        let asks = cam.ui.state().terminal_screens();
+        if asks.iter().any(|(_, text)| text.contains("trust")) {
+            if asks.iter().any(|(_, text)| text.contains("❯ No, exit")) {
+                cam.press(Modifiers::NONE, Key::ArrowDown);
+                cam.run(FPS);
+            }
+            cam.press(Modifiers::NONE, Key::Enter);
+        }
+        cam.run_until_ui(command, |c| {
+            let screens = c.ui.state().terminal_screens();
+            screens
+                .iter()
+                .any(|(_, text)| text.contains(shown) && !text.contains("trust"))
+        });
+    }
+    // The start screens finish drawing.
+    for _ in 0..10 * FPS {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cam.run(1);
+    }
+    for (_, screen) in cam.ui.state().terminal_screens() {
+        assert_public(&screen, &private);
     }
     cam.ui.remove_cursor();
     cam.run(2 * FPS);
@@ -923,50 +1037,47 @@ pub fn record_terminals(out: &Path) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A branch and a merge, so `git log --graph` has a graph to draw.
-fn history_graph(shop: &Path) {
-    let commit = |file: &str, text: &str, message: &str| {
-        let path = shop.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        git(shop, &["add", "."]);
-        git(shop, &["commit", "-qm", message]);
-    };
-    git(shop, &["checkout", "-qb", "rate-limit"]);
-    commit(
-        "src/middleware/rate_limit.rs",
-        RATE_LIMIT_RS,
-        "Add a sliding-window rate limiter",
+/// Not a real key: it only makes Claude Code start without an account.
+const DEMO_KEY: &str = "sk-ant-api03-demo-000000000000000000000000";
+
+/// Where `name` is installed, found before `isolate` narrows `PATH`.
+fn installed(name: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("{name} is installed and signed in"))
+}
+
+/// What must not show in a public picture: the user's account and git names.
+fn private_words(user: &str) -> Vec<String> {
+    let git = ["user.name", "user.email"].into_iter().filter_map(|key| {
+        let output = Command::new("git").args(["config", key]).output().ok()?;
+        String::from_utf8(output.stdout).ok()
+    });
+    git.chain([user.to_string()])
+        .flat_map(|value| {
+            value
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| word.len() > 3 && *word != "gmail")
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Stops the recording before it saves personal data. Never prints what it found.
+fn assert_public(screen: &str, private: &[String]) {
+    let lower = screen.to_lowercase();
+    let email = lower.split_whitespace().any(|w| {
+        !w.contains("@example.com")
+            && w.split_once('@')
+                .is_some_and(|(a, b)| !a.is_empty() && b.contains('.'))
+    });
+    let named = private.iter().any(|word| lower.contains(word.as_str()));
+    assert!(
+        !email && !named && !lower.contains("claude team") && !lower.contains("policy"),
+        "a terminal shows personal data (email: {email}, name: {named}); not saving the picture"
     );
-    commit(
-        "docs/rate-limit.md",
-        RUNBOOK_MD,
-        "Document the checkout limit",
-    );
-    git(shop, &["checkout", "-q", "main"]);
-    commit(
-        "src/search.rs",
-        SEARCH_RS,
-        "Rank search results by similarity",
-    );
-    git(
-        shop,
-        &[
-            "merge",
-            "-q",
-            "--no-ff",
-            "-m",
-            "Merge rate-limit",
-            "rate-limit",
-        ],
-    );
-    commit(
-        "migrations/0042_search_index.sql",
-        MIGRATION_SQL,
-        "Index product names",
-    );
-    // Not committed, for `git status`.
-    std::fs::write(shop.join("tests/rate_limit.rs"), TESTS_RS).unwrap();
 }
 
 /// Keeps the app away from this machine: no real CLI, history or home folder.

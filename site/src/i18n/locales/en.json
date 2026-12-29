@@ -152,13 +152,17 @@
         "alt": "Xade Code intro video. A crystal mascot catches a failed check behind a model's “All tests pass” and has it fixed, then Xade is compared with T3 Code and Orca on warm start, idle memory, CPU while streaming and download size",
         "link": "See the full benchmark"
       },
+      "themes": {
+        "label": "Themes",
+        "alt": "Xade Code with a finished Multi-Session and its checks card open, shown in turn in the Abyss, Sunset Light, Blood, Circuit, Dark and Light themes"
+      },
       "multi": {
         "label": "Demo",
         "alt": "Xade Code demo: a Multi-Session of @neon-1 on Antigravity, @opus-1 on Claude Code and @v4-flash-1 on OpenCode plans, codes and tests a feature in one window, beside a solo session with a live water shader. It ends on a live checkout preview and a card with four passed checks"
       },
       "terminals": {
         "label": "Terminals",
-        "alt": "Xade Code with four tiled windows: a Claude Code session that just edited checkout, beside three terminals running tests, a dev server and git"
+        "alt": "Xade Code with four tiled windows: a Claude Code session that just edited checkout, beside three terminals running tests, the Claude Code CLI and the Antigravity CLI"
       },
       "usage": {
         "label": "Usage",
