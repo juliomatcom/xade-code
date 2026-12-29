@@ -1768,6 +1768,7 @@ impl Actor {
                         "the conversation could not be resumed; starting a new one with the whole history"
                     );
                     if self.restart_conversation().await.is_ok() {
+                        self.pending_error_event = None;
                         return true;
                     }
                 }

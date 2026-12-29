@@ -543,7 +543,7 @@ impl ModelPicker<'_> {
                 let slider = ui
                     .add(egui::Slider::new(&mut stop, 0..=last).show_value(false))
                     .labelled_by(name.id);
-                paint_level(ui, &slider, stop, last);
+                paint_level(ui, &slider, stop, last, self.efforts[stop]);
                 let shown = names[stop].clone();
                 let y = at.center().y - shown.size().y / 2.0;
                 ui.painter()
@@ -619,9 +619,18 @@ impl Row<'_> {
     }
 }
 
+/// Fill color for a thinking level: theme accent up to Medium, warn on High, danger above High.
+fn level_color(effort: Effort) -> egui::Color32 {
+    match effort {
+        Effort::High => theme::warn(),
+        Effort::XHigh | Effort::Max => theme::danger(),
+        Effort::Default | Effort::Low | Effort::Medium => theme::accent_fill(),
+    }
+}
+
 /// Paints the thinking slider over egui's own: a thick rail filled up to a round handle, with a
 /// dot at every level.
-fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize) {
+fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize, effort: Effort) {
     let (rect, painter) = (slider.rect, ui.painter());
     // egui keeps the handle this far from the rail's ends.
     let inset = rect.height() / 2.5;
@@ -630,11 +639,12 @@ fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize) {
     let x = |i: usize| egui::lerp(left..=right, i as f32 / last as f32);
     let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), LEVEL_RAIL_H));
     let round = LEVEL_RAIL_H / 2.0;
+    let fill = level_color(effort);
     painter.rect_filled(rect, CornerRadius::ZERO, theme::bg_raised());
     painter.rect_filled(rail, round, theme::border());
     if at > 0 {
         let filled = rail.with_max_x(x(at));
-        painter.rect_filled(filled, round, theme::accent_fill());
+        painter.rect_filled(filled, round, fill);
     }
     for i in (0..=last).filter(|i| *i != at) {
         let color = if i < at {
@@ -645,7 +655,13 @@ fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize) {
         painter.circle_filled(pos2(x(i), y), 2.0, color);
     }
     let hot = slider.hovered() || slider.dragged() || slider.has_focus();
-    let edge = if hot || at > 0 {
+    let edge = if at > 0 {
+        match effort {
+            Effort::High => theme::warn(),
+            Effort::XHigh | Effort::Max => theme::danger(),
+            Effort::Default | Effort::Low | Effort::Medium => theme::accent(),
+        }
+    } else if hot {
         theme::accent()
     } else {
         theme::border_strong()
@@ -1009,5 +1025,15 @@ mod tests {
         assert_eq!(model_tooltip(&described("")), None);
         assert_eq!(model_tooltip(&described("   ")), None);
         assert_eq!(model_tooltip(&described("Fast model")), Some("Fast model"));
+    }
+
+    #[test]
+    fn level_color_warns_on_high_and_turns_danger_above_high() {
+        assert_eq!(level_color(Effort::Default), theme::accent_fill());
+        assert_eq!(level_color(Effort::Low), theme::accent_fill());
+        assert_eq!(level_color(Effort::Medium), theme::accent_fill());
+        assert_eq!(level_color(Effort::High), theme::warn());
+        assert_eq!(level_color(Effort::XHigh), theme::danger());
+        assert_eq!(level_color(Effort::Max), theme::danger());
     }
 }

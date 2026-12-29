@@ -128,9 +128,25 @@ impl Translator {
                 wrap(parent, tool_results(u))
             }
             // The answer to a `--resume` of a conversation that is gone. The process exits half a
-            // second later, and that exit is the error: a turn did not end here.
-            InFrame::Result(r) if r.errors.iter().any(|e| e.starts_with(CONVERSATION_GONE)) => {
-                vec![]
+            // second later, and that exit is the error: a turn did not end here. Emit the error
+            // text so non-switched sessions keep the reason and switched sessions can suppress it
+            // when restarting.
+            InFrame::Result(r)
+                if r.errors
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| e.starts_with(CONVERSATION_GONE)) =>
+            {
+                let msg = r
+                    .errors
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|e| e.starts_with(CONVERSATION_GONE))
+                    .cloned()
+                    .unwrap_or_default();
+                vec![ProviderEvent::Error(msg)]
             }
             InFrame::Result(r) => vec![self.turn_complete(r)],
             InFrame::ControlRequest {
@@ -327,12 +343,24 @@ mod tests {
                 r#"{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["{error}"]}}"#
             )
         };
-        let gone =
-            failed("No conversation found with session ID: 00000000-0000-4000-8000-000000000000");
-        assert!(feed(&mut t, &gone).is_empty());
+        let gone_msg =
+            "No conversation found with session ID: 00000000-0000-4000-8000-000000000000";
+        let gone = failed(gone_msg);
+        assert!(matches!(
+            feed(&mut t, &gone).as_slice(),
+            [ProviderEvent::Error(m)] if m == gone_msg
+        ));
         assert!(matches!(
             feed(&mut t, &failed("Overloaded")).as_slice(),
             [ProviderEvent::TurnComplete { is_error: true, .. }]
+        ));
+        let null_errors = r#"{"type":"result","subtype":"success","is_error":false,"errors":null}"#;
+        assert!(matches!(
+            feed(&mut t, null_errors).as_slice(),
+            [ProviderEvent::TurnComplete {
+                is_error: false,
+                ..
+            }]
         ));
     }
 

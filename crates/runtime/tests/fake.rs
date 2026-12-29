@@ -4638,9 +4638,13 @@ async fn back_to_a_lost_conversation(
 
 #[tokio::test]
 async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_history() {
-    // Dying before the prompt, on it, and as most CLIs do: a failed turn first, then the exit.
-    for (on_spawn, failed_turn, takes) in [(true, false, 0), (false, false, 0), (false, true, 400)]
-    {
+    // Dying before the prompt, on it, with a provider error, and as most CLIs do: a failed turn
+    // first, then the exit.
+    for (on_spawn, failed_turn, takes, says) in [
+        (true, false, 0, None),
+        (false, false, 0, Some("Could not resume the thread")),
+        (false, true, 400, Some("Could not resume the thread")),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
         let counter = if on_spawn {
@@ -4653,6 +4657,7 @@ async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_histo
             .exit_with_turn_complete
             .store(failed_turn, Ordering::SeqCst);
         claude.exit_takes.store(takes, Ordering::SeqCst);
+        *claude.exit_says.lock().unwrap() = says.map(str::to_string);
         h.tx.send(ManagerCmd::Send {
             message_id: None,
             session_id: id,
@@ -4685,6 +4690,33 @@ async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_histo
         // The failure may have been about something else: the old one is never deleted.
         assert!(claude.deleted.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn returning_without_sending_still_restarts_a_lost_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy, id) = switched(dir.path()).await;
+    // Switch back to Claude without sending anything on Antigravity (0 missed messages).
+    let (_, _, handoff) = switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    assert_eq!(handoff, None);
+    claude.exit_before_output.store(1, Ordering::SeqCst);
+    *claude.exit_says.lock().unwrap() = Some("No conversation found with session ID".into());
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "still here".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    let evs = h.until_status(5, SessionStatus::Idle).await;
+    assert!(!evs
+        .iter()
+        .any(|e| matches!(e.kind, AppEventKind::Provider(ProviderEvent::Error(_), _))));
+    assert_eq!(resumes(&claude), [None, Some("fake-session".into()), None]);
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] first question"), "{last}");
+    assert!(last.contains("still here"), "{last}");
 }
 
 #[tokio::test]

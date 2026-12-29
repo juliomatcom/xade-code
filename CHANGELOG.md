@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.73.0 - 2026-12-29
+
+### New ✨
+- **Change provider inside a session**: pick a model from another provider in the model button and the same session continues there with the conversation so far. Switching back to an earlier provider resumes its own conversation with only the messages it missed. **Configure with AI** uses the same button.
+- **Model and thinking in one button**: the button under the message box now shows the agent, model and thinking level together (such as **Opus · High**). Click it to search models and adjust thinking effort with a slider that shifts to yellow on High and red above High.
+
 ## 0.72.0 - 2026-12-29
 
 ### New ✨

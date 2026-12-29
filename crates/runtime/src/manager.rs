@@ -1505,6 +1505,7 @@ impl SessionManager {
             unstored = self.dormant.remove(&id).map(|d| d.session);
         }
         self.live.remove(&id);
+        self.cancel_review(id);
 
         if let Some(old) = unstored {
             let Some(cwd) = self.places.get(&id).map(|p| p.cwd.clone()) else {
@@ -1560,7 +1561,7 @@ impl SessionManager {
             effort,
         });
         // Whatever the store did, the session wakes from it.
-        let handoff = self.open_inner(id, false).await;
+        let handoff = self.open_inner(id, false, true).await;
         sent.map_err(|e| format!("Could not change the provider: {e}"))?;
         match self.dormant.get(&id).map(|d| d.session.clone()) {
             Some(session) if session.provider_id == target => {
@@ -1640,13 +1641,13 @@ impl SessionManager {
             session = match self.reader.load_session(id).await {
                 Ok((s, _)) => s,
                 Err(e) => {
-                    self.open_inner(id, false).await;
+                    self.open_inner(id, false, false).await;
                     return fail(self, format!("Could not rewind the session: {e}"));
                 }
             };
         }
         if let Err(e) = self.delete_conversations(&session, from_seq).await {
-            self.open_inner(id, false).await;
+            self.open_inner(id, false, false).await;
             return fail(self, format!("Could not erase the transcript: {e}"));
         }
         if let Err(e) = self.writer.send(WriteOp::TruncateSessionMessages {
@@ -1655,7 +1656,7 @@ impl SessionManager {
         }) {
             // The provider's copy is gone already: wake from the row, which resumes from a
             // transcript that no longer exists, rather than leave the session unopened.
-            self.open_inner(id, false).await;
+            self.open_inner(id, false, false).await;
             return fail(self, format!("Could not erase the messages: {e}"));
         }
         flush(&self.writer).await;
@@ -1665,7 +1666,7 @@ impl SessionManager {
                 tracing::warn!(error = %e, "fork file cleanup failed");
             }
         }
-        self.open_inner(id, false).await;
+        self.open_inner(id, false, false).await;
         match self.reader.load_session(id).await {
             Ok((_, messages)) => self.emit(
                 Some(id),
@@ -1915,12 +1916,19 @@ impl SessionManager {
         if self.open_scheduled_run(id).await {
             return;
         }
-        self.open_inner(id, true).await;
+        self.open_inner(id, true, false).await;
     }
 
     /// `announce` is false when the window already shows the session (after a rewind or a provider
-    /// change). Returns what the next send hands over after a provider change.
-    async fn open_inner(&mut self, id: SessionId, announce: bool) -> Option<HandoffNote> {
+    /// change). `after_switch` is true right after `SwitchProvider`, so returning to a parked
+    /// conversation with no missed messages can still restart with the full history if it is gone.
+    /// Returns what the next send hands over after a provider change.
+    async fn open_inner(
+        &mut self,
+        id: SessionId,
+        announce: bool,
+        after_switch: bool,
+    ) -> Option<HandoffNote> {
         if self.dormant.contains_key(&id) || self.live.get(&id).is_some_and(|a| !a.tx.is_closed()) {
             return None;
         }
@@ -1963,7 +1971,10 @@ impl SessionManager {
                 return None;
             }
         };
-        let pending = match self.pending_handoff(&session, &messages).await {
+        let pending = match self
+            .pending_handoff(&session, &messages, after_switch)
+            .await
+        {
             Ok(pending) => pending,
             // Opening without it would start the provider with no idea of the conversation.
             Err(e) => {
@@ -2035,6 +2046,7 @@ impl SessionManager {
         &self,
         session: &Session,
         messages: &[Message],
+        after_switch: bool,
     ) -> Result<PendingHandoff, String> {
         let (id, target) = (session.id, session.provider_id);
         let conversations = self.reader.conversations(id).await;
@@ -2043,7 +2055,19 @@ impl SessionManager {
         let dir = self.forks_dir.clone();
         let Some(after) = after else {
             if resumes {
-                return Ok(PendingHandoff::default());
+                if !after_switch || messages.is_empty() {
+                    return Ok(PendingHandoff::default());
+                }
+                let rows = messages.to_vec();
+                let whole = tokio::task::spawn_blocking(move || {
+                    handoff::switch_prompt(dir.as_deref(), id, &rows, 0, target)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                return Ok(PendingHandoff {
+                    restart_history: whole.map(|h| h.prompt),
+                    ..Default::default()
+                });
             }
             let text = transcript(messages);
             let first = move || handoff::first_prompt(dir.as_deref(), id, text);
@@ -2071,7 +2095,7 @@ impl SessionManager {
                 messages: h.messages,
                 bytes: h.prompt.len(),
             }),
-            restart_history: missed.as_ref().and(whole).map(|h| h.prompt),
+            restart_history: whole.map(|h| h.prompt),
             handoff: missed.map(|h| h.prompt),
         })
     }

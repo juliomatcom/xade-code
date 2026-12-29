@@ -122,6 +122,7 @@ impl Xade {
             .join(format!("xade-e2e-{}", uuid::Uuid::new_v4()));
         let workspace = dir.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(workspace).unwrap();
         let mut provider = FakeProvider::new(&workspace, &[]);
         provider.not_installed = !installed;
         let spawned_with_computer = provider.spawned_with_computer.clone();
@@ -236,6 +237,7 @@ impl Xade {
             .join(format!("xade-e2e-{}", uuid::Uuid::new_v4()));
         let workspace = dir.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = std::fs::canonicalize(workspace).unwrap();
         let provider = FakeProvider::new(&workspace, &[]);
         let mut codex = FakeProvider::codex(&workspace);
         codex.prompts = provider.prompts.clone();
