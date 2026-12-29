@@ -729,7 +729,7 @@ impl CheckState {
             };
             let payload = call.tool_payload_json.as_deref().unwrap_or_default();
             state.observe_tool_result(
-                provider,
+                call.provider_id.unwrap_or(provider),
                 tool,
                 payload,
                 &result.content_text,

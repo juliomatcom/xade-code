@@ -93,6 +93,8 @@ pub(crate) fn observed_shell_checks(
     for call in turn.iter().filter(|m| m.role == Role::ToolCall) {
         #[cfg(test)]
         crate::count_visit();
+        // A session that changed provider keeps the calls of the one before.
+        let provider = call.provider_id.unwrap_or(provider);
         let started_at = match ran_after {
             Some(at) if provider == ProviderId::Claude => call.created_at.max(at),
             _ => call.created_at,

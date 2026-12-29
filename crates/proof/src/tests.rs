@@ -5005,6 +5005,47 @@ fn prior_state(turn: Vec<Message>, cwd: &Path) -> CheckState {
     state
 }
 
+/// After a provider change the old calls keep the rules of who made them: Claude's shell stays
+/// in the folder it moved to, Codex's starts over in the session's.
+#[test]
+fn a_call_follows_its_own_provider_not_the_sessions() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let (mut c1, r1) = tool_pair("Bash", "c1", r#"{"command":"cd /other"}"#, "", None, base);
+    let (mut c2, r2) = tool_pair(
+        "Bash",
+        "c2",
+        r#"{"command":"cargo test"}"#,
+        "test result: ok. 1 passed; 0 failed",
+        None,
+        base + Duration::seconds(10),
+    );
+    let report = report_reply(
+        "pass | tests | Tests | cargo test",
+        base + Duration::seconds(20),
+    );
+    let dir_of = |turn: &[Message], state: &mut CheckState| {
+        let cwd = Path::new("/w");
+        let summary = crate::evaluate(turn, ProviderId::Codex, &HashSet::new(), cwd, state);
+        row_named(&summary, "tests").dir.clone()
+    };
+    let user = msg(Role::User, "run", None, None);
+    let turn = [user, c1.clone(), r1.clone(), c2.clone(), r2.clone(), report];
+    let session = Some(CheckDir::Known(PathBuf::from("/w")));
+    let mut state = CheckState::default();
+    assert_eq!(dir_of(&turn, &mut state), session, "all of it is Codex's");
+
+    c1.provider_id = Some(ProviderId::Claude);
+    c2.provider_id = Some(ProviderId::Claude);
+    let moved = Some(CheckDir::Known(PathBuf::from("/other")));
+    let [user, _, _, _, _, report] = turn;
+    let claude = [user, c1.clone(), r1.clone(), c2, r2, report];
+    assert_eq!(dir_of(&claude, &mut CheckState::default()), moved);
+
+    let replayed = CheckState::replay(&[c1, r1], ProviderId::Codex, Path::new("/w"));
+    let fresh = CheckState::default();
+    assert_ne!(format!("{replayed:?}"), format!("{fresh:?}"));
+}
+
 #[test]
 fn claude_cd_and_shell_reset_carry_across_turns() {
     let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
