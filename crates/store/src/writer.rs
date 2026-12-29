@@ -1310,10 +1310,11 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             continue;
         }
         multi.workspace_id = workspace_id;
+        let roles = roles_json(&multi);
         tx.execute(
             "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-                created_at, updated_at, team_id, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                created_at, updated_at, team_id, archived, roles)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 multi.id.0.to_string(),
                 multi.workspace_id.0.to_string(),
@@ -1323,6 +1324,7 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 fmt_ts(multi.updated_at),
                 multi.team_id.map(|t| t.to_string()),
                 multi.archived,
+                roles,
             ],
         )?;
         inserted_multis.insert(multi.id);
@@ -1508,10 +1510,11 @@ fn insert_multi_session(
             multi.preview_snippet = tail_chars(last, PREVIEW_CHARS);
         }
     }
+    let roles = roles_json(&multi);
     tx.execute(
         "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-            created_at, updated_at, team_id, archived)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            created_at, updated_at, team_id, archived, roles)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             multi.id.0.to_string(),
             multi.workspace_id.0.to_string(),
@@ -1521,6 +1524,7 @@ fn insert_multi_session(
             fmt_ts(multi.updated_at),
             multi.team_id.map(|t| t.to_string()),
             multi.archived,
+            roles,
         ],
     )?;
     for (idx, (member, msgs)) in members.into_iter().enumerate() {
@@ -1535,34 +1539,46 @@ fn insert_multi_session(
     Ok(())
 }
 
+fn roles_json(multi: &MultiSession) -> Option<String> {
+    if multi.roles.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&multi.roles).ok()
+    }
+}
+
 fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite::Error> {
-    let (kind, target_handle, sender_handle, sender_provider, delivery, targets) = match &tm.kind {
-        TeamMessageKind::User { target, delivery } => (
-            "user",
-            target.as_deref(),
-            None,
-            None,
-            delivery.map(Delivery::tag),
-            None,
-        ),
-        TeamMessageKind::Broadcast {
-            sender_handle,
-            sender_provider,
-            targets,
-            delivery,
-        } => (
-            "broadcast",
-            None,
-            Some(sender_handle.as_str()),
-            Some(schema::provider_str(*sender_provider)),
-            delivery.map(Delivery::tag),
-            (!targets.is_empty()).then(|| targets.join(",")),
-        ),
-    };
+    let (kind, target_handle, sender_handle, sender_provider, delivery, targets, requested) =
+        match &tm.kind {
+            TeamMessageKind::User { target, delivery } => (
+                "user",
+                target.as_deref(),
+                None,
+                None,
+                delivery.map(Delivery::tag),
+                None,
+                None,
+            ),
+            TeamMessageKind::Broadcast {
+                sender_handle,
+                sender_provider,
+                targets,
+                delivery,
+                requested,
+            } => (
+                "broadcast",
+                None,
+                Some(sender_handle.as_str()),
+                Some(schema::provider_str(*sender_provider)),
+                delivery.map(Delivery::tag),
+                (!targets.is_empty()).then(|| targets.join(",")),
+                (!requested.is_empty()).then(|| requested.join(",")),
+            ),
+        };
     tx.execute(
         "INSERT INTO team_messages (id, multi_session_id, seq, kind, target_handle,
-            sender_handle, sender_provider, content_text, created_at, delivery, targets)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            sender_handle, sender_provider, content_text, created_at, delivery, targets, requested)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             tm.id.to_string(),
             tm.multi_session_id.0.to_string(),
@@ -1575,6 +1591,7 @@ fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite
             fmt_ts(tm.created_at),
             delivery,
             targets,
+            requested,
         ],
     )?;
     Ok(())

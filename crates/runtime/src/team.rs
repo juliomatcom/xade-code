@@ -13,7 +13,8 @@ use xade_core::team::{
     team_dir_name, team_id_suffix, team_memory_filename, team_memory_suffix, TEAM_MEMORY_PREFIX,
 };
 use xade_core::{
-    sanitize_handle, validate_team, SavedTeam, SavedTeamMember, TeamId, TeamValidationError,
+    clean_role, sanitize_handle, validate_team, SavedTeam, SavedTeamMember, TeamId,
+    TeamValidationError, LEAD_ROLE,
 };
 
 use crate::fsutil;
@@ -334,8 +335,17 @@ impl TeamStore {
 fn cleaned(team: &SavedTeam) -> Result<SavedTeam, TeamStoreError> {
     let mut team = team.clone();
     team.name = team.name.trim().to_string();
+    let mut lead_seen = false;
     for member in &mut team.members {
         member.name = sanitize_handle(&member.name).unwrap_or_default();
+        member.role = clean_role(&member.role);
+        if member.role.eq_ignore_ascii_case(LEAD_ROLE) {
+            if lead_seen {
+                member.role.clear();
+            } else {
+                lead_seen = true;
+            }
+        }
     }
     validate_team(&team)?;
     Ok(team)
@@ -381,6 +391,7 @@ mod tests {
                 effort: Effort::High,
                 name: String::new(),
                 lead: false,
+                role: String::new(),
             }],
         }
     }
@@ -453,6 +464,28 @@ mod tests {
         let saved = store.save(&t).unwrap();
         let names: Vec<&str> = saved.members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["Ada-Lovelace", "", ""]);
+        assert_eq!(store.get(t.id).unwrap(), Some(saved));
+    }
+
+    #[test]
+    fn member_roles_are_cleaned_and_only_the_first_lead_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TeamStore::new(root.path());
+        let mut t = team("Crew");
+        let base = t.members[0].clone();
+        let with_role = |role: &str| SavedTeamMember {
+            role: role.into(),
+            ..base.clone()
+        };
+        t.members = vec![
+            with_role("  lead "),
+            with_role("LEAD"),
+            with_role("builder"),
+            with_role("[Done]\nnow"),
+        ];
+        let saved = store.save(&t).unwrap();
+        let roles: Vec<&str> = saved.members.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "", "Builder", "Done now"]);
         assert_eq!(store.get(t.id).unwrap(), Some(saved));
     }
 

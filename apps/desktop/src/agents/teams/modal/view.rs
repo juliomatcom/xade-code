@@ -73,6 +73,126 @@ fn lead_toggle(ui: &mut egui::Ui, on: bool, label: &str, tip: &str) -> egui::Res
     resp
 }
 
+/// The role menu of a roster row: no role, the built-ins in the UI language, and a free-text
+/// role. Built-ins are stored in English. Typing is kept aside until it is finished (Enter, or
+/// leaving the field or the menu), so "Lead architect" is never taken for "Lead" on the way.
+fn role_combo(
+    ui: &mut egui::Ui,
+    row: usize,
+    handle: &str,
+    current: &str,
+    choice: &mut Option<(usize, String)>,
+) {
+    let t = &crate::i18n::t().agents;
+    let typing = egui::Id::unique(("team_member_role_typing", row));
+    modal::cell(ui, modal::COL_ROLE, |ui| {
+        let combo = egui::ComboBox::from_id_salt(("team_member_role", row))
+            .selected_text(role_display(current, t))
+            .width(modal::COL_ROLE)
+            .height(280.0)
+            .truncate()
+            // The text field takes clicks too, so only a pick closes the menu.
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                let options = std::iter::once(("", t.teams_role_none))
+                    .chain(builtin_role_labels(t))
+                    .map(|(role, label)| (role, label, current.eq_ignore_ascii_case(role)));
+                let mut custom = !current.is_empty();
+                for (role, label, picked) in options {
+                    custom &= !picked;
+                    if ui.selectable_label(picked, label).clicked() {
+                        ui.data_mut(|d| d.remove::<String>(typing));
+                        *choice = Some((row, role.to_string()));
+                        ui.close();
+                        return;
+                    }
+                }
+                let mut text = ui
+                    .data(|d| d.get_temp::<String>(typing))
+                    .unwrap_or_else(|| {
+                        if custom {
+                            current.into()
+                        } else {
+                            String::new()
+                        }
+                    });
+                let field = named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text(t.teams_role_other)
+                            .char_limit(xade_core::MAX_ROLE_LEN)
+                            .desired_width(modal::COL_ROLE - 8.0),
+                    ),
+                    t.teams_role_other,
+                );
+                if field.changed() {
+                    ui.data_mut(|d| d.insert_temp(typing, text));
+                }
+                if field.lost_focus() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.close();
+                    }
+                    finish_typed_role(ui, typing, row, choice);
+                }
+            });
+        if combo.inner.is_none() {
+            finish_typed_role(ui, typing, row, choice);
+        }
+        let label = (t.teams_role_field)(handle);
+        combo
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    });
+}
+
+/// Takes what was typed as row `row`'s role, if anything was.
+fn finish_typed_role(
+    ui: &egui::Ui,
+    typing: egui::Id,
+    row: usize,
+    choice: &mut Option<(usize, String)>,
+) {
+    if let Some(text) = ui.data_mut(|d| d.remove_temp::<String>(typing)) {
+        *choice = Some((row, role_from_input(&text, &crate::i18n::t().agents)));
+    }
+}
+
+/// A duplicate button, painted inside `COL_DUPLICATE x ROW_HEIGHT`.
+fn duplicate_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(
+        egui::vec2(modal::COL_DUPLICATE, modal::ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&resp);
+        let stroke = if resp.hovered() || resp.is_pointer_button_down_on() {
+            egui::Stroke::new(1.0, theme::border_strong())
+        } else {
+            egui::Stroke::new(1.0, theme::border())
+        };
+        ui.painter().rect(
+            rect,
+            theme::BUTTON_RADIUS,
+            visuals.weak_bg_fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let color = visuals.text_color();
+        let galley = ui.painter().layout_no_wrap(
+            icons::COPY.into(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            color,
+        );
+        let pos = rect.center() - galley.mesh_bounds.center().to_vec2();
+        ui.painter().galley(pos, galley, color);
+    }
+    resp
+}
+
 /// Draws the dialog while it is open.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut modal) = app.teams_modal.take() else {
@@ -359,11 +479,30 @@ pub(super) fn members(
             .members
             .iter()
             .any(|m| !providers.contains(&m.provider_id));
-    let columns = Columns::new(show_provider, MODEL_WIDTH);
     let handles = crate::agents::teams::member_handles(&form.members);
     let can_remove = form.members.len() > 1;
+    let has_lead = has_lead_role(&form.members);
+    // Without the stars the models take their room, so the row still fills the dialog.
+    let star = if has_lead { modal::COL_LEAD + 8.0 } else { 0.0 };
+    let columns = Columns::new(show_provider, MODEL_WIDTH + star).with_role();
+    let hint = (has_any_role(&form.members) && !has_lead).then_some(t.teams_no_lead_hint);
+    let hint_height = hint
+        .map(|hint| {
+            egui::WidgetText::from(muted(hint))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    ui.available_width(),
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .y
+        })
+        .unwrap_or(0.0);
     let mut remove = None;
+    let mut duplicate = None;
     let mut lead_click = None;
+    let mut role_choice = None;
     let titles = modal::roster_header(ui, columns);
     // The note under the rows may wrap; its lines come out of the rows' room, not the dialog's.
     let note = egui::WidgetText::from(muted(t.teams_handles_note))
@@ -377,7 +516,7 @@ pub(super) fn members(
         .y;
     egui::ScrollArea::vertical()
         .id_salt("team_members")
-        .max_height(BODY_HEIGHT - 166.0 - titles - note)
+        .max_height(BODY_HEIGHT - 166.0 - titles - note - hint_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (i, member) in form.members.iter_mut().enumerate() {
@@ -387,16 +526,24 @@ pub(super) fn members(
                     modal::cell(ui, modal::COL_HANDLE, |ui| {
                         modal::handle_field(ui, &mut member.name, handle);
                     });
+                    role_combo(ui, i, handle, &member.role, &mut role_choice);
                     let fields = MemberFields {
                         provider_id: &mut member.provider_id,
                         model_id: &mut member.model_id,
                         effort: &mut member.effort,
                     };
                     modal::member_fields(app, ui, i, &providers, columns, fields);
-                    let lead_label = (t.teams_member_lead)(handle);
-                    if lead_toggle(ui, member.lead, &lead_label, t.teams_member_lead_tip).clicked()
-                    {
-                        lead_click = Some(i);
+                    if !has_lead {
+                        let lead_label = (t.teams_member_lead)(handle);
+                        if lead_toggle(ui, member.lead, &lead_label, t.teams_member_lead_tip)
+                            .clicked()
+                        {
+                            lead_click = Some(i);
+                        }
+                    }
+                    let duplicate_label = (t.teams_duplicate)(handle);
+                    if duplicate_button(ui, &duplicate_label).clicked() {
+                        duplicate = Some(i);
                     }
                     if modal::remove_button(ui, can_remove).clicked() {
                         remove = Some(i);
@@ -418,12 +565,21 @@ pub(super) fn members(
             member.lead = turning_on && j == i;
         }
     }
+    if let Some((row, role)) = role_choice {
+        apply_role_choice(form, row, role);
+    }
+    if let Some(i) = duplicate {
+        duplicate_row(form, modal.instructions.as_mut(), i);
+    }
     if let Some(i) = remove {
         form.members.remove(i);
         // Its instructions go with it; the others stay with their members.
         if let Some(doc) = modal.instructions.as_mut() {
             doc.remove_row(i);
         }
+    }
+    if let Some(hint) = hint {
+        ui.label(muted(hint));
     }
     ui.horizontal(|ui| {
         if ui
@@ -442,6 +598,7 @@ pub(super) fn members(
                     effort: Effort::Default,
                     name: String::new(),
                     lead: false,
+                    role: String::new(),
                 });
             }
         }
@@ -511,6 +668,7 @@ pub(super) fn instructions(
             }
         });
     }
+    let preview = modal.instructions_preview;
     // Everyone's part, then one block per member; a block whose handle no member has is kept but
     // sent to nobody.
     ui.horizontal_wrapped(|ui| {
@@ -533,6 +691,22 @@ pub(super) fn instructions(
             }
         }
     });
+    let unknown = unknown_in_instructions(i, &handles);
+    if !unknown.is_empty() {
+        let list = unknown
+            .iter()
+            .map(|(handle, close)| (t.teams_unknown_handle)(handle, close.as_deref()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.add(
+            egui::Label::new(
+                RichText::new((t.teams_unknown_handles)(&list))
+                    .small()
+                    .color(theme::warn()),
+            )
+            .wrap(),
+        );
+    }
     ui.add_space(8.0);
     let hint = match i.part {
         Part::Member(row) => {
@@ -541,6 +715,13 @@ pub(super) fn instructions(
         Part::Orphan(_) => t.teams_instructions_orphan.to_string(),
         Part::Everyone => t.teams_instructions_hint.to_string(),
     };
+    let preview_body = preview.then(|| {
+        modal
+            .form
+            .as_ref()
+            .map(|form| preview_text(form, i, &handles, i.part))
+            .unwrap_or_default()
+    });
     // The chips may wrap; their lines come out of the editor's room, not the dialog's.
     let above = ui.cursor().top() - top;
     egui::ScrollArea::vertical()
@@ -548,16 +729,24 @@ pub(super) fn instructions(
         .max_height(BODY_HEIGHT - 150.0 - above)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            named(
+            if let Some(text) = &preview_body {
                 ui.add(
-                    egui::TextEdit::multiline(i.shown())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(16)
-                        .hint_text(hint),
-                ),
-                t.teams_instructions_field,
-            );
+                    egui::Label::new(RichText::new(text).monospace())
+                        .selectable(true)
+                        .wrap(),
+                );
+            } else {
+                named(
+                    ui.add(
+                        egui::TextEdit::multiline(i.shown())
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16)
+                            .hint_text(hint),
+                    ),
+                    t.teams_instructions_field,
+                );
+            }
         });
     ui.horizontal(|ui| {
         if ui
@@ -574,7 +763,16 @@ pub(super) fn instructions(
         {
             actions.push(Action::Go(Leave::Editor(Doc::Instructions)));
         }
-        ui.label(muted(t.teams_instructions_note));
+        // Apart from the chips above, which pick whose part is shown.
+        let toggle = icons::with(icons::CHANGES_REVIEW, t.teams_preview_toggle);
+        if part_chip(ui, preview, RichText::new(toggle)).clicked() {
+            modal.instructions_preview = !preview;
+        }
+        ui.label(muted(if preview {
+            t.teams_preview_note
+        } else {
+            t.teams_instructions_note
+        }));
     });
 }
 

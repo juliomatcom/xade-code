@@ -50,6 +50,28 @@ pub struct Strings {
     pub teams_member_lead: fn(&str) -> String,
     /// Tooltip of a roster row's lead toggle.
     pub teams_member_lead_tip: &'static str,
+    /// Column header: member role.
+    pub teams_role_col: &'static str,
+    /// Accessible name of a roster row's role menu, with the row's handle.
+    pub teams_role_field: fn(&str) -> String,
+    /// Role menu entry that clears a member's role.
+    pub teams_role_none: &'static str,
+    /// Role menu text field for a role not in the built-in list.
+    pub teams_role_other: &'static str,
+    /// Built-in role name: Lead.
+    pub teams_role_lead: &'static str,
+    /// Built-in role name: Planner.
+    pub teams_role_planner: &'static str,
+    /// Built-in role name: Builder.
+    pub teams_role_builder: &'static str,
+    /// Built-in role name: Reviewer.
+    pub teams_role_reviewer: &'static str,
+    /// Built-in role name: Researcher.
+    pub teams_role_researcher: &'static str,
+    /// Muted hint under the members list when roles exist but none is Lead.
+    pub teams_no_lead_hint: &'static str,
+    /// Accessible name of a roster row's duplicate button, with the row's handle.
+    pub teams_duplicate: fn(&str) -> String,
     /// Button that retries loading the team.
     pub teams_retry: &'static str,
     /// Shown while the team files load.
@@ -74,6 +96,16 @@ pub struct Strings {
     pub teams_instructions_member_hint: fn(&str) -> String,
     /// A block whose handle no member has: its chip's tip and its empty editor's hint.
     pub teams_instructions_orphan: &'static str,
+    /// Toggle showing what the team is told to its members and models.
+    pub teams_preview_toggle: &'static str,
+    /// Muted note under the preview.
+    pub teams_preview_note: &'static str,
+    /// Preview shown while the team has no roles or instructions.
+    pub teams_preview_empty: &'static str,
+    /// Warning line listing handles not in the team (joined list).
+    pub teams_unknown_handles: fn(&str) -> String,
+    /// One unknown handle, with a close match when there is one.
+    pub teams_unknown_handle: fn(&str, Option<&str>) -> String,
     /// Button that opens the file in the editor.
     pub teams_open_editor: &'static str,
     /// Tooltip of the disabled open button.
@@ -336,6 +368,17 @@ pub const EN: Strings = Strings {
     teams_handles_note: "Type in a handle to name a member (for example @leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
     teams_member_lead: |handle| format!("Team lead @{handle}"),
     teams_member_lead_tip: "Team lead: new prompts open on this member's To: pill. Click again to clear.",
+    teams_role_col: "Role",
+    teams_role_field: |handle| format!("Role of @{handle}"),
+    teams_role_none: "No role",
+    teams_role_other: "Other role",
+    teams_role_lead: "Lead",
+    teams_role_planner: "Planner",
+    teams_role_builder: "Builder",
+    teams_role_reviewer: "Reviewer",
+    teams_role_researcher: "Researcher",
+    teams_no_lead_hint: "Tip: give one member the Lead role so teammates report to it.",
+    teams_duplicate: |handle| format!("Duplicate @{handle}"),
     teams_retry: "Retry",
     teams_loading: "Loading the team",
     teams_instructions_conflict: "instructions.md changed since it was opened here.",
@@ -350,6 +393,14 @@ pub const EN: Strings = Strings {
         format!("Only @{handle} reads this, after the part for everyone.")
     },
     teams_instructions_orphan: "No member has this handle, so nobody reads this part. Name a member after it, or clear it.",
+    teams_preview_toggle: "What the team is told",
+    teams_preview_note: "New chats use this. Xade Code also adds its own team rules.",
+    teams_preview_empty: "Nothing yet: add roles or instructions.",
+    teams_unknown_handles: |list| format!("Not in this team: {list}"),
+    teams_unknown_handle: |handle, close| match close {
+        Some(close) => format!("@{handle} (did you mean @{close}?)"),
+        None => format!("@{handle}"),
+    },
     teams_open_editor: "Open in editor",
     teams_save_first: "Save first",
     teams_start: "Start a session",

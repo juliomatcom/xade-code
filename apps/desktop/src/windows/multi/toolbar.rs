@@ -164,7 +164,12 @@ pub(super) fn team_controls(
         .stroke(egui::Stroke::NONE)
         .corner_radius(egui::CornerRadius::same(controls::BADGE_RADIUS));
         egui::containers::menu::MenuButton::from_button(trigger).ui(ui, |ui| {
-            let roster = teams::live_roster(&vm.member_ids, members, Some(&vm.saved_roster));
+            let roster = teams::live_roster(
+                &vm.member_ids,
+                members,
+                Some(&vm.saved_roster),
+                &vm.multi.roles,
+            );
             ui.label(
                 RichText::new(teams::handle_list(&roster))
                     .small()
@@ -255,7 +260,7 @@ pub(super) fn team_controls(
         let team = SavedTeam {
             id: TeamId::new(),
             name: name.trim().to_string(),
-            members: teams::live_roster(&vm.member_ids, members, None),
+            members: teams::live_roster(&vm.member_ids, members, None, &vm.multi.roles),
         };
         let team_id = team.id;
         let _ = env.cmd_tx.send(ManagerCmd::SaveTeam(team));

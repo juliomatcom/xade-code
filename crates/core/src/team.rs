@@ -5,8 +5,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ProviderId, TeamId};
 use crate::model::Effort;
-use crate::multi::is_handle_char;
+use crate::multi::{is_handle_char, match_one, MemberRole};
 use crate::slug::slug;
+
+/// The role that makes a member the team's Lead.
+pub const LEAD_ROLE: &str = "Lead";
+/// Built-in roles, in menu order. Stored in English whatever the UI language is.
+pub const BUILT_IN_ROLES: [&str; 5] = ["Lead", "Planner", "Builder", "Reviewer", "Researcher"];
+pub const MAX_ROLE_LEN: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTeamMember {
@@ -20,6 +26,217 @@ pub struct SavedTeamMember {
     /// The team's optional lead; the first lead wins when more than one is marked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lead: bool,
+    /// What the member does in the team, as the user wrote it; blank is no role.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+}
+
+/// One line, trimmed, inner whitespace collapsed, control characters and `[` `]` removed, at most
+/// MAX_ROLE_LEN characters. A built-in name in any ASCII case becomes its canonical spelling.
+pub fn clean_role(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if c.is_control() || c == '[' || c == ']' {
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(c);
+    }
+    let cut: String = out.chars().take(MAX_ROLE_LEN).collect();
+    let cut = cut.trim_end().to_string();
+    builtin_role(&cut).map_or(cut, |(canonical, _)| canonical.to_string())
+}
+
+/// The roles a chat keeps, by handle: cleaned, blank ones left out, only the first Lead kept.
+pub fn role_snapshot<'a>(
+    roles: impl IntoIterator<Item = (&'a String, &'a str)>,
+) -> Vec<MemberRole> {
+    let mut lead_seen = false;
+    roles
+        .into_iter()
+        .map(|(handle, role)| (handle, clean_role(role)))
+        .filter(|(_, role)| {
+            !role.is_empty() && !(role == LEAD_ROLE && std::mem::replace(&mut lead_seen, true))
+        })
+        .map(|(handle, role)| MemberRole {
+            handle: handle.clone(),
+            role,
+        })
+        .collect()
+}
+
+fn builtin_role(role: &str) -> Option<(&'static str, &'static str)> {
+    match BUILT_IN_ROLES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(role))
+    {
+        Some(0) => Some((
+            "Lead",
+            "Splits the work into clear tasks, decides open questions, and checks the result before reporting to the user.",
+        )),
+        Some(1) => Some((
+            "Planner",
+            "Turns the goal into a short plan others can implement, with files, steps and checks.",
+        )),
+        Some(2) => Some((
+            "Builder",
+            "Implements the task it is given and asks before making design decisions.",
+        )),
+        Some(3) => Some((
+            "Reviewer",
+            "Checks plans and finished work for bugs, regressions and missing tests, and reports what must change.",
+        )),
+        Some(4) => Some((
+            "Researcher",
+            "Finds facts in the code, docs and web, and reports them with sources.",
+        )),
+        _ => None,
+    }
+}
+
+/// The Lead rule replacing rule 2 of the shared team preamble.
+pub fn lead_rule(leader: &str) -> String {
+    format!(
+        "This team has a Lead: @{leader}. To message the Lead, wrap the text in <broadcast to=\"@{leader}\">...</broadcast>. Only the Lead messages other teammates, always by name: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). A message from anyone else goes to the Lead, whatever name it has. A message from the Lead that names no teammate is not delivered. Everyone can still answer the user in normal text. Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
+    )
+}
+
+/// The roles block appended to the shared team preamble; `None` when no member has a role.
+pub fn format_team_roles(roles: &[MemberRole]) -> Option<String> {
+    let present: Vec<&MemberRole> = roles.iter().filter(|r| !r.role.trim().is_empty()).collect();
+    if present.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["[Team Roles]".to_string()];
+    let mut builders = 0;
+    for member in present {
+        let role = member.role.trim();
+        let line = match builtin_role(role) {
+            Some((canonical, description)) => {
+                if canonical == "Builder" {
+                    builders += 1;
+                }
+                format!("- @{}: {canonical}. {description}", member.handle)
+            }
+            None => format!("- @{}: {role}.", member.handle),
+        };
+        lines.push(line);
+    }
+    if builders >= 2 {
+        lines.push(
+            "Builders share one folder: each changes only the files of its own task.".to_string(),
+        );
+    }
+    lines.push(
+        "The user's messages and the team's own instructions win over these roles.".to_string(),
+    );
+    lines.push("[End Team Roles]".to_string());
+    Some(lines.join("\n"))
+}
+
+/// Handles `text` mentions that are not in `handles`, first-seen order, no repeats, each with the
+/// one close match when there is exactly one.
+pub fn unknown_handles(text: &str, handles: &[String]) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed_start = raw_line.trim_start();
+        if let Some((fch, flen)) = fence {
+            if crate::multi::is_closing_fence(trimmed_start, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((fch, flen)) = crate::multi::opening_fence(trimmed_start) {
+            fence = Some((fch, flen));
+            continue;
+        }
+        scan_mentions(raw_line, handles, &mut out);
+    }
+    out
+}
+
+fn scan_mentions(line: &str, handles: &[String], out: &mut Vec<(String, Option<String>)>) {
+    let mut inline_ticks: Option<usize> = None;
+    let mut i = 0;
+    while i < line.len() {
+        let c = line[i..].chars().next().unwrap_or('\0');
+        let clen = c.len_utf8();
+        if c == '`' {
+            let run = line[i..].chars().take_while(|&c| c == '`').count();
+            match inline_ticks {
+                None => inline_ticks = Some(run),
+                Some(n) if n == run => inline_ticks = None,
+                Some(_) => {}
+            }
+            i += run;
+            continue;
+        }
+        if inline_ticks.is_some() || (c != '@' && c != '#') {
+            i += clen;
+            continue;
+        }
+        let prev = line[..i].chars().next_back();
+        let blocked_before =
+            prev.is_some_and(|p| p.is_alphanumeric() || matches!(p, '/' | '.' | '_'));
+        if blocked_before {
+            i += clen;
+            continue;
+        }
+        let after_symbol = i + 1;
+        let mut end = after_symbol;
+        for ch in line[after_symbol..].chars() {
+            if !is_handle_char(ch) {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        if end == after_symbol {
+            i = after_symbol;
+            continue;
+        }
+        let mention = line[after_symbol..end].trim_end_matches(['-', '_']);
+        if mention.is_empty() {
+            i = end;
+            continue;
+        }
+        let next = line[end..].chars().next();
+        let skip_following = next == Some('/')
+            || (next == Some('.')
+                && line[end + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric));
+        let is_tag = c == '#';
+        let is_digits = mention.chars().all(|ch| ch.is_ascii_digit());
+        let is_hex = matches!(mention.len(), 3 | 4 | 6 | 8)
+            && mention.chars().all(|ch| ch.is_ascii_hexdigit());
+        let is_keyword = ["all", "everyone", "team", "user", "handle"]
+            .iter()
+            .any(|k| mention.eq_ignore_ascii_case(k));
+        if !skip_following && !(is_tag && (is_digits || is_hex)) && !is_keyword {
+            let known = handles.iter().any(|h| h.eq_ignore_ascii_case(mention));
+            if !known
+                && !out
+                    .iter()
+                    .any(|(seen, _)| seen.eq_ignore_ascii_case(mention))
+            {
+                let close = match_one(mention, handles).map(str::to_string);
+                out.push((mention.to_string(), close));
+            }
+        }
+        i = end;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +455,7 @@ mod tests {
                     effort: Effort::XHigh,
                     name: String::new(),
                     lead: false,
+                    role: String::new(),
                 })
                 .collect(),
         }
@@ -423,6 +641,141 @@ mod tests {
             join_team_instructions(&last_member),
             "All.\n\n[@lead]\n```\ncode"
         );
+    }
+
+    #[test]
+    fn roles_are_cleaned_and_builtins_canonicalized() {
+        assert_eq!(clean_role("  Security   reviewer  "), "Security reviewer");
+        assert_eq!(clean_role("line one\nline\ttwo"), "line one line two");
+        assert_eq!(clean_role("a\x07b[Lead]"), "abLead");
+        assert_eq!(clean_role("  lead "), "Lead");
+        assert_eq!(clean_role("PLANNER"), "Planner");
+        assert_eq!(clean_role("bUiLdEr"), "Builder");
+        assert_eq!(clean_role("researcher"), "Researcher");
+        let long = clean_role(&"x".repeat(MAX_ROLE_LEN + 10));
+        assert_eq!(long.chars().count(), MAX_ROLE_LEN);
+        assert_eq!(clean_role("   []\n "), "");
+        // A role cut mid-name is not canonicalized by accident.
+        assert_eq!(
+            clean_role(&format!("lead{}", "x".repeat(40)))
+                .chars()
+                .count(),
+            MAX_ROLE_LEN
+        );
+    }
+
+    #[test]
+    fn roles_block_lists_builtins_customs_and_builder_note() {
+        assert_eq!(format_team_roles(&[]), None);
+        let roles = vec![
+            MemberRole {
+                handle: "neon".into(),
+                role: "Lead".into(),
+            },
+            MemberRole {
+                handle: "opus".into(),
+                role: "Reviewer".into(),
+            },
+            MemberRole {
+                handle: "ada".into(),
+                role: "Security reviewer".into(),
+            },
+        ];
+        assert_eq!(
+            format_team_roles(&roles).unwrap(),
+            "[Team Roles]\n\
+             - @neon: Lead. Splits the work into clear tasks, decides open questions, and checks the result before reporting to the user.\n\
+             - @opus: Reviewer. Checks plans and finished work for bugs, regressions and missing tests, and reports what must change.\n\
+             - @ada: Security reviewer.\n\
+             The user's messages and the team's own instructions win over these roles.\n\
+             [End Team Roles]"
+        );
+        let two_builders = vec![
+            MemberRole {
+                handle: "a".into(),
+                role: "Builder".into(),
+            },
+            MemberRole {
+                handle: "b".into(),
+                role: "Builder".into(),
+            },
+        ];
+        let block = format_team_roles(&two_builders).unwrap();
+        assert!(block.contains(
+            "Builders share one folder: each changes only the files of its own task.\nThe user's messages"
+        ));
+        let one = format_team_roles(&two_builders[..1]).unwrap();
+        assert!(!one.contains("Builders share"));
+        assert_eq!(
+            format_team_roles(&[MemberRole {
+                handle: "p".into(),
+                role: "Planner".into()
+            }])
+            .unwrap()
+            .lines()
+            .nth(1),
+            Some(
+                "- @p: Planner. Turns the goal into a short plan others can implement, with files, steps and checks."
+            )
+        );
+        assert_eq!(
+            format_team_roles(&[MemberRole {
+                handle: "r".into(),
+                role: "Researcher".into()
+            }])
+            .unwrap()
+            .lines()
+            .nth(1),
+            Some("- @r: Researcher. Finds facts in the code, docs and web, and reports them with sources.")
+        );
+    }
+
+    #[test]
+    fn unknown_handles_follow_mention_and_skip_rules() {
+        let handles: Vec<String> = ["opus", "neon", "flash"].map(String::from).to_vec();
+        assert_eq!(
+            unknown_handles("Ask @opus-1 and @ghost, then @ghost again.", &handles),
+            [
+                ("opus-1".to_string(), Some("opus".to_string())),
+                ("ghost".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            unknown_handles("Ask #opus-1 then @NEGH", &["neon".into(), "flash".into()]),
+            [("opus-1".to_string(), None), ("NEGH".to_string(), None),]
+        );
+        // Skips code, paths, colors, keywords, and mentions after a word/dot/slash/underscore.
+        let skipped = concat!(
+            "```\n@in-fence\n```\n",
+            "`@inline` and ``@inline2``\n",
+            "@types/node #src/main.rs @site.com\n",
+            "#123 #fff #ffff #abcdef #12345678\n",
+            "@all @everyone @team @user @handle\n",
+            "mail@address a.@dot /@slash _@under\n",
+        );
+        assert_eq!(unknown_handles(skipped, &handles), []);
+        // Trailing `-`/`_` are trimmed before lookup; preceding `-` is allowed.
+        assert_eq!(
+            unknown_handles("-@ghost-- _x", &handles),
+            [("ghost".to_string(), None)]
+        );
+        assert_eq!(unknown_handles("`@ghost", &handles), []);
+    }
+
+    #[test]
+    fn old_team_json_loads_without_roles_and_roles_serialize_only_when_set() {
+        let old = "{\"id\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"name\":\"n\",\
+             \"members\":[{\"provider_id\":\"claude\",\"model_id\":\"m\"}]}";
+        let read: SavedTeam = serde_json::from_str(old).unwrap();
+        assert_eq!(read.members[0].role, "");
+        let plain = team("Review", &["m"]);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("\"role\""));
+        let mut roled = plain.clone();
+        roled.members[0].role = "Lead".into();
+        let json = serde_json::to_string(&roled).unwrap();
+        assert!(json.contains("\"role\":\"Lead\""), "{json}");
+        assert_eq!(serde_json::from_str::<SavedTeam>(&json).unwrap(), roled);
     }
 
     #[test]

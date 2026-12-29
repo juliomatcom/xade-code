@@ -39,9 +39,9 @@ pub use model::{
 };
 pub use multi::{
     assign_handles, assign_named_handles, extract_broadcasts, is_handle_char, parse_user_target,
-    resolve_targets, sanitize_handle, short_model_slug, split_broadcast_segments, BroadcastPayload,
-    MultiMemberBadge, MultiMemberSpec, MultiSession, TargetResolution, TeamMessage,
-    TeamMessageKind, TextSegment,
+    resolve_targets, route_broadcast, sanitize_handle, short_model_slug, split_broadcast_segments,
+    BroadcastPayload, MemberRole, MultiMemberBadge, MultiMemberSpec, MultiSession, Route,
+    TargetResolution, TeamMessage, TeamMessageKind, TextSegment,
 };
 pub use provider::{AgentProvider, SessionHandle};
 pub use schedule::{
@@ -49,8 +49,10 @@ pub use schedule::{
     ScheduleValidationError, ScheduledTask, ALL_DAYS, MIN_INTERVAL_MINUTES, SCHEDULED_PREAMBLE,
 };
 pub use team::{
-    format_team_instructions, join_team_instructions, split_team_instructions, validate_team,
-    SavedTeam, SavedTeamMember, TeamInstructions, TeamValidationError,
+    clean_role, format_team_instructions, format_team_roles, join_team_instructions, lead_rule,
+    role_snapshot, split_team_instructions, unknown_handles, validate_team, SavedTeam,
+    SavedTeamMember, TeamInstructions, TeamValidationError, BUILT_IN_ROLES, LEAD_ROLE,
+    MAX_ROLE_LEN,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
 pub use tools::{

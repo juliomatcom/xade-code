@@ -1394,6 +1394,7 @@ fn dropping_a_sidebar_file_on_a_multi_session_pane_appends_a_mention() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     app.multi_sessions.insert(
         mid,

@@ -154,14 +154,21 @@ impl MultiSessionVm {
         }
     }
 
-    /// Sets the initial sticky To: target from the saved team's first lead, else All. Runs once.
+    /// Sets the initial sticky To: target: the chat's Lead when live, else the saved team's first
+    /// star lead, else All. Runs once.
     pub fn init_sticky_target(&mut self, handles: &[String]) {
         if self.sticky_to_initialized {
             return;
         }
         self.sticky_to_initialized = true;
-        self.sticky_to =
-            teams::lead_handle(&self.saved_roster).filter(|h| handles.iter().any(|live| live == h));
+        let live = |handle: &String| handles.iter().any(|h| h == handle);
+        let lead = self
+            .multi
+            .leader()
+            .map(str::to_string)
+            .filter(live)
+            .or_else(|| teams::lead_handle(&self.saved_roster).filter(live));
+        self.sticky_to = lead;
     }
 
     pub fn new(

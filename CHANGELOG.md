@@ -5,6 +5,7 @@
 ### New ✨
 - **Change provider inside a session**: pick a model from another provider in the model button and the same session continues there with the conversation so far. Switching back to an earlier provider resumes its own conversation with only the messages it missed. **Configure with AI** uses the same button.
 - **Model and thinking in one button**: the button under the message box now shows the agent, model and thinking level together (such as **Opus · High**). Click it to search models and adjust thinking effort with a slider that shifts to yellow on High and red above High.
+- **Team roles and Lead routing**: give members of a saved team a role such as Lead, Planner, Builder, Reviewer or Researcher, or type your own. A team with a Lead has teammates report to the Lead, lets the Lead assign work to teammates by name, and opens chats with the Lead selected in **To:**. The Teams dialog gains a **Role** column, a **Duplicate** button for members, a **What the team is told** preview for instructions, a hint when roles have no Lead, and warnings for handles that are not in the team.
 
 ## 0.72.0 - 2026-12-29
 

@@ -14,10 +14,11 @@ use uuid::Uuid;
 use xade_core::computer::{is_computer_tool, stored_input, stored_output};
 use xade_core::{
     assign_named_handles, cache_expired, extract_broadcasts, panic_message, parse_memory_slash_cmd,
-    parse_user_target, resolve_targets, AgentProvider, Delivery, Effort, ImportedSession, McpSpec,
-    MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId, ProviderId, Role,
-    SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TargetResolution,
-    TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
+    parse_user_target, role_snapshot, route_broadcast, AgentProvider, Delivery, Effort,
+    ImportedSession, McpSpec, MemberRole, MemorySlashCmd, Message, MultiMemberSpec, MultiSession,
+    MultiSessionId, ProviderId, Role, Route, SavedTeam, Session, SessionId, SessionOrigin,
+    SessionStatus, SpawnConfig, TargetResolution, TeamId, TeamMessage, TeamMessageKind,
+    UsageTotals, WorkspaceId,
 };
 use xade_store::{throwaway, StoreError, StoreReader, WriteOp, WriterHandle};
 
@@ -111,6 +112,8 @@ const MAX_TURN_STEERS: u32 = 50;
 /// Team feed message ids still waiting to be delivered: held broadcasts with a live target and
 /// every live member's queued broadcasts and user prompts, unique in encounter order.
 fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
+    let lead = team.multi.leader();
+    let is_lead = |m: &TeamMember| lead.is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle));
     let mut ids = Vec::new();
     let mut push = |id: Uuid| {
         if !ids.contains(&id) {
@@ -119,9 +122,13 @@ fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
     };
     for sender in &team.members {
         for b in &sender.held {
+            if b.notice {
+                continue;
+            }
             let has_live_target = team.members.iter().any(|m| {
                 m.session_id != sender.session_id
-                    && !matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                    && !matches!(m.status, SessionStatus::Closed)
+                    && (!matches!(m.status, SessionStatus::Error(_)) || is_lead(m))
                     && (b.targets.is_empty() || b.targets.contains(&m.handle))
             });
             if has_live_target {
@@ -130,17 +137,66 @@ fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
         }
     }
     for m in &team.members {
-        if matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed) {
+        if matches!(m.status, SessionStatus::Closed)
+            || (matches!(m.status, SessionStatus::Error(_)) && !is_lead(m))
+        {
             continue;
         }
         for b in &m.queued_broadcasts {
-            push(b.team_message_id);
+            if !b.notice {
+                push(b.team_message_id);
+            }
         }
-        for u in &m.queued_user {
-            push(u.team_message_id);
+        if !matches!(m.status, SessionStatus::Error(_)) {
+            for u in &m.queued_user {
+                push(u.team_message_id);
+            }
         }
     }
     ids
+}
+
+/// The hand-off for member `idx` when it has no provider conversation yet: its own messages, and
+/// for later members the seeded history of a promoted chat from member 0.
+fn member_handoff(
+    members: &[(Session, Vec<Message>)],
+    idx: usize,
+    multi_created_at: OffsetDateTime,
+) -> Option<String> {
+    let (session, messages) = members.get(idx)?;
+    if session.provider_session_id.is_some() {
+        return None;
+    }
+    let own_label = session
+        .agent_handle
+        .as_deref()
+        .filter(|handle| !handle.is_empty())
+        .map(|handle| format!("@{handle}"))
+        .unwrap_or_else(|| "assistant".into());
+    let history = if idx == 0 {
+        transcript_sections(&[(messages.as_slice(), &own_label)])
+    } else {
+        let seeded: Vec<Message> = members
+            .first()
+            .map(|(_, msgs)| {
+                msgs.iter()
+                    .filter(|m| m.created_at <= multi_created_at)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let member0_label = members
+            .first()
+            .and_then(|(session, _)| session.agent_handle.as_deref())
+            .filter(|handle| !handle.is_empty())
+            .map(|handle| format!("@{handle}"))
+            .unwrap_or_else(|| "assistant".into());
+        transcript_sections(&[
+            (seeded.as_slice(), &member0_label),
+            (messages.as_slice(), &own_label),
+        ])
+    };
+    (!history.is_empty()).then_some(history)
 }
 
 /// Whether an `Idle` member's lazy context refresh guards and triggers all pass.
@@ -2310,6 +2366,78 @@ impl SessionManager {
 
     // ---- multi-session coordination ----------------------------------------------------------
 
+    /// Reopens a team member whose provider failed so the user can start its next turn.
+    async fn revive_error_member(
+        &mut self,
+        multi_id: MultiSessionId,
+        session_id: SessionId,
+    ) -> bool {
+        flush(&self.writer).await;
+        let Ok(loaded) = self.reader.load_multi_session(multi_id).await else {
+            return false;
+        };
+        let Some(idx) = loaded
+            .members
+            .iter()
+            .position(|(session, _)| session.id == session_id)
+        else {
+            return false;
+        };
+        let handoff = member_handoff(&loaded.members, idx, loaded.multi.created_at);
+        let (session, messages) = &loaded.members[idx];
+        let session = session.clone();
+        let next_seq = messages.last().map_or(1, |m| m.seq + 1);
+        let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
+            return false;
+        };
+        let Some(provider) = self.provider(session.provider_id) else {
+            return false;
+        };
+        let Some((generation, roster, roles)) = self.teams.get(&multi_id).map(|team| {
+            (
+                team.generation,
+                team.members
+                    .iter()
+                    .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                    .collect::<Vec<_>>(),
+                team.multi.roles.clone(),
+            )
+        }) else {
+            return false;
+        };
+        let scratchpad = Self::team_scratchpad(multi_id);
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        self.dormant.insert(
+            session_id,
+            Dormant {
+                session: session.clone(),
+                cwd,
+                provider,
+                next_seq,
+                handoff,
+                restart_history: None,
+                unstored: false,
+                team_rules: Some(team_rules),
+                team: Some((self.team_tx.clone(), generation)),
+                computer_use: None,
+                guest_reviews: Vec::new(),
+            },
+        );
+        if let Some(member) = self
+            .teams
+            .get_mut(&multi_id)
+            .and_then(|t| t.member_mut(session_id))
+        {
+            member.status = SessionStatus::Idle;
+            member.provider_session_id = session.provider_session_id;
+            member.context_tokens_used = session.usage.context_tokens_used;
+            member.context_window_max = session.usage.context_window_max;
+            member.suppress_broadcasts = false;
+            member.background = 0;
+        }
+        true
+    }
+
     fn new_team_member(
         session: &Session,
         handle: String,
@@ -2376,16 +2504,6 @@ impl SessionManager {
         let multi_id = MultiSessionId::new();
         // Resolve before persisting so a failed preceding SaveTeam never leaves a dangling id.
         let saved_team = self.resolve_team(team_id).await;
-        let multi = MultiSession {
-            id: multi_id,
-            workspace_id,
-            title: title.trim().to_string(),
-            preview_snippet: String::new(),
-            created_at: now,
-            updated_at: now,
-            team_id: saved_team.as_ref().map(|t| t.id),
-            archived: false,
-        };
         let named: Vec<(&str, &str)> = resolved
             .iter()
             .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
@@ -2396,8 +2514,24 @@ impl SessionManager {
             .zip(resolved.iter())
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
+        let roles = role_snapshot(
+            handles
+                .iter()
+                .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
+        );
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let multi = MultiSession {
+            id: multi_id,
+            workspace_id,
+            title: title.trim().to_string(),
+            preview_snippet: String::new(),
+            created_at: now,
+            updated_at: now,
+            team_id: saved_team.as_ref().map(|t| t.id),
+            archived: false,
+            roles,
+        };
 
         let mut sessions = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2482,6 +2616,7 @@ impl SessionManager {
                 next_team_seq: 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
             },
         );
@@ -2594,16 +2729,6 @@ impl SessionManager {
             .map_or(now, |last| now.max(last));
         let multi_id = MultiSessionId::new();
         let saved_team = self.resolve_team(team_id).await;
-        let multi = MultiSession {
-            id: multi_id,
-            workspace_id,
-            title: title.trim().to_string(),
-            preview_snippet: String::new(),
-            created_at: multi_created_at,
-            updated_at: multi_created_at,
-            team_id: saved_team.as_ref().map(|t| t.id),
-            archived: false,
-        };
         let named: Vec<(&str, &str)> = resolved
             .iter()
             .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
@@ -2614,8 +2739,24 @@ impl SessionManager {
             .zip(resolved.iter())
             .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
             .collect();
+        let roles = role_snapshot(
+            handles
+                .iter()
+                .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
+        );
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let multi = MultiSession {
+            id: multi_id,
+            workspace_id,
+            title: title.trim().to_string(),
+            preview_snippet: String::new(),
+            created_at: multi_created_at,
+            updated_at: multi_created_at,
+            team_id: saved_team.as_ref().map(|t| t.id),
+            archived: false,
+            roles,
+        };
 
         let mut member_pairs: Vec<(Session, Vec<Message>)> = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2757,6 +2898,7 @@ impl SessionManager {
                 next_team_seq: team_messages.len() as i64 + 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
             },
         );
@@ -2844,7 +2986,12 @@ impl SessionManager {
             })
             .collect();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &loaded.multi.roles,
+        );
 
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
@@ -2853,47 +3000,12 @@ impl SessionManager {
         // Seeded history from a promoted single session lives on member 0 with timestamps
         // `<= multi.created_at`; any other member that still has no `provider_session_id`
         // receives that pre-promotion history ahead of its own transcript on its next turn.
-        let seeded_msgs: Vec<Message> = loaded
-            .members
-            .first()
-            .map(|(_, msgs)| {
-                msgs.iter()
-                    .filter(|m| m.created_at <= loaded.multi.created_at)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let member0_label = loaded
-            .members
-            .first()
-            .and_then(|(s, _)| s.agent_handle.as_deref())
-            .filter(|h| !h.is_empty())
-            .map(|h| format!("@{h}"))
-            .unwrap_or_else(|| "assistant".into());
-
         let mut team_members = Vec::with_capacity(loaded.members.len());
         let mut status_events = Vec::with_capacity(loaded.members.len());
         for (idx, (session, msgs)) in loaded.members.iter().enumerate() {
             let handle = session.agent_handle.clone().unwrap_or_default();
             let next_seq = msgs.last().map_or(1, |m| m.seq + 1);
-            let handoff = if session.provider_session_id.is_none() {
-                let own_label = if handle.is_empty() {
-                    "assistant".to_string()
-                } else {
-                    format!("@{handle}")
-                };
-                let history = if idx == 0 {
-                    transcript_sections(&[(msgs.as_slice(), &own_label)])
-                } else {
-                    transcript_sections(&[
-                        (seeded_msgs.as_slice(), &member0_label),
-                        (msgs.as_slice(), &own_label),
-                    ])
-                };
-                (!history.is_empty()).then_some(history)
-            } else {
-                None
-            };
+            let handoff = member_handoff(&loaded.members, idx, loaded.multi.created_at);
             self.member_to_team.insert(session.id, multi_id);
             self.settle(
                 session.id,
@@ -2944,6 +3056,7 @@ impl SessionManager {
                 next_team_seq,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
             },
         );
@@ -3028,6 +3141,7 @@ impl SessionManager {
 
             // Fresh user input resets the agent-to-agent hop counter.
             team.consecutive_hops = 0;
+            team.lead_noticed = false;
             let unpaused = std::mem::replace(&mut team.broadcasts_paused, false);
 
             let targets: Vec<SessionId> = team
@@ -3063,6 +3177,26 @@ impl SessionManager {
                     hops: 0,
                 },
             );
+        }
+
+        // A user message to a Lead in Error gets it going again; queued broadcasts wait for its
+        // next turn end rather than waking it themselves. Other failed members stay as today.
+        for sid in &targets {
+            let lead_errored = self
+                .teams
+                .get(&multi_id)
+                .and_then(|team| {
+                    let member = team.member(*sid)?;
+                    let is_lead = team
+                        .multi
+                        .leader()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&member.handle));
+                    (is_lead && matches!(member.status, SessionStatus::Error(_))).then_some(())
+                })
+                .is_some();
+            if lead_errored {
+                self.revive_error_member(multi_id, *sid).await;
+            }
         }
 
         enum Action {
@@ -3230,10 +3364,12 @@ impl SessionManager {
         let mut idle_wakes: Vec<(SessionId, VecDeque<PendingBroadcast>)> = Vec::new();
         let mut steered_any = false;
         let status_summary: String;
+        let lead: Option<String>;
         {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            lead = team.multi.leader().map(str::to_string);
             // A broadcast still held by its sender becomes queued on every live target first.
             let held_loc = team.members.iter().enumerate().find_map(|(i, m)| {
                 m.held
@@ -3246,9 +3382,13 @@ impl SessionManager {
                 let sender_sid = team.members[si].session_id;
                 let mut targets = Vec::new();
                 for (i, m) in team.members.iter().enumerate() {
-                    if m.session_id == sender_sid
-                        || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
-                    {
+                    if m.session_id == sender_sid || matches!(m.status, SessionStatus::Closed) {
+                        continue;
+                    }
+                    let is_lead = lead
+                        .as_deref()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle));
+                    if matches!(m.status, SessionStatus::Error(_)) && !is_lead {
                         continue;
                     }
                     if !item.targets.is_empty() && !item.targets.contains(&m.handle) {
@@ -3258,6 +3398,9 @@ impl SessionManager {
                         return;
                     }
                     targets.push(i);
+                }
+                if targets.is_empty() {
+                    return;
                 }
                 team.members[si].held.remove(hi);
                 for i in targets {
@@ -3341,6 +3484,7 @@ impl SessionManager {
                             snapshot: wave_snapshot(),
                             steer: true,
                             steer_enabled: team_steer,
+                            lead: lead.clone(),
                         },
                     )
                     .await;
@@ -3464,18 +3608,21 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(refresh.old_provider_session_id.clone());
-        let roster: Vec<(String, ProviderId, String)> = self
+        let (roster, roles): (Vec<(String, ProviderId, String)>, Vec<MemberRole>) = self
             .teams
             .get(&multi_id)
             .map(|t| {
-                t.members
-                    .iter()
-                    .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
-                    .collect()
+                (
+                    t.members
+                        .iter()
+                        .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                        .collect(),
+                    t.multi.roles.clone(),
+                )
             })
             .unwrap_or_default();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
+        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
         session.checks_announced = true;
@@ -3708,36 +3855,54 @@ impl SessionManager {
                 };
 
                 for b in broadcasts {
-                    let resolution = {
+                    let route = {
                         let Some(team) = self.teams.get(&multi_id) else {
                             return;
                         };
                         if team.generation != generation {
                             return;
                         }
-                        let resolution =
-                            resolve_targets(&b.targets, &team.handles(), &sender_handle);
-                        if matches!(resolution, TargetResolution::All) && !b.targets.is_empty() {
-                            tracing::warn!(
-                                sender = %sender_handle,
-                                "directed broadcast has no valid target; sending to the whole team"
-                            );
+                        let handles = team.handles();
+                        let lead = team.multi.leader();
+                        let route = route_broadcast(&b.targets, &handles, &sender_handle, lead);
+                        if let Route::Team(TargetResolution::All) = &route {
+                            if !b.targets.is_empty() {
+                                tracing::warn!(
+                                    sender = %sender_handle,
+                                    "directed broadcast has no valid target; sending to the whole team"
+                                );
+                            }
                         }
-                        resolution
+                        route
                     };
-                    let targets = match &resolution {
-                        TargetResolution::All => Vec::new(),
-                        TargetResolution::Only(handles) => handles.clone(),
-                        // Nobody: keep the message in the Team feed addressed to the sender.
-                        TargetResolution::Nobody => vec![sender_handle.clone()],
+                    let (targets, requested, steerable_targets) = match &route {
+                        Route::Team(resolution) => {
+                            let targets = match resolution {
+                                TargetResolution::All => Vec::new(),
+                                TargetResolution::Only(handles) => handles.clone(),
+                                // Nobody: keep the message in the Team feed addressed to the sender.
+                                TargetResolution::Nobody => vec![sender_handle.clone()],
+                            };
+                            let steerable = matches!(resolution, TargetResolution::Only(_))
+                                .then(|| targets.clone());
+                            (targets, Vec::new(), steerable)
+                        }
+                        Route::To { targets, requested } => (
+                            targets.clone(),
+                            requested.clone(),
+                            requested.is_empty().then(|| targets.clone()),
+                        ),
+                        Route::Undelivered => (vec![sender_handle.clone()], Vec::new(), None),
                     };
                     let team_message_id = Uuid::new_v4();
                     let pending = PendingBroadcast {
                         team_message_id,
                         sender_handle: sender_handle.clone(),
                         targets,
+                        requested,
                         content: b.content.clone(),
                         digest: None,
+                        notice: false,
                     };
                     let team_steer = self.team_steer;
                     let (tm, can_steer, steered_ids, steered_forwards) = {
@@ -3747,35 +3912,39 @@ impl SessionManager {
                         if team.generation != generation {
                             return;
                         }
+                        let lead_handle = team.multi.leader().map(str::to_string);
+                        let sender_is_lead = lead_handle
+                            .as_deref()
+                            .is_some_and(|lead| lead.eq_ignore_ascii_case(&sender_handle));
+                        if sender_is_lead && matches!(route, Route::To { .. }) {
+                            team.lead_noticed = false;
+                        }
                         let sender_turn_steers =
                             team.member(session_id).map(|m| m.turn_steers).unwrap_or(0);
-                        let named_ok = match &resolution {
-                            TargetResolution::Only(handles) => handles.iter().all(|h| {
+                        let named_ok = steerable_targets.as_ref().is_some_and(|targets| {
+                            targets.iter().all(|h| {
                                 team.members
                                     .iter()
                                     .find(|m| m.handle == *h)
                                     .is_some_and(|m| !m.suppress_broadcasts)
-                            }),
-                            _ => false,
-                        };
+                            })
+                        });
                         let can_steer = team_steer
                             && b.steer
                             && !team.broadcasts_paused
                             && sender_turn_steers < MAX_TURN_STEERS
                             && named_ok;
                         let steered_ids: Vec<SessionId> = if can_steer {
-                            match &resolution {
-                                TargetResolution::Only(handles) => team
-                                    .members
-                                    .iter()
-                                    .filter(|m| {
-                                        m.status == SessionStatus::Streaming
-                                            && handles.contains(&m.handle)
-                                    })
-                                    .map(|m| m.session_id)
-                                    .collect(),
-                                _ => Vec::new(),
-                            }
+                            team.members
+                                .iter()
+                                .filter(|m| {
+                                    m.status == SessionStatus::Streaming
+                                        && steerable_targets
+                                            .as_ref()
+                                            .is_some_and(|targets| targets.contains(&m.handle))
+                                })
+                                .map(|m| m.session_id)
+                                .collect()
                         } else {
                             Vec::new()
                         };
@@ -3789,6 +3958,7 @@ impl SessionManager {
                                 sender_provider,
                                 targets: pending.targets.clone(),
                                 delivery,
+                                requested: pending.requested.clone(),
                             },
                             content_text: pending.content.clone(),
                             created_at: OffsetDateTime::now_utc().max(source_created_at),
@@ -3813,6 +3983,7 @@ impl SessionManager {
                                             snapshot: wave_snapshot(),
                                             steer: true,
                                             steer_enabled: team_steer,
+                                            lead: lead_handle.clone(),
                                         },
                                     ));
                                 }
@@ -3908,16 +4079,69 @@ impl SessionManager {
     /// Moves a finished member's held broadcasts to their recipients, counts one hop for the
     /// flush, and drains any idle recipients.
     async fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
-        let held = {
+        let (held, sender_handle, is_lead, sender_idle, had_undelivered) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
             let Some(sender_member) = team.member_mut(sender) else {
                 return;
             };
-            std::mem::take(&mut sender_member.held)
+            let held = std::mem::take(&mut sender_member.held);
+            let sender_handle = sender_member.handle.clone();
+            let is_lead = lead
+                .as_deref()
+                .is_some_and(|lead| lead.eq_ignore_ascii_case(&sender_handle));
+            let sender_idle = sender_member.status == SessionStatus::Idle;
+            let had_undelivered = is_lead
+                && held.iter().any(|b| {
+                    !b.notice
+                        && b.targets.len() == 1
+                        && b.targets[0].eq_ignore_ascii_case(&sender_handle)
+                });
+            (held, sender_handle, is_lead, sender_idle, had_undelivered)
         };
         self.deliver_broadcasts(multi_id, sender, held, &[]).await;
+        if !(is_lead && sender_idle && had_undelivered) {
+            return;
+        }
+        let Some(team) = self.teams.get_mut(&multi_id) else {
+            return;
+        };
+        if team.lead_noticed {
+            return;
+        }
+        let others: Vec<&str> = team
+            .members
+            .iter()
+            .filter(|m| m.session_id != sender)
+            .map(|m| m.handle.as_str())
+            .collect();
+        let text = if others.is_empty() {
+            "Your message was not delivered: this team has no other members.".to_string()
+        } else {
+            let names = others
+                .iter()
+                .map(|h| format!("@{h}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Your message was not delivered: it named no teammate. Send it again with <broadcast to=\"@handle\">...</broadcast>. Teammates: {names}."
+            )
+        };
+        let Some(lead_member) = team.member_mut(sender) else {
+            return;
+        };
+        lead_member.queued_broadcasts.push_front(PendingBroadcast {
+            team_message_id: Uuid::new_v4(),
+            sender_handle: sender_handle.clone(),
+            targets: vec![sender_handle],
+            requested: Vec::new(),
+            content: text,
+            digest: None,
+            notice: true,
+        });
+        team.lead_noticed = true;
     }
 
     /// Queues broadcasts to every matching recipient except `sender` and `skip`, counts one hop
@@ -3937,10 +4161,18 @@ impl SessionManager {
         let mut hit_cap = None;
         let max_hops = self.max_broadcast_hops;
         if let Some(team) = self.teams.get_mut(&multi_id) {
+            let lead = team.multi.leader().map(str::to_string);
             for m in &mut team.members {
-                if m.session_id == sender
-                    || skip.contains(&m.session_id)
-                    || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                if m.session_id == sender || skip.contains(&m.session_id) {
+                    continue;
+                }
+                if matches!(m.status, SessionStatus::Closed) {
+                    continue;
+                }
+                if matches!(m.status, SessionStatus::Error(_))
+                    && !lead
+                        .as_deref()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle))
                 {
                     continue;
                 }
@@ -4018,10 +4250,11 @@ impl SessionManager {
         let dir_ready = self.forks_dir.is_some();
         let now = OffsetDateTime::now_utc();
         let team_steer = self.team_steer;
-        let (planned, status_summary) = {
+        let (planned, status_summary, lead) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
             let paused = team.broadcasts_paused;
             let mut planned = Vec::new();
             for &sid in session_ids {
@@ -4083,7 +4316,7 @@ impl SessionManager {
                     }
                 }
             }
-            (planned, team.status_summary())
+            (planned, team.status_summary(), lead)
         };
         let wave = wave_snapshot();
         for item in planned {
@@ -4124,6 +4357,7 @@ impl SessionManager {
                             snapshot: wave.clone(),
                             steer: false,
                             steer_enabled: team_steer,
+                            lead: lead.clone(),
                         },
                     )
                     .await;
@@ -4221,10 +4455,11 @@ impl SessionManager {
         session_id: SessionId,
         pending: PendingDispatch,
     ) {
-        let status_summary = {
+        let (status_summary, lead) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
             let Some(member) = team.member_mut(session_id) else {
                 return;
             };
@@ -4236,7 +4471,7 @@ impl SessionManager {
             }
             member.status = SessionStatus::Streaming;
             member.suppress_broadcasts = false;
-            team.status_summary()
+            (team.status_summary(), lead)
         };
         match pending {
             PendingDispatch::User {
@@ -4277,6 +4512,7 @@ impl SessionManager {
                         snapshot: wave_snapshot(),
                         steer: false,
                         steer_enabled,
+                        lead,
                     },
                 )
                 .await;

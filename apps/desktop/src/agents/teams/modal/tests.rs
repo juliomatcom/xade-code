@@ -15,6 +15,7 @@ fn team(name: &str) -> SavedTeam {
             effort: Effort::Default,
             name: String::new(),
             lead: false,
+            role: String::new(),
         }],
     }
 }
@@ -202,8 +203,192 @@ fn reload_after_a_rename_drops_the_pending_rename() {
     assert_eq!(doc.blocks, ["One", ""]);
 }
 
+fn member_with(model: &str, name: &str, lead: bool, role: &str) -> SavedTeamMember {
+    SavedTeamMember {
+        provider_id: ProviderId::Claude,
+        model_id: model.into(),
+        effort: Effort::Default,
+        name: name.into(),
+        lead,
+        role: role.into(),
+    }
+}
+
+#[test]
+fn role_menu_inputs_store_english_builtins_and_one_lead_at_a_time() {
+    let en = &crate::i18n::EN.agents;
+    let es = &crate::i18n::Locale::Es.strings().agents;
+    assert_eq!(role_from_input("  lead ", en), "Lead");
+    assert_eq!(role_from_input("BUILDER", en), "Builder");
+    assert_eq!(role_from_input("líder", es), "Lead");
+    assert_eq!(
+        role_from_input("Security  reviewer\n", en),
+        "Security reviewer"
+    );
+    assert_eq!(role_display("Lead", en), "Lead");
+    assert_eq!(role_display("Lead", es), "Líder");
+    assert_eq!(role_display("", en), "No role");
+    assert_eq!(role_display("Security reviewer", en), "Security reviewer");
+
+    let mut form = team("Crew");
+    form.members = vec![
+        member_with("claude-opus-4-6", "", true, "Lead"),
+        member_with("claude-sonnet-4-6", "", false, "Builder"),
+        member_with("claude-haiku-4-5", "", false, ""),
+    ];
+    assert!(has_lead_role(&form.members));
+    apply_role_choice(&mut form, 1, "Lead".into());
+    assert_eq!(form.members[0].role, "");
+    assert_eq!(form.members[1].role, "Lead");
+    assert!(form.members[0].lead, "the old star setting is untouched");
+    assert!(!has_lead_role(&[
+        member_with("claude-opus-4-6", "", false, "Builder"),
+        member_with("claude-sonnet-4-6", "", false, "")
+    ]));
+    assert!(has_any_role(&[
+        member_with("claude-opus-4-6", "", false, "Builder"),
+        member_with("claude-sonnet-4-6", "", false, "")
+    ]));
+
+    let mut modal = TeamsModal::default();
+    modal.form = Some(SavedTeam {
+        id: TeamId::new(),
+        name: "Crew".into(),
+        members: vec![member_with("claude-opus-4-6", "", false, "Builder")],
+    });
+    assert!(modal.can_save(&[]), "a team without a Lead still saves");
+}
+
+#[test]
+fn duplicating_appends_a_copy_and_keeps_other_handles_and_blocks() {
+    let mut form = SavedTeam {
+        id: TeamId::new(),
+        name: "Crew".into(),
+        members: vec![
+            member_with("claude-sonnet-4-6", "builder-1", false, "Builder"),
+            member_with("claude-opus-4-6", "", false, "Reviewer"),
+        ],
+    };
+    let handles = teams::member_handles(&form.members);
+    assert_eq!(handles, ["builder-1", "opus-1"]);
+    let mut doc = InstructionsDoc::from_loaded(
+        "All.\n\n[@builder-1]\nBuild.\n\n[@opus-1]\nReview.",
+        1,
+        &handles,
+    );
+    duplicate_row(&mut form, Some(&mut doc), 0);
+    assert_eq!(form.members.len(), 3);
+    let copy = &form.members[2];
+    assert_eq!(copy.name, "builder-2");
+    assert_eq!(copy.role, "Builder");
+    assert!(!copy.lead);
+    assert_eq!(copy.model_id, "claude-sonnet-4-6");
+    let after = teams::member_handles(&form.members);
+    assert_eq!(after, ["builder-1", "opus-1", "builder-2"]);
+    assert_eq!(doc.blocks, ["Build.", "Review.", "Build."]);
+
+    // A Lead copy is not a Lead, and a blank name stays blank.
+    form.members[0].role = "Lead".into();
+    duplicate_row(&mut form, Some(&mut doc), 0);
+    assert_eq!(form.members[3].role, "");
+    assert_eq!(form.members[3].name, "builder-3");
+    form.members[1].name.clear();
+    duplicate_row(&mut form, Some(&mut doc), 1);
+    assert_eq!(form.members[4].name, "");
+    let handles = teams::member_handles(&form.members);
+    assert_eq!(
+        &handles[..2],
+        ["builder-1", "opus-1"],
+        "the existing rows keep their handles"
+    );
+    assert_eq!(doc.blocks.last().map(String::as_str), Some("Review."));
+}
+
+#[test]
+fn preview_matches_core_team_text_for_the_unsaved_form() {
+    let mut form = SavedTeam {
+        id: TeamId::new(),
+        name: "Crew".into(),
+        members: vec![
+            member_with("claude-opus-4-6", "", false, "Lead"),
+            member_with("claude-sonnet-4-6", "", false, "Builder"),
+        ],
+    };
+    let handles = teams::member_handles(&form.members);
+    assert_eq!(handles, ["opus-1", "sonnet-1"]);
+    let raw = "All.\n\n[@opus-1]\nOnly opus.\n\n[@gone]\nNobody reads.";
+    let doc = InstructionsDoc::from_loaded(raw, 1, &handles);
+    let roles = cleaned_form_roles(&form.members, &handles);
+    let expected = format!(
+        "{}\n\n{}\n\n{}",
+        lead_rule("opus-1"),
+        format_team_roles(&roles).unwrap(),
+        format_team_instructions(raw, None).0.unwrap()
+    );
+    assert_eq!(
+        preview_text(&form, &doc, &handles, Part::Everyone),
+        expected
+    );
+    let member = preview_text(&form, &doc, &handles, Part::Member(0));
+    assert!(member.ends_with("Only for you (@opus-1):\nOnly opus."));
+    assert_eq!(
+        preview_text(&form, &doc, &handles, Part::Orphan(0)),
+        crate::i18n::EN.agents.teams_instructions_orphan
+    );
+
+    // Unsaved role edits change the preview through the same core functions.
+    form.members[0].role = "Reviewer".into();
+    let roles = cleaned_form_roles(&form.members, &handles);
+    let expected = format!(
+        "{}\n\n{}",
+        format_team_roles(&roles).unwrap(),
+        format_team_instructions(raw, None).0.unwrap()
+    );
+    assert_eq!(
+        preview_text(&form, &doc, &handles, Part::Everyone),
+        expected
+    );
+
+    let empty = SavedTeam {
+        id: TeamId::new(),
+        name: "Crew".into(),
+        members: vec![member_with("claude-opus-4-6", "", false, "")],
+    };
+    let empty_handles = teams::member_handles(&empty.members);
+    let empty_doc = InstructionsDoc::from_loaded("", 0, &empty_handles);
+    assert_eq!(
+        preview_text(&empty, &empty_doc, &empty_handles, Part::Everyone),
+        crate::i18n::EN.agents.teams_preview_empty
+    );
+}
+
+#[test]
+fn instructions_unknown_handles_check_common_and_member_blocks_not_orphans() {
+    let handles = vec!["opus-1".to_string(), "neon-1".to_string()];
+    let doc = InstructionsDoc::from_loaded(
+        "Ask @neon-2 and @ghost.\n\n[@opus-1]\nSee @opus-2.\n\n[@gone]\nMentions @orphan.",
+        1,
+        &handles,
+    );
+    let unknown = unknown_in_instructions(&doc, &handles);
+    assert_eq!(
+        unknown,
+        vec![
+            ("neon-2".to_string(), Some("neon-1".to_string())),
+            ("ghost".to_string(), None),
+            ("opus-2".to_string(), Some("opus-1".to_string())),
+        ]
+    );
+}
+
 /// Every text a frame of the dialog paints, with its rect, for a saved team of `members`.
 fn dialog_texts(members: usize, tab: Tab) -> Vec<(String, egui::Rect)> {
+    let mut saved = team("QA");
+    saved.members = (0..members).map(|_| saved.members[0].clone()).collect();
+    dialog_texts_for(saved, tab)
+}
+
+fn dialog_texts_for(saved: SavedTeam, tab: Tab) -> Vec<(String, egui::Rect)> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -212,8 +397,6 @@ fn dialog_texts(members: usize, tab: Tab) -> Vec<(String, egui::Rect)> {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
-    let mut saved = team("QA");
-    saved.members = (0..members).map(|_| saved.members[0].clone()).collect();
     let id = saved.id;
     app.saved_teams = vec![saved];
     app.open_teams(Some(id), tab);
@@ -257,6 +440,45 @@ fn find(texts: &[(String, egui::Rect)], needle: &str) -> egui::Rect {
         .find(|(t, _)| t.contains(needle))
         .unwrap_or_else(|| panic!("no {needle:?} in {texts:?}"))
         .1
+}
+
+#[test]
+fn members_tab_hides_the_star_for_a_lead_role_and_shows_the_no_lead_hint() {
+    let mut saved = team("QA");
+    saved.members = vec![team("QA").members[0].clone(), team("QA").members[0].clone()];
+    saved.members[0].role = "Builder".into();
+    let texts = dialog_texts_for(saved.clone(), Tab::Members);
+    assert!(
+        texts
+            .iter()
+            .any(|(text, _)| text == crate::i18n::EN.agents.teams_no_lead_hint),
+        "{texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .filter(|(text, _)| text == crate::ui::icons::STAR)
+            .count()
+            > 0,
+        "the stars show while no row has the Lead role"
+    );
+
+    saved.members[0].role = "Lead".into();
+    let texts = dialog_texts_for(saved, Tab::Members);
+    assert!(
+        !texts
+            .iter()
+            .any(|(text, _)| text == crate::i18n::EN.agents.teams_no_lead_hint),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|(text, _)| text == crate::ui::icons::STAR)
+            .count(),
+        0,
+        "the stars hide once a row has the Lead role"
+    );
 }
 
 #[test]

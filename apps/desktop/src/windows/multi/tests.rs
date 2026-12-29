@@ -67,6 +67,7 @@ fn painted_members(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let team_messages = team
         .into_iter()
@@ -217,6 +218,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let team_msg = |seq: i64, kind: TeamMessageKind, text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -342,6 +344,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             sender_provider: ProviderId::Claude,
             targets: vec![],
             delivery: None,
+            requested: Vec::new(),
         },
         "zzbroadcast_ignore",
     ));
@@ -409,6 +412,7 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let team_msg = |text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -466,6 +470,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             updated_at: time::OffsetDateTime::now_utc(),
             team_id: None,
             archived: false,
+            roles: Vec::new(),
         },
         "/tmp".into(),
         Vec::new(),
@@ -477,6 +482,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
         effort: Effort::Default,
         name: name.into(),
         lead,
+        role: String::new(),
     };
     let handles = vec!["boss".to_string(), "opus-1".to_string()];
     vm.saved_roster = vec![
@@ -496,6 +502,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             updated_at: time::OffsetDateTime::now_utc(),
             team_id: None,
             archived: false,
+            roles: Vec::new(),
         },
         "/tmp".into(),
         Vec::new(),
@@ -504,6 +511,156 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
     vm.saved_roster = vec![member("claude-sonnet-4-6", "gone", true)];
     vm.init_sticky_target(&handles);
     assert_eq!(vm.sticky_to, None);
+}
+
+#[test]
+fn the_sticky_target_prefers_a_live_chat_lead_and_falls_back_to_the_star() {
+    let multi = |roles: Vec<xade_core::MemberRole>| MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: xade_core::WorkspaceId::new(),
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: time::OffsetDateTime::now_utc(),
+        updated_at: time::OffsetDateTime::now_utc(),
+        team_id: None,
+        archived: false,
+        roles,
+    };
+    let handles = vec!["boss".to_string(), "opus-1".to_string()];
+    let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
+        provider_id: ProviderId::Claude,
+        model_id: model.into(),
+        effort: Effort::Default,
+        name: name.into(),
+        lead,
+        role: String::new(),
+    };
+    let star = vec![
+        member("claude-sonnet-4-6", "boss", true),
+        member("claude-opus-4-6", "", false),
+    ];
+
+    // Chat Lead wins over the saved star when live.
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "opus-1".into(),
+            role: "Lead".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.saved_roster = star.clone();
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to.as_deref(), Some("opus-1"));
+
+    // Lead role not live falls back to the live saved star, and with neither stays All.
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "gone".into(),
+            role: "Lead".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.saved_roster = star;
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to.as_deref(), Some("boss"));
+
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "opus-1".into(),
+            role: "Builder".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to, None);
+}
+
+#[test]
+fn feed_carries_requested_and_marks_a_lead_message_delivered_to_nobody() {
+    let now = time::OffsetDateTime::now_utc();
+    let mut vm = MultiSessionVm::new(
+        MultiSession {
+            id: xade_core::MultiSessionId::new(),
+            workspace_id: xade_core::WorkspaceId::new(),
+            title: "t".into(),
+            preview_snippet: String::new(),
+            created_at: now,
+            updated_at: now,
+            team_id: None,
+            archived: false,
+            roles: vec![xade_core::MemberRole {
+                handle: "lead".into(),
+                role: "Lead".into(),
+            }],
+        },
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let msg = |seq, kind| TeamMessage {
+        id: uuid::Uuid::new_v4(),
+        multi_session_id: vm.multi.id,
+        seq,
+        kind,
+        content_text: "text".into(),
+        created_at: now,
+    };
+    vm.team_messages = vec![
+        msg(
+            1,
+            TeamMessageKind::Broadcast {
+                sender_handle: "flash".into(),
+                sender_provider: ProviderId::Claude,
+                targets: vec!["lead".into()],
+                delivery: None,
+                requested: vec!["peer".into()],
+            },
+        ),
+        msg(
+            2,
+            TeamMessageKind::Broadcast {
+                sender_handle: "lead".into(),
+                sender_provider: ProviderId::Claude,
+                targets: vec!["lead".into()],
+                delivery: None,
+                requested: Vec::new(),
+            },
+        ),
+    ];
+    let members = HashMap::new();
+    let feed = collect_combined_feed(&vm, &members);
+    assert!(matches!(
+        &feed[0].kind,
+        CombinedKind::Broadcast {
+            requested,
+            undelivered,
+            ..
+        } if requested == &["peer".to_string()] && !undelivered
+    ));
+    assert!(matches!(
+        &feed[1].kind,
+        CombinedKind::Broadcast {
+            undelivered: true,
+            ..
+        }
+    ));
+
+    // A chat without a Lead keeps today's label for the same row.
+    vm.multi.roles.clear();
+    let feed = collect_combined_feed(&vm, &members);
+    assert!(matches!(
+        &feed[1].kind,
+        CombinedKind::Broadcast {
+            undelivered: false,
+            ..
+        }
+    ));
 }
 
 /// Frame cost of a Team feed of 3 members × 150 messages with broadcasts; see `crate::bench`.
@@ -575,6 +732,7 @@ fn bench_team_feed_3_members_150_messages() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let team: Vec<_> = (0..50)
         .map(|i| TeamMessage {
@@ -675,6 +833,7 @@ fn the_team_feed_marks_steered_broadcasts() {
         sender_provider: ProviderId::Claude,
         targets: vec!["sonnet-1".into()],
         delivery,
+        requested: Vec::new(),
     };
     let mut member = crate::chat::composer::test_support::vm(String::new());
     member.session.agent_handle = Some("opus-1".into());
@@ -714,6 +873,7 @@ fn team_broadcast_message(delivery: Option<xade_core::Delivery>) -> TeamMessageK
         sender_provider: ProviderId::Claude,
         targets: vec![],
         delivery,
+        requested: Vec::new(),
     }
 }
 
@@ -735,6 +895,7 @@ fn pill_harness(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let team_messages: Vec<TeamMessage> = messages
         .into_iter()
@@ -947,6 +1108,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         updated_at: now,
         team_id: Some(xade_core::TeamId::new()),
         archived: false,
+        roles: Vec::new(),
     };
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
     vm.saved_team = Some(TeamRef {
@@ -954,7 +1116,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         name: "Crew".into(),
     });
     let members = HashMap::from([(sid, member)]);
-    vm.saved_roster = teams::live_roster(&vm.member_ids, &members, None);
+    vm.saved_roster = teams::live_roster(&vm.member_ids, &members, None, &vm.multi.roles);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let state = TeamHeader {
         vm,
@@ -1031,7 +1193,7 @@ fn the_header_says_the_team_was_saved_for_a_few_seconds() {
     // Another roster than the one asked for confirms nothing.
     let sid = h.state().vm.member_ids[0];
     h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
-    let asked = teams::live_roster(&[sid], &h.state().members, None);
+    let asked = teams::live_roster(&[sid], &h.state().members, None, &h.state().vm.multi.roles);
     h.state_mut().vm.save_sent = Some(asked.clone());
     let unchanged = h.state().vm.saved_roster.clone();
     h.state_mut().vm.confirm_team_saved(&unchanged);
@@ -1131,6 +1293,7 @@ fn team_cache_warning_lists_only_expired_idle_members() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([
@@ -1172,6 +1335,7 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([(opus.session.id, opus), (sonnet.session.id, sonnet)]);
@@ -1268,6 +1432,7 @@ fn team_case_harness_members(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids, Vec::new());

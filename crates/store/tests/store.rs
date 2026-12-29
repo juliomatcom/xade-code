@@ -633,7 +633,10 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
         "DROP TABLE check_runs; DROP TABLE parked_conversations;
-         ALTER TABLE sessions DROP COLUMN handoff_after_seq; PRAGMA user_version = 16;",
+         ALTER TABLE sessions DROP COLUMN handoff_after_seq;
+         ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE team_messages DROP COLUMN requested;
+         PRAGMA user_version = 16;",
     )
     .unwrap();
     drop(conn);
@@ -670,6 +673,8 @@ fn check_runs_branch_migration_and_round_trip() {
         "DROP TABLE check_runs;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
+         ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE team_messages DROP COLUMN requested;
          CREATE TABLE check_runs (
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             command TEXT NOT NULL,
@@ -1875,6 +1880,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
         updated_at: now,
         team_id: Some(xade_core::TeamId::new()),
         archived: false,
+        roles: Vec::new(),
     };
     let saved_team = multi.team_id;
     let mut m1 = session(f.ws, "opus-1", now);
@@ -1924,6 +1930,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_provider: ProviderId::Claude,
             targets: vec![],
             delivery: None,
+            requested: Vec::new(),
         },
         content_text: "please investigate the flaky telemetry reconnect".into(),
         created_at: now,
@@ -1937,6 +1944,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
             sender_provider: ProviderId::Antigravity,
             targets: vec!["opus-1".into(), "sonnet-1".into()],
             delivery: None,
+            requested: Vec::new(),
         },
         content_text: "directed note".into(),
         created_at: now,
@@ -2119,6 +2127,162 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
 }
 
 #[test]
+fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
+    use xade_core::{MemberRole, MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let roles = vec![
+        MemberRole {
+            handle: "opus-1".into(),
+            role: "Lead".into(),
+        },
+        MemberRole {
+            handle: "neon-1".into(),
+            role: "Builder".into(),
+        },
+    ];
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Roled Team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+        roles: roles.clone(),
+    };
+    let mut m1 = session(f.ws, "opus-1", now);
+    m1.multi_session_id = Some(mid);
+    m1.agent_handle = Some("opus-1".into());
+    let mut m2 = session(f.ws, "neon-1", now);
+    m2.provider_id = ProviderId::Antigravity;
+    m2.multi_session_id = Some(mid);
+    m2.agent_handle = Some("neon-1".into());
+    let requested = vec!["neon-1".to_string(), "sonnet-1".to_string()];
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: vec!["opus-1".into()],
+            delivery: None,
+            requested: requested.clone(),
+        },
+        content_text: "meant for another teammate".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertMultiSessionWithHistory {
+            multi,
+            members: vec![(m1, Vec::new()), (m2, Vec::new())],
+            team_messages: vec![tm],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(loaded.multi.roles, roles);
+    assert_eq!(loaded.team_messages.len(), 1);
+    assert!(matches!(
+        &loaded.team_messages[0].kind,
+        TeamMessageKind::Broadcast { requested: got, .. } if got == &requested
+    ));
+
+    let backup = block_on(f.reader.export_backup()).unwrap();
+    assert_eq!(backup.multi_sessions[0].roles, roles);
+    assert!(matches!(
+        &backup.team_messages[0].kind,
+        TeamMessageKind::Broadcast { requested: got, .. } if got == &requested
+    ));
+
+    let dest = Fixture::new();
+    import_backup(&dest, &backup).unwrap();
+    dest.writer.flush().unwrap();
+    let got = block_on(dest.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(got.multi.roles, roles);
+    assert!(matches!(
+        &got.team_messages[0].kind,
+        TeamMessageKind::Broadcast { requested: got, .. } if got == &requested
+    ));
+    let raw: (Option<String>, Option<String>) = {
+        let path = dest.path.clone();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.query_row(
+            "SELECT
+                (SELECT roles FROM multi_sessions WHERE id = ?1),
+                (SELECT requested FROM team_messages WHERE multi_session_id = ?1)",
+            [mid.0.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert!(raw.0.is_some());
+    assert_eq!(raw.1, Some("neon-1,sonnet-1".into()));
+}
+
+#[test]
+fn empty_roles_and_requested_are_stored_as_null() {
+    use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "No roles".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+        roles: Vec::new(),
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    let tm = TeamMessage {
+        id: Uuid::new_v4(),
+        multi_session_id: mid,
+        seq: 1,
+        kind: TeamMessageKind::Broadcast {
+            sender_handle: "opus-1".into(),
+            sender_provider: ProviderId::Claude,
+            targets: Vec::new(),
+            delivery: None,
+            requested: Vec::new(),
+        },
+        content_text: "whole team".into(),
+        created_at: now,
+    };
+    f.writer
+        .send(WriteOp::InsertMultiSessionWithHistory {
+            multi,
+            members: vec![(member, Vec::new())],
+            team_messages: vec![tm],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    let (roles, requested): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT
+                (SELECT roles FROM multi_sessions WHERE id = ?1),
+                (SELECT requested FROM team_messages WHERE multi_session_id = ?1)",
+            [mid.0.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(roles, None);
+    assert_eq!(requested, None);
+}
+
+#[test]
 fn steered_broadcast_delivery_round_trips() {
     use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
 
@@ -2134,6 +2298,7 @@ fn steered_broadcast_delivery_round_trips() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2153,6 +2318,7 @@ fn steered_broadcast_delivery_round_trips() {
             sender_provider: ProviderId::Claude,
             targets: vec!["flash".into()],
             delivery: Some(Delivery::Steered),
+            requested: Vec::new(),
         },
         content_text: "adjust the current work".into(),
         created_at: now,
@@ -2184,6 +2350,7 @@ fn update_team_message_delivery_persists_steered_broadcast() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2203,6 +2370,7 @@ fn update_team_message_delivery_persists_steered_broadcast() {
             sender_provider: ProviderId::Claude,
             targets: vec!["flash".into()],
             delivery: None,
+            requested: Vec::new(),
         },
         content_text: "waiting broadcast".into(),
         created_at: now,
@@ -2249,6 +2417,7 @@ fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2344,6 +2513,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2374,6 +2544,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
             sender_provider: ProviderId::Claude,
             targets: vec!["neon-1".into()],
             delivery: None,
+            requested: Vec::new(),
         },
         content_text: "directed quokka note".into(),
         created_at: now,
@@ -2790,6 +2961,8 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          DROP TABLE check_runs;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
+         ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE team_messages DROP COLUMN requested;
          PRAGMA user_version = 9;",
     )
     .unwrap();
@@ -2990,6 +3163,7 @@ fn archived_sessions_and_multi_sessions_hide_from_listings_but_stay_searchable()
         updated_at: f.base,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     f.writer
         .send(WriteOp::InsertMultiSession {

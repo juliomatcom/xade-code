@@ -12,15 +12,15 @@ Select a workspace in the sidebar, then click the team button (two people) in th
 
 To keep a team for next time, save it; see [Saved Teams](teams.md).
 
-- Each row is one member: provider, model, thinking level and Auto. Members can mix providers, use only one, or repeat a model.
-- Each member gets a handle from its model name and a number, such as `@opus-1`, `@sonnet-1` or `@opus-2`. To pick your own, name the member in a saved team (see [Saved Teams](teams.md#handles)).
+- Each row is one member: provider, model, thinking level and Auto. Members can mix providers, use only one, or repeat a model. A saved team's roles show read-only in a **Role** column.
+- Each member gets a handle from its model name and a number, such as `@opus-1`, `@sonnet-1` or `@opus-2`. To pick your own, name the member in a saved team (see [Saved Teams](teams.md#handles)). To give a member a role or a Lead, edit the saved team's **Members** tab (see [Roles and the Lead](teams.md#roles-and-the-lead)).
 - The members, their models and their handles are fixed once the team starts. Thinking level and Auto can still be changed.
 - The title is optional; without one, your first message names the team.
 - **Auto starts on for every member.** Turn it off in the dialog to approve tool calls and review code changes before they are applied.
 
 ## Send messages
 
-- A message targets the **To:** pill: **All** by default, or a saved team's lead on a new window. The pill stays selected across sends until you pick another.
+- A message targets the **To:** pill: **All** by default, or the chat's **Lead** role on a new or reopened window. Without a Lead role, a saved team's star lead still sets the initial target. The pill stays selected across sends until you pick another.
 - Start it with `@handle:` to send it to one for that message only, for example `@opus-1: plan this and hand off the tests`, without moving the pill. Typing `@` suggests handles, and the **To:** buttons under the box set the sticky target.
 - If a member is busy, your message follows the [`send_while_running` setting](settings.md#general-keys): it is queued, or it steers the running turn. Cmd+Enter (or `send_other` when `send_on_enter` is `false`) does the other one.
 - Click a **Queued** pill on a waiting Team feed prompt or broadcast to **Steer** it now: working members read it mid-turn, idle ones start a turn, and members still starting or waiting for approval keep it queued.
@@ -30,9 +30,10 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 - A member's normal reply is shown only to you. Its teammates do not see it.
 - To reach the team, a member wraps text in `<broadcast>...</broadcast>`. Every other running member receives it. The Team feed shows it in a bluish box marked **Model-to-model**.
 - To reach only some teammates, put their handles in the tag: `<broadcast to="@sonnet-1, @neon-1">...</broadcast>`. Only those members receive it, and the Team feed and the sender's message show who it went to (`@opus-1 → @sonnet-1`). Handles are written with `@`; `#` is for files. Unknown or ambiguous handles, or a sender mixed with unknown names, send it to the whole team; a `to` naming only the sender keeps the message in the Team feed addressed to the sender and delivers it to nobody. Handles match exactly, by a unique prefix, or within one edit for four or more characters.
+- When a team has a **Lead** role, routing follows it: every other member's broadcast goes to the Lead, whatever name it carries. A broadcast the member aimed at another teammate is rerouted, keeps the names in the Team feed (`@flash → @neon (for @opus)`), and tells the Lead to forward it if needed. The Lead's broadcasts go only to the teammates it names; one that names no teammate stays in the Team feed (`@neon · not delivered, no teammate named`) and reaches nobody, and Xade Code sends the Lead one reminder to name a teammate. If the Lead is in Error, waiting reports stay queued and arrive after its next turn. A chat without a Lead role uses the rules above unchanged. See [Roles and the Lead](teams.md#roles-and-the-lead).
 - Xade Code explains these rules, and who is on the team, in each member's first prompt. It adds no tools or MCP servers to your CLIs. When to broadcast is each model's own call.
-- By default, broadcasts are delivered when the sender's turn ends, not mid-turn. An ordinary broadcast never interrupts a busy member: it waits until that recipient's turn ends, and several waiting ones arrive together. With [`team_send_while_running`](settings.md#general-keys) set to `"steer"` (off by default), a teammate can use `<broadcast to="@handle" steer="true">` to correct a working member mid-turn; ordinary broadcasts still wait, and the setting applies fully to new teams.
-- Broadcast rounds are not limited by default. To make delivery pause after a run of agent-to-agent broadcasts without a message from you, set [`max_broadcast_hops`](settings.md#general-keys) to a whole number from 1 to 1000; clicking **Resume broadcasts** or sending a message continues.
+- By default, broadcasts are delivered when the sender's turn ends, not mid-turn. An ordinary broadcast never interrupts a busy member: it waits until that recipient's turn ends, and several waiting ones arrive together. With [`team_send_while_running`](settings.md#general-keys) set to `"steer"` (off by default), a teammate can use `<broadcast to="@handle" steer="true">` to correct a working member mid-turn; ordinary broadcasts still wait, rerouted messages never steer, and the setting applies fully to new teams.
+- Broadcast rounds are not limited by default. To make delivery pause after a run of agent-to-agent broadcasts without a message from you, set [`max_broadcast_hops`](settings.md#general-keys) to a whole number from 1 to 1000; clicking **Resume broadcasts** or sending a message continues. Relaying through a Lead uses more hops—one for the member's report and another when the Lead forwards it—so a low cap can pause a Lead team sooner.
 
 ## Follow the work
 

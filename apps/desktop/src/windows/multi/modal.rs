@@ -20,11 +20,13 @@ use crate::ui::icons;
 
 const MIN_WIDTH: f32 = 760.0;
 pub(crate) const COL_HANDLE: f32 = 116.0;
+pub(crate) const COL_ROLE: f32 = 116.0;
 const COL_PROVIDER: f32 = 132.0;
 const COL_MODEL: f32 = 228.0;
 const COL_EFFORT: f32 = 96.0;
 const COL_AUTO: f32 = 96.0;
 pub(crate) const COL_LEAD: f32 = 28.0;
+pub(crate) const COL_DUPLICATE: f32 = 28.0;
 pub(crate) const COL_REMOVE: f32 = 28.0;
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
 
@@ -79,6 +81,7 @@ impl MultiCreateState {
                 effort: r.effort,
                 name: r.name.clone(),
                 lead: self.lead == Some(i),
+                role: r.role.clone(),
             })
             .collect()
     }
@@ -136,6 +139,7 @@ impl MultiCreateState {
             effort: vm.session.effort,
             auto_mode: vm.session.auto_mode,
             name: String::new(),
+            role: String::new(),
         };
         let second_provider = providers
             .iter()
@@ -172,6 +176,7 @@ pub(crate) fn default_spec(app: &App, provider_id: ProviderId) -> MultiMemberSpe
         effort: Effort::Default,
         auto_mode: true,
         name: String::new(),
+        role: String::new(),
     }
 }
 
@@ -248,6 +253,7 @@ pub(crate) fn handle_field(ui: &mut egui::Ui, name: &mut String, generated: &str
 /// Returns the height they take, for a list below that keeps the total.
 pub(crate) fn roster_header(ui: &mut egui::Ui, columns: Columns) -> f32 {
     let tw = &crate::i18n::t().windows;
+    let t = &crate::i18n::t().agents;
     ui.horizontal(|ui| {
         let title = |ui: &mut egui::Ui, width: f32, text: &str| {
             cell(ui, width, |ui| {
@@ -255,6 +261,9 @@ pub(crate) fn roster_header(ui: &mut egui::Ui, columns: Columns) -> f32 {
             });
         };
         title(ui, COL_HANDLE, tw.mm_col_handle);
+        if columns.role {
+            title(ui, COL_ROLE, t.teams_role_col);
+        }
         if columns.provider {
             title(ui, COL_PROVIDER, tw.mm_col_provider);
         }
@@ -370,6 +379,7 @@ pub(crate) fn auto_toggle_button(ui: &mut egui::Ui, on: &mut bool) {
 #[derive(Clone, Copy)]
 pub(crate) struct Columns {
     pub provider: bool,
+    pub role: bool,
     pub model: f32,
 }
 
@@ -381,7 +391,17 @@ impl Columns {
         } else {
             model + COL_PROVIDER + 8.0
         };
-        Self { provider, model }
+        Self {
+            provider,
+            role: false,
+            model,
+        }
+    }
+
+    /// Adds the Teams dialog's role column after the handle.
+    pub fn with_role(mut self) -> Self {
+        self.role = true;
+        self
     }
 }
 
@@ -570,6 +590,14 @@ impl App {
     }
 }
 
+/// A member's role in the UI language, or nothing without one.
+fn role_label(ui: &mut egui::Ui, role: &str) {
+    if !role.is_empty() {
+        let role = crate::agents::teams::modal::role_display(role, &crate::i18n::t().agents);
+        ui.add(egui::Label::new(role).truncate());
+    }
+}
+
 /// Draws the creation modal when open; Start sends `ManagerCmd::CreateMulti`.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut st) = app.multi_create.take() else {
@@ -602,7 +630,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // A team can name a provider that is not usable here; its picker must show to replace it.
     let show_provider =
         providers.len() > 1 || st.rows.iter().any(|r| !providers.contains(&r.provider_id));
-    let columns = Columns::new(show_provider, COL_MODEL);
+    let mut columns = Columns::new(show_provider, COL_MODEL);
+    let mut min_width = MIN_WIDTH;
+    if st.rows.iter().any(|r| !r.role.is_empty()) {
+        columns = columns.with_role();
+        min_width += COL_ROLE + 8.0;
+    }
     let model_col = columns.model;
     let mut start = false;
     let mut cancel = false;
@@ -615,7 +648,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
     let promoting = st.source_session.is_some();
     let resp = crate::ui::modal(ctx, egui::Id::unique("create_multi_session")).show(ctx, |ui| {
-        ui.set_min_width(MIN_WIDTH);
+        ui.set_min_width(min_width);
         ui.label(theme::title(
             if promoting {
                 tw.mm_title_continue
@@ -668,6 +701,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         });
                     };
                     hdr(ui, COL_HANDLE, tw.mm_col_handle);
+                    if columns.role {
+                        hdr(ui, COL_ROLE, crate::i18n::t().agents.teams_role_col);
+                    }
                     if show_provider {
                         hdr(ui, COL_PROVIDER, tw.mm_col_provider);
                     }
@@ -705,6 +741,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                         .truncate(),
                                     );
                                 });
+                                if columns.role {
+                                    // Roles are changed in the Teams dialog.
+                                    cell(ui, COL_ROLE, |ui| role_label(ui, &row.role));
+                                }
                                 let fields = MemberFields {
                                     provider_id: &mut row.provider_id,
                                     model_id: &mut row.model_id,
@@ -892,6 +932,7 @@ mod tests {
             effort: Effort::Default,
             name: name.into(),
             lead,
+            role: String::new(),
         };
         let saved = SavedTeam {
             id: TeamId::new(),
@@ -912,14 +953,19 @@ mod tests {
             source_session: None,
             lead: None,
         };
+        let mut saved = saved;
+        saved.members[1].role = "Lead".into();
         state.pick(Some(&saved));
         assert_eq!(state.lead, Some(1));
+        assert_eq!(state.rows[1].role, "Lead");
+        assert_eq!(state.roster()[1].role, "Lead");
         state.remove_row(0);
         assert_eq!(state.lead, Some(0));
         let roster = state.roster();
         assert_eq!(roster.len(), 2);
         assert!(roster[0].lead && !roster[1].lead);
         assert_eq!(roster[0].name, "lead");
+        assert_eq!(roster[0].role, "Lead");
         // Switching to one-off keeps both rows and the lead for Save as.
         state.pick(None);
         assert_eq!(state.rows.len(), 2);

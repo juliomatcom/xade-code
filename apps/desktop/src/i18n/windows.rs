@@ -749,6 +749,10 @@ pub struct Strings {
     pub multi_to_team: fn(&str) -> String,
     /// Feed label of a member's broadcast to specific teammates (sender, `@a, @b`).
     pub multi_to_members: fn(&str, &str) -> String,
+    /// Feed label of a rerouted broadcast (sender, received targets, requested teammates).
+    pub multi_rerouted: fn(&str, &str, &str) -> String,
+    /// Feed label of a Lead message delivered to nobody.
+    pub multi_not_delivered: fn(&str) -> String,
     /// Badge of a broadcast between models.
     pub multi_model_to_model: &'static str,
     /// Composer hint while targeting all models and a member is busy.
@@ -1391,6 +1395,12 @@ pub const EN: Strings = Strings {
     multi_to_handle: |handle| format!("To: @{handle}"),
     multi_to_team: |handle| format!("@{handle} \u{2192} Team"),
     multi_to_members: |sender, targets| format!("@{sender} \u{2192} {targets}"),
+    multi_rerouted: |sender, targets, requested| {
+        format!("@{sender} \u{2192} {targets} (for {requested})")
+    },
+    multi_not_delivered: |sender| {
+        format!("@{sender} \u{b7} not delivered, no teammate named")
+    },
     multi_model_to_model: "Model-to-model",
     multi_hint_busy: |keys| format!("Message all models or @handle: ({keys})"),
     multi_hint_busy_to: |handle, keys| format!("Message @{handle} ({keys})"),

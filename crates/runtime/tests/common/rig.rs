@@ -254,14 +254,26 @@ impl Rig {
         models: &[&str],
         team_id: Option<TeamId>,
     ) -> (MultiSessionId, Vec<SessionId>) {
+        let saved = team_id.and_then(|id| {
+            xade_runtime::TeamStore::beside(self.memory.clone())
+                .get(id)
+                .ok()
+                .flatten()
+        });
         let members = models
             .iter()
-            .map(|m| MultiMemberSpec {
+            .enumerate()
+            .map(|(i, m)| MultiMemberSpec {
                 provider_id: ProviderId::Claude,
                 model_id: (*m).into(),
                 effort: Effort::Default,
                 auto_mode: true,
                 name: String::new(),
+                role: saved
+                    .as_ref()
+                    .and_then(|t| t.members.get(i))
+                    .map(|m| m.role.clone())
+                    .unwrap_or_default(),
             })
             .collect();
         self.h

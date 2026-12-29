@@ -174,6 +174,7 @@ fn a_member_of_a_team_moves_the_team_window_to_its_repo() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
     };
     let mut member = new_session_row();
     member.workspace_id = id;

@@ -26,6 +26,10 @@ pub(crate) enum CombinedKind {
         targets: Vec<String>,
         /// How the broadcast reached members that were mid-turn.
         delivery: Option<xade_core::Delivery>,
+        /// Teammates named when the message was rerouted to the Lead.
+        requested: Vec<String>,
+        /// The Lead named no teammate, so this chat has a Lead and targets == [sender].
+        undelivered: bool,
     },
 }
 
@@ -125,15 +129,25 @@ pub(super) fn collect_combined_feed(
                 sender_provider,
                 targets,
                 delivery,
-            } => (
-                2,
-                CombinedKind::Broadcast {
-                    sender_handle: sender_handle.clone(),
-                    sender_provider: *sender_provider,
-                    targets: targets.clone(),
-                    delivery: *delivery,
-                },
-            ),
+                requested,
+            } => {
+                let undelivered = vm.multi.leader().is_some_and(|lead| {
+                    lead.eq_ignore_ascii_case(sender_handle)
+                        && targets.len() == 1
+                        && targets[0].eq_ignore_ascii_case(sender_handle)
+                });
+                (
+                    2,
+                    CombinedKind::Broadcast {
+                        sender_handle: sender_handle.clone(),
+                        sender_provider: *sender_provider,
+                        targets: targets.clone(),
+                        delivery: *delivery,
+                        requested: requested.clone(),
+                        undelivered,
+                    },
+                )
+            }
         };
         entries.push(CombinedEntry {
             id: tm.id,
@@ -673,6 +687,8 @@ pub(super) fn combined_entry_row(
             sender_provider,
             targets,
             delivery,
+            requested,
+            undelivered,
         } => {
             // Subtle bluish bubble on the left, so model-to-model messages stand out from the
             // user's (right) while blending with the window background.
@@ -688,16 +704,20 @@ pub(super) fn combined_entry_row(
                                 egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)),
                             );
                         }
-                        ui.label(
-                            RichText::new(if targets.is_empty() {
-                                (tw.multi_to_team)(sender_handle)
-                            } else {
-                                (tw.multi_to_members)(sender_handle, &handles_label(targets))
-                            })
-                            .small()
-                            .strong()
-                            .color(theme::text()),
-                        );
+                        let label = if *undelivered {
+                            (tw.multi_not_delivered)(sender_handle)
+                        } else if !requested.is_empty() {
+                            (tw.multi_rerouted)(
+                                sender_handle,
+                                &handles_label(targets),
+                                &handles_label(requested),
+                            )
+                        } else if targets.is_empty() {
+                            (tw.multi_to_team)(sender_handle)
+                        } else {
+                            (tw.multi_to_members)(sender_handle, &handles_label(targets))
+                        };
+                        ui.label(RichText::new(label).small().strong().color(theme::text()));
                         crate::ui::controls::badge(
                             ui,
                             tw.multi_model_to_model,

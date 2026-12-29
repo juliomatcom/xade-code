@@ -427,3 +427,138 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
             .is_some()
     });
 }
+
+/// A saved team with a Lead and a Builder opens on the Lead's To: pill; a Builder broadcast
+/// reaches only the Lead, and reopening the chat restores the Lead pill.
+#[test]
+fn a_lead_role_routes_the_team() {
+    use crate::fake_provider::STICKY_PROMPT;
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.fill(en.agents.teams_name_field, "Crew");
+    for (handle, role) in [
+        ("fake-model-1", en.agents.teams_role_lead),
+        ("fake-model-2", en.agents.teams_role_builder),
+    ] {
+        x.ui.get_by_role_and_label(Role::ComboBox, &(en.agents.teams_role_field)(handle))
+            .click();
+        x.settle();
+        x.ui.get_by_label(role).click();
+        x.settle();
+    }
+
+    // A typed role that starts like a built-in stays as typed, and the Lead keeps the role.
+    let builder = (en.agents.teams_role_field)("fake-model-2");
+    x.ui.get_by_role_and_label(Role::ComboBox, &builder).click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_role_other).click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_role_other)
+        .type_text("Lead architect");
+    x.settle();
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    assert!(x.ui.query_by_label(en.agents.teams_role_other).is_none());
+    assert!(x.ui.query_by_label(en.agents.teams_no_lead_hint).is_none());
+
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.ui.get_by_label(en.app.dialog_close).click();
+    x.settle();
+
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.ui.get_all_by_role(Role::ComboBox)
+        .find(|n| format!("{n:?}").contains("one-off"))
+        .expect("the team dropdown")
+        .click();
+    x.settle();
+    x.ui.get_by_label_contains("Crew   @").click();
+    x.settle();
+    assert!(
+        x.ui.query_by_label("Lead architect").is_some(),
+        "the start dialog shows the typed role"
+    );
+    x.ui.get_by_label(en.windows.mm_start).click();
+    let crew_menu = icons::with(icons::MULTI, "Crew");
+    x.wait_for("the team's window", |ui| {
+        ui.query_by_label(&crew_menu).is_some()
+    });
+    let pill_selected = |x: &Xade, handle: &str| {
+        x.ui.get_all_by_label(&format!("@{handle}")).any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    };
+    x.ui.run_ok();
+    assert!(pill_selected(&x, "fake-model-1"), "To: is not on the Lead");
+    assert!(!pill_selected(&x, "fake-model-2"));
+
+    // An unprefixed message opens on the Lead.
+    x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's prompt", |x| x.prompts().len() >= 1);
+    assert!(x.prompts()[0].contains("You are @fake-model-1"));
+
+    // The Builder's broadcast is rerouted to the Lead only.
+    x.write_where(en.windows.multi_tab_team, "@fake-model-2: TRIGGER_DIRECT");
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's broadcast prompt", |x| {
+        x.prompts()
+            .iter()
+            .any(|p| p.contains("Direct plan for two"))
+    });
+    let prompts = x.prompts();
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|p| p.contains("You are @fake-model-2"))
+            .count(),
+        1,
+        "the Builder must not wake for its own rerouted broadcast"
+    );
+    assert!(prompts.iter().any(|p| {
+        p.contains("Direct message from @fake-model-2 (only you see this):")
+            && p.contains("Direct plan for two")
+    }));
+    let label = (en.windows.multi_to_members)("fake-model-2", "@fake-model-1");
+    x.wait_for("the broadcast on the Team feed", |ui| {
+        ui.query_by_label(label.as_str()).is_some()
+            && ui.query_by_label_contains("Direct plan for two").is_some()
+    });
+
+    x.press(Modifiers::COMMAND, Key::W);
+    x.wait_for("the window to close", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_none()
+    });
+    x.ui.get_by_label(&icons::with(icons::HOME, en.windows.top_home))
+        .click();
+    x.settle();
+    x.wait_for("the card on Home", |ui| {
+        ui.query_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
+            .is_some()
+    });
+    x.ui.get_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
+        .click();
+    x.wait_for("the reopened team", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_some()
+    });
+    x.ui.run_ok();
+    assert!(
+        pill_selected(&x, "fake-model-1"),
+        "To: did not return to the Lead after reopening"
+    );
+    assert!(!pill_selected(&x, "fake-model-2"));
+}

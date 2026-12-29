@@ -577,8 +577,8 @@ fn load_session(conn: &Connection, id: SessionId) -> Result<(Session, Vec<Messag
     Ok((session, messages))
 }
 
-const MULTI_COLS: &str =
-    "id, workspace_id, title, preview_snippet, created_at, updated_at, team_id, archived";
+const MULTI_COLS: &str = "id, workspace_id, title, preview_snippet, created_at, updated_at, \
+    team_id, archived, roles";
 
 fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
     Ok(MultiSession {
@@ -591,11 +591,16 @@ fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
         // An unreadable id is no team, like one deleted since.
         team_id: r.get::<_, Option<String>>(6)?.and_then(|t| t.parse().ok()),
         archived: r.get(7)?,
+        // Unreadable roles read as none, like an unreadable team id.
+        roles: r
+            .get::<_, Option<String>>(8)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
 const TEAM_MESSAGE_COLS: &str = "id, multi_session_id, seq, kind, target_handle, sender_handle,
-    sender_provider, content_text, created_at, delivery, targets";
+    sender_provider, content_text, created_at, delivery, targets, requested";
 
 fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
     let kind_str: String = r.get(3)?;
@@ -614,6 +619,15 @@ fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
                 .and_then(|tag| Delivery::from_tag(&tag)),
             targets: r
                 .get::<_, Option<String>>(10)?
+                .map(|t| {
+                    t.split(',')
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            requested: r
+                .get::<_, Option<String>>(11)?
                 .map(|t| {
                     t.split(',')
                         .filter(|h| !h.is_empty())

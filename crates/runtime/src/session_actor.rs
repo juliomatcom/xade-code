@@ -75,6 +75,8 @@ pub(crate) enum ActorCmd {
         snapshot: WaveSnapshot,
         steer: bool,
         steer_enabled: bool,
+        /// The team's Lead handle, if the chat has one.
+        lead: Option<String>,
     },
     Interrupt,
     Respond {
@@ -773,14 +775,27 @@ impl Actor {
                 snapshot,
                 steer,
                 steer_enabled,
+                lead,
             } => {
                 self.dispatch_seq = dispatch_seq;
+                let recipient_is_lead = lead.as_deref().is_some_and(|lead| {
+                    self.session
+                        .agent_handle
+                        .as_deref()
+                        .is_some_and(|handle| handle.eq_ignore_ascii_case(lead))
+                });
                 if self.status == SessionStatus::Streaming && steer {
                     // A steered broadcast lands inside the running turn: no new turn, no TTFT
                     // restart, and it never counts as the human's turn.
                     self.reserve_pre_steer_slot();
-                    let (sender_handle, display_text, prompt_text) =
-                        format_broadcast_prompt(&batch, &status_summary, true, steer_enabled);
+                    let (sender_handle, display_text, prompt_text) = format_broadcast_prompt(
+                        &batch,
+                        &status_summary,
+                        true,
+                        steer_enabled,
+                        lead.as_deref(),
+                        recipient_is_lead,
+                    );
                     let mut msg = self.insert_message(Role::User, display_text);
                     msg.sender_handle = Some(sender_handle);
                     msg.tool_name = Some(Delivery::Steered.tag().to_string());
@@ -810,8 +825,14 @@ impl Actor {
                 self.ttft_start = Some(tokio::time::Instant::now());
                 self.emit(AppEventKind::Ttft(TtftEvent::Started));
                 self.start_team_turn(snapshot).await;
-                let (sender_handle, display_text, prompt_text) =
-                    format_broadcast_prompt(&batch, &status_summary, false, steer_enabled);
+                let (sender_handle, display_text, prompt_text) = format_broadcast_prompt(
+                    &batch,
+                    &status_summary,
+                    false,
+                    steer_enabled,
+                    lead.as_deref(),
+                    recipient_is_lead,
+                );
                 let mut msg = self.insert_message(Role::User, display_text);
                 msg.sender_handle = Some(sender_handle);
                 self.emit(AppEventKind::MemberMessage(msg.clone()));
@@ -2353,7 +2374,9 @@ mod tests {
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "adjust the current work".into(),
+            requested: Vec::new(),
             digest: None,
+            notice: false,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2364,6 +2387,7 @@ mod tests {
                 snapshot,
                 steer: true,
                 steer_enabled: true,
+                lead: None,
             })
             .await;
         assert!(!actor.human_turn);
@@ -2421,7 +2445,9 @@ mod tests {
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "after finish".into(),
+            requested: Vec::new(),
             digest: None,
+            notice: false,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2432,6 +2458,7 @@ mod tests {
                 snapshot,
                 steer: true,
                 steer_enabled: true,
+                lead: None,
             })
             .await;
         assert_eq!(actor.status, SessionStatus::Streaming);
@@ -2471,7 +2498,9 @@ mod tests {
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "wait for approval".into(),
+            requested: Vec::new(),
             digest: None,
+            notice: false,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2482,6 +2511,7 @@ mod tests {
                 snapshot,
                 steer: true,
                 steer_enabled: true,
+                lead: None,
             })
             .await;
         assert_eq!(actor.status, SessionStatus::NeedsApproval);
@@ -3787,7 +3817,9 @@ mod tests {
             sender_handle: "peer".into(),
             targets: Vec::new(),
             content: "hello".into(),
+            requested: Vec::new(),
             digest: None,
+            notice: false,
         }];
         let snapshot = crate::multi::wave_snapshot();
         snapshot.set(None).unwrap();
@@ -3800,6 +3832,7 @@ mod tests {
                 snapshot,
                 steer: false,
                 steer_enabled: false,
+                lead: None,
             })
             .await;
         assert!(actor.ttft_start.is_some());

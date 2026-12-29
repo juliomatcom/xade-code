@@ -37,6 +37,7 @@ fn saved_team(data: &Path) -> SavedTeam {
         effort: Effort::High,
         name: String::new(),
         lead: false,
+        role: String::new(),
     };
     let team = SavedTeam {
         id: TeamId::new(),

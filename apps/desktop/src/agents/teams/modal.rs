@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use egui::RichText;
 use xade_core::memory::MAX_SCOPE_BYTES;
 use xade_core::{
-    join_team_instructions, split_team_instructions, validate_team, Effort, MemoryScope, SavedTeam,
-    SavedTeamMember, TeamId, TeamInstructions, WorkspaceId,
+    clean_role, format_team_instructions, format_team_roles, join_team_instructions, lead_rule,
+    role_snapshot, split_team_instructions, unknown_handles, validate_team, Effort, MemberRole,
+    MemoryScope, SavedTeam, SavedTeamMember, TeamId, TeamInstructions, WorkspaceId, BUILT_IN_ROLES,
+    LEAD_ROLE,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 

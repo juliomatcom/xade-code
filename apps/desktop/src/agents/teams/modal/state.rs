@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const LIST_WIDTH: f32 = 240.0;
 
-pub(super) const DETAIL_WIDTH: f32 = 640.0;
+pub(super) const DETAIL_WIDTH: f32 = 812.0;
 
 /// The dialog keeps one size whatever it shows.
 pub(super) const BODY_HEIGHT: f32 = 460.0;
@@ -169,6 +169,201 @@ impl InstructionsDoc {
     }
 }
 
+/// The built-in roles paired with their labels in the active UI language.
+pub(crate) fn builtin_role_labels(
+    t: &crate::i18n::agents::Strings,
+) -> [(&'static str, &'static str); 5] {
+    [
+        (BUILT_IN_ROLES[0], t.teams_role_lead),
+        (BUILT_IN_ROLES[1], t.teams_role_planner),
+        (BUILT_IN_ROLES[2], t.teams_role_builder),
+        (BUILT_IN_ROLES[3], t.teams_role_reviewer),
+        (BUILT_IN_ROLES[4], t.teams_role_researcher),
+    ]
+}
+
+/// The text a role menu shows for a stored role.
+pub(crate) fn role_display(role: &str, t: &crate::i18n::agents::Strings) -> String {
+    let role = role.trim();
+    if role.is_empty() {
+        return t.teams_role_none.to_string();
+    }
+    builtin_role_labels(t)
+        .into_iter()
+        .find(|(canonical, _)| role.eq_ignore_ascii_case(canonical))
+        .map_or_else(|| role.to_string(), |(_, label)| label.to_string())
+}
+
+/// A typed role as it should be stored: a built-in in English or the UI language becomes its
+/// canonical English name, anything else is cleaned.
+pub(super) fn role_from_input(raw: &str, t: &crate::i18n::agents::Strings) -> String {
+    let trimmed = raw.trim();
+    if let Some((canonical, _)) = builtin_role_labels(t)
+        .into_iter()
+        .find(|(canonical, label)| {
+            trimmed.eq_ignore_ascii_case(canonical) || trimmed.eq_ignore_ascii_case(label)
+        })
+    {
+        return canonical.to_string();
+    }
+    clean_role(raw)
+}
+
+pub(super) fn has_lead_role(members: &[SavedTeamMember]) -> bool {
+    members
+        .iter()
+        .any(|member| member.role.eq_ignore_ascii_case(LEAD_ROLE))
+}
+
+pub(super) fn has_any_role(members: &[SavedTeamMember]) -> bool {
+    members.iter().any(|member| !member.role.trim().is_empty())
+}
+
+/// Changes one row's role; choosing Lead clears every other row's Lead.
+pub(super) fn apply_role_choice(form: &mut SavedTeam, row: usize, role: String) {
+    if row >= form.members.len() {
+        return;
+    }
+    if role.eq_ignore_ascii_case(LEAD_ROLE) {
+        for (i, member) in form.members.iter_mut().enumerate() {
+            if i != row && member.role.eq_ignore_ascii_case(LEAD_ROLE) {
+                member.role.clear();
+            }
+        }
+        form.members[row].role = LEAD_ROLE.to_string();
+    } else {
+        form.members[row].role = role;
+    }
+}
+
+/// The name a duplicated member gets: blank stays blank; otherwise a trailing `-N` is replaced
+/// by the first free `-2`, `-3`, ... against the current handles, within 24 characters.
+pub(super) fn duplicate_name(name: &str, handles: &[String]) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return String::new();
+    }
+    let base = name
+        .rsplit_once('-')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+        .map_or(name, |(base, _)| base);
+    for n in 2u32.. {
+        let suffix = format!("-{n}");
+        let keep = 24usize.saturating_sub(suffix.len());
+        let cut: String = base.chars().take(keep).collect();
+        let cut = cut.trim_end_matches('-');
+        let candidate = format!("{cut}{suffix}");
+        if !handles.iter().any(|h| h.eq_ignore_ascii_case(&candidate)) {
+            return candidate;
+        }
+    }
+    unreachable!("a free duplicate handle always exists")
+}
+
+/// Appends a copy of row `row`: same model, effort, role (blank for Lead) and instructions block.
+pub(super) fn duplicate_row(
+    form: &mut SavedTeam,
+    instructions: Option<&mut InstructionsDoc>,
+    row: usize,
+) {
+    let Some(source) = form.members.get(row).cloned() else {
+        return;
+    };
+    let handles = teams::member_handles(&form.members);
+    let name = duplicate_name(&source.name, &handles);
+    let role = if source.role.eq_ignore_ascii_case(LEAD_ROLE) {
+        String::new()
+    } else {
+        source.role
+    };
+    form.members.push(SavedTeamMember {
+        provider_id: source.provider_id,
+        model_id: source.model_id,
+        effort: source.effort,
+        name,
+        lead: false,
+        role,
+    });
+    if let Some(doc) = instructions {
+        while doc.blocks.len() < form.members.len() - 1 {
+            doc.blocks.push(String::new());
+        }
+        let block = doc.blocks.get(row).cloned().unwrap_or_default();
+        doc.blocks.push(block);
+    }
+}
+
+/// Roles as a new chat gets them: cleaned, omitting blanks, keeping only the first Lead.
+pub(super) fn cleaned_form_roles(
+    members: &[SavedTeamMember],
+    handles: &[String],
+) -> Vec<MemberRole> {
+    role_snapshot(handles.iter().zip(members.iter().map(|m| m.role.as_str())))
+}
+
+/// The read-only preview of what the team is told for `part`, built from the unsaved form with
+/// the core formatting functions.
+pub(super) fn preview_text(
+    form: &SavedTeam,
+    doc: &InstructionsDoc,
+    handles: &[String],
+    part: Part,
+) -> String {
+    let t = &crate::i18n::t().agents;
+    if matches!(part, Part::Orphan(_)) {
+        return t.teams_instructions_orphan.to_string();
+    }
+    let roles = cleaned_form_roles(&form.members, handles);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(lead) = roles
+        .iter()
+        .find(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE))
+        .map(|role| role.handle.as_str())
+    {
+        parts.push(lead_rule(lead));
+    }
+    if let Some(block) = format_team_roles(&roles) {
+        parts.push(block);
+    }
+    let raw = doc.text(handles);
+    let handle = match part {
+        Part::Member(row) => handles.get(row).map(String::as_str),
+        _ => None,
+    };
+    let (common, own) = format_team_instructions(&raw, handle);
+    if let Some(common) = common {
+        parts.push(common);
+    }
+    if let Some(own) = own {
+        parts.push(own);
+    }
+    if parts.is_empty() {
+        t.teams_preview_empty.to_string()
+    } else {
+        parts.join("\n\n")
+    }
+}
+
+/// Handles mentioned in the common part and member blocks (not orphans) that are not in the team.
+pub(super) fn unknown_in_instructions(
+    doc: &InstructionsDoc,
+    handles: &[String],
+) -> Vec<(String, Option<String>)> {
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    // Part by part: a code block left open in one does not hide the next.
+    for text in std::iter::once(&doc.common).chain(&doc.blocks) {
+        for unknown in unknown_handles(text, handles) {
+            if !found
+                .iter()
+                .any(|(seen, _)| seen.eq_ignore_ascii_case(&unknown.0))
+            {
+                found.push(unknown);
+            }
+        }
+    }
+    found
+}
+
 /// A team file "Open in editor" opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Doc {
@@ -217,6 +412,7 @@ pub struct TeamsModal {
     pub(super) name: String,
     pub(super) tab: Option<Tab>,
     pub(super) instructions: Option<InstructionsDoc>,
+    pub(super) instructions_preview: bool,
     pub(super) memory: Option<MarkdownDoc>,
     /// Set when `ReadTeamDetail` fails so the tabs show a Retry instead of spinning forever.
     pub(super) detail_error: Option<String>,
@@ -617,6 +813,7 @@ impl App {
                         effort: Effort::Default,
                         name: String::new(),
                         lead: false,
+                        role: String::new(),
                     })
                     .to_vec();
                 modal.selected = None;

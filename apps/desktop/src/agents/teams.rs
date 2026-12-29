@@ -5,7 +5,9 @@ pub mod modal;
 
 use std::collections::HashMap;
 
-use xade_core::{MultiMemberSpec, MultiSessionId, SavedTeam, SavedTeamMember, SessionId, TeamId};
+use xade_core::{
+    MemberRole, MultiMemberSpec, MultiSessionId, SavedTeam, SavedTeamMember, SessionId, TeamId,
+};
 use xade_runtime::{ManagerCmd, TeamRef};
 
 use crate::app::{App, SessionVm};
@@ -24,8 +26,10 @@ pub fn live_roster(
     member_ids: &[SessionId],
     members: &HashMap<SessionId, SessionVm>,
     saved: Option<&[SavedTeamMember]>,
+    roles: &[MemberRole],
 ) -> Vec<SavedTeamMember> {
     let vms: Vec<&SessionVm> = member_ids.iter().filter_map(|id| members.get(id)).collect();
+    let saved_handles = saved.map(member_handles).unwrap_or_default();
     let mut roster: Vec<SavedTeamMember> = vms
         .iter()
         .enumerate()
@@ -35,12 +39,27 @@ pub fn live_roster(
                 .and_then(|s| s.get(i))
                 .map(|m| m.name.as_str())
                 .filter(|n| xade_core::sanitize_handle(n).as_deref() == live);
+            let saved_role = saved.and_then(|s| {
+                s.iter()
+                    .zip(&saved_handles)
+                    .find(|(_, handle)| Some(handle.as_str()) == live)
+                    .map(|(m, _)| m.role.clone())
+            });
+            let role = saved_role
+                .or_else(|| {
+                    roles
+                        .iter()
+                        .find(|r| Some(r.handle.as_str()) == live)
+                        .map(|r| r.role.clone())
+                })
+                .unwrap_or_default();
             SavedTeamMember {
                 provider_id: vm.session.provider_id,
                 model_id: vm.session.model_id.clone(),
                 effort: vm.session.effort,
                 name: chosen.unwrap_or_default().to_string(),
                 lead: saved.and_then(|s| s.get(i)).is_some_and(|m| m.lead),
+                role,
             }
         })
         .collect();
@@ -70,8 +89,8 @@ pub fn live_roster(
 pub fn same_roster(a: &[SavedTeamMember], b: &[SavedTeamMember]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
-            (x.provider_id, &x.model_id, x.effort, x.lead)
-                == (y.provider_id, &y.model_id, y.effort, y.lead)
+            (x.provider_id, &x.model_id, x.effort, x.lead, &x.role)
+                == (y.provider_id, &y.model_id, y.effort, y.lead, &y.role)
         })
         && member_handles(a) == member_handles(b)
 }
@@ -87,6 +106,7 @@ pub fn team_specs(team: &SavedTeam) -> Vec<MultiMemberSpec> {
             effort: m.effort,
             auto_mode: true,
             name: m.name.clone(),
+            role: m.role.clone(),
         })
         .collect()
 }
@@ -264,6 +284,7 @@ mod tests {
             effort: Effort::Default,
             name: String::new(),
             lead: false,
+            role: String::new(),
         };
         let mut roster = [member("claude-opus-4-6"), member("claude-opus-4-6")];
         assert_eq!(handle_list(&roster), "@opus-1 \u{b7} @opus-2");
@@ -282,7 +303,7 @@ mod tests {
     fn roster_of(vms: Vec<SessionVm>, saved: Option<&[SavedTeamMember]>) -> Vec<SavedTeamMember> {
         let ids: Vec<SessionId> = vms.iter().map(|v| v.session.id).collect();
         let map = vms.into_iter().map(|v| (v.session.id, v)).collect();
-        live_roster(&ids, &map, saved)
+        live_roster(&ids, &map, saved, &[])
     }
 
     fn member(model: &str, name: &str) -> SavedTeamMember {
@@ -292,6 +313,7 @@ mod tests {
             effort: Effort::Default,
             name: name.into(),
             lead: false,
+            role: String::new(),
         }
     }
 
@@ -375,7 +397,63 @@ mod tests {
         let mut effort = blank.clone();
         effort[1].effort = Effort::High;
         assert!(!same_roster(&blank, &effort));
+        let mut roled = blank.clone();
+        roled[1].role = "Builder".into();
+        assert!(!same_roster(&blank, &roled));
         assert!(!same_roster(&blank, &blank[..1]));
+    }
+
+    #[test]
+    fn live_roster_keeps_saved_roles_and_uses_chat_roles_for_a_one_off() {
+        let vms = vec![
+            live("claude-opus-4-6", "opus-1"),
+            live("claude-sonnet-4-6", "sonnet-1"),
+        ];
+        let ids: Vec<SessionId> = vms.iter().map(|v| v.session.id).collect();
+        let map: HashMap<SessionId, SessionVm> =
+            vms.into_iter().map(|v| (v.session.id, v)).collect();
+        let mut saved = [
+            member("claude-opus-4-6", ""),
+            member("claude-sonnet-4-6", ""),
+        ];
+        saved[0].role = "Lead".into();
+        saved[1].role = "Builder".into();
+        let from_saved = live_roster(&ids, &map, Some(&saved), &[]);
+        let roles: Vec<&str> = from_saved.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "Builder"]);
+
+        let chat_roles = vec![
+            MemberRole {
+                handle: "opus-1".into(),
+                role: "Reviewer".into(),
+            },
+            MemberRole {
+                handle: "sonnet-1".into(),
+                role: "Researcher".into(),
+            },
+        ];
+        let one_off = live_roster(&ids, &map, None, &chat_roles);
+        let roles: Vec<&str> = one_off.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Reviewer", "Researcher"]);
+
+        // An old chat's empty roles do not erase the saved team's roles.
+        let old_chat = live_roster(&ids, &map, Some(&saved), &[]);
+        let roles: Vec<&str> = old_chat.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "Builder"]);
+    }
+
+    #[test]
+    fn team_specs_copy_roles() {
+        let saved = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: vec![SavedTeamMember {
+                role: "Lead".into(),
+                ..member("claude-opus-4-6", "")
+            }],
+        };
+        let specs = team_specs(&saved);
+        assert_eq!(specs[0].role, "Lead");
     }
 
     #[test]
@@ -434,6 +512,7 @@ mod tests {
                 effort: Effort::Default,
                 name: String::new(),
                 lead: false,
+                role: String::new(),
             }],
         };
         let mut after = before.clone();

@@ -2966,6 +2966,7 @@ mod tests {
             effort: xade_core::Effort::High,
             name: String::new(),
             lead: false,
+            role: String::new(),
         };
         let team = xade_core::SavedTeam {
             id: TeamId::new(),
@@ -3146,6 +3147,7 @@ mod tests {
             updated_at: now,
             team_id: Some(l.team),
             archived: false,
+            roles: Vec::new(),
         };
         let mid = multi.id;
         let out = l.relay.on_event(event(AppEventKind::MultiCreated {
@@ -4876,6 +4878,7 @@ mod tests {
                 sender_provider: ProviderId::Grok,
                 targets: vec!["opus".into()],
                 delivery: None,
+                requested: Vec::new(),
             },
             content_text: "![Chart](before.png)".into(),
             created_at: time::OffsetDateTime::now_utc(),
@@ -5683,6 +5686,7 @@ mod tests {
             updated_at: now,
             team_id: None,
             archived: false,
+            roles: Vec::new(),
         };
         let mut member = created_session(ws, ProviderId::Claude);
         member.multi_session_id = Some(mid);

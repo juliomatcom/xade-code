@@ -16,8 +16,14 @@ use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
+
+/// Team roles on multi-sessions and requested teammates on rerouted broadcasts.
+const V20: &str = "
+ALTER TABLE multi_sessions ADD COLUMN roles TEXT;
+ALTER TABLE team_messages ADD COLUMN requested TEXT;
+";
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -685,6 +691,63 @@ mod tests {
                 assert_eq!(got, input, "{provider} {table}");
             }
         }
+    }
+
+    #[test]
+    fn v20_adds_roles_and_requested_without_changing_existing_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..19] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 19).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
+                created_at, updated_at, team_id, archived)
+             VALUES ('m', 'w', 'team', 'preview', '2026-01-01T00:00:00Z',
+                '2026-01-02T00:00:00Z', NULL, 1);
+             INSERT INTO team_messages (id, multi_session_id, seq, kind, target_handle,
+                sender_handle, sender_provider, content_text, created_at, delivery, targets)
+             VALUES ('t1', 'm', 1, 'broadcast', NULL, 'opus-1', 'claude', 'hi',
+                '2026-01-01T00:00:00Z', 'steered', 'neon-1');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let multi: (String, String, String, i64, Option<String>) = conn
+            .query_row(
+                "SELECT title, preview_snippet, created_at, archived, roles
+                 FROM multi_sessions WHERE id = 'm'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            multi,
+            (
+                "team".into(),
+                "preview".into(),
+                "2026-01-01T00:00:00Z".into(),
+                1,
+                None
+            )
+        );
+        let message: (String, String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT content_text, created_at, delivery, requested
+                 FROM team_messages WHERE id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            message,
+            (
+                "hi".into(),
+                "2026-01-01T00:00:00Z".into(),
+                Some("steered".into()),
+                None
+            )
+        );
     }
 
     #[test]
