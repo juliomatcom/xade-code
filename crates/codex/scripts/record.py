@@ -8,7 +8,7 @@ recorder bookkeeping (argv, a `restart` marker between two processes, exit code,
 Home paths, the user name, emails, user/account ids are redacted. Every thread the run created is
 deleted afterwards with `thread/delete`. Sandboxes under $HOME are refused. Runs cost API tokens.
 """
-import argparse, json, os, re, select, subprocess, sys, time
+import argparse, contextlib, http.server, json, os, re, select, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(os.path.dirname(HERE), "fixtures")
@@ -37,6 +37,7 @@ def scrub(o):
 class Rec:
     def __init__(self, codex, cwd, out):
         self.codex, self.cwd, self.out, self.next_id = codex, cwd, out, 1
+        self.env = None
         self.threads = set()
         self.proc = None
 
@@ -46,8 +47,8 @@ class Rec:
 
     def start(self):
         argv = [self.codex, "app-server"]
-        self.proc = subprocess.Popen(argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE)
+        self.proc = subprocess.Popen(argv, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.buf = b""
         self.log("meta", {"argv": argv[1:]})
         self.req("initialize", {"clientInfo": {"name": "xade", "title": "Xade", "version": "0.0.0"}})
@@ -291,6 +292,66 @@ def sc_account(r):
     r.req("account/rateLimits/read", {})
     r.req("model/list", {})
     r.stop()
+
+
+@contextlib.contextmanager
+def second_provider(r):
+    """A temporary Codex home with a second model provider, `gateway`, and its own catalog. No login,
+    network or tokens: a local server lists one model, a copy of a bundled one under another id."""
+    bundled = json.loads(subprocess.check_output([r.codex, "debug", "models", "--bundled"]))["models"][0]
+    catalog = json.dumps({"models": [{**bundled, "slug": "zai/glm-5.3", "display_name": "GLM 5.3"}]}).encode()
+
+    class Catalog(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(catalog)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Catalog)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    with tempfile.TemporaryDirectory(dir=r.cwd) as home:
+        with open(os.path.join(home, "config.toml"), "w") as f:
+            f.write(f'[model_providers.gateway]\nname = "Gateway"\nbase_url = "{base}"\n'
+                    f'model_catalog_url = "{base}/models"\nwire_api = "responses"\n'
+                    'request_max_retries = 0\nstream_max_retries = 0\n')
+        r.env = {**os.environ, "CODEX_HOME": home}
+        yield
+        r.threads.clear()  # they go with the home
+    server.shutdown()
+
+
+GATEWAY = {"model": "zai/glm-5.3", "modelProvider": "gateway"}
+
+
+def sc_providers(r):
+    with second_provider(r):
+        r.start()
+        r.req("account/read", {})
+        r.req("model/list", {})
+        r.req("config/read", {})
+        r.req("model/list", {"modelProvider": "gateway"})
+        r.req("thread/start", {**thread_params(r), **GATEWAY, "ephemeral": True})
+        r.stop()
+
+
+def sc_provider_change(r):
+    """A thread started on the gateway, resumed with an OpenAI model. Its turn fails (the local server
+    answers no prompt), which is enough for Codex to store the thread."""
+    with second_provider(r):
+        r.start()
+        tid = r.req("thread/start", {**thread_params(r), **GATEWAY})["result"]["thread"]["id"]
+        turn(r, tid, "hi")
+        r.until(is_done)
+        r.stop()
+        r.log("meta", {"restart": True})
+        r.start()
+        r.req("thread/resume", {"threadId": tid, **thread_params(r), "modelProvider": "openai", "excludeTurns": True})
+        r.stop()
 
 
 def sc_import(r):

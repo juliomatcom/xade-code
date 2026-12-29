@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -28,6 +28,7 @@ use crate::translate::Translator;
 const STDERR_LINES: usize = 50;
 const STDIN_CLOSE_WAIT: Duration = Duration::from_secs(3);
 const SIGTERM_WAIT: Duration = Duration::from_secs(2);
+const OTHER_MODEL_PROVIDER: &str = "Codex cannot move a started conversation to another model provider. Go back to a model of the one it started with, or start a new session with this model.";
 const NOT_SIGNED_IN: &str = "Codex is not signed in. Run `codex login` in a terminal once.";
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
@@ -37,6 +38,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Where a session's model comes from; what is `None` is left to the user's Codex config.
+#[derive(Debug, Clone, Default)]
+pub struct ModelRoute {
+    /// The Codex model provider serving the model.
+    pub provider: Option<String>,
+    /// The catalog describing the model, when the config's own does not.
+    pub catalog: Option<PathBuf>,
+}
+
+/// `-c` value making `catalog` the process's model catalog (a JSON string is a valid TOML one).
+pub(crate) fn catalog_override(catalog: &Path) -> String {
+    format!("model_catalog_json={}", json!(catalog.to_string_lossy()))
+}
+
 /// Spawns `codex app-server` and its tasks. Must be called inside a tokio runtime.
 /// For a fresh session (`cfg.resume.is_none()`), only `initialize` + `initialized` run until the
 /// first prompt arrives (lazy `thread/start`). For a resume, `thread/resume` runs right away.
@@ -44,10 +59,12 @@ pub fn spawn_session(
     binary: &Path,
     cfg: SpawnConfig,
     supported_efforts: Option<Vec<Effort>>,
+    route: ModelRoute,
 ) -> Result<SessionHandle, ProviderError> {
     let mut command = Command::new(binary);
     command.arg("app-server");
-    for value in mcp_overrides(&cfg) {
+    let catalog = route.catalog.as_deref().map(catalog_override);
+    for value in mcp_overrides(&cfg).into_iter().chain(catalog) {
         command.arg("-c").arg(value);
     }
     for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
@@ -81,7 +98,7 @@ pub fn spawn_session(
     let reader = tokio::spawn(read_stdout(stdout, line_tx));
     let err_reader = tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
     tokio::spawn(run(
-        Agent::new(cfg, supported_efforts, stdin, ev_tx),
+        Agent::new(cfg, supported_efforts, route.provider, stdin, ev_tx),
         Process {
             child,
             pid,
@@ -229,7 +246,9 @@ fn is_approval_method(method: &str) -> bool {
 
 fn thread_error(err: &RpcError, resuming: bool) -> String {
     let lower = err.message.to_lowercase();
-    if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
+    if resuming && lower.contains("cannot change this thread's model provider") {
+        OTHER_MODEL_PROVIDER.to_string()
+    } else if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
         NOT_SIGNED_IN.to_string()
     } else if resuming && lower.contains("already has an active writer") {
         xade_core::CONVERSATION_IN_USE.to_string()
@@ -315,6 +334,7 @@ enum Phase {
 struct Agent {
     cfg: SpawnConfig,
     supported_efforts: Option<Vec<Effort>>,
+    model_provider: Option<String>,
     stdin: Option<ChildStdin>,
     events: Events,
     next_id: u64,
@@ -348,6 +368,7 @@ impl Agent {
     fn new(
         cfg: SpawnConfig,
         supported_efforts: Option<Vec<Effort>>,
+        model_provider: Option<String>,
         stdin: ChildStdin,
         events: Events,
     ) -> Self {
@@ -355,6 +376,7 @@ impl Agent {
             auto: cfg.auto_mode,
             cfg,
             supported_efforts,
+            model_provider,
             stdin: Some(stdin),
             events,
             next_id: 1,
@@ -575,6 +597,11 @@ impl Agent {
         });
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
+        }
+        // On a resume too: a thread keeps the provider it started with, and naming the model's own
+        // makes Codex refuse another one instead of sending it a model it does not have.
+        if let Some(provider) = &self.model_provider {
+            params["modelProvider"] = json!(provider);
         }
         let with_instructions = developer_instructions.is_some();
         if let Some(instructions) = developer_instructions {

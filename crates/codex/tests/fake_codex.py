@@ -3,7 +3,9 @@
 
 Run through a symlink named `codex` in a per-test directory holding a `fixture` file (the path of
 the NDJSON to replay); the client's lines are appended to `in.log` there. The script is never
-written at test time, so exec cannot hit "text file busy".
+written at test time, so exec cannot hit "text file busy". A process started with OpenAI as its
+model provider (`-c model_provider="openai"`) replays `fixture.openai` instead. The arguments of every
+`app-server` are appended to `args.log`; `debug models --bundled` prints a catalog.
 
 Walks a fixture in order. An `in` entry blocks until the client sends a line (appended to in.log);
 an `out` entry is written to stdout, and a response's `id` is rewritten to the id the client really
@@ -22,9 +24,16 @@ if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.0.0-fake")
     sys.exit(0)
 
+if sys.argv[1:] == ["debug", "models", "--bundled"]:
+    print('{"models":[{"slug":"fake"}]}')
+    sys.exit(0)
+
 here = os.path.dirname(sys.argv[0])
+with open(os.path.join(here, "args.log"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
 log = os.path.join(here, "in.log")
-fixture = open(os.path.join(here, "fixture")).read().strip()
+name = "fixture.openai" if 'model_provider="openai"' in sys.argv else "fixture"
+fixture = open(os.path.join(here, name)).read().strip()
 idmap = {}
 
 

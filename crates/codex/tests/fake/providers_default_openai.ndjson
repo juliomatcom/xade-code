@@ -1,0 +1,11 @@
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}}
+{"dir":"out","frame":{"id":1,"result":{"userAgent":"xade"}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","method":"initialized"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}}
+{"dir":"out","frame":{"id":2,"result":{"account":{"type":"chatgpt","email":"user@example.com"},"requiresOpenaiAuth":true}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":3,"method":"model/list","params":{}}}
+{"dir":"out","frame":{"id":3,"result":{"data":[{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"","hidden":false,"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":4,"method":"config/read","params":{}}}
+{"dir":"out","frame":{"id":4,"result":{"config":{"model_provider":null,"model_providers":{"gateway":{"name":"Gateway"}}}}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":5,"method":"model/list","params":{"modelProvider":"gateway"}}}
+{"dir":"out","frame":{"id":5,"result":{"data":[{"id":"zai/glm-5.3","displayName":"GLM 5.3","description":"","hidden":false,"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"id":"openai/gpt-6.2-sol","displayName":"GPT-6.2 Sol","description":"","hidden":false,"isDefault":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}}

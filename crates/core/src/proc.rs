@@ -323,8 +323,12 @@ pub fn cli_version(binary: &Path) -> Option<String> {
 
 /// Runs a short `command` and returns the start of what it prints, or `None` when it fails or takes
 /// longer than `timeout`. It never waits longer than that, not even for one the system cannot end.
-pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> {
-    const MAX_STDOUT: u64 = 4096;
+pub fn output_within(command: Command, timeout: Duration) -> Option<String> {
+    output_up_to(command, 4096, timeout)
+}
+
+/// [`output_within`] keeping up to `max` bytes of what the command prints.
+pub fn output_up_to(mut command: Command, max: u64, timeout: Duration) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -336,7 +340,7 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> 
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(p) = pipe {
-            let _ = p.take(MAX_STDOUT).read_to_end(&mut buf);
+            let _ = p.take(max).read_to_end(&mut buf);
         }
         String::from_utf8_lossy(&buf).into_owned()
     });

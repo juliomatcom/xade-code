@@ -1,9 +1,14 @@
-//! Parsing for Codex `model/list` and `account/read` responses.
+//! Parsing for Codex `model/list`, `config/read` (model providers) and `account/read` responses.
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use xade_core::{Effort, ModelOption};
 
 pub const FALLBACK_MODEL_ID: &str = "gpt-6-luna";
+
+/// Codex's own model provider, used when the config names none.
+pub const OPENAI_PROVIDER: &str = "openai";
 
 const LEVELS: [(&str, Effort); 5] = [
     ("low", Effort::Low),
@@ -112,6 +117,76 @@ pub fn parse_models(result: &Value) -> (Vec<ModelOption>, Option<String>) {
     (out, default_id)
 }
 
+/// The model providers in the user's Codex config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelProviders {
+    /// The one Codex uses when none is named.
+    pub default: String,
+    pub others: Vec<String>,
+    /// The config has a `model_catalog_json`, which replaces every provider's list, OpenAI's too.
+    pub one_catalog: bool,
+}
+
+/// Reads a `config/read` result. Only the ids are taken, since the frame can carry the user's keys
+/// and headers.
+pub fn parse_model_providers(result: &Value) -> ModelProviders {
+    let config = &result["config"];
+    let default = config["model_provider"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(OPENAI_PROVIDER);
+    let mut others = Vec::new();
+    let configured = config["model_providers"].as_object();
+    for id in std::iter::once(OPENAI_PROVIDER).chain(
+        configured
+            .into_iter()
+            .flat_map(|m| m.keys().map(String::as_str)),
+    ) {
+        if id != default && !others.iter().any(|o| o == id) {
+            others.push(id.to_string());
+        }
+    }
+    ModelProviders {
+        default: default.to_string(),
+        others,
+        one_catalog: config["model_catalog_json"].is_string(),
+    }
+}
+
+/// Joins the models of several model providers, given with the default provider's first, and says
+/// which provider each belongs to. An id listed twice belongs to the first; a model named like one
+/// of OpenAI's shows its id, so the two can be told apart. The map is empty when every model is the
+/// default provider's: nothing needs naming then.
+pub fn join_providers(
+    lists: Vec<(String, Vec<ModelOption>)>,
+) -> (Vec<ModelOption>, HashMap<String, String>) {
+    let name = |m: &ModelOption| m.label.to_lowercase().replace(' ', "-");
+    let default = lists.first().map(|(id, _)| id.clone());
+    let openai: HashSet<String> = lists
+        .iter()
+        .filter(|(id, _)| id == OPENAI_PROVIDER)
+        .flat_map(|(_, models)| models.iter().map(name))
+        .collect();
+    let mut out = Vec::new();
+    let mut providers = HashMap::new();
+    for (provider, models) in lists {
+        for mut model in models {
+            if providers.contains_key(&model.id) {
+                continue;
+            }
+            if provider != OPENAI_PROVIDER && openai.contains(&name(&model)) {
+                model.label.clone_from(&model.id);
+            }
+            providers.insert(model.id.clone(), provider.clone());
+            out.push(model);
+        }
+    }
+    if providers.values().all(|p| Some(p) == default.as_ref()) {
+        providers.clear();
+    }
+    (out, providers)
+}
+
 /// Auth state reported by `account/read`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountStatus {
@@ -155,6 +230,89 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn model(id: &str, label: &str) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            label: label.into(),
+            description: String::new(),
+            effort_levels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_default_provider_is_openai_unless_the_config_names_one() {
+        let of = |config: Value| parse_model_providers(&json!({ "config": config }));
+        let providers = |default: &str, others: &[&str]| ModelProviders {
+            default: default.into(),
+            others: others.iter().map(|&o| o.into()).collect(),
+            one_catalog: false,
+        };
+        let none = providers("openai", &[]);
+        assert_eq!(of(json!({"model_provider": null})), none);
+        assert_eq!(parse_model_providers(&json!({})), none);
+        let configured = json!({"gateway": {"name": "G"}, "openai": {}});
+        assert_eq!(
+            of(json!({"model_providers": configured})),
+            providers("openai", &["gateway"])
+        );
+        assert_eq!(
+            of(json!({"model_provider": "gateway", "model_providers": configured})),
+            providers("gateway", &["openai"])
+        );
+        assert!(of(json!({"model_catalog_json": "/m.json"})).one_catalog);
+        assert!(!of(json!({"model_catalog_json": null})).one_catalog);
+    }
+
+    #[test]
+    fn joined_models_know_their_provider_and_tell_same_names_apart() {
+        let openai = vec![
+            model("gpt-6-astra", "GPT-6-Astra"),
+            model("shared", "Shared"),
+        ];
+        let gateway = vec![
+            model("zai/glm-5.3", "GLM 5.3"),
+            model("openai/gpt-6-astra", "GPT-6 Astra"),
+            model("shared", "Shared"),
+        ];
+        for openai_first in [true, false] {
+            let mut lists = vec![
+                ("openai".to_string(), openai.clone()),
+                ("gateway".to_string(), gateway.clone()),
+            ];
+            if !openai_first {
+                lists.reverse();
+            }
+            let (models, providers) = join_providers(lists);
+            let label = |id: &str| {
+                let found = models.iter().find(|m| m.id == id).expect("model");
+                found.label.clone()
+            };
+            assert_eq!(models.len(), 4);
+            assert_eq!(label("gpt-6-astra"), "GPT-6-Astra");
+            assert_eq!(label("openai/gpt-6-astra"), "openai/gpt-6-astra");
+            assert_eq!(label("zai/glm-5.3"), "GLM 5.3");
+            assert_eq!(providers["gpt-6-astra"], "openai");
+            assert_eq!(providers["zai/glm-5.3"], "gateway");
+            let first = if openai_first { "openai" } else { "gateway" };
+            assert_eq!(providers["shared"], first);
+        }
+    }
+
+    #[test]
+    fn a_single_provider_needs_no_naming() {
+        let list = vec![model("a", "A")];
+        let (models, providers) = join_providers(vec![
+            ("openai".into(), list.clone()),
+            ("gateway".into(), list.clone()),
+        ]);
+        assert_eq!(models, list);
+        assert!(providers.is_empty());
+        // The default provider listed nothing: the other's models still name it.
+        let (_, providers) =
+            join_providers(vec![("gateway".into(), vec![]), ("openai".into(), list)]);
+        assert_eq!(providers["a"], "openai");
+    }
 
     #[test]
     fn parses_models_skips_hidden_and_drops_ultra_effort() {

@@ -7,12 +7,12 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use xade_codex::import::{parse_thread, should_import_thread};
-use xade_codex::models::{parse_account, parse_models, AccountStatus};
+use xade_codex::models::{parse_account, parse_model_providers, parse_models, AccountStatus};
 use xade_codex::rpc::{self, Incoming};
 use xade_codex::Translator;
 use xade_core::{Effort, ProviderEvent, Role, UsageTotals};
 
-const ALL: [&str; 17] = [
+const ALL: [&str; 19] = [
     "account",
     "auto",
     "bad_model",
@@ -23,6 +23,8 @@ const ALL: [&str; 17] = [
     "import",
     "interrupt",
     "interrupt_pending_permission",
+    "provider_change",
+    "providers",
     "resume",
     "simple_turn",
     "steer",
@@ -580,6 +582,38 @@ fn account_fixture_parses_models_and_api_key_account() {
         old.effort_levels,
         [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
     );
+}
+
+#[test]
+fn providers_fixture_lists_each_provider_and_starts_a_thread_on_one() {
+    let config = result_of("providers", "config/read");
+    let config = parse_model_providers(&config["result"]);
+    assert_eq!(config.default, "openai");
+    assert_eq!(config.others, ["gateway"]);
+    assert!(!config.one_catalog);
+    let answers = |method: &str| -> Vec<Value> {
+        let all = lines("providers");
+        let ids = all
+            .iter()
+            .filter(|(d, f)| d == "in" && f["method"] == method);
+        ids.filter_map(|(_, sent)| {
+            let answer = all
+                .iter()
+                .find(|(d, f)| d == "out" && f["id"] == sent["id"] && f.get("method").is_none());
+            answer.map(|(_, f)| f["result"].clone())
+        })
+        .collect()
+    };
+    let lists = answers("model/list");
+    let (openai, _) = parse_models(&lists[0]);
+    assert!(openai.iter().any(|m| m.id == "gpt-6-luna"));
+    let (gateway, default) = parse_models(&lists[1]);
+    assert_eq!(gateway.len(), 1);
+    assert_eq!(gateway[0].label, "GLM 5.3");
+    assert_eq!(default.as_deref(), Some("zai/glm-5.3"));
+    let thread = &answers("thread/start")[0];
+    assert_eq!(thread["model"], "zai/glm-5.3");
+    assert_eq!(thread["modelProvider"], "gateway");
 }
 
 #[test]
