@@ -121,6 +121,25 @@ impl App {
         });
     }
 
+    /// Folders in an open workspace whose last status still marks files as changed. Read again
+    /// on the git tick: a commit or push made elsewhere (a terminal, another session) would
+    /// otherwise leave their files coloured in the tree.
+    pub(super) fn dirty_cached_repos(&self) -> Vec<PathBuf> {
+        self.git
+            .iter()
+            .filter(
+                |(_, state)| matches!(state, GitState::Repo { changed, .. } if !changed.is_empty()),
+            )
+            .filter(|(dir, _)| {
+                self.home
+                    .workspaces
+                    .iter()
+                    .any(|w| w.is_open && dir.starts_with(&w.root_path))
+            })
+            .map(|(dir, _)| dir.clone())
+            .collect()
+    }
+
     /// Marks open editors for a disk check, throttled while a team streams. A trailing check is
     /// kept and run when the interval elapses or the streaming turn ends.
     pub(super) fn request_editor_check(&mut self) {
@@ -475,7 +494,6 @@ impl App {
         };
         if self.git_dir.as_ref() != Some(&dir) {
             self.git_dir = Some(dir.clone());
-            self.git_checked = Instant::now();
             self.refresh_git(dir);
         }
     }

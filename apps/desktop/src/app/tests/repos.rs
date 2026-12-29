@@ -630,3 +630,23 @@ fn the_git_window_opens_once_closes_and_a_file_click_preselects_it_in_the_dialog
     assert_eq!(app.git_modal.as_ref().unwrap().selected, None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn every_dirty_status_in_an_open_workspace_is_read_again_so_a_commit_elsewhere_clears_the_tree() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (_, root) = workspace(&mut app, &dir);
+    let (one, two) = (root.join("one"), root.join("group/two"));
+    // A session's folder inside `one`, left dirty after its last turn.
+    let cwd = one.join("src");
+    app.git.insert(cwd.clone(), dirty(&[&cwd.join("a.rs")]));
+    app.git.insert(two.clone(), dirty(&[&two.join("b.rs")]));
+    app.git.insert(root.join("plain"), dirty(&[]));
+    let outside = dir.join("elsewhere");
+    app.git
+        .insert(outside.clone(), dirty(&[&outside.join("c.rs")]));
+    let mut got = app.dirty_cached_repos();
+    got.sort();
+    assert_eq!(got, [two, cwd], "clean and outside statuses are left alone");
+    let _ = std::fs::remove_dir_all(dir);
+}
