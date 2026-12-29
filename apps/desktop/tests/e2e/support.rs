@@ -230,7 +230,7 @@ impl Xade {
     }
 
     /// Like `start`, with a second mocked model of another provider, named "Fake Codex", whose
-    /// prompts land in the same list.
+    /// prompts and starts land in the same lists.
     pub fn start_with_codex(size: impl Into<Vec2>) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("xade-e2e-{}", uuid::Uuid::new_v4()));
@@ -239,6 +239,7 @@ impl Xade {
         let provider = FakeProvider::new(&workspace, &[]);
         let mut codex = FakeProvider::codex(&workspace);
         codex.prompts = provider.prompts.clone();
+        codex.spawned_with_model = provider.spawned_with_model.clone();
         let mut xade = Self::launch(dir, provider, Some(codex), Some(workspace), size);
         xade.wait_until_open();
         xade

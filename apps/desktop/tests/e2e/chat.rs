@@ -122,6 +122,44 @@ fn a_session_goes_on_with_another_provider_and_comes_back() {
     x.ui.get_by_label("Fake Codex \u{2192} Fake");
 }
 
+/// Another provider's model leaves the popup open too, and its thinking level is the one used,
+/// with the conversation started or not.
+#[test]
+fn the_thinking_level_picked_right_after_a_provider_change_is_used() {
+    use egui::accesskit::Role;
+    for started in [false, true] {
+        let mut x = Xade::start_with_codex([1280.0, 900.0]);
+        if started {
+            short_reply(&mut x, "the door is blue", 1);
+        }
+        x.ui.get_by_role_and_label(Role::ComboBox, "Fake model")
+            .click();
+        x.settle();
+        x.ui.get_by_role_and_label(Role::Button, "Fake Codex")
+            .click();
+        x.settle();
+        x.ui.get_by_role_and_label(Role::Button, "Codex thinker")
+            .click();
+        x.wait_for("the thinking level of the other model", |ui| {
+            ui.query_by_role(Role::Slider)
+                .is_some_and(|n| !n.accesskit_node().is_disabled())
+        });
+        x.ui.get_by_role(Role::Slider).focus();
+        x.settle();
+        x.press(Modifiers::NONE, Key::ArrowRight);
+        x.press(Modifiers::NONE, Key::ArrowRight);
+        x.press(Modifiers::NONE, Key::Escape);
+        x.ui.get_by_role_and_label(Role::ComboBox, "Codex thinker \u{b7} High");
+
+        short_reply(&mut x, "paint it red", if started { 2 } else { 1 });
+        let last = x.spawned_with_model.lock().unwrap().last().cloned();
+        assert_eq!(
+            last,
+            Some(("codex-thinker".into(), xade_core::Effort::High))
+        );
+    }
+}
+
 /// Nothing was said yet: the first message starts the other provider with nothing to hand over.
 #[test]
 fn a_new_session_changes_provider_before_its_first_message() {

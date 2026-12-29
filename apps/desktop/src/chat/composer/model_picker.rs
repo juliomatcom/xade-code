@@ -348,7 +348,8 @@ impl ModelPicker<'_> {
         };
         let mut manage_clicked = false;
         ui.horizontal_top(|ui| {
-            if rail {
+            // Results are of every provider: a mark beside a row would look like that row's own.
+            if rail && !searching {
                 self.rail(ui, choices, state);
             }
             ui.vertical(|ui| {
@@ -406,13 +407,12 @@ impl ModelPicker<'_> {
 
     /// One button per provider; a click lists its models.
     fn rail(&self, ui: &mut egui::Ui, choices: &[Choice], state: &mut State) {
-        let searching = !state.query.trim().is_empty();
         let viewed = self.viewed(state);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = RAIL_GAP;
             for c in choices {
                 let blocked = self.switch_blocked.filter(|_| c.provider != self.provider);
-                let shown = !searching && c.provider == viewed;
+                let shown = c.provider == viewed;
                 let sense = match blocked {
                     Some(_) => Sense::hover(),
                     None => Sense::click(),
@@ -775,8 +775,10 @@ mod tests {
     fn a_search_looks_in_every_provider_and_names_it() {
         let mut h = harness_with(with_codex());
         open(&mut h);
+        h.get_by_role_and_label(Role::Button, "Codex");
         h.event(egui::Event::Text("u".into()));
         h.run();
+        assert!(h.query_by_role_and_label(Role::Button, "Codex").is_none());
         h.get_by_role_and_label(Role::Button, "Opus 5.6, Claude");
         h.get_by_role_and_label(Role::Button, "GPT Luna, Codex");
         h.event(egui::Event::Text("na".into()));
