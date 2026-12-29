@@ -475,12 +475,14 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 .execute([id.0.to_string()])?;
         }
         WriteOp::RestartConversation(id) => {
+            let key = id.0.to_string();
+            park_current(tx, &key, 0, last_seq(tx, &key)?, true)?;
             tx.execute(
                 "UPDATE sessions SET provider_session_id = NULL, instructed_session = NULL,
                     checks_announced = 1, reported_cost_usd = 0, context_tokens_used = 0,
                     handoff_after_seq = 0
                  WHERE id = ?1",
-                [id.0.to_string()],
+                [key],
             )?;
         }
         WriteOp::MarkSent {
@@ -895,6 +897,36 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
     Ok(())
 }
 
+fn last_seq(tx: &Connection, session: &str) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )
+}
+
+/// Puts the session's current conversation, if it has one, among its parked ones.
+fn park_current(
+    tx: &Connection,
+    session: &str,
+    seen_seq: i64,
+    last_seq: i64,
+    replaced: bool,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO parked_conversations (session_id, provider_id,
+            provider_session_id, seen_seq, last_seq, instructed_session, checks_announced,
+            reported_cost_usd, context_tokens_used, context_window_max, sent_model_id,
+            sent_effort, replaced)
+         SELECT id, provider_id, provider_session_id, ?2, ?3, instructed_session,
+            checks_announced, reported_cost_usd, context_tokens_used, context_window_max,
+            sent_model_id, sent_effort, ?4
+         FROM sessions WHERE id = ?1 AND provider_session_id IS NOT NULL",
+        params![session, seen_seq, last_seq, replaced],
+    )?;
+    Ok(())
+}
+
 fn switch_provider(
     tx: &Connection,
     session_id: SessionId,
@@ -916,32 +948,17 @@ fn switch_provider(
     let Some((conversation, pending)) = left else {
         return Ok(());
     };
-    let last: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1",
-        [&id],
-        |r| r.get(0),
-    )?;
+    let last = last_seq(tx, &id)?;
     tx.execute(
         "UPDATE messages SET provider_id = (SELECT provider_id FROM sessions WHERE id = ?1)
          WHERE session_id = ?1 AND provider_id IS NULL",
         [&id],
     )?;
-    if conversation.is_some() {
-        tx.execute(
-            "INSERT OR REPLACE INTO parked_conversations (session_id, provider_id,
-                provider_session_id, seen_seq, last_seq, instructed_session, checks_announced,
-                reported_cost_usd, context_tokens_used, context_window_max, sent_model_id,
-                sent_effort)
-             SELECT id, provider_id, provider_session_id, ?2, ?3, instructed_session,
-                checks_announced, reported_cost_usd, context_tokens_used, context_window_max,
-                sent_model_id, sent_effort
-             FROM sessions WHERE id = ?1",
-            params![id, pending.unwrap_or(last), last],
-        )?;
-    }
+    park_current(tx, &id, pending.unwrap_or(last), last, false)?;
     let returned: Option<i64> = tx
         .query_row(
-            "SELECT seen_seq FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2",
+            "SELECT seen_seq FROM parked_conversations
+             WHERE session_id = ?1 AND provider_id = ?2 AND replaced = 0",
             params![id, target],
             |r| r.get(0),
         )
@@ -955,7 +972,8 @@ fn switch_provider(
     // Without a parked row these subqueries are NULL: a conversation that has not started.
     let parked = |column: &str| {
         format!(
-            "(SELECT {column} FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2)"
+            "(SELECT {column} FROM parked_conversations
+              WHERE session_id = ?1 AND provider_id = ?2 AND replaced = 0)"
         )
     };
     tx.execute(
@@ -991,7 +1009,8 @@ fn switch_provider(
         ],
     )?;
     tx.execute(
-        "DELETE FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2",
+        "DELETE FROM parked_conversations
+         WHERE session_id = ?1 AND provider_id = ?2 AND replaced = 0",
         params![id, target],
     )?;
     Ok(())
@@ -1375,8 +1394,8 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             "INSERT OR IGNORE INTO parked_conversations (session_id, provider_id,
                 provider_session_id, seen_seq, last_seq, instructed_session, checks_announced,
                 reported_cost_usd, context_tokens_used, context_window_max, sent_model_id,
-                sent_effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                sent_effort, replaced)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 p.session_id.0.to_string(),
                 schema::provider_str(p.provider_id),
@@ -1390,6 +1409,7 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 to_i64(p.context_window_max),
                 p.sent_model_id,
                 schema::effort_str(p.sent_effort),
+                p.replaced,
             ],
         )?;
     }

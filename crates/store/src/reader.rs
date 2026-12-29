@@ -432,9 +432,9 @@ fn parked(conn: &Connection, session: Option<&str>) -> Result<Vec<ParkedConversa
     let mut stmt = conn.prepare(
         "SELECT session_id, provider_id, provider_session_id, seen_seq, last_seq,
                 instructed_session, checks_announced, reported_cost_usd, context_tokens_used,
-                context_window_max, sent_model_id, sent_effort
+                context_window_max, sent_model_id, sent_effort, replaced
          FROM parked_conversations WHERE ?1 IS NULL OR session_id = ?1
-         ORDER BY session_id, provider_id",
+         ORDER BY session_id, provider_id, replaced DESC, rowid",
     )?;
     let rows = stmt.query_map([session], |r| {
         Ok(ParkedConversation {
@@ -450,6 +450,7 @@ fn parked(conn: &Connection, session: Option<&str>) -> Result<Vec<ParkedConversa
             context_window_max: to_u64(r.get(9)?),
             sent_model_id: r.get(10)?,
             sent_effort: schema::parse_effort(11, &r.get::<_, String>(11)?)?,
+            replaced: r.get(12)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

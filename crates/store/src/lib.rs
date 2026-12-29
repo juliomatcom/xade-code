@@ -58,6 +58,10 @@ pub struct ParkedConversation {
     pub context_window_max: u64,
     pub sent_model_id: String,
     pub sent_effort: Effort,
+    /// It could not be resumed and a new one took its place. Never resumed again: kept because it
+    /// may still exist, so that an import skips it and erasing the session or messages reaches it.
+    #[serde(default)]
+    pub replaced: bool,
 }
 
 /// Which conversations a session has besides its current one, and what that one still misses.

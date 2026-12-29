@@ -4822,6 +4822,32 @@ async fn an_import_never_copies_a_conversation_left_in_another_provider() {
     assert_ne!(index["someone-elses"].id, id);
 }
 
+/// It may still exist: only its session knows that it is an old copy of it.
+#[tokio::test]
+async fn a_replaced_conversation_stays_its_sessions_own() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
+    claude.exit_before_output.store(1, Ordering::SeqCst);
+    send(&mut h, id, "third question").await;
+    *claude.import.lock().unwrap() = vec![imported("fake-session", &h.cwd, "first question")];
+    assert_eq!(import_count(&mut h, 2).await, 0);
+    let index = h.reader.import_index(ProviderId::Claude).await.unwrap();
+    assert_eq!(index["fake-session"].id, id);
+
+    // Coming back once more resumes the new one, not the old one.
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    let (row, _) = stored(&h, id).await;
+    assert_eq!(row.provider_session_id.as_deref(), Some("fake-session-2"));
+
+    h.tx.send(ManagerCmd::DeleteSession { session_id: id })
+        .unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::SessionDeleted { .. }))
+        .await;
+    let deleted = claude.deleted.lock().unwrap().clone();
+    assert_eq!(deleted, ["fake-session", "fake-session-2"]);
+}
+
 #[tokio::test]
 async fn deleting_a_session_deletes_its_conversation_in_every_provider() {
     let dir = tempfile::tempdir().unwrap();

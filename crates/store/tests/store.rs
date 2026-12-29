@@ -3721,4 +3721,22 @@ fn a_conversation_that_cannot_resume_starts_over_with_everything() {
     let (s, _, conv) = state(&fx, id);
     assert_eq!(s.provider_session_id, None);
     assert_eq!(conv.handoff_after, Some(0));
+    assert!(conv.parked[0].replaced);
+
+    // Leaving and coming back takes the new one; the old one stays beside it, backups included.
+    started(&fx, id, "c2");
+    switch(&fx, id, ProviderId::Codex);
+    state(&fx, id);
+    let backup = block_on(fx.reader.export_backup()).unwrap();
+    let kept: Vec<_> = backup
+        .parked
+        .iter()
+        .map(|p| (p.provider_session_id.as_str(), p.replaced))
+        .collect();
+    assert_eq!(kept, [("c1", true), ("c2", false)]);
+    switch(&fx, id, ProviderId::Claude);
+    let (s, _, conv) = state(&fx, id);
+    assert_eq!(s.provider_session_id.as_deref(), Some("c2"));
+    assert_eq!(conv.parked.len(), 1);
+    assert_eq!(conv.parked[0].provider_session_id, "c1");
 }

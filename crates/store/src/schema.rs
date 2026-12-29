@@ -21,9 +21,10 @@ const MIGRATIONS: &[&str] = &[
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
-/// The conversations a session left in other providers, one per provider, and how far the current
-/// one is behind: `handoff_after_seq` is the last message it knows until it answers the hand-off
-/// of the later ones (0: it knows none), `NULL` when it is up to date.
+/// The conversations a session left in other providers, one per provider (besides those `replaced`
+/// by a new one, never resumed again), and how far the current one is behind: `handoff_after_seq`
+/// is the last message it knows until it answers the hand-off of the later ones (0: it knows
+/// none), `NULL` when it is up to date.
 const V19: &str = "
 CREATE TABLE parked_conversations (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -38,10 +39,12 @@ CREATE TABLE parked_conversations (
     context_window_max INTEGER NOT NULL,
     sent_model_id TEXT NOT NULL,
     sent_effort TEXT NOT NULL,
-    PRIMARY KEY (session_id, provider_id)
+    replaced INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (provider_id, provider_session_id)
 );
-CREATE UNIQUE INDEX parked_provider_session
-    ON parked_conversations(provider_id, provider_session_id);
+CREATE UNIQUE INDEX parked_session_provider
+    ON parked_conversations(session_id, provider_id) WHERE replaced = 0;
+CREATE INDEX parked_session ON parked_conversations(session_id);
 ALTER TABLE sessions ADD COLUMN handoff_after_seq INTEGER;
 ";
 

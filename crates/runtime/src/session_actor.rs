@@ -1546,7 +1546,8 @@ impl Actor {
                     }
                 }
                 if self.session.provider_session_id.as_deref() != Some(provider_session_id) {
-                    // The provider keeps the old one: the failure may not have meant it was gone.
+                    // The provider keeps the old one, and so does the store as this session's: the
+                    // failure may not have meant it was gone.
                     if self.abandoned.take().is_some() {
                         self.write(WriteOp::RestartConversation(self.session.id));
                     }
