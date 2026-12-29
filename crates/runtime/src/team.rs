@@ -221,6 +221,7 @@ impl TeamStore {
             id: TeamId::new(),
             name: format!("{} copy", original.name),
             members: members_override.unwrap_or(original.members),
+            style: original.style,
         };
         validate_team(&team)?;
         let folder = self.teams_dir.join(team_dir_name(&team.name, team.id));
@@ -393,6 +394,7 @@ mod tests {
                 lead: false,
                 role: String::new(),
             }],
+            style: None,
         }
     }
 
@@ -494,7 +496,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = TeamStore::new(root.path());
         let memory = MemoryStore::new(root.path().join("memory"));
-        let source = store.save(&team("QA")).unwrap();
+        let mut source_team = team("QA");
+        source_team.style = Some(xade_core::TeamStyle::PlanTogetherFirst);
+        let source = store.save(&source_team).unwrap();
         store
             .write_instructions(source.id, "@opus-1 leads", None)
             .unwrap();
@@ -504,6 +508,7 @@ mod tests {
         assert_ne!(copy.id, source.id);
         assert_eq!(copy.name, "QA copy");
         assert_eq!(copy.members, source.members);
+        assert_eq!(copy.style, source.style);
         assert_eq!(store.read_instructions(copy.id).unwrap().0, "@opus-1 leads");
         let entries = |team: &SavedTeam| {
             memory

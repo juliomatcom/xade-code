@@ -876,6 +876,7 @@ mod tests {
                     team_id: None,
                     archived: false,
                     roles: Vec::new(),
+                    style: None,
                 },
                 members: vec![m],
             })

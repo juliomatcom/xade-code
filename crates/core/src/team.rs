@@ -14,6 +14,58 @@ pub const LEAD_ROLE: &str = "Lead";
 pub const BUILT_IN_ROLES: [&str; 5] = ["Lead", "Planner", "Builder", "Reviewer", "Researcher"];
 pub const MAX_ROLE_LEN: usize = 40;
 
+/// How a team works together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamStyle {
+    LeadDirects,
+    PlanTogetherFirst,
+    OpenDiscussion,
+}
+
+impl TeamStyle {
+    pub const ALL: [TeamStyle; 3] = [
+        TeamStyle::LeadDirects,
+        TeamStyle::PlanTogetherFirst,
+        TeamStyle::OpenDiscussion,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TeamStyle::LeadDirects => "lead_directs",
+            TeamStyle::PlanTogetherFirst => "plan_together_first",
+            TeamStyle::OpenDiscussion => "open_discussion",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "lead_directs" => Some(TeamStyle::LeadDirects),
+            "plan_together_first" => Some(TeamStyle::PlanTogetherFirst),
+            "open_discussion" => Some(TeamStyle::OpenDiscussion),
+            _ => None,
+        }
+    }
+}
+
+/// The style a chat really gets: styles that need a Lead disappear without one.
+pub fn resolve_style(style: Option<TeamStyle>, has_lead: bool) -> Option<TeamStyle> {
+    match style {
+        None => has_lead.then_some(TeamStyle::LeadDirects),
+        Some(TeamStyle::OpenDiscussion) => Some(TeamStyle::OpenDiscussion),
+        Some(style) => has_lead.then_some(style),
+    }
+}
+
+/// Reads a stored style leniently: an unknown value becomes `None`.
+pub(crate) fn lenient_style<'de, D>(deserializer: D) -> Result<Option<TeamStyle>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.as_deref().and_then(TeamStyle::from_key))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTeamMember {
     pub provider_id: ProviderId,
@@ -105,19 +157,43 @@ fn builtin_role(role: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// The Lead rule replacing rule 2 of the shared team preamble.
-pub fn lead_rule(leader: &str) -> String {
-    format!(
-        "This team has a Lead: @{leader}. To message the Lead, wrap the text in <broadcast to=\"@{leader}\">...</broadcast>. Only the Lead messages other teammates, always by name: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). A message from anyone else goes to the Lead, whatever name it has. A message from the Lead that names no teammate is not delivered. Everyone can still answer the user in normal text. Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
-    )
+pub fn lead_rule(leader: &str, open: bool) -> String {
+    if open {
+        format!(
+            "This team has a Lead: @{leader}. To message the Lead, wrap the text in <broadcast to=\"@{leader}\">...</broadcast>. You can also message other teammates by name: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). A message that names no teammate goes only to the Lead. A message from the Lead that names no teammate is not delivered. Everyone can still answer the user in normal text. Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
+        )
+    } else {
+        format!(
+            "This team has a Lead: @{leader}. To message the Lead, wrap the text in <broadcast to=\"@{leader}\">...</broadcast>. Only the Lead messages other teammates, always by name: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). A message from anyone else goes to the Lead, whatever name it has. A message from the Lead that names no teammate is not delivered. Everyone can still answer the user in normal text. Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
+        )
+    }
 }
 
-/// The roles block appended to the shared team preamble; `None` when no member has a role.
-pub fn format_team_roles(roles: &[MemberRole]) -> Option<String> {
+fn style_line(style: TeamStyle) -> &'static str {
+    match style {
+        TeamStyle::LeadDirects => {
+            "How this team works: the Lead directs. Everyone else waits for a task from the Lead, or for the user to ask them directly, and reports the result to the Lead."
+        }
+        TeamStyle::PlanTogetherFirst => {
+            "How this team works: plan first. The Lead agrees on a plan with the Planner and Reviewer, if the team has them, before any Builder starts. Builders wait for the Lead's go-ahead, or for the user to ask them directly."
+        }
+        TeamStyle::OpenDiscussion => {
+            "How this team works: open discussion. Nobody waits for a turn: share ideas, question each other's, and stop when you have nothing new to add."
+        }
+    }
+}
+
+/// The roles block appended to the shared team preamble; `None` when there are no roles and no
+/// style.
+pub fn format_team_roles(roles: &[MemberRole], style: Option<TeamStyle>) -> Option<String> {
     let present: Vec<&MemberRole> = roles.iter().filter(|r| !r.role.trim().is_empty()).collect();
-    if present.is_empty() {
+    if present.is_empty() && style.is_none() {
         return None;
     }
     let mut lines = vec!["[Team Roles]".to_string()];
+    if let Some(style) = style {
+        lines.push(style_line(style).to_string());
+    }
     let mut builders = 0;
     for member in present {
         let role = member.role.trim();
@@ -246,6 +322,13 @@ pub struct SavedTeam {
     pub name: String,
     /// In roster order, which decides each member's handle.
     pub members: Vec<SavedTeamMember>,
+    /// The user's raw style choice, kept even without a Lead.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_style"
+    )]
+    pub style: Option<TeamStyle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -458,6 +541,7 @@ mod tests {
                     role: String::new(),
                 })
                 .collect(),
+            style: None,
         }
     }
 
@@ -666,7 +750,7 @@ mod tests {
 
     #[test]
     fn roles_block_lists_builtins_customs_and_builder_note() {
-        assert_eq!(format_team_roles(&[]), None);
+        assert_eq!(format_team_roles(&[], None), None);
         let roles = vec![
             MemberRole {
                 handle: "neon".into(),
@@ -682,7 +766,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            format_team_roles(&roles).unwrap(),
+            format_team_roles(&roles, None).unwrap(),
             "[Team Roles]\n\
              - @neon: Lead. Splits the work into clear tasks, decides open questions, and checks the result before reporting to the user.\n\
              - @opus: Reviewer. Checks plans and finished work for bugs, regressions and missing tests, and reports what must change.\n\
@@ -700,17 +784,20 @@ mod tests {
                 role: "Builder".into(),
             },
         ];
-        let block = format_team_roles(&two_builders).unwrap();
+        let block = format_team_roles(&two_builders, None).unwrap();
         assert!(block.contains(
             "Builders share one folder: each changes only the files of its own task.\nThe user's messages"
         ));
-        let one = format_team_roles(&two_builders[..1]).unwrap();
+        let one = format_team_roles(&two_builders[..1], None).unwrap();
         assert!(!one.contains("Builders share"));
         assert_eq!(
-            format_team_roles(&[MemberRole {
-                handle: "p".into(),
-                role: "Planner".into()
-            }])
+            format_team_roles(
+                &[MemberRole {
+                    handle: "p".into(),
+                    role: "Planner".into()
+                }],
+                None
+            )
             .unwrap()
             .lines()
             .nth(1),
@@ -719,10 +806,13 @@ mod tests {
             )
         );
         assert_eq!(
-            format_team_roles(&[MemberRole {
-                handle: "r".into(),
-                role: "Researcher".into()
-            }])
+            format_team_roles(
+                &[MemberRole {
+                    handle: "r".into(),
+                    role: "Researcher".into()
+                }],
+                None
+            )
             .unwrap()
             .lines()
             .nth(1),
@@ -760,6 +850,123 @@ mod tests {
             [("ghost".to_string(), None)]
         );
         assert_eq!(unknown_handles("`@ghost", &handles), []);
+    }
+
+    #[test]
+    fn team_styles_have_keys_and_resolve_with_a_lead() {
+        assert_eq!(
+            TeamStyle::ALL,
+            [
+                TeamStyle::LeadDirects,
+                TeamStyle::PlanTogetherFirst,
+                TeamStyle::OpenDiscussion
+            ]
+        );
+        for style in TeamStyle::ALL {
+            assert_eq!(TeamStyle::from_key(style.key()), Some(style));
+        }
+        assert_eq!(TeamStyle::from_key("mystery"), None);
+        use TeamStyle::{LeadDirects, OpenDiscussion, PlanTogetherFirst};
+        assert_eq!(resolve_style(None, true), Some(LeadDirects));
+        assert_eq!(resolve_style(None, false), None);
+        assert_eq!(resolve_style(Some(LeadDirects), true), Some(LeadDirects));
+        assert_eq!(resolve_style(Some(LeadDirects), false), None);
+        assert_eq!(
+            resolve_style(Some(PlanTogetherFirst), true),
+            Some(PlanTogetherFirst)
+        );
+        assert_eq!(resolve_style(Some(PlanTogetherFirst), false), None);
+        assert_eq!(
+            resolve_style(Some(OpenDiscussion), true),
+            Some(OpenDiscussion)
+        );
+        assert_eq!(
+            resolve_style(Some(OpenDiscussion), false),
+            Some(OpenDiscussion)
+        );
+    }
+
+    #[test]
+    fn styles_add_a_line_to_the_roles_block_and_open_rules() {
+        let roles = vec![
+            MemberRole {
+                handle: "neon".into(),
+                role: "Lead".into(),
+            },
+            MemberRole {
+                handle: "opus".into(),
+                role: "Reviewer".into(),
+            },
+        ];
+        for (style, line) in [
+            (
+                TeamStyle::LeadDirects,
+                "How this team works: the Lead directs. Everyone else waits for a task from the Lead, or for the user to ask them directly, and reports the result to the Lead.",
+            ),
+            (
+                TeamStyle::PlanTogetherFirst,
+                "How this team works: plan first. The Lead agrees on a plan with the Planner and Reviewer, if the team has them, before any Builder starts. Builders wait for the Lead's go-ahead, or for the user to ask them directly.",
+            ),
+            (
+                TeamStyle::OpenDiscussion,
+                "How this team works: open discussion. Nobody waits for a turn: share ideas, question each other's, and stop when you have nothing new to add.",
+            ),
+        ] {
+            let block = format_team_roles(&roles, Some(style)).unwrap();
+            let lines: Vec<&str> = block.lines().collect();
+            assert_eq!(lines[0], "[Team Roles]");
+            assert_eq!(lines[1], line);
+            assert_eq!(lines[2], "- @neon: Lead. Splits the work into clear tasks, decides open questions, and checks the result before reporting to the user.");
+            assert_eq!(lines[3], "- @opus: Reviewer. Checks plans and finished work for bugs, regressions and missing tests, and reports what must change.");
+            assert_eq!(
+                format_team_roles(&roles, None).unwrap(),
+                "[Team Roles]\n\
+                 - @neon: Lead. Splits the work into clear tasks, decides open questions, and checks the result before reporting to the user.\n\
+                 - @opus: Reviewer. Checks plans and finished work for bugs, regressions and missing tests, and reports what must change.\n\
+                 The user's messages and the team's own instructions win over these roles.\n\
+                 [End Team Roles]"
+            );
+        }
+        assert_eq!(
+            format_team_roles(&[], Some(TeamStyle::OpenDiscussion)).unwrap(),
+            "[Team Roles]\n\
+             How this team works: open discussion. Nobody waits for a turn: share ideas, question each other's, and stop when you have nothing new to add.\n\
+             The user's messages and the team's own instructions win over these roles.\n\
+             [End Team Roles]"
+        );
+        assert_eq!(format_team_roles(&[], None), None);
+
+        let closed = lead_rule("neon", false);
+        assert!(closed.contains("Only the Lead messages other teammates"));
+        let open = lead_rule("neon", true);
+        assert_eq!(
+            open,
+            "This team has a Lead: @neon. To message the Lead, wrap the text in <broadcast to=\"@neon\">...</broadcast>. You can also message other teammates by name: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). A message that names no teammate goes only to the Lead. A message from the Lead that names no teammate is not delivered. Everyone can still answer the user in normal text. Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
+        );
+    }
+
+    #[test]
+    fn team_style_json_is_omitted_when_none_and_lenient_when_unknown() {
+        let plain = team("Review", &["m"]);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("\"style\""), "{json}");
+        assert!(serde_json::from_str::<SavedTeam>(&json)
+            .unwrap()
+            .style
+            .is_none());
+
+        let mut styled = plain.clone();
+        styled.style = Some(TeamStyle::PlanTogetherFirst);
+        let json = serde_json::to_string(&styled).unwrap();
+        assert!(json.contains("\"style\":\"plan_together_first\""), "{json}");
+        assert_eq!(serde_json::from_str::<SavedTeam>(&json).unwrap(), styled);
+
+        let unknown = "{\"id\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"name\":\"n\",\
+             \"members\":[{\"provider_id\":\"claude\",\"model_id\":\"m\"}],\
+             \"style\":\"something_new\"}";
+        let read: SavedTeam = serde_json::from_str(unknown).unwrap();
+        assert_eq!(read.name, "n");
+        assert_eq!(read.style, None);
     }
 
     #[test]

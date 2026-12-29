@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
-    TeamMessageKind, TurnModel, UsageTotals, Workspace, WorkspaceId,
+    TeamMessageKind, TeamStyle, TurnModel, UsageTotals, Workspace, WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -578,7 +578,7 @@ fn load_session(conn: &Connection, id: SessionId) -> Result<(Session, Vec<Messag
 }
 
 const MULTI_COLS: &str = "id, workspace_id, title, preview_snippet, created_at, updated_at, \
-    team_id, archived, roles";
+    team_id, archived, roles, style";
 
 fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
     Ok(MultiSession {
@@ -596,6 +596,11 @@ fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
             .get::<_, Option<String>>(8)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
+        // An unknown style reads as none.
+        style: r
+            .get::<_, Option<String>>(9)?
+            .as_deref()
+            .and_then(TeamStyle::from_key),
     })
 }
 

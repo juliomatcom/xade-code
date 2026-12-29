@@ -50,9 +50,9 @@ pub use schedule::{
 };
 pub use team::{
     clean_role, format_team_instructions, format_team_roles, join_team_instructions, lead_rule,
-    role_snapshot, split_team_instructions, unknown_handles, validate_team, SavedTeam,
-    SavedTeamMember, TeamInstructions, TeamValidationError, BUILT_IN_ROLES, LEAD_ROLE,
-    MAX_ROLE_LEN,
+    resolve_style, role_snapshot, split_team_instructions, unknown_handles, validate_team,
+    SavedTeam, SavedTeamMember, TeamInstructions, TeamStyle, TeamValidationError, BUILT_IN_ROLES,
+    LEAD_ROLE, MAX_ROLE_LEN,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
 pub use tools::{

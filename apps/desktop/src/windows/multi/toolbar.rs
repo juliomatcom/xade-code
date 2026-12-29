@@ -195,6 +195,7 @@ pub(super) fn team_controls(
                     id: team.id,
                     name: team.name.clone(),
                     members: roster.clone(),
+                    style: vm.saved_style,
                 }));
                 sent = Some(roster.clone());
                 ui.close();
@@ -261,6 +262,7 @@ pub(super) fn team_controls(
             id: TeamId::new(),
             name: name.trim().to_string(),
             members: teams::live_roster(&vm.member_ids, members, None, &vm.multi.roles),
+            style: vm.multi.style,
         };
         let team_id = team.id;
         let _ = env.cmd_tx.send(ManagerCmd::SaveTeam(team));

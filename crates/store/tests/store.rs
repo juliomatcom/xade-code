@@ -635,6 +635,7 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
         "DROP TABLE check_runs; DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE multi_sessions DROP COLUMN style;
          ALTER TABLE team_messages DROP COLUMN requested;
          PRAGMA user_version = 16;",
     )
@@ -674,6 +675,7 @@ fn check_runs_branch_migration_and_round_trip() {
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE multi_sessions DROP COLUMN style;
          ALTER TABLE team_messages DROP COLUMN requested;
          CREATE TABLE check_runs (
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1881,6 +1883,7 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
         team_id: Some(xade_core::TeamId::new()),
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let saved_team = multi.team_id;
     let mut m1 = session(f.ws, "opus-1", now);
@@ -2153,6 +2156,7 @@ fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
         team_id: None,
         archived: false,
         roles: roles.clone(),
+        style: None,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2242,6 +2246,7 @@ fn empty_roles_and_requested_are_stored_as_null() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2283,6 +2288,61 @@ fn empty_roles_and_requested_are_stored_as_null() {
 }
 
 #[test]
+fn team_style_round_trips_and_unknown_text_reads_as_none() {
+    use xade_core::{MultiSession, MultiSessionId, TeamStyle};
+
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mid = MultiSessionId::new();
+    let multi = MultiSession {
+        id: mid,
+        workspace_id: f.ws,
+        title: "Styled Team".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+        roles: Vec::new(),
+        style: Some(TeamStyle::PlanTogetherFirst),
+    };
+    let mut member = session(f.ws, "opus-1", now);
+    member.multi_session_id = Some(mid);
+    member.agent_handle = Some("opus-1".into());
+    f.writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+
+    let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::PlanTogetherFirst));
+    let backup = block_on(f.reader.export_backup()).unwrap();
+    assert_eq!(
+        backup.multi_sessions[0].style,
+        Some(TeamStyle::PlanTogetherFirst)
+    );
+
+    let dest = Fixture::new();
+    import_backup(&dest, &backup).unwrap();
+    dest.writer.flush().unwrap();
+    let got = block_on(dest.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(got.multi.style, Some(TeamStyle::PlanTogetherFirst));
+
+    let conn = rusqlite::Connection::open(&dest.path).unwrap();
+    conn.execute(
+        "UPDATE multi_sessions SET style = 'mystery' WHERE id = ?1",
+        [mid.0.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let got = block_on(dest.reader.load_multi_session(mid)).unwrap();
+    assert_eq!(got.multi.style, None);
+}
+
+#[test]
 fn steered_broadcast_delivery_round_trips() {
     use xade_core::{MultiSession, MultiSessionId, TeamMessage, TeamMessageKind};
 
@@ -2299,6 +2359,7 @@ fn steered_broadcast_delivery_round_trips() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2351,6 +2412,7 @@ fn update_team_message_delivery_persists_steered_broadcast() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2418,6 +2480,7 @@ fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2514,6 +2577,7 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2962,6 +3026,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;
+         ALTER TABLE multi_sessions DROP COLUMN style;
          ALTER TABLE team_messages DROP COLUMN requested;
          PRAGMA user_version = 9;",
     )
@@ -3164,6 +3229,7 @@ fn archived_sessions_and_multi_sessions_hide_from_listings_but_stay_searchable()
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     f.writer
         .send(WriteOp::InsertMultiSession {

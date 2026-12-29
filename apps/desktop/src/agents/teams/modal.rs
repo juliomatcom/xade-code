@@ -8,9 +8,9 @@ use egui::RichText;
 use xade_core::memory::MAX_SCOPE_BYTES;
 use xade_core::{
     clean_role, format_team_instructions, format_team_roles, join_team_instructions, lead_rule,
-    role_snapshot, split_team_instructions, unknown_handles, validate_team, Effort, MemberRole,
-    MemoryScope, SavedTeam, SavedTeamMember, TeamId, TeamInstructions, WorkspaceId, BUILT_IN_ROLES,
-    LEAD_ROLE,
+    resolve_style, role_snapshot, split_team_instructions, unknown_handles, validate_team, Effort,
+    MemberRole, MemoryScope, SavedTeam, SavedTeamMember, TeamId, TeamInstructions, TeamStyle,
+    WorkspaceId, BUILT_IN_ROLES, LEAD_ROLE,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
@@ -24,10 +24,13 @@ use crate::ui::icons;
 use crate::ui::loading;
 use crate::windows::multi::modal::{self, Columns, MemberFields};
 
+mod flow;
 mod state;
+mod templates;
 #[cfg(test)]
 mod tests;
 mod view;
 
 pub use state::*;
+use templates::Template;
 pub use view::*;

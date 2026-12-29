@@ -9,7 +9,7 @@ use egui_commonmark::CommonMarkCache;
 use xade_core::{
     parse_user_target, split_broadcast_segments, Effort, MultiSession, MultiSessionId, ProviderId,
     Role, SavedTeam, SavedTeamMember, SessionId, SessionStatus, TeamId, TeamMessage,
-    TeamMessageKind, TextSegment,
+    TeamMessageKind, TeamStyle, TextSegment,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
@@ -89,6 +89,8 @@ pub struct MultiSessionVm {
     /// That team's roster as last saved, kept with it by `App::sync_team_links`; empty for a
     /// one-off.
     pub saved_roster: Vec<SavedTeamMember>,
+    /// That team's raw style as last saved, kept beside `saved_roster`.
+    pub saved_style: Option<TeamStyle>,
     /// The roster this window asked the team to save, until the team reports it saved.
     pub save_sent: Option<Vec<SavedTeamMember>>,
     /// When the team confirmed that save; the header says so for `TEAM_SAVED_FOR`.
@@ -199,6 +201,7 @@ impl MultiSessionVm {
             sticky_to_initialized: false,
             saved_team: None,
             saved_roster: Vec::new(),
+            saved_style: None,
             save_sent: None,
             team_saved_at: None,
             naming_team: None,

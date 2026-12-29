@@ -70,6 +70,42 @@ pub struct Strings {
     pub teams_role_researcher: &'static str,
     /// Muted hint under the members list when roles exist but none is Lead.
     pub teams_no_lead_hint: &'static str,
+    /// Team style name: Lead directs.
+    pub teams_style_lead_directs: &'static str,
+    /// Team style name: Plan together first.
+    pub teams_style_plan_first: &'static str,
+    /// Team style name: Open discussion.
+    pub teams_style_open_discussion: &'static str,
+    /// One-line meaning of Lead directs.
+    pub teams_style_lead_directs_hint: &'static str,
+    /// One-line meaning of Plan together first.
+    pub teams_style_plan_first_hint: &'static str,
+    /// One-line meaning of Open discussion.
+    pub teams_style_open_discussion_hint: &'static str,
+    /// Hint when a saved style needs a Lead and the team has none.
+    pub teams_style_needs_lead: &'static str,
+    /// Template name: Lead + Builder.
+    pub teams_template_lead_builder: &'static str,
+    /// Template name: Lead + Reviewer + Builder.
+    pub teams_template_lead_reviewer_builder: &'static str,
+    /// Template name: Parallel Builders.
+    pub teams_template_parallel_builders: &'static str,
+    /// Template name: Brainstorm.
+    pub teams_template_brainstorm: &'static str,
+    /// Template name: Blank.
+    pub teams_template_blank: &'static str,
+    /// One-line description of the Lead + Builder template.
+    pub teams_template_lead_builder_hint: &'static str,
+    /// One-line description of the Lead + Reviewer + Builder template.
+    pub teams_template_lead_reviewer_builder_hint: &'static str,
+    /// One-line description of the Parallel Builders template.
+    pub teams_template_parallel_builders_hint: &'static str,
+    /// One-line description of the Brainstorm template.
+    pub teams_template_brainstorm_hint: &'static str,
+    /// One-line description of the Blank template.
+    pub teams_template_blank_hint: &'static str,
+    /// Grouped flow chip label, with the role and how many it stands for.
+    pub teams_role_group: fn(&str, usize) -> String,
     /// Accessible name of a roster row's duplicate button, with the row's handle.
     pub teams_duplicate: fn(&str) -> String,
     /// Button that retries loading the team.
@@ -378,6 +414,24 @@ pub const EN: Strings = Strings {
     teams_role_reviewer: "Reviewer",
     teams_role_researcher: "Researcher",
     teams_no_lead_hint: "Tip: give one member the Lead role so teammates report to it.",
+    teams_style_lead_directs: "Lead directs",
+    teams_style_plan_first: "Plan together first",
+    teams_style_open_discussion: "Open discussion",
+    teams_style_lead_directs_hint: "The Lead hands out the work; everyone reports to it.",
+    teams_style_plan_first_hint: "Lead, Planner and Reviewer agree on a plan before Builders start.",
+    teams_style_open_discussion_hint: "Everyone can talk to everyone.",
+    teams_style_needs_lead: "Needs a Lead. Until then everyone can message everyone.",
+    teams_template_lead_builder: "Lead + Builder",
+    teams_template_lead_reviewer_builder: "Lead + Reviewer + Builder",
+    teams_template_parallel_builders: "Parallel Builders",
+    teams_template_brainstorm: "Brainstorm",
+    teams_template_blank: "Blank",
+    teams_template_lead_builder_hint: "A Lead plans and hands work to one Builder.",
+    teams_template_lead_reviewer_builder_hint: "Plan together first, then one Builder implements.",
+    teams_template_parallel_builders_hint: "One Lead hands work to two Builders.",
+    teams_template_brainstorm_hint: "Everyone shares ideas with no Lead.",
+    teams_template_blank_hint: "Start from scratch with two models.",
+    teams_role_group: |role, n| format!("{role} \u{00d7}{n}"),
     teams_duplicate: |handle| format!("Duplicate @{handle}"),
     teams_retry: "Retry",
     teams_loading: "Loading the team",

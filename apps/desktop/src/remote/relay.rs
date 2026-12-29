@@ -2972,6 +2972,7 @@ mod tests {
             id: TeamId::new(),
             name: "pair".into(),
             members: vec![member("opus"), member("sonnet")],
+            style: None,
         };
         let launch = super::super::Launch {
             workspaces: vec![xade_core::Workspace {
@@ -3148,6 +3149,7 @@ mod tests {
             team_id: Some(l.team),
             archived: false,
             roles: Vec::new(),
+            style: None,
         };
         let mid = multi.id;
         let out = l.relay.on_event(event(AppEventKind::MultiCreated {
@@ -5687,6 +5689,7 @@ mod tests {
             team_id: None,
             archived: false,
             roles: Vec::new(),
+            style: None,
         };
         let mut member = created_session(ws, ProviderId::Claude);
         member.multi_session_id = Some(mid);

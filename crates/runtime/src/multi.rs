@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use tokio::sync::{watch, OnceCell};
 use xade_core::{
     format_team_roles, lead_rule, Delivery, MemberRole, MultiSession, MultiSessionId, ProviderId,
-    SessionId, SessionStatus, UsageTotals, LEAD_ROLE,
+    SessionId, SessionStatus, TeamStyle, UsageTotals, LEAD_ROLE,
 };
 
 use crate::turn_files::Snapshot;
@@ -224,6 +224,7 @@ pub(crate) fn team_preamble(
     scratchpad: Option<&Path>,
     steer: bool,
     roles: &[MemberRole],
+    style: Option<TeamStyle>,
 ) -> String {
     let members = roster
         .iter()
@@ -259,11 +260,12 @@ pub(crate) fn team_preamble(
         .iter()
         .find(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE))
         .map(|r| r.handle.as_str());
+    let open = style == Some(TeamStyle::OpenDiscussion);
     let rule_two = match lead {
-        Some(lead) => format!("2. {}", lead_rule(lead)),
+        Some(lead) => format!("2. {}", lead_rule(lead, open)),
         None => "2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one.".to_string(),
     };
-    let roles_block = format_team_roles(roles)
+    let roles_block = format_team_roles(roles, style)
         .map(|block| format!("\n\n{block}"))
         .unwrap_or_default();
     format!(
@@ -299,6 +301,7 @@ pub(crate) fn format_broadcast_prompt(
     steer_enabled: bool,
     lead: Option<&str>,
     recipient_is_lead: bool,
+    open: bool,
 ) -> (String, String, String) {
     let mut unique_senders: Vec<&str> = Vec::new();
     let mut digests: Vec<&str> = Vec::new();
@@ -375,7 +378,13 @@ pub(crate) fn format_broadcast_prompt(
             "message teammates by name with <broadcast to=\"@handle\">...</broadcast>".to_string()
         }
         Some(lead) => {
-            format!("message the Lead with <broadcast to=\"@{lead}\">...</broadcast>")
+            if open {
+                format!(
+                    "message the Lead with <broadcast to=\"@{lead}\">...</broadcast>, or another teammate by name with <broadcast to=\"@handle\">...</broadcast>"
+                )
+            } else {
+                format!("message the Lead with <broadcast to=\"@{lead}\">...</broadcast>")
+            }
         }
     };
     let header = if steered {
@@ -415,8 +424,8 @@ mod tests {
              5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.\n\
              6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
              [End Team Session Instructions]";
-        assert_eq!(team_preamble(&roster, None, false, &[]), expected);
-        let steered = team_preamble(&roster, None, true, &[]);
+        assert_eq!(team_preamble(&roster, None, false, &[], None), expected);
+        let steered = team_preamble(&roster, None, true, &[], None);
         assert!(steered.contains("Exception: <broadcast to=\"@handle\" steer=\"true\">"));
         assert!(steered.contains("never for reports, reviews, hand-offs or acknowledgments."));
 
@@ -431,19 +440,19 @@ mod tests {
         }];
         let main_prompt = "[Team broadcast | status: @opus-1 working | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>]\n\nBroadcast from @opus-1 (whole team):\nhello";
         let (sender, display, prompt) =
-            format_broadcast_prompt(&batch, "@opus-1 working", false, false, None, false);
+            format_broadcast_prompt(&batch, "@opus-1 working", false, false, None, false, false);
         assert_eq!(sender, "opus-1");
         assert_eq!(display, "hello");
         assert_eq!(prompt, main_prompt);
 
         let clause = "; add steer=\"true\" to a directed one only to stop or correct a teammate's work in progress";
         let (_, _, enabled) =
-            format_broadcast_prompt(&batch, "@opus-1 working", false, true, None, false);
+            format_broadcast_prompt(&batch, "@opus-1 working", false, true, None, false, false);
         assert!(enabled.starts_with(&format!(
             "[Team broadcast | status: @opus-1 working | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>{clause}]\n\n"
         )));
         let (_, _, steered_prompt) =
-            format_broadcast_prompt(&batch, "@opus-1 working", true, true, None, false);
+            format_broadcast_prompt(&batch, "@opus-1 working", true, true, None, false, false);
         assert!(steered_prompt.starts_with(&format!(
             "[Team steer | status: @opus-1 working | sent while you are working: adjust the current work, do not restart it | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>{clause}]\n\n"
         )));
@@ -473,21 +482,21 @@ mod tests {
                 role: "Builder".into(),
             },
         ];
-        let with_lead = team_preamble(&roster, None, false, &roles);
-        let lead_rule = xade_core::lead_rule("opus-1");
+        let with_lead = team_preamble(&roster, None, false, &roles, None);
+        let lead_rule = xade_core::lead_rule("opus-1", false);
         assert!(with_lead.contains(&format!("2. {lead_rule}\n3. Only use")));
         assert!(with_lead.ends_with(&format!(
             "[End Team Session Instructions]\n\n{}",
-            xade_core::format_team_roles(&roles).unwrap()
+            xade_core::format_team_roles(&roles, None).unwrap()
         )));
-        let no_roles = team_preamble(&roster, None, false, &[]);
+        let no_roles = team_preamble(&roster, None, false, &[], None);
         assert!(!no_roles.contains("[Team Roles]"));
         assert!(no_roles.contains("2. To send a message to all teammates"));
         let builder_only = vec![MemberRole {
             handle: "sonnet-1".into(),
             role: "Builder".into(),
         }];
-        let roles_no_lead = team_preamble(&roster, None, false, &builder_only);
+        let roles_no_lead = team_preamble(&roster, None, false, &builder_only, None);
         assert!(roles_no_lead.starts_with(&no_roles[..no_roles.len()]));
         assert!(roles_no_lead.contains("2. To send a message to all teammates"));
         assert!(roles_no_lead.contains("[Team Roles]\n- @sonnet-1: Builder."));
@@ -508,12 +517,20 @@ mod tests {
             true,
             Some("opus-1"),
             false,
+            false,
         );
         assert!(member_prompt.contains(
             "normal text is for the user only; message the Lead with <broadcast to=\"@opus-1\">...</broadcast>; add steer=\"true\""
         ));
-        let (_, _, lead_prompt) =
-            format_broadcast_prompt(&batch, "@opus-1 working", false, true, Some("opus-1"), true);
+        let (_, _, lead_prompt) = format_broadcast_prompt(
+            &batch,
+            "@opus-1 working",
+            false,
+            true,
+            Some("opus-1"),
+            true,
+            false,
+        );
         assert!(lead_prompt.contains(
             "normal text is for the user only; message teammates by name with <broadcast to=\"@handle\">...</broadcast>; add steer=\"true\""
         ));
@@ -523,6 +540,7 @@ mod tests {
             true,
             false,
             Some("opus-1"),
+            false,
             false,
         );
         assert!(steered_member.starts_with(
@@ -545,6 +563,7 @@ mod tests {
             false,
             Some("opus-1"),
             true,
+            false,
         );
         assert_eq!(display, "for haiku");
         assert!(rerouted_prompt.ends_with(
@@ -566,6 +585,7 @@ mod tests {
             false,
             Some("opus-1"),
             true,
+            false,
         );
         assert_eq!(
             display,
@@ -598,7 +618,7 @@ This holds even when the user asked you directly: when you review a teammate's w
 6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
 [End Team Session Instructions]";
         assert_eq!(
-            team_preamble(&roster, None, false, &[]),
+            team_preamble(&roster, None, false, &[], None),
             preamble_without_steer
         );
         let preamble_with_steer = "[Team Session Instructions]\n\
@@ -614,7 +634,10 @@ This holds even when the user asked you directly: when you review a teammate's w
 5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.\n\
 6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn. Exception: <broadcast to=\"@handle\" steer=\"true\"> reaches a working teammate at once. Use it only to stop or correct work in progress (changed requirement, wrong approach, file conflict), never for reports, reviews, hand-offs or acknowledgments.\n\
 [End Team Session Instructions]";
-        assert_eq!(team_preamble(&roster, None, true, &[]), preamble_with_steer);
+        assert_eq!(
+            team_preamble(&roster, None, true, &[], None),
+            preamble_with_steer
+        );
 
         let batch = vec![PendingBroadcast {
             team_message_id: uuid::Uuid::new_v4(),
@@ -642,6 +665,7 @@ This holds even when the user asked you directly: when you review a teammate's w
                 steered,
                 steer_enabled,
                 None,
+                false,
                 false,
             );
             assert_eq!(sender, "opus-1");

@@ -375,6 +375,9 @@ pub(super) fn list(
             }
         });
     ui.horizontal(|ui| {
+        // Long translations must not widen the list and push the detail out.
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 5.0;
         if ui.button(icons::with(icons::PLUS, t.teams_new)).clicked() {
             actions.push(Action::Go(Leave::New));
         }
@@ -404,7 +407,7 @@ pub(super) fn detail(
 ) {
     let t = &crate::i18n::t().agents;
     if modal.form.is_none() {
-        ui.label(muted(t.teams_intro));
+        super::templates::page(ui, actions);
         return;
     }
     let saved = modal.selected.is_some();
@@ -485,20 +488,8 @@ pub(super) fn members(
     // Without the stars the models take their room, so the row still fills the dialog.
     let star = if has_lead { modal::COL_LEAD + 8.0 } else { 0.0 };
     let columns = Columns::new(show_provider, MODEL_WIDTH + star).with_role();
-    let hint = (has_any_role(&form.members) && !has_lead).then_some(t.teams_no_lead_hint);
-    let hint_height = hint
-        .map(|hint| {
-            egui::WidgetText::from(muted(hint))
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    ui.available_width(),
-                    egui::TextStyle::Body,
-                )
-                .size()
-                .y
-        })
-        .unwrap_or(0.0);
+    let show_strip = has_any_role(&form.members) || form.style.is_some();
+    let strip_height = if show_strip { STRIP_HEIGHT } else { 0.0 };
     let mut remove = None;
     let mut duplicate = None;
     let mut lead_click = None;
@@ -516,7 +507,7 @@ pub(super) fn members(
         .y;
     egui::ScrollArea::vertical()
         .id_salt("team_members")
-        .max_height(BODY_HEIGHT - 166.0 - titles - note - hint_height)
+        .max_height(BODY_HEIGHT - 166.0 - titles - note - strip_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (i, member) in form.members.iter_mut().enumerate() {
@@ -578,9 +569,6 @@ pub(super) fn members(
             doc.remove_row(i);
         }
     }
-    if let Some(hint) = hint {
-        ui.label(muted(hint));
-    }
     ui.horizontal(|ui| {
         if ui
             .button(icons::with(icons::PLUS, t.teams_add_model))
@@ -609,8 +597,63 @@ pub(super) fn members(
             actions.push(Action::Save { overwrite: false });
         }
     });
+    if show_strip {
+        style_strip(ui, form, &handles);
+    }
     ui.add_space(4.0);
     ui.label(muted(t.teams_handles_note));
+}
+
+fn style_strip(ui: &mut egui::Ui, form: &mut SavedTeam, handles: &[String]) {
+    let t = &crate::i18n::t().agents;
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, STRIP_HEIGHT),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, STRIP_HEIGHT));
+            ui.add_space(8.0);
+            let top_h = super::flow::HEIGHT;
+            let row = egui::Layout::left_to_right(egui::Align::Min);
+            ui.allocate_ui_with_layout(egui::vec2(width, top_h), row, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(230.0, top_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let shown = form_style(form);
+                        for style in TeamStyle::ALL {
+                            let label = style_name(style, t);
+                            let button = egui::Button::selectable(shown == Some(style), label)
+                                .min_size(egui::vec2(230.0, 20.0));
+                            if ui.add(button).clicked() {
+                                choose_style(form, style);
+                            }
+                        }
+                    },
+                );
+                ui.separator();
+                let right_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, top_h),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        let pairs: Vec<(String, String)> = handles
+                            .iter()
+                            .zip(form.members.iter())
+                            .map(|(handle, member)| (format!("@{handle}"), member.role.clone()))
+                            .collect();
+                        let picture = super::flow::flow(&pairs, form.style);
+                        super::flow::draw(ui, egui::vec2(right_w, top_h), &picture);
+                    },
+                );
+            });
+            if let Some(line) = style_strip_line(form, t) {
+                ui.add_space(2.0);
+                ui.label(muted(line));
+            }
+        },
+    );
 }
 
 pub(super) fn show_detail_error(ui: &mut egui::Ui, message: &str, actions: &mut Vec<Action>) {

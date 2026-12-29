@@ -11,7 +11,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, MultiMemberSpec, ProviderError, ProviderEvent, ProviderId,
-    SessionCommand, SessionHandle, SessionStatus, SpawnConfig, TeamMessageKind, UsageTotals,
+    SessionCommand, SessionHandle, SessionStatus, SpawnConfig, TeamMessageKind, TeamStyle,
+    UsageTotals,
 };
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd};
 
@@ -6506,4 +6507,46 @@ async fn revived_lead_gets_seeded_history_when_not_first_member() {
     assert!(prompt.contains("[@opus-1] Plan A"), "{prompt}");
     assert!(prompt.contains("design the cache"), "{prompt}");
     assert!(prompt.contains("wake"), "{prompt}");
+}
+
+#[tokio::test]
+async fn one_off_chat_resolves_style_from_its_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let mut h = common::start(dir.path(), Arc::new(claude)).await;
+    let (lead_multi, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let (plain_multi, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    xade_runtime::flush(&h.writer).await;
+    assert_eq!(
+        h.reader
+            .load_multi_session(lead_multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::LeadDirects)
+    );
+    assert_eq!(
+        h.reader
+            .load_multi_session(plain_multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        None
+    );
 }

@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::ids::{MultiSessionId, ProviderId, TeamId, WorkspaceId};
 use crate::model::{Delivery, Effort};
+use crate::team::TeamStyle;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberRole {
@@ -22,6 +23,11 @@ impl MultiSession {
             .iter()
             .find(|r| r.role.eq_ignore_ascii_case(crate::team::LEAD_ROLE))
             .map(|r| r.handle.as_str())
+    }
+
+    /// Whether members may message peers by name under Open discussion.
+    pub fn open_discussion(&self) -> bool {
+        self.style == Some(TeamStyle::OpenDiscussion)
     }
 }
 
@@ -42,6 +48,13 @@ pub struct MultiSession {
     /// Roles as they were when the chat was created; members without one are left out.
     #[serde(default)]
     pub roles: Vec<MemberRole>,
+    /// Resolved style as it was when the chat was created.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::team::lenient_style"
+    )]
+    pub style: Option<TeamStyle>,
 }
 
 /// One member requested when creating a multi-session.
@@ -638,13 +651,15 @@ pub enum Route {
 }
 
 /// Routes a broadcast against `handles` with optional `lead`. Without a Lead this is today's
-/// `resolve_targets`. With a Lead, members always reach the Lead, the Lead reaches only teammates
-/// it names, and naming no valid teammate leaves the Lead's message undelivered.
+/// `resolve_targets`. With a Lead, members reach the Lead by default; under Open discussion they
+/// reach named peers directly. The Lead reaches only teammates it names, and naming no valid
+/// teammate leaves the Lead's message undelivered.
 pub fn route_broadcast(
     requested: &[String],
     handles: &[String],
     sender: &str,
     lead: Option<&str>,
+    open: bool,
 ) -> Route {
     let Some(lead) = lead else {
         return Route::Team(resolve_targets(requested, handles, sender));
@@ -669,6 +684,11 @@ pub fn route_broadcast(
                 targets: matched,
                 requested: Vec::new(),
             }
+        }
+    } else if open && !matched.is_empty() {
+        Route::To {
+            targets: matched,
+            requested: Vec::new(),
         }
     } else {
         let peers: Vec<String> = matched
@@ -1198,7 +1218,7 @@ mod tests {
         // No Lead: unchanged resolve_targets for anything.
         for requested in [vec![], req(&["a"]), req(&["ghost"]), req(&["a", "b"])] {
             assert_eq!(
-                route_broadcast(&requested, &handles, "a", None),
+                route_broadcast(&requested, &handles, "a", None, false),
                 Route::Team(resolve_targets(&requested, &handles, "a"))
             );
         }
@@ -1211,13 +1231,13 @@ mod tests {
             req(&["a"]),
         ] {
             assert_eq!(
-                route_broadcast(&requested, &handles, "a", Some("lead")),
+                route_broadcast(&requested, &handles, "a", Some("lead"), false),
                 lead_only(),
                 "{requested:?}"
             );
         }
         assert_eq!(
-            route_broadcast(&req(&["b"]), &handles, "a", Some("lead")),
+            route_broadcast(&req(&["b"]), &handles, "a", Some("lead"), false),
             to(&["lead"], &["b"])
         );
         assert_eq!(
@@ -1225,17 +1245,18 @@ mod tests {
                 &req(&["b", "lead", "B", "a", "ghost"]),
                 &handles,
                 "a",
-                Some("lead")
+                Some("lead"),
+                false
             ),
             to(&["lead"], &["b"])
         );
         // Lead names teammates, or nothing valid.
         assert_eq!(
-            route_broadcast(&req(&["a"]), &handles, "lead", Some("lead")),
+            route_broadcast(&req(&["a"]), &handles, "lead", Some("lead"), false),
             to(&["a"], &[])
         );
         assert_eq!(
-            route_broadcast(&req(&["a", "b"]), &handles, "lead", Some("lead")),
+            route_broadcast(&req(&["a", "b"]), &handles, "lead", Some("lead"), false),
             to(&["a", "b"], &[])
         );
         for requested in [
@@ -1245,9 +1266,70 @@ mod tests {
             req(&["ghost", "lead"]),
         ] {
             assert_eq!(
-                route_broadcast(&requested, &handles, "lead", Some("lead")),
+                route_broadcast(&requested, &handles, "lead", Some("lead"), false),
                 Route::Undelivered,
                 "{requested:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn route_broadcast_with_open_discussion_routes_named_peers_directly() {
+        let handles: Vec<String> = ["lead", "a", "b"].map(String::from).to_vec();
+        let req = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let lead_only = || Route::To {
+            targets: vec!["lead".into()],
+            requested: vec![],
+        };
+        let to = |targets: &[&str]| Route::To {
+            targets: targets.iter().map(|s| s.to_string()).collect(),
+            requested: vec![],
+        };
+        // Member naming nobody, or nothing that matches, still reaches only the Lead.
+        for requested in [vec![], req(&["ghost"]), req(&["a"])] {
+            assert_eq!(
+                route_broadcast(&requested, &handles, "a", Some("lead"), true),
+                lead_only(),
+                "{requested:?}"
+            );
+        }
+        // Naming a peer goes to exactly the named teammates, without the Lead.
+        assert_eq!(
+            route_broadcast(&req(&["b"]), &handles, "a", Some("lead"), true),
+            to(&["b"])
+        );
+        assert_eq!(
+            route_broadcast(
+                &req(&["B", "lead", "a", "ghost"]),
+                &handles,
+                "a",
+                Some("lead"),
+                true
+            ),
+            to(&["b", "lead"])
+        );
+        // The Lead's own rows do not depend on open discussion.
+        for open in [false, true] {
+            assert_eq!(
+                route_broadcast(&req(&["a", "b"]), &handles, "lead", Some("lead"), open),
+                to(&["a", "b"])
+            );
+            for requested in [vec![], req(&["ghost"]), req(&["lead"])] {
+                assert_eq!(
+                    route_broadcast(&requested, &handles, "lead", Some("lead"), open),
+                    Route::Undelivered
+                );
+            }
+        }
+        // Without a Lead, open discussion changes nothing.
+        for requested in [vec![], req(&["a"]), req(&["b", "ghost"])] {
+            assert_eq!(
+                route_broadcast(&requested, &handles, "a", None, true),
+                route_broadcast(&requested, &handles, "a", None, false)
+            );
+            assert_eq!(
+                route_broadcast(&requested, &handles, "a", None, true),
+                Route::Team(resolve_targets(&requested, &handles, "a"))
             );
         }
     }
@@ -1264,6 +1346,7 @@ mod tests {
             team_id: None,
             archived: false,
             roles: vec![],
+            style: None,
         };
         assert_eq!(multi.leader(), None);
         multi.roles = vec![
@@ -1277,10 +1360,17 @@ mod tests {
             },
         ];
         assert_eq!(multi.leader(), Some("b"));
+        assert!(!multi.open_discussion());
+        multi.style = Some(crate::team::TeamStyle::OpenDiscussion);
+        assert!(multi.open_discussion());
+        multi.style = Some(crate::team::TeamStyle::LeadDirects);
+        assert!(!multi.open_discussion());
+        multi.style = None;
         let mut value = serde_json::to_value(&multi).unwrap();
         value.as_object_mut().unwrap().remove("roles");
         let old: MultiSession = serde_json::from_value(value).unwrap();
         assert!(old.roles.is_empty());
+        assert_eq!(old.style, None);
         assert_eq!(old.leader(), None);
     }
 

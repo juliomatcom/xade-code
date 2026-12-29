@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use xade_core::ProviderId;
+use xade_core::{ProviderId, TeamStyle};
 
 fn team(name: &str) -> SavedTeam {
     SavedTeam {
@@ -17,6 +17,7 @@ fn team(name: &str) -> SavedTeam {
             lead: false,
             role: String::new(),
         }],
+        style: None,
     }
 }
 
@@ -74,6 +75,55 @@ fn an_untouched_roster_follows_a_save_made_elsewhere_and_an_edited_one_stays() {
     assert_eq!(modal.selected, Some(after.id));
     modal.on_team_deleted(after.id, &[], &cmd);
     assert!(modal.selected.is_none() && modal.form.is_none());
+}
+
+#[test]
+fn an_untouched_style_follows_a_save_made_elsewhere_and_an_edited_one_stays() {
+    let before = team("QA");
+    let mut after = before.clone();
+    after.style = Some(TeamStyle::OpenDiscussion);
+    let cmd = |_| {};
+    for edited in [false, true] {
+        let mut modal = TeamsModal::default();
+        modal.select(&before, &cmd);
+        if edited {
+            modal.form.as_mut().unwrap().style = Some(TeamStyle::PlanTogetherFirst);
+        }
+        modal.on_team_saved(Some(&before), &after, &cmd);
+        assert_eq!(
+            modal.form.as_ref().unwrap().style,
+            edited
+                .then_some(TeamStyle::PlanTogetherFirst)
+                .or(after.style)
+        );
+    }
+}
+
+#[test]
+fn changing_only_the_style_enables_save_and_clicking_the_picked_style_clears_it() {
+    let (_rt, mut app, saved) = team_app(2);
+    app.open_teams(Some(saved.id), Tab::Members);
+    let mut modal = app.teams_modal.take().unwrap();
+    assert!(!modal.can_save(&app.saved_teams));
+    modal.form.as_mut().unwrap().style = Some(TeamStyle::PlanTogetherFirst);
+    assert!(modal.team_dirty(&app.saved_teams));
+    assert!(modal.can_save(&app.saved_teams));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = tx;
+    assert!(app.apply_team_action(&mut modal, Action::Save { overwrite: false }));
+    let Some(ManagerCmd::SaveTeam(form)) = rx.try_recv().ok() else {
+        panic!("style-only change was not saved");
+    };
+    assert_eq!(form.style, Some(TeamStyle::PlanTogetherFirst));
+
+    let mut form = saved.clone();
+    form.style = Some(TeamStyle::OpenDiscussion);
+    choose_style(&mut form, TeamStyle::OpenDiscussion);
+    assert_eq!(form.style, None);
+    choose_style(&mut form, TeamStyle::OpenDiscussion);
+    assert_eq!(form.style, Some(TeamStyle::OpenDiscussion));
+    choose_style(&mut form, TeamStyle::PlanTogetherFirst);
+    assert_eq!(form.style, Some(TeamStyle::PlanTogetherFirst));
 }
 
 #[test]
@@ -255,6 +305,7 @@ fn role_menu_inputs_store_english_builtins_and_one_lead_at_a_time() {
         id: TeamId::new(),
         name: "Crew".into(),
         members: vec![member_with("claude-opus-4-6", "", false, "Builder")],
+        style: None,
     });
     assert!(modal.can_save(&[]), "a team without a Lead still saves");
 }
@@ -268,6 +319,7 @@ fn duplicating_appends_a_copy_and_keeps_other_handles_and_blocks() {
             member_with("claude-sonnet-4-6", "builder-1", false, "Builder"),
             member_with("claude-opus-4-6", "", false, "Reviewer"),
         ],
+        style: None,
     };
     let handles = teams::member_handles(&form.members);
     assert_eq!(handles, ["builder-1", "opus-1"]);
@@ -313,16 +365,18 @@ fn preview_matches_core_team_text_for_the_unsaved_form() {
             member_with("claude-opus-4-6", "", false, "Lead"),
             member_with("claude-sonnet-4-6", "", false, "Builder"),
         ],
+        style: None,
     };
     let handles = teams::member_handles(&form.members);
     assert_eq!(handles, ["opus-1", "sonnet-1"]);
     let raw = "All.\n\n[@opus-1]\nOnly opus.\n\n[@gone]\nNobody reads.";
     let doc = InstructionsDoc::from_loaded(raw, 1, &handles);
     let roles = cleaned_form_roles(&form.members, &handles);
+    let style = resolve_style(form.style, true);
     let expected = format!(
         "{}\n\n{}\n\n{}",
-        lead_rule("opus-1"),
-        format_team_roles(&roles).unwrap(),
+        lead_rule("opus-1", false),
+        format_team_roles(&roles, style).unwrap(),
         format_team_instructions(raw, None).0.unwrap()
     );
     assert_eq!(
@@ -336,12 +390,37 @@ fn preview_matches_core_team_text_for_the_unsaved_form() {
         crate::i18n::EN.agents.teams_instructions_orphan
     );
 
+    // A picked style reaches the preview through the same core functions.
+    form.style = Some(TeamStyle::PlanTogetherFirst);
+    let expected = format!(
+        "{}\n\n{}\n\n{}",
+        lead_rule("opus-1", false),
+        format_team_roles(&roles, Some(TeamStyle::PlanTogetherFirst)).unwrap(),
+        format_team_instructions(raw, None).0.unwrap()
+    );
+    assert_eq!(
+        preview_text(&form, &doc, &handles, Part::Everyone),
+        expected
+    );
+    form.style = Some(TeamStyle::OpenDiscussion);
+    let expected = format!(
+        "{}\n\n{}\n\n{}",
+        lead_rule("opus-1", true),
+        format_team_roles(&roles, Some(TeamStyle::OpenDiscussion)).unwrap(),
+        format_team_instructions(raw, None).0.unwrap()
+    );
+    assert_eq!(
+        preview_text(&form, &doc, &handles, Part::Everyone),
+        expected
+    );
+
     // Unsaved role edits change the preview through the same core functions.
     form.members[0].role = "Reviewer".into();
+    form.style = None;
     let roles = cleaned_form_roles(&form.members, &handles);
     let expected = format!(
         "{}\n\n{}",
-        format_team_roles(&roles).unwrap(),
+        format_team_roles(&roles, None).unwrap(),
         format_team_instructions(raw, None).0.unwrap()
     );
     assert_eq!(
@@ -353,6 +432,7 @@ fn preview_matches_core_team_text_for_the_unsaved_form() {
         id: TeamId::new(),
         name: "Crew".into(),
         members: vec![member_with("claude-opus-4-6", "", false, "")],
+        style: None,
     };
     let empty_handles = teams::member_handles(&empty.members);
     let empty_doc = InstructionsDoc::from_loaded("", 0, &empty_handles);
@@ -443,6 +523,63 @@ fn find(texts: &[(String, egui::Rect)], needle: &str) -> egui::Rect {
 }
 
 #[test]
+fn the_style_strip_hides_with_no_roles_and_no_style_and_explains_the_choice() {
+    let en = &crate::i18n::EN.agents;
+    let mut form = team("QA");
+    form.members = vec![form.members[0].clone(), form.members[0].clone()];
+    let texts = dialog_texts_for(form.clone(), Tab::Members);
+    for label in [
+        en.teams_style_lead_directs,
+        en.teams_style_plan_first,
+        en.teams_style_open_discussion,
+    ] {
+        assert!(
+            !texts.iter().any(|(text, _)| text == label),
+            "no strip without roles or style: {texts:?}"
+        );
+    }
+    assert!(!texts.iter().any(|(text, _)| text == en.teams_no_lead_hint));
+
+    form.style = Some(TeamStyle::OpenDiscussion);
+    let texts = dialog_texts_for(form.clone(), Tab::Members);
+    assert!(texts
+        .iter()
+        .any(|(text, _)| text == en.teams_style_open_discussion));
+    assert!(texts
+        .iter()
+        .any(|(text, _)| text == en.teams_style_open_discussion_hint));
+    assert!(!texts.iter().any(|(text, _)| text == en.teams_no_lead_hint));
+
+    form.members[0].role = "Builder".into();
+    form.members[1].role = "Reviewer".into();
+    form.style = Some(TeamStyle::PlanTogetherFirst);
+    assert_eq!(style_strip_line(&form, en), Some(en.teams_style_needs_lead));
+    assert_eq!(
+        form_style(&form),
+        Some(TeamStyle::PlanTogetherFirst),
+        "the saved choice stays highlighted until a Lead is added"
+    );
+
+    form.members[0].role = "Lead".into();
+    assert_eq!(
+        style_strip_line(&form, en),
+        Some(en.teams_style_plan_first_hint)
+    );
+    form.style = None;
+    assert_eq!(
+        style_strip_line(&form, en),
+        Some(en.teams_style_lead_directs_hint)
+    );
+    form.members[0].role = "Builder".into();
+    assert_eq!(style_strip_line(&form, en), Some(en.teams_no_lead_hint));
+    form.style = Some(TeamStyle::OpenDiscussion);
+    assert_eq!(
+        style_strip_line(&form, en),
+        Some(en.teams_style_open_discussion_hint)
+    );
+}
+
+#[test]
 fn members_tab_hides_the_star_for_a_lead_role_and_shows_the_no_lead_hint() {
     let mut saved = team("QA");
     saved.members = vec![team("QA").members[0].clone(), team("QA").members[0].clone()];
@@ -476,8 +613,8 @@ fn members_tab_hides_the_star_for_a_lead_role_and_shows_the_no_lead_hint() {
             .iter()
             .filter(|(text, _)| text == crate::ui::icons::STAR)
             .count(),
-        0,
-        "the stars hide once a row has the Lead role"
+        1,
+        "only the team picture's Lead chip keeps a star"
     );
 }
 

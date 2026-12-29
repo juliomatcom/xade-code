@@ -4,9 +4,11 @@ mod common;
 
 use common::rig::{refusals, rig, updates, Rig};
 use xade_core::{
-    Effort, MemoryRejectReason, MemoryScope, ProviderId, SavedTeam, SavedTeamMember, TeamId,
+    Effort, MemoryRejectReason, MemoryScope, MultiSession, MultiSessionId, ProviderId, SavedTeam,
+    SavedTeamMember, Session, SessionId, SessionOrigin, TeamId, TeamStyle, UsageTotals,
 };
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd, TeamStore};
+use xade_store::WriteOp;
 
 const TEAM_SAVE: &str = "<memory key=\"lead\" scope=\"team\" mode=\"save\">opus leads</memory>";
 
@@ -24,6 +26,7 @@ fn roster(name: &str) -> SavedTeam {
                 role: String::new(),
             })
             .to_vec(),
+        style: None,
     }
 }
 
@@ -46,6 +49,17 @@ impl Rig {
             .write_instructions(team.id, instructions, None)
             .unwrap();
         team
+    }
+
+    async fn save_team(&mut self, team: SavedTeam) -> SavedTeam {
+        self.h.tx.send(ManagerCmd::SaveTeam(team)).unwrap();
+        let ev = self
+            .event(|k| matches!(k, AppEventKind::TeamSaved(_)))
+            .await;
+        let AppEventKind::TeamSaved(saved) = ev.kind else {
+            unreachable!()
+        };
+        saved
     }
 }
 
@@ -348,6 +362,7 @@ async fn rename_keeps_instructions_path_and_unknown_team_id_falls_back_to_epheme
             lead: false,
             role: String::new(),
         }],
+        style: None,
     };
     store.save(&team).unwrap();
     let path_before = store.ensure_instructions(team.id).unwrap();
@@ -585,4 +600,406 @@ async fn promoting_a_session_with_a_roled_team_stores_roles() {
     xade_runtime::flush(&rig.h.writer).await;
     let loaded = rig.h.reader.load_multi_session(multi.id).await.unwrap();
     assert_eq!(loaded.multi.roles, expected);
+}
+
+#[tokio::test]
+async fn create_resolves_saved_style_for_the_chat() {
+    let mut rig = rig().await;
+
+    let mut lead = roster("Lead");
+    lead.members[0].role = "Lead".into();
+    let lead = rig.save_team(lead).await;
+    let (multi, ids) = rig.team_of(&["a", "b"], Some(lead.id)).await;
+    xade_runtime::flush(&rig.h.writer).await;
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::LeadDirects)
+    );
+    rig.send_team(multi, "@b-1: go");
+    rig.idle(ids[1]).await;
+    let prompt = rig.script.prompts_for("b")[0].clone();
+    assert!(
+        prompt.contains("2. This team has a Lead: @a-1."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("How this team works: the Lead directs."),
+        "{prompt}"
+    );
+
+    let no_lead = rig.save_team(roster("NoLead")).await;
+    let (multi, _) = rig.team_of(&["a", "b"], Some(no_lead.id)).await;
+    xade_runtime::flush(&rig.h.writer).await;
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        None
+    );
+
+    let mut plan_no_lead = roster("PlanNoLead");
+    plan_no_lead.members[0].role = "Builder".into();
+    plan_no_lead.style = Some(TeamStyle::PlanTogetherFirst);
+    let plan_no_lead = rig.save_team(plan_no_lead).await;
+    let (multi, _) = rig.team_of(&["a", "b"], Some(plan_no_lead.id)).await;
+    xade_runtime::flush(&rig.h.writer).await;
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        None
+    );
+}
+
+#[tokio::test]
+async fn promote_stores_style_and_later_team_changes_leave_the_chat_alone() {
+    let mut rig = rig().await;
+    let mut team = roster("PromoteStyle");
+    team.members[0].role = "Lead".into();
+    team.members[1].role = "Builder".into();
+    team.style = Some(TeamStyle::PlanTogetherFirst);
+    let team = rig.save_team(team).await;
+    let source_id = rig.session("a").await;
+    rig.h
+        .tx
+        .send(ManagerCmd::PromoteToMulti {
+            source_session_id: source_id,
+            workspace_id: rig.h.workspace_id,
+            cwd: rig.h.cwd.clone(),
+            title: "Promoted".into(),
+            members: vec![
+                xade_core::MultiMemberSpec {
+                    provider_id: ProviderId::Claude,
+                    model_id: "a".into(),
+                    effort: Effort::Default,
+                    auto_mode: true,
+                    name: String::new(),
+                    role: "Lead".into(),
+                },
+                xade_core::MultiMemberSpec {
+                    provider_id: ProviderId::Claude,
+                    model_id: "b".into(),
+                    effort: Effort::Default,
+                    auto_mode: true,
+                    name: String::new(),
+                    role: "Builder".into(),
+                },
+            ],
+            team_id: Some(team.id),
+        })
+        .unwrap();
+    let ev = rig
+        .event(|k| matches!(k, AppEventKind::MultiPromoted { .. }))
+        .await;
+    let AppEventKind::MultiPromoted { multi, .. } = ev.kind else {
+        unreachable!()
+    };
+    assert_eq!(multi.style, Some(TeamStyle::PlanTogetherFirst));
+    xade_runtime::flush(&rig.h.writer).await;
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi.id)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::PlanTogetherFirst)
+    );
+
+    let mut edited = team.clone();
+    edited.style = Some(TeamStyle::OpenDiscussion);
+    rig.save_team(edited).await;
+    rig.h.tx.send(ManagerCmd::DeleteTeam(team.id)).unwrap();
+    rig.event(|k| matches!(k, AppEventKind::TeamDeleted(_)))
+        .await;
+    xade_runtime::flush(&rig.h.writer).await;
+    let loaded = rig.h.reader.load_multi_session(multi.id).await.unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::PlanTogetherFirst));
+}
+
+#[tokio::test]
+async fn phase_one_chat_with_lead_and_no_style_reopens_without_style_text() {
+    let mut rig = rig().await;
+    let now = time::OffsetDateTime::now_utc();
+    let multi_id = MultiSessionId::new();
+    let multi = MultiSession {
+        id: multi_id,
+        workspace_id: rig.h.workspace_id,
+        title: "Old".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+        roles: vec![xade_core::MemberRole {
+            handle: "a-1".into(),
+            role: "Lead".into(),
+        }],
+        style: None,
+    };
+    let mut ids = Vec::new();
+    let mut sessions = Vec::new();
+    for (model, handle) in [("a", "a-1"), ("b", "b-1")] {
+        let id = SessionId::new();
+        ids.push(id);
+        sessions.push(Session {
+            id,
+            workspace_id: rig.h.workspace_id,
+            provider_id: ProviderId::Claude,
+            provider_session_id: None,
+            origin: SessionOrigin::Xade,
+            title: handle.into(),
+            preview_snippet: String::new(),
+            model_id: model.into(),
+            effort: Effort::Default,
+            sent_model_id: String::new(),
+            sent_effort: Effort::Default,
+            auto_mode: true,
+            checks_enabled: true,
+            checks_announced: true,
+            instructed_session: None,
+            usage: UsageTotals::default(),
+            created_at: now,
+            updated_at: now,
+            multi_session_id: Some(multi_id),
+            agent_handle: Some(handle.into()),
+            schedule_status: None,
+            archived: false,
+        });
+    }
+    rig.h
+        .writer
+        .send(WriteOp::InsertMultiSession {
+            multi,
+            members: sessions,
+        })
+        .unwrap();
+    xade_runtime::flush(&rig.h.writer).await;
+    rig.h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    let ev = rig
+        .event(|k| matches!(k, AppEventKind::MultiOpened { .. }))
+        .await;
+    let AppEventKind::MultiOpened { multi, .. } = ev.kind else {
+        unreachable!()
+    };
+    assert_eq!(multi.style, None);
+    rig.idle(ids[0]).await;
+    rig.idle(ids[1]).await;
+    rig.send_team(multi_id, "@b-1: hi");
+    rig.idle(ids[1]).await;
+    let prompt = rig.script.prompts_for("b")[0].clone();
+    assert!(
+        prompt.contains("2. This team has a Lead: @a-1."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Only the Lead messages other teammates"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("How this team works:"), "{prompt}");
+}
+
+#[tokio::test]
+async fn open_discussion_with_lead_routes_by_name_and_survives_reopen() {
+    let mut rig = rig().await;
+    let mut team = roster("Open");
+    team.members[0].role = "Lead".into();
+    team.members[1].role = "Builder".into();
+    team.style = Some(TeamStyle::OpenDiscussion);
+    let team = rig.save_team(team).await;
+    rig.script.say(
+        "b",
+        &[
+            r##"<broadcast to="@c-1">peer note</broadcast>"##,
+            "<broadcast>no one named</broadcast>",
+        ],
+    );
+    let (multi, ids) = rig.team_of(&["a", "b", "c"], Some(team.id)).await;
+    xade_runtime::flush(&rig.h.writer).await;
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::OpenDiscussion)
+    );
+
+    rig.send_team(multi, "@b-1: go");
+    rig.idle(ids[1]).await;
+    rig.idle(ids[2]).await;
+    assert!(rig.script.prompts_for("a").is_empty());
+    let b_prompt = rig.script.prompts_for("b")[0].clone();
+    assert!(
+        b_prompt.contains("How this team works: open discussion."),
+        "{b_prompt}"
+    );
+    assert!(
+        b_prompt.contains("You can also message other teammates by name"),
+        "{b_prompt}"
+    );
+    let c_prompt = rig.script.prompts_for("c")[0].clone();
+    assert!(
+        c_prompt.contains("Direct message from @b-1 (only you see this):\npeer note"),
+        "{c_prompt}"
+    );
+    assert!(
+        c_prompt.contains(
+            "normal text is for the user only; message the Lead with <broadcast to=\"@a-1\">...</broadcast>, or another teammate by name with <broadcast to=\"@handle\">...</broadcast>"
+        ),
+        "{c_prompt}"
+    );
+
+    rig.send_team(multi, "@b-1: again");
+    rig.idle(ids[1]).await;
+    rig.idle(ids[0]).await;
+    assert_eq!(rig.script.prompts_for("c").len(), 1);
+    let a_prompt = rig.script.prompts_for("a")[0].clone();
+    assert!(
+        a_prompt.contains("Direct message from @b-1 (only you see this):\nno one named"),
+        "{a_prompt}"
+    );
+    xade_runtime::flush(&rig.h.writer).await;
+    let stored_targets: Vec<Vec<String>> = rig
+        .h
+        .reader
+        .load_multi_session(multi)
+        .await
+        .unwrap()
+        .team_messages
+        .iter()
+        .filter_map(|m| match &m.kind {
+            xade_core::TeamMessageKind::Broadcast { targets, .. } => Some(targets.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stored_targets,
+        [vec!["c-1".to_string()], vec!["a-1".to_string()]]
+    );
+
+    rig.h
+        .tx
+        .send(ManagerCmd::CloseMulti { multi_id: multi })
+        .unwrap();
+    rig.event(|k| matches!(k, AppEventKind::MultiClosed { .. }))
+        .await;
+    rig.h
+        .tx
+        .send(ManagerCmd::OpenMulti { multi_id: multi })
+        .unwrap();
+    rig.event(|k| matches!(k, AppEventKind::MultiOpened { .. }))
+        .await;
+    rig.idle(ids[0]).await;
+    rig.idle(ids[1]).await;
+    rig.idle(ids[2]).await;
+
+    rig.script.say(
+        "b",
+        &[
+            r##"<broadcast to="@c-1">after reopen peer</broadcast>"##,
+            "<broadcast>after reopen no one</broadcast>",
+        ],
+    );
+    rig.send_team(multi, "@b-1: third");
+    rig.idle(ids[1]).await;
+    rig.idle(ids[2]).await;
+    assert_eq!(rig.script.prompts_for("a").len(), 1);
+    assert_eq!(
+        rig.h
+            .reader
+            .load_multi_session(multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::OpenDiscussion)
+    );
+    let c_prompt = rig.script.prompts_for("c")[1].clone();
+    assert!(
+        c_prompt.contains("Direct message from @b-1 (only you see this):\nafter reopen peer"),
+        "{c_prompt}"
+    );
+    assert!(
+        c_prompt.contains(
+            "normal text is for the user only; message the Lead with <broadcast to=\"@a-1\">...</broadcast>, or another teammate by name with <broadcast to=\"@handle\">...</broadcast>"
+        ),
+        "{c_prompt}"
+    );
+
+    rig.send_team(multi, "@b-1: fourth");
+    rig.idle(ids[1]).await;
+    rig.idle(ids[0]).await;
+    assert_eq!(rig.script.prompts_for("c").len(), 2);
+    let a_prompt = rig.script.prompts_for("a")[1].clone();
+    assert!(
+        a_prompt.contains("Direct message from @b-1 (only you see this):\nafter reopen no one"),
+        "{a_prompt}"
+    );
+    xade_runtime::flush(&rig.h.writer).await;
+    let stored_targets: Vec<Vec<String>> = rig
+        .h
+        .reader
+        .load_multi_session(multi)
+        .await
+        .unwrap()
+        .team_messages
+        .iter()
+        .filter_map(|m| match &m.kind {
+            xade_core::TeamMessageKind::Broadcast { targets, .. } => Some(targets.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stored_targets,
+        [
+            vec!["c-1".to_string()],
+            vec!["a-1".to_string()],
+            vec!["c-1".to_string()],
+            vec!["a-1".to_string()]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn copying_a_team_keeps_its_style() {
+    let mut rig = rig().await;
+    let mut team = roster("Styled");
+    team.style = Some(TeamStyle::OpenDiscussion);
+    let team = rig.save_team(team).await;
+    rig.h
+        .tx
+        .send(ManagerCmd::CopyTeam {
+            source_id: team.id,
+            members_override: None,
+        })
+        .unwrap();
+    let ev = rig
+        .event(|k| matches!(k, AppEventKind::TeamCopied(_)))
+        .await;
+    let AppEventKind::TeamCopied(copy) = ev.kind else {
+        unreachable!()
+    };
+    assert_eq!(copy.style, Some(TeamStyle::OpenDiscussion));
+    assert_eq!(
+        rig.store().get(copy.id).unwrap().unwrap().style,
+        Some(TeamStyle::OpenDiscussion)
+    );
 }

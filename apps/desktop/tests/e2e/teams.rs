@@ -24,6 +24,9 @@ fn a_team_is_composed_started_and_copied() {
     x.ui.get_by_label(&icons::with(icons::PLUS, xade::i18n::EN.agents.teams_new))
         .click();
     x.settle();
+    x.ui.get_by_label(xade::i18n::EN.agents.teams_template_blank)
+        .click();
+    x.settle();
     x.fill(xade::i18n::EN.agents.teams_name_field, "Crew");
     // Instructions are written before the team is first saved, and saved with it.
     x.ui.get_by_label(xade::i18n::EN.agents.teams_tab_instructions)
@@ -143,6 +146,8 @@ fn the_editor_button_keeps_the_new_multi_draft_and_the_team() {
     for name in ["Alpha", "Beta"] {
         x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
             .click();
+        x.settle();
+        x.ui.get_by_label(en.agents.teams_template_blank).click();
         x.settle();
         x.fill(en.agents.teams_name_field, name);
         x.ui.get_by_label(en.agents.teams_save).click();
@@ -348,6 +353,8 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
     x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
         .click();
     x.settle();
+    x.ui.get_by_label(en.agents.teams_template_blank).click();
+    x.settle();
     x.fill(en.agents.teams_name_field, "Crew");
     x.ui.get_by_label(&(en.agents.teams_member_lead)("fake-model-2"))
         .click();
@@ -442,6 +449,8 @@ fn a_lead_role_routes_the_team() {
     x.settle();
     x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
         .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_blank).click();
     x.settle();
     x.fill(en.agents.teams_name_field, "Crew");
     for (handle, role) in [
@@ -561,4 +570,98 @@ fn a_lead_role_routes_the_team() {
         "To: did not return to the Lead after reopening"
     );
     assert!(!pill_selected(&x, "fake-model-2"));
+}
+
+/// A template card fills an editable draft; saving it starts a Plan together first team with
+/// its Lead on the To: pill, and picking the template again still has its single Builder.
+#[test]
+fn a_team_starts_from_a_template() {
+    use crate::fake_provider::STICKY_PROMPT;
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_lead_reviewer_builder)
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_name_field).click();
+    x.settle();
+    x.press(Modifiers::COMMAND, Key::A);
+    x.type_text("Crew");
+    let builder = (en.agents.teams_duplicate)("fake-model-3");
+    x.ui.get_by_label(&builder).click();
+    x.settle();
+    assert!(
+        x.ui.query_by_label(&(en.agents.teams_duplicate)("fake-model-4"))
+            .is_some(),
+        "duplicating the Builder did not add a fourth member"
+    );
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.wait_until("the team file", |x| x.team_files("team.json").len() == 1);
+    let json = x.team_files("team.json").pop().unwrap();
+    assert!(
+        json.contains("\"name\": \"Crew\""),
+        "the template team was not renamed: {json}"
+    );
+    assert!(
+        json.contains("\"style\": \"plan_together_first\""),
+        "the template style was not saved: {json}"
+    );
+
+    let start = icons::with(icons::NEW_SESSION, en.agents.teams_start);
+    x.ui.get_by_label(&start).click();
+    let crew_menu = icons::with(icons::MULTI, "Crew");
+    x.wait_for("the team's window", |ui| {
+        ui.query_by_label(&crew_menu).is_some()
+    });
+    let pill_selected = |x: &Xade, handle: &str| {
+        x.ui.get_all_by_label(&format!("@{handle}")).any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    };
+    x.ui.run_ok();
+    assert!(pill_selected(&x, "fake-model-1"), "To: is not on the Lead");
+    assert!(!pill_selected(&x, "fake-model-2"));
+    x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's prompt", |x| !x.prompts().is_empty());
+    let prompt = &x.prompts()[0];
+    assert!(
+        prompt.contains("How this team works: plan first."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("2. This team has a Lead: @fake-model-1."),
+        "{prompt}"
+    );
+
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_lead_reviewer_builder)
+        .click();
+    x.settle();
+    assert!(x.ui.query_by_label(&builder).is_some());
+    assert!(
+        x.ui.query_by_label(&(en.agents.teams_duplicate)("fake-model-4"))
+            .is_none(),
+        "the template draft kept the duplicated Builder"
+    );
 }

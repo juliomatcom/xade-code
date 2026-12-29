@@ -36,6 +36,16 @@ fn painted_members(
     member_vms: Vec<SessionVm>,
     team: Vec<(TeamMessageKind, &str)>,
 ) -> Vec<(String, egui::Rect)> {
+    painted_roles(tab, member_vms, team, Vec::new())
+}
+
+/// Like [`painted_members`], in a chat with these `roles`.
+fn painted_roles(
+    tab: MultiTab,
+    member_vms: Vec<SessionVm>,
+    team: Vec<(TeamMessageKind, &str)>,
+    roles: Vec<xade_core::MemberRole>,
+) -> Vec<(String, egui::Rect)> {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -67,7 +77,8 @@ fn painted_members(
         updated_at: now,
         team_id: None,
         archived: false,
-        roles: Vec::new(),
+        roles,
+        style: None,
     };
     let team_messages = team
         .into_iter()
@@ -141,6 +152,54 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
     assert!(
         member.max.x <= 700.0 - 8.0 && member.max.x > 700.0 - 40.0,
         "pills not flushed right: {member:?}"
+    );
+}
+
+#[test]
+fn the_leads_tab_comes_right_after_team_with_a_star() {
+    let row = |roles: &[(&str, &str)]| -> Vec<String> {
+        let vms = ["opus-1", "neon-1", "flash-1"]
+            .into_iter()
+            .map(|handle| {
+                let mut vm = crate::chat::composer::test_support::vm(String::new());
+                vm.session.id = SessionId::new();
+                vm.session.agent_handle = Some(handle.into());
+                vm
+            })
+            .collect();
+        let roles = roles
+            .iter()
+            .map(|(handle, role)| xade_core::MemberRole {
+                handle: handle.to_string(),
+                role: role.to_string(),
+            })
+            .collect();
+        let texts = painted_roles(MultiTab::Team, vms, Vec::new(), roles);
+        let team = texts
+            .iter()
+            .filter(|(t, _)| t == "Team")
+            .map(|(_, r)| *r)
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap();
+        let mut tabs: Vec<_> = texts
+            .into_iter()
+            .filter(|(t, r)| {
+                (r.center().y - team.center().y).abs() < 8.0
+                    && (t == "Team" || t == icons::STAR || t.ends_with("-1"))
+            })
+            .collect();
+        tabs.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        assert!(tabs.iter().all(|(_, r)| r.max.x <= 700.0), "{tabs:?}");
+        tabs.into_iter().map(|(t, _)| t).collect()
+    };
+    assert_eq!(
+        row(&[("neon-1", "Lead"), ("opus-1", "Reviewer")]),
+        ["Team", icons::STAR, "neon-1", "opus-1", "flash-1"]
+    );
+    // Without a Lead the row is as it always was.
+    assert_eq!(
+        row(&[("neon-1", "Builder")]),
+        ["Team", "opus-1", "neon-1", "flash-1"]
     );
 }
 
@@ -219,6 +278,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let team_msg = |seq: i64, kind: TeamMessageKind, text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -413,6 +473,7 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let team_msg = |text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -471,6 +532,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             team_id: None,
             archived: false,
             roles: Vec::new(),
+            style: None,
         },
         "/tmp".into(),
         Vec::new(),
@@ -503,6 +565,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             team_id: None,
             archived: false,
             roles: Vec::new(),
+            style: None,
         },
         "/tmp".into(),
         Vec::new(),
@@ -525,6 +588,7 @@ fn the_sticky_target_prefers_a_live_chat_lead_and_falls_back_to_the_star() {
         team_id: None,
         archived: false,
         roles,
+        style: None,
     };
     let handles = vec!["boss".to_string(), "opus-1".to_string()];
     let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
@@ -598,6 +662,7 @@ fn feed_carries_requested_and_marks_a_lead_message_delivered_to_nobody() {
                 handle: "lead".into(),
                 role: "Lead".into(),
             }],
+            style: None,
         },
         "/tmp".into(),
         Vec::new(),
@@ -733,6 +798,7 @@ fn bench_team_feed_3_members_150_messages() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let team: Vec<_> = (0..50)
         .map(|i| TeamMessage {
@@ -896,6 +962,7 @@ fn pill_harness(
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let team_messages: Vec<TeamMessage> = messages
         .into_iter()
@@ -1109,6 +1176,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         team_id: Some(xade_core::TeamId::new()),
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
     vm.saved_team = Some(TeamRef {
@@ -1181,6 +1249,25 @@ fn saving_a_session_to_its_team_is_off_until_something_changed() {
     };
     assert_eq!(team.members[0].effort, Effort::High);
     assert!(h.state().vm.save_sent.is_some());
+}
+
+#[test]
+fn saving_changes_to_the_team_keeps_its_style() {
+    use egui_kittest::kittest::Queryable;
+    let tw = &crate::i18n::EN.windows;
+    let mut h = team_header();
+    h.state_mut().vm.saved_style = Some(xade_core::TeamStyle::PlanTogetherFirst);
+    let sid = h.state().vm.member_ids[0];
+    h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
+    h.get_by_label(&icons::with(icons::MULTI, "Crew")).click();
+    h.run();
+    h.get_by_label(tw.multi_save_to_team).click();
+    h.run();
+    let Ok(ManagerCmd::SaveTeam(team)) = h.state_mut().rx.try_recv() else {
+        panic!("the team was not saved");
+    };
+    assert_eq!(team.style, Some(xade_core::TeamStyle::PlanTogetherFirst));
+    assert_eq!(team.members[0].effort, Effort::High);
 }
 
 #[test]
@@ -1294,6 +1381,7 @@ fn team_cache_warning_lists_only_expired_idle_members() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([
@@ -1336,6 +1424,7 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([(opus.session.id, opus), (sonnet.session.id, sonnet)]);
@@ -1433,6 +1522,7 @@ fn team_case_harness_members(
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids, Vec::new());

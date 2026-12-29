@@ -47,6 +47,7 @@ fn saved_team(data: &Path) -> SavedTeam {
             member(ProviderId::Claude, OPUS),
             member(ProviderId::OpenCode, FLASH),
         ],
+        style: None,
     };
     TeamStore::new(data)
         .save(&team)

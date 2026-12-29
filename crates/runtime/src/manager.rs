@@ -14,11 +14,11 @@ use uuid::Uuid;
 use xade_core::computer::{is_computer_tool, stored_input, stored_output};
 use xade_core::{
     assign_named_handles, cache_expired, extract_broadcasts, panic_message, parse_memory_slash_cmd,
-    parse_user_target, role_snapshot, route_broadcast, AgentProvider, Delivery, Effort,
-    ImportedSession, McpSpec, MemberRole, MemorySlashCmd, Message, MultiMemberSpec, MultiSession,
-    MultiSessionId, ProviderId, Role, Route, SavedTeam, Session, SessionId, SessionOrigin,
-    SessionStatus, SpawnConfig, TargetResolution, TeamId, TeamMessage, TeamMessageKind,
-    UsageTotals, WorkspaceId,
+    parse_user_target, resolve_style, role_snapshot, route_broadcast, AgentProvider, Delivery,
+    Effort, ImportedSession, McpSpec, MemberRole, MemorySlashCmd, Message, MultiMemberSpec,
+    MultiSession, MultiSessionId, ProviderId, Role, Route, SavedTeam, Session, SessionId,
+    SessionOrigin, SessionStatus, SpawnConfig, TargetResolution, TeamId, TeamMessage,
+    TeamMessageKind, TeamStyle, UsageTotals, WorkspaceId, LEAD_ROLE,
 };
 use xade_store::{throwaway, StoreError, StoreReader, WriteOp, WriterHandle};
 
@@ -2177,16 +2177,19 @@ impl SessionManager {
         None
     }
 
-    /// The saved team `id` names, if it still exists.
-    async fn resolve_team(&self, id: Option<TeamId>) -> Option<TeamRef> {
+    /// The saved team `id` names, if it still exists, with its raw style.
+    async fn resolve_team(&self, id: Option<TeamId>) -> Option<(TeamRef, Option<TeamStyle>)> {
         let id = id?;
         let team = self
             .team_task("read the team", move |teams| teams.get(id))
             .await??;
-        Some(TeamRef {
-            id,
-            name: team.name,
-        })
+        Some((
+            TeamRef {
+                id,
+                name: team.name,
+            },
+            team.style,
+        ))
     }
 
     async fn list_teams(&self) {
@@ -2275,7 +2278,7 @@ impl SessionManager {
     }
 
     async fn link_multi_team(&mut self, multi_id: MultiSessionId, team_id: TeamId) {
-        let Some(saved) = self.resolve_team(Some(team_id)).await else {
+        let Some((saved, _)) = self.resolve_team(Some(team_id)).await else {
             return;
         };
         self.write(WriteOp::SetMultiTeamId {
@@ -2393,7 +2396,7 @@ impl SessionManager {
         let Some(provider) = self.provider(session.provider_id) else {
             return false;
         };
-        let Some((generation, roster, roles)) = self.teams.get(&multi_id).map(|team| {
+        let Some((generation, roster, roles, style)) = self.teams.get(&multi_id).map(|team| {
             (
                 team.generation,
                 team.members
@@ -2401,12 +2404,19 @@ impl SessionManager {
                     .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
                     .collect::<Vec<_>>(),
                 team.multi.roles.clone(),
+                team.multi.style,
             )
         }) else {
             return false;
         };
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+        );
         self.dormant.insert(
             session_id,
             Dormant {
@@ -2503,7 +2513,9 @@ impl SessionManager {
         let now = OffsetDateTime::now_utc();
         let multi_id = MultiSessionId::new();
         // Resolve before persisting so a failed preceding SaveTeam never leaves a dangling id.
-        let saved_team = self.resolve_team(team_id).await;
+        let resolved_team = self.resolve_team(team_id).await;
+        let saved_style = resolved_team.as_ref().and_then(|(_, style)| *style);
+        let saved_team = resolved_team.map(|(team, _)| team);
         let named: Vec<(&str, &str)> = resolved
             .iter()
             .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
@@ -2519,8 +2531,16 @@ impl SessionManager {
                 .iter()
                 .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
         );
+        let has_lead = roles.iter().any(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE));
+        let style = resolve_style(saved_style, has_lead);
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+        );
         let multi = MultiSession {
             id: multi_id,
             workspace_id,
@@ -2531,6 +2551,7 @@ impl SessionManager {
             team_id: saved_team.as_ref().map(|t| t.id),
             archived: false,
             roles,
+            style,
         };
 
         let mut sessions = Vec::with_capacity(resolved.len());
@@ -2728,7 +2749,9 @@ impl SessionManager {
             .max()
             .map_or(now, |last| now.max(last));
         let multi_id = MultiSessionId::new();
-        let saved_team = self.resolve_team(team_id).await;
+        let resolved_team = self.resolve_team(team_id).await;
+        let saved_style = resolved_team.as_ref().and_then(|(_, style)| *style);
+        let saved_team = resolved_team.map(|(team, _)| team);
         let named: Vec<(&str, &str)> = resolved
             .iter()
             .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
@@ -2744,8 +2767,16 @@ impl SessionManager {
                 .iter()
                 .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
         );
+        let has_lead = roles.iter().any(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE));
+        let style = resolve_style(saved_style, has_lead);
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+        );
         let multi = MultiSession {
             id: multi_id,
             workspace_id,
@@ -2756,6 +2787,7 @@ impl SessionManager {
             team_id: saved_team.as_ref().map(|t| t.id),
             archived: false,
             roles,
+            style,
         };
 
         let mut member_pairs: Vec<(Session, Vec<Message>)> = Vec::with_capacity(resolved.len());
@@ -2991,11 +3023,15 @@ impl SessionManager {
             scratchpad.as_deref(),
             self.team_steer,
             &loaded.multi.roles,
+            loaded.multi.style,
         );
 
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
-        let saved_team = self.resolve_team(loaded.multi.team_id).await;
+        let saved_team = self
+            .resolve_team(loaded.multi.team_id)
+            .await
+            .map(|(team, _)| team);
 
         // Seeded history from a promoted single session lives on member 0 with timestamps
         // `<= multi.created_at`; any other member that still has no `provider_session_id`
@@ -3365,11 +3401,13 @@ impl SessionManager {
         let mut steered_any = false;
         let status_summary: String;
         let lead: Option<String>;
+        let open: bool;
         {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
             lead = team.multi.leader().map(str::to_string);
+            open = team.multi.open_discussion();
             // A broadcast still held by its sender becomes queued on every live target first.
             let held_loc = team.members.iter().enumerate().find_map(|(i, m)| {
                 m.held
@@ -3485,6 +3523,7 @@ impl SessionManager {
                             steer: true,
                             steer_enabled: team_steer,
                             lead: lead.clone(),
+                            open,
                         },
                     )
                     .await;
@@ -3608,7 +3647,11 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(refresh.old_provider_session_id.clone());
-        let (roster, roles): (Vec<(String, ProviderId, String)>, Vec<MemberRole>) = self
+        let (roster, roles, style): (
+            Vec<(String, ProviderId, String)>,
+            Vec<MemberRole>,
+            Option<TeamStyle>,
+        ) = self
             .teams
             .get(&multi_id)
             .map(|t| {
@@ -3618,11 +3661,18 @@ impl SessionManager {
                         .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
                         .collect(),
                     t.multi.roles.clone(),
+                    t.multi.style,
                 )
             })
             .unwrap_or_default();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer, &roles);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+        );
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
         session.checks_announced = true;
@@ -3864,7 +3914,9 @@ impl SessionManager {
                         }
                         let handles = team.handles();
                         let lead = team.multi.leader();
-                        let route = route_broadcast(&b.targets, &handles, &sender_handle, lead);
+                        let open = team.multi.open_discussion();
+                        let route =
+                            route_broadcast(&b.targets, &handles, &sender_handle, lead, open);
                         if let Route::Team(TargetResolution::All) = &route {
                             if !b.targets.is_empty() {
                                 tracing::warn!(
@@ -3948,6 +4000,7 @@ impl SessionManager {
                         } else {
                             Vec::new()
                         };
+                        let open = team.multi.open_discussion();
                         let delivery = (!steered_ids.is_empty()).then_some(Delivery::Steered);
                         let tm = TeamMessage {
                             id: team_message_id,
@@ -3984,6 +4037,7 @@ impl SessionManager {
                                             steer: true,
                                             steer_enabled: team_steer,
                                             lead: lead_handle.clone(),
+                                            open,
                                         },
                                     ));
                                 }
@@ -4250,11 +4304,12 @@ impl SessionManager {
         let dir_ready = self.forks_dir.is_some();
         let now = OffsetDateTime::now_utc();
         let team_steer = self.team_steer;
-        let (planned, status_summary, lead) = {
+        let (planned, status_summary, lead, open) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
             let lead = team.multi.leader().map(str::to_string);
+            let open = team.multi.open_discussion();
             let paused = team.broadcasts_paused;
             let mut planned = Vec::new();
             for &sid in session_ids {
@@ -4316,7 +4371,7 @@ impl SessionManager {
                     }
                 }
             }
-            (planned, team.status_summary(), lead)
+            (planned, team.status_summary(), lead, open)
         };
         let wave = wave_snapshot();
         for item in planned {
@@ -4358,6 +4413,7 @@ impl SessionManager {
                             steer: false,
                             steer_enabled: team_steer,
                             lead: lead.clone(),
+                            open,
                         },
                     )
                     .await;
@@ -4455,11 +4511,12 @@ impl SessionManager {
         session_id: SessionId,
         pending: PendingDispatch,
     ) {
-        let (status_summary, lead) = {
+        let (status_summary, lead, open) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
             let lead = team.multi.leader().map(str::to_string);
+            let open = team.multi.open_discussion();
             let Some(member) = team.member_mut(session_id) else {
                 return;
             };
@@ -4471,7 +4528,7 @@ impl SessionManager {
             }
             member.status = SessionStatus::Streaming;
             member.suppress_broadcasts = false;
-            (team.status_summary(), lead)
+            (team.status_summary(), lead, open)
         };
         match pending {
             PendingDispatch::User {
@@ -4513,6 +4570,7 @@ impl SessionManager {
                         steer: false,
                         steer_enabled,
                         lead,
+                        open,
                     },
                 )
                 .await;

@@ -48,6 +48,7 @@ fn multi_events_only_scroll_to_end_on_user_prompts() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -145,6 +146,7 @@ fn multi_pending_and_delivery_events_update_the_team_feed() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -409,6 +411,7 @@ fn a_pasted_image_counts_while_in_flight_and_never_underflows() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     app.insert_multi_vm(multi, Vec::new(), Vec::new());
 
@@ -490,6 +493,7 @@ fn an_attached_image_focuses_the_end_of_a_pick_draft() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     app.insert_multi_vm(multi, Vec::new(), Vec::new());
     let path = dir.join("pasted2.png");
@@ -1090,6 +1094,7 @@ fn team_fixture(app: &mut App, handles: &[&str]) -> (MultiSessionId, Vec<Session
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let members: Vec<_> = handles
         .iter()
@@ -2026,6 +2031,7 @@ fn live_assistant_reply_sorts_before_its_broadcast_despite_ui_delay() {
         team_id: None,
         archived: false,
         roles: Vec::new(),
+        style: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;

@@ -7,7 +7,10 @@ pub(super) const LIST_WIDTH: f32 = 240.0;
 pub(super) const DETAIL_WIDTH: f32 = 812.0;
 
 /// The dialog keeps one size whatever it shows.
-pub(super) const BODY_HEIGHT: f32 = 460.0;
+pub(super) const BODY_HEIGHT: f32 = 520.0;
+
+/// The Members tab's style strip: picker and team picture, with its muted line.
+pub(super) const STRIP_HEIGHT: f32 = super::flow::HEIGHT + 34.0;
 
 pub(super) const MODEL_WIDTH: f32 = 190.0;
 
@@ -219,6 +222,59 @@ pub(super) fn has_any_role(members: &[SavedTeamMember]) -> bool {
     members.iter().any(|member| !member.role.trim().is_empty())
 }
 
+pub(super) fn style_needs_lead(style: TeamStyle) -> bool {
+    matches!(style, TeamStyle::LeadDirects | TeamStyle::PlanTogetherFirst)
+}
+
+pub(super) fn style_name(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
+    match style {
+        TeamStyle::LeadDirects => t.teams_style_lead_directs,
+        TeamStyle::PlanTogetherFirst => t.teams_style_plan_first,
+        TeamStyle::OpenDiscussion => t.teams_style_open_discussion,
+    }
+}
+
+pub(super) fn style_meaning(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
+    match style {
+        TeamStyle::LeadDirects => t.teams_style_lead_directs_hint,
+        TeamStyle::PlanTogetherFirst => t.teams_style_plan_first_hint,
+        TeamStyle::OpenDiscussion => t.teams_style_open_discussion_hint,
+    }
+}
+
+/// The style a team form would get as a new chat: resolved, or the raw choice when a style still
+/// waits for a Lead.
+pub(super) fn form_style(form: &SavedTeam) -> Option<TeamStyle> {
+    let has_lead = has_lead_role(&form.members);
+    resolve_style(form.style, has_lead).or(form.style)
+}
+
+/// The muted line of the style strip: the saved style needing a Lead, the no-Lead hint, or the
+/// picked style's meaning.
+pub(super) fn style_strip_line(
+    form: &SavedTeam,
+    t: &crate::i18n::agents::Strings,
+) -> Option<&'static str> {
+    let has_lead = has_lead_role(&form.members);
+    if form.style.is_some_and(style_needs_lead) && !has_lead {
+        return Some(t.teams_style_needs_lead);
+    }
+    match form_style(form) {
+        None if !has_lead => Some(t.teams_no_lead_hint),
+        Some(style) => Some(style_meaning(style, t)),
+        None => None,
+    }
+}
+
+/// Picks `style`, or clears it when it is already the saved choice.
+pub(super) fn choose_style(form: &mut SavedTeam, style: TeamStyle) {
+    if form.style == Some(style) {
+        form.style = None;
+    } else {
+        form.style = Some(style);
+    }
+}
+
 /// Changes one row's role; choosing Lead clears every other row's Lead.
 pub(super) fn apply_role_choice(form: &mut SavedTeam, row: usize, role: String) {
     if row >= form.members.len() {
@@ -314,15 +370,19 @@ pub(super) fn preview_text(
         return t.teams_instructions_orphan.to_string();
     }
     let roles = cleaned_form_roles(&form.members, handles);
+    let has_lead = roles
+        .iter()
+        .any(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE));
+    let style = resolve_style(form.style, has_lead);
     let mut parts: Vec<String> = Vec::new();
     if let Some(lead) = roles
         .iter()
         .find(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE))
         .map(|role| role.handle.as_str())
     {
-        parts.push(lead_rule(lead));
+        parts.push(lead_rule(lead, style == Some(TeamStyle::OpenDiscussion)));
     }
-    if let Some(block) = format_team_roles(&roles) {
+    if let Some(block) = format_team_roles(&roles, style) {
         parts.push(block);
     }
     let raw = doc.text(handles);
@@ -400,6 +460,7 @@ pub(super) enum Action {
         overwrite: bool,
     },
     Reload,
+    Template(Template),
 }
 
 #[derive(Default)]
@@ -431,10 +492,10 @@ impl TeamsModal {
         teams.iter().find(|t| t.id == id)
     }
 
-    /// Whether the roster differs from the saved one; a new team always does.
-    pub(super) fn members_dirty(&self, teams: &[SavedTeam]) -> bool {
+    /// Whether the roster or style differs from the saved one; a new team always does.
+    pub(super) fn team_dirty(&self, teams: &[SavedTeam]) -> bool {
         match (&self.form, self.saved(teams)) {
-            (Some(form), Some(saved)) => form.members != saved.members,
+            (Some(form), Some(saved)) => form.members != saved.members || form.style != saved.style,
             (Some(_), None) => self.selected.is_none(),
             (None, _) => false,
         }
@@ -457,7 +518,7 @@ impl TeamsModal {
 
     pub(super) fn dirty(&self, teams: &[SavedTeam]) -> bool {
         let memory = self.memory.as_ref().is_some_and(MarkdownDoc::dirty);
-        self.instructions_dirty() || memory || self.members_dirty(teams)
+        self.instructions_dirty() || memory || self.team_dirty(teams)
     }
 
     /// Whether Save has something to write now: a valid roster, and instructions that wait for
@@ -471,7 +532,7 @@ impl TeamsModal {
         }
         match &self.instructions {
             Some(doc) if self.instructions_dirty() => doc.saving.is_none() && !doc.conflict,
-            _ => self.members_dirty(teams),
+            _ => self.team_dirty(teams),
         }
     }
 
@@ -572,9 +633,12 @@ impl TeamsModal {
             self.select(saved, cmd);
             return;
         }
-        // An untouched roster or name follows what was saved elsewhere.
+        // An untouched roster, style or name follows what was saved elsewhere.
         if before.is_none_or(|b| b.members == form.members) {
             form.members.clone_from(&saved.members);
+        }
+        if before.is_none_or(|b| b.style == form.style) {
+            form.style = saved.style;
         }
         if before.is_none_or(|b| b.name == self.name) {
             self.name.clone_from(&saved.name);
@@ -724,7 +788,7 @@ impl App {
                 let instructions = modal.instructions_dirty() || overwrite;
                 // A new team has no file yet to have changed.
                 let new = modal.selected.is_none();
-                let roster = modal.members_dirty(&self.saved_teams);
+                let changed = modal.team_dirty(&self.saved_teams);
                 let handles = modal.handles();
                 let Some(form) = modal.form.clone().filter(|f| validate_team(f).is_ok()) else {
                     return true;
@@ -742,7 +806,7 @@ impl App {
                             });
                         }
                     }
-                    _ if roster => send(ManagerCmd::SaveTeam(form)),
+                    _ if changed => send(ManagerCmd::SaveTeam(form)),
                     _ => {}
                 }
             }
@@ -763,6 +827,40 @@ impl App {
                 if let Some(team) = team {
                     modal.select(team, &send);
                 }
+            }
+            Action::Template(template) => {
+                let providers = self.selectable_providers();
+                if providers.is_empty() {
+                    self.warn(crate::i18n::t().agents.teams_no_provider);
+                    return true;
+                }
+                let choices: Vec<(xade_core::ProviderId, String)> = providers
+                    .iter()
+                    .map(|&p| (p, modal::default_spec(self, p).model_id))
+                    .collect();
+                let has_model = choices.iter().any(|(_, model)| !model.trim().is_empty());
+                let choices: Vec<_> = if has_model {
+                    choices
+                        .into_iter()
+                        .filter(|(_, model)| !model.trim().is_empty())
+                        .collect()
+                } else {
+                    choices
+                };
+                let t = &crate::i18n::t().agents;
+                let name = if template == Template::Blank {
+                    ""
+                } else {
+                    template.name(t)
+                };
+                let form = templates::draft(template, name, &choices);
+                modal.selected = None;
+                modal.clear_detail();
+                modal.name.clear();
+                modal.tab = Some(Tab::Members);
+                let handles = teams::member_handles(&form.members);
+                modal.instructions = Some(InstructionsDoc::from_loaded("", 0, &handles));
+                modal.form = Some(form);
             }
         }
         true
@@ -800,35 +898,10 @@ impl App {
                 }
             }
             Leave::New => {
-                let providers = self.selectable_providers();
-                let Some(&first) = providers.first() else {
-                    self.warn(crate::i18n::t().agents.teams_no_provider);
-                    return true;
-                };
-                let second = providers.get(1).copied().unwrap_or(first);
-                let members = [first, second]
-                    .map(|p| SavedTeamMember {
-                        provider_id: p,
-                        model_id: modal::default_spec(self, p).model_id,
-                        effort: Effort::Default,
-                        name: String::new(),
-                        lead: false,
-                        role: String::new(),
-                    })
-                    .to_vec();
                 modal.selected = None;
-                modal.clear_detail();
+                modal.form = None;
                 modal.name.clear();
-                modal.tab = Some(Tab::Members);
-                let form = SavedTeam {
-                    id: TeamId::new(),
-                    name: String::new(),
-                    members,
-                };
-                // Its instructions can be written before the first save, which writes them too.
-                let handles = teams::member_handles(&form.members);
-                modal.instructions = Some(InstructionsDoc::from_loaded("", 0, &handles));
-                modal.form = Some(form);
+                modal.clear_detail();
             }
         }
         true

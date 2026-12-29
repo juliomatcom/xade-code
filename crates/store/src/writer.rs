@@ -13,8 +13,8 @@ use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd,
-    TeamId, TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
-    CHECK_BRANCH_KEY, TREE_PRINT_KEY,
+    TeamId, TeamMessage, TeamMessageKind, TeamStyle, UsageTotals, Workspace, WorkspaceId,
+    BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -1313,8 +1313,8 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
         let roles = roles_json(&multi);
         tx.execute(
             "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-                created_at, updated_at, team_id, archived, roles)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                created_at, updated_at, team_id, archived, roles, style)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 multi.id.0.to_string(),
                 multi.workspace_id.0.to_string(),
@@ -1325,6 +1325,7 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 multi.team_id.map(|t| t.to_string()),
                 multi.archived,
                 roles,
+                multi.style.map(TeamStyle::key),
             ],
         )?;
         inserted_multis.insert(multi.id);
@@ -1513,8 +1514,8 @@ fn insert_multi_session(
     let roles = roles_json(&multi);
     tx.execute(
         "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-            created_at, updated_at, team_id, archived, roles)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            created_at, updated_at, team_id, archived, roles, style)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             multi.id.0.to_string(),
             multi.workspace_id.0.to_string(),
@@ -1525,6 +1526,7 @@ fn insert_multi_session(
             multi.team_id.map(|t| t.to_string()),
             multi.archived,
             roles,
+            multi.style.map(TeamStyle::key),
         ],
     )?;
     for (idx, (member, msgs)) in members.into_iter().enumerate() {

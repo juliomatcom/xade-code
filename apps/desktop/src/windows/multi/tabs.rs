@@ -96,6 +96,26 @@ fn tab_label_width(ui: &egui::Ui, text: &str) -> f32 {
         .x
 }
 
+/// The member tabs in the order shown: the Lead's first, then the others in roster order.
+pub(super) fn tab_order(
+    vm: &MultiSessionVm,
+    members: &HashMap<SessionId, SessionVm>,
+) -> (Vec<SessionId>, Option<SessionId>) {
+    let mut ids = vm.member_ids.clone();
+    let lead = vm.multi.leader().and_then(|lead| {
+        ids.iter().position(|sid| {
+            members
+                .get(sid)
+                .is_some_and(|m| m.session.agent_handle.as_deref() == Some(lead))
+        })
+    });
+    if let Some(at) = lead {
+        ids[..=at].rotate_right(1);
+    }
+    let lead = lead.map(|_| ids[0]);
+    (ids, lead)
+}
+
 pub(super) fn tab_bar(
     ui: &mut egui::Ui,
     vm: &mut MultiSessionVm,
@@ -103,6 +123,7 @@ pub(super) fn tab_bar(
     env: &Env,
 ) {
     let tw = &crate::i18n::t().windows;
+    let (ids, lead) = tab_order(vm, members);
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -110,7 +131,7 @@ pub(super) fn tab_bar(
             ui.set_width(width);
             // Right-align the whole pill row inside the pane, keeping token order.
             let mut widths = vec![16.0 + tab_label_width(ui, tw.multi_tab_team)];
-            for &sid in &vm.member_ids {
+            for &sid in &ids {
                 let Some(m) = members.get(&sid) else {
                     continue;
                 };
@@ -130,6 +151,11 @@ pub(super) fn tab_bar(
                 widths.push(
                     16.0 + indicator_w
                         + if has_icon { 15.0 + 5.0 } else { 0.0 }
+                        + if lead == Some(sid) {
+                            tab_label_width(ui, icons::STAR) + 5.0
+                        } else {
+                            0.0
+                        }
                         + 5.0
                         + DOTS_WIDTH
                         + tab_label_width(ui, &label),
@@ -152,7 +178,6 @@ pub(super) fn tab_bar(
                 ) {
                     vm.active_tab = MultiTab::Team;
                 }
-                let ids = vm.member_ids.clone();
                 for sid in ids {
                     let Some(m) = members.get(&sid) else {
                         continue;
@@ -195,6 +220,11 @@ pub(super) fn tab_bar(
                             ui.add(
                                 egui::Image::new(&tex).fit_to_exact_size(egui::vec2(15.0, 15.0)),
                             );
+                        }
+                        if lead == Some(sid) {
+                            let tip = crate::i18n::t().agents.teams_role_lead;
+                            ui.label(RichText::new(icons::STAR).color(theme::accent()))
+                                .on_hover_text(tip);
                         }
                         ui.label(label);
                         let size = egui::vec2(DOTS_WIDTH, ui.spacing().interact_size.y);

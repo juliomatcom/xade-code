@@ -242,6 +242,7 @@ impl App {
                 name: saved.name.clone(),
             });
             vm.saved_roster = saved.map(|t| t.members.clone()).unwrap_or_default();
+            vm.saved_style = saved.and_then(|t| t.style);
             if let Some(team) = &vm.saved_team {
                 links.insert(*id, team.clone());
             }
@@ -451,6 +452,7 @@ mod tests {
                 role: "Lead".into(),
                 ..member("claude-opus-4-6", "")
             }],
+            style: None,
         };
         let specs = team_specs(&saved);
         assert_eq!(specs[0].role, "Lead");
@@ -467,6 +469,7 @@ mod tests {
             id: TeamId::new(),
             name: name.into(),
             members: Vec::new(),
+            style: None,
         };
         let (b, a, mut c) = (team("beta"), team("Alpha"), team("gamma"));
         for t in [&b, &a, &c] {
@@ -514,6 +517,7 @@ mod tests {
                 lead: false,
                 role: String::new(),
             }],
+            style: None,
         };
         let mut after = before.clone();
         after.members[0].model_id = "new".into();

@@ -565,6 +565,7 @@ impl App {
                 id: TeamId::new(),
                 name: name.to_string(),
                 members: st.roster(),
+                style: None,
             };
             st.team = Some(team.id);
             let _ = self.cmd_tx.send(ManagerCmd::SaveTeam(team));
@@ -587,6 +588,14 @@ impl App {
                 team_id: st.team,
             });
         }
+    }
+}
+
+/// The saved team with its roster replaced by `members`, keeping its name and style.
+fn updated_team(team: &SavedTeam, members: Vec<SavedTeamMember>) -> SavedTeam {
+    SavedTeam {
+        members,
+        ..team.clone()
     }
 }
 
@@ -831,11 +840,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
     if update_team {
         if let Some(team) = st.team.and_then(|id| app.saved_team(id)) {
-            let _ = app.cmd_tx.send(ManagerCmd::SaveTeam(SavedTeam {
-                id: team.id,
-                name: team.name.clone(),
-                members: st.roster(),
-            }));
+            let _ = app
+                .cmd_tx
+                .send(ManagerCmd::SaveTeam(updated_team(team, st.roster())));
         }
     }
     if manage {
@@ -925,6 +932,31 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_team_keeps_its_style() {
+        let team = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: Vec::new(),
+            style: Some(xade_core::TeamStyle::PlanTogetherFirst),
+        };
+        let updated = updated_team(
+            &team,
+            vec![SavedTeamMember {
+                provider_id: ProviderId::Claude,
+                model_id: "claude-opus-4-6".into(),
+                effort: Effort::Default,
+                name: String::new(),
+                lead: false,
+                role: String::new(),
+            }],
+        );
+        assert_eq!(updated.id, team.id);
+        assert_eq!(updated.name, team.name);
+        assert_eq!(updated.style, Some(xade_core::TeamStyle::PlanTogetherFirst));
+        assert_eq!(updated.members.len(), 1);
+    }
+
+    #[test]
     fn updating_a_team_keeps_its_lead_through_row_removal() {
         let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
             provider_id: ProviderId::Claude,
@@ -942,6 +974,7 @@ mod tests {
                 member("claude-sonnet-4-6", "lead", true),
                 member("claude-haiku-4-5", "third", false),
             ],
+            style: None,
         };
         let mut state = MultiCreateState {
             workspace_id: WorkspaceId::new(),

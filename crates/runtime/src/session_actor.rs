@@ -77,6 +77,8 @@ pub(crate) enum ActorCmd {
         steer_enabled: bool,
         /// The team's Lead handle, if the chat has one.
         lead: Option<String>,
+        /// Whether the chat uses the Open discussion style.
+        open: bool,
     },
     Interrupt,
     Respond {
@@ -776,6 +778,7 @@ impl Actor {
                 steer,
                 steer_enabled,
                 lead,
+                open,
             } => {
                 self.dispatch_seq = dispatch_seq;
                 let recipient_is_lead = lead.as_deref().is_some_and(|lead| {
@@ -795,6 +798,7 @@ impl Actor {
                         steer_enabled,
                         lead.as_deref(),
                         recipient_is_lead,
+                        open,
                     );
                     let mut msg = self.insert_message(Role::User, display_text);
                     msg.sender_handle = Some(sender_handle);
@@ -832,6 +836,7 @@ impl Actor {
                     steer_enabled,
                     lead.as_deref(),
                     recipient_is_lead,
+                    open,
                 );
                 let mut msg = self.insert_message(Role::User, display_text);
                 msg.sender_handle = Some(sender_handle);
@@ -2388,6 +2393,7 @@ mod tests {
                 steer: true,
                 steer_enabled: true,
                 lead: None,
+                open: false,
             })
             .await;
         assert!(!actor.human_turn);
@@ -2459,6 +2465,7 @@ mod tests {
                 steer: true,
                 steer_enabled: true,
                 lead: None,
+                open: false,
             })
             .await;
         assert_eq!(actor.status, SessionStatus::Streaming);
@@ -2512,6 +2519,7 @@ mod tests {
                 steer: true,
                 steer_enabled: true,
                 lead: None,
+                open: false,
             })
             .await;
         assert_eq!(actor.status, SessionStatus::NeedsApproval);
@@ -3833,6 +3841,7 @@ mod tests {
                 steer: false,
                 steer_enabled: false,
                 lead: None,
+                open: false,
             })
             .await;
         assert!(actor.ttft_start.is_some());
