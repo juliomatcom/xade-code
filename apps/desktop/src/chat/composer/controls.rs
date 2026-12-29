@@ -1,19 +1,16 @@
-//! The row under the input: CLI mark, model and effort pickers, Auto pill and stats.
+//! The row under the input: the model picker, Auto pill and stats.
 
 use egui::class::HasClasses as _;
 use egui::RichText;
-use xade_core::{Effort, ModelOption, ProviderId, SessionStatus};
+use xade_core::{Effort, ModelOption, SessionStatus};
 use xade_runtime::ManagerCmd;
 
 use super::meters::session_stats;
+use super::model_picker::{ModelPicker, Pick};
 use crate::app::SessionVm;
-use crate::chat::conversation;
 use crate::settings::theme;
 use crate::ui::icons;
 use crate::workspace::Env;
-
-/// Side of the CLI mark before the model picker.
-const CLI_MARK: f32 = 18.0;
 
 /// Width and height of the attach button's `+`.
 const PLUS_SIZE: f32 = 14.0;
@@ -60,7 +57,7 @@ pub(crate) fn attach_button(ui: &mut egui::Ui) -> bool {
         .clicked()
 }
 
-/// The row under the input box: model and effort pickers, Auto pill, Computer Use and stats.
+/// The row under the input box: model and thinking picker, Auto pill, Computer Use and stats.
 pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     let t = &crate::i18n::t().chat;
     let id = vm.session.id;
@@ -76,80 +73,32 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
         ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
     ui.spacing_mut().interact_size.y = height.max(ui.spacing().interact_size.y);
     ui.horizontal(|ui| {
-        if let Some(tex) = conversation::cli_symbol(ui.ctx(), vm.session.provider_id) {
-            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::Vec2::splat(CLI_MARK)))
-                .on_hover_text(provider.map_or(t.composer_agent, |p| p.display_name()));
-        }
-        let options: Vec<crate::ui::search_select::SearchOption<'_>> = models
-            .iter()
-            .map(|m| crate::ui::search_select::SearchOption {
-                id: &m.id,
-                label: &m.label,
-                tooltip: model_tooltip(m),
-            })
-            .collect();
-        let mut chosen = vm.session.model_id.clone();
-        let changed = crate::ui::search_select::SearchSelect {
+        let pick = ModelPicker {
             id: ui.make_persistent_id(("model", id)),
-            placeholder: "",
-            search_hint: t.model_search_hint,
-            empty_text: t.model_search_empty,
-            hover_text: None,
-            width: 110.0,
-            max_width: Some(180.0),
-            popup_width: 340.0,
-            allow_custom: false,
-            monospace: false,
-            icon: None,
+            provider: vm.session.provider_id,
+            provider_name: provider.map_or(t.composer_agent, |p| p.display_name()),
+            models: &models,
+            model_id: &vm.session.model_id,
+            effort: vm.session.effort,
+            efforts: &efforts,
+            // The runtime refuses a team member's model change.
+            model_locked: vm.session.multi_session_id.is_some(),
         }
-        .show_options(ui, &options, &mut chosen, |ui| {
-            if vm.session.provider_id == ProviderId::Local {
-                ui.separator();
-                if ui
-                    .selectable_label(false, t.composer_manage_local)
-                    .clicked()
-                {
-                    crate::agents::local_models::request_open(ui.ctx());
-                    return true;
-                }
-            }
-            false
-        });
-        if changed && vm.session.model_id != chosen {
-            vm.session.model_id = chosen.clone();
-            let _ = env.cmd_tx.send(ManagerCmd::SetModel {
-                session_id: id,
-                model_id: chosen.clone(),
-            });
-            let supported = effort_choices(&models, &chosen, &fallback);
-            let effort = reconcile_effort(vm.session.effort, &supported);
-            if effort != vm.session.effort {
-                vm.session.effort = effort;
-                let _ = env.cmd_tx.send(ManagerCmd::SetEffort {
+        .show(ui);
+        match pick {
+            Some(Pick::Model(model_id)) => {
+                let supported = effort_choices(&models, &model_id, &fallback);
+                vm.session.model_id.clone_from(&model_id);
+                let _ = env.cmd_tx.send(ManagerCmd::SetModel {
                     session_id: id,
-                    effort,
+                    model_id,
                 });
+                set_effort(vm, env, reconcile_effort(vm.session.effort, &supported));
             }
+            Some(Pick::Effort(effort)) => set_effort(vm, env, effort),
+            Some(Pick::ManageLocal) => crate::agents::local_models::request_open(ui.ctx()),
+            None => {}
         }
-        egui::ComboBox::from_id_salt(("effort", id))
-            .selected_text(effort_label(vm.session.effort))
-            .width(80.0)
-            .show_ui(ui, |ui| {
-                for e in &efforts {
-                    let picked = ui
-                        .selectable_label(vm.session.effort == *e, effort_label(*e))
-                        .clicked();
-                    if picked && vm.session.effort != *e {
-                        vm.session.effort = *e;
-                        let _ = env.cmd_tx.send(ManagerCmd::SetEffort {
-                            session_id: id,
-                            effort: *e,
-                        });
-                    }
-                }
-            })
-            .response
-            .on_hover_text(t.composer_thinking_tip);
         let on = vm.session.auto_mode;
         let (label, fill, fg) = if on {
             (t.composer_auto_on, theme::ok_bg(), theme::ok())
@@ -202,6 +151,16 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             vm.ttft_reading(now),
         );
     });
+}
+
+fn set_effort(vm: &mut SessionVm, env: &Env, effort: Effort) {
+    if vm.session.effort != effort {
+        vm.session.effort = effort;
+        let _ = env.cmd_tx.send(ManagerCmd::SetEffort {
+            session_id: vm.session.id,
+            effort,
+        });
+    }
 }
 
 /// The checks switch shared by single and team composers: the card's shield icon, no label.
@@ -293,13 +252,6 @@ fn waits_for_next_turn(vm: &SessionVm) -> bool {
     ) && (vm.session.model_id != vm.sent_model
         || vm.session.effort != vm.sent_effort
         || vm.computer_waits)
-}
-
-/// Hover text for a model picker row; `None` when the provider gives no description, so egui
-/// does not paint an empty tooltip box.
-fn model_tooltip(m: &ModelOption) -> Option<&str> {
-    let tip = m.description.trim();
-    (!tip.is_empty()).then_some(tip)
 }
 
 /// `Default` plus the levels of the model with this exact id; `fallback` when the id is unknown.
@@ -396,18 +348,5 @@ mod tests {
         v.computer_waits = true;
         v.status = SessionStatus::Streaming;
         assert!(waits_for_next_turn(&v), "Computer Use was just enabled");
-    }
-
-    #[test]
-    fn model_tooltip_omits_blank_descriptions() {
-        let model = |description: &str| ModelOption {
-            id: "m".into(),
-            label: "M".into(),
-            description: description.into(),
-            effort_levels: vec![],
-        };
-        assert_eq!(model_tooltip(&model("")), None);
-        assert_eq!(model_tooltip(&model("   ")), None);
-        assert_eq!(model_tooltip(&model("Fast model")), Some("Fast model"));
     }
 }

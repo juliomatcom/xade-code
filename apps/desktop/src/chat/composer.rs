@@ -1,8 +1,9 @@
-//! Prompt input, send/stop, model and effort pickers, Auto toggle and the context and usage meters.
+//! Prompt input, send/stop, model and thinking picker, Auto toggle and the context and usage meters.
 
 mod controls;
 mod mention_popup;
 pub(crate) mod meters;
+mod model_picker;
 mod notes;
 mod paste;
 #[cfg(test)]

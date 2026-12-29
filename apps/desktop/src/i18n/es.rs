@@ -341,6 +341,7 @@ pub const ES: Strings = Strings {
         composer_send: "Enviar",
         composer_stop: "Detener",
         composer_thinking_tip: "Razonamiento",
+        model_picker_tip: "modelo y razonamiento",
         composer_tip_queue: "Cola: se envía al terminar el turno",
         composer_tip_queue_or_steer: |other| format!("Cola: se envía al terminar el turno ({other} para dirigir)"),
         composer_tip_steer_or_queue: |other| format!("Dirigir: se envía al turno en curso ({other} para poner en cola)"),

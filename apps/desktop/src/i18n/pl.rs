@@ -348,6 +348,7 @@ pub const PL: Strings = Strings {
         composer_send: "Wyślij",
         composer_stop: "Zatrzymaj",
         composer_thinking_tip: "Myślenie",
+        model_picker_tip: "model i myślenie",
         composer_tip_queue: "Kolejka: wysłane po zakończeniu tury",
         composer_tip_queue_or_steer: |other| format!("Kolejka: wysłane po zakończeniu tury ({other}, aby wstrzyknąć)"),
         composer_tip_steer_or_queue: |other| format!("Wstrzyknięcie: wysłane do działającej tury ({other}, aby dodać do kolejki)"),

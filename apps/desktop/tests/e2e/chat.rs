@@ -25,6 +25,40 @@ fn a_prompt_is_sent_and_the_reply_comes_back() {
     );
 }
 
+/// One button under the chat box holds the model and how hard it thinks: picking another model
+/// leaves the popup open for its thinking level, and the next prompt runs with both.
+#[test]
+fn the_next_prompt_runs_with_the_model_and_thinking_level_picked_in_one_popup() {
+    use egui::accesskit::Role;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.ui.get_by_role_and_label(Role::ComboBox, "Fake model")
+        .click();
+    x.settle();
+    assert!(
+        x.ui.query_by_role(Role::Slider).is_none(),
+        "this model has no thinking levels"
+    );
+    x.ui.get_by_role_and_label(Role::Button, "Fake thinker")
+        .click();
+    x.settle();
+    x.ui.get_by_role(Role::Slider).focus();
+    x.settle();
+    x.press(Modifiers::NONE, Key::ArrowRight);
+    x.press(Modifiers::NONE, Key::ArrowRight);
+    x.press(Modifiers::NONE, Key::Escape);
+    assert!(x.ui.query_by_role(Role::Slider).is_none(), "Esc closes it");
+    x.ui.get_by_role_and_label(Role::ComboBox, "Fake thinker \u{b7} High");
+
+    x.write("hello there");
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the model's reply", |ui| {
+        ui.query_by_label("Echo with rich output note: hello there")
+            .is_some()
+    });
+    let last = x.spawned_with_model.lock().unwrap().last().cloned();
+    assert_eq!(last, Some(("fake-thinker".into(), xade_core::Effort::High)));
+}
+
 #[test]
 fn the_live_token_rate_and_ttft_stay_after_the_turn_and_clear_on_the_next() {
     use crate::fake_provider::{RATE_PROMPT, RATE_REPLY};

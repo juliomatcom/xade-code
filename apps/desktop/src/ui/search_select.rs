@@ -11,7 +11,7 @@ use crate::settings::theme;
 use crate::ui::icons;
 
 /// Maximum height of the scrollable option list inside the popup.
-const MAX_LIST_H: f32 = 340.0;
+pub(crate) const MAX_LIST_H: f32 = 340.0;
 const ROW_H: f32 = 25.0;
 const ICON_SIZE: f32 = 14.0;
 
@@ -162,28 +162,8 @@ impl<'a> SearchSelect<'a> {
             trigger_resp = trigger_resp.on_hover_text(tip);
         }
 
-        // Paint trigger matching Xade's filled chip chrome and height.
-        let hovered = trigger_resp.hovered();
-        let fill = if hovered || state.open {
-            theme::bg_hover()
-        } else {
-            theme::button_fill()
-        };
+        paint_trigger(ui, trigger_rect, trigger_resp.hovered() || state.open);
         let painter = ui.painter();
-        painter.rect_filled(trigger_rect, theme::BUTTON_RADIUS, fill);
-        if ui.is_enabled() {
-            let border = if hovered || state.open {
-                theme::border_strong()
-            } else {
-                theme::border()
-            };
-            painter.rect_stroke(
-                trigger_rect,
-                theme::BUTTON_RADIUS,
-                Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
-        }
 
         let mut left_x = trigger_rect.left() + 8.0;
         if let Some((tex, tint)) = &self.icon {
@@ -241,25 +221,16 @@ impl<'a> SearchSelect<'a> {
             let content_popup_w = (longest_w + 38.0).ceil();
             let min_popup_w = trigger_w.max(190.0);
             let popup_w = content_popup_w.clamp(min_popup_w, self.popup_width.max(min_popup_w));
-            let x = trigger_rect
-                .left()
-                .min((screen.right() - popup_w - 8.0).max(screen.left() + 4.0));
             let est_h = if state.last_popup_h > 0.0 {
                 state.last_popup_h
             } else {
                 (options.len().min(14) as f32 * ROW_H + 56.0).min(MAX_LIST_H + 56.0)
             };
-            let below = trigger_rect.bottom() + 2.0;
-            let above = (trigger_rect.top() - est_h - 2.0).max(screen.top() + 4.0);
-            let y = if below + est_h <= screen.bottom() - 4.0 {
-                below
-            } else {
-                above
-            };
+            let pos = popup_pos(trigger_rect, vec2(popup_w, est_h), screen);
 
             let area_resp = egui::Area::new(self.id.with("popup"))
                 .order(Order::Foreground)
-                .fixed_pos(pos2(x, y))
+                .fixed_pos(pos)
                 .constrain(true)
                 .show(ui.ctx(), |ui| {
                     Frame::new()
@@ -297,23 +268,9 @@ impl<'a> SearchSelect<'a> {
                                 state.highlight = 0;
                             }
 
-                            let mut accept_highlighted = false;
-                            let mut close_now = false;
-                            ui.input_mut(|i| {
-                                if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
-                                    close_now = true;
-                                } else if total > 0
-                                    && i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
-                                {
-                                    state.highlight = (state.highlight + 1) % total;
-                                } else if total > 0
-                                    && i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)
-                                {
-                                    state.highlight = (state.highlight + total - 1) % total;
-                                } else if i.consume_key(egui::Modifiers::NONE, Key::Enter) {
-                                    accept_highlighted = true;
-                                }
-                            });
+                            let keys = take_list_keys(ui, total, &mut state.highlight);
+                            let accept_highlighted = keys == Some(ListKey::Accept);
+                            let mut close_now = keys == Some(ListKey::Close);
 
                             ui.add_space(4.0);
                             if total == 0 {
@@ -411,7 +368,75 @@ impl<'a> SearchSelect<'a> {
     }
 }
 
-fn option_row(
+/// The filled, bordered chrome of a dropdown's trigger button; `active` while hovered or open.
+pub(crate) fn paint_trigger(ui: &egui::Ui, rect: Rect, active: bool) {
+    let fill = if active {
+        theme::bg_hover()
+    } else {
+        theme::button_fill()
+    };
+    ui.painter().rect_filled(rect, theme::BUTTON_RADIUS, fill);
+    if ui.is_enabled() {
+        let border = if active {
+            theme::border_strong()
+        } else {
+            theme::border()
+        };
+        ui.painter().rect_stroke(
+            rect,
+            theme::BUTTON_RADIUS,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Where a popup of `size` opens: under its trigger, else above it, kept on `screen`.
+pub(crate) fn popup_pos(trigger: Rect, size: egui::Vec2, screen: Rect) -> egui::Pos2 {
+    let x = trigger
+        .left()
+        .min((screen.right() - size.x - 8.0).max(screen.left() + 4.0));
+    let below = trigger.bottom() + 2.0;
+    let y = if below + size.y <= screen.bottom() - 4.0 {
+        below
+    } else {
+        (trigger.top() - size.y - 2.0).max(screen.top() + 4.0)
+    };
+    pos2(x, y)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListKey {
+    /// Enter: take the highlighted row.
+    Accept,
+    /// Escape.
+    Close,
+}
+
+/// Consumes the keys of a popup list of `total` rows: Up and Down move `highlight` (wrapping).
+pub(crate) fn take_list_keys(
+    ui: &egui::Ui,
+    total: usize,
+    highlight: &mut usize,
+) -> Option<ListKey> {
+    ui.input_mut(|i| {
+        let mut take = |key| i.consume_key(egui::Modifiers::NONE, key);
+        if take(Key::Escape) {
+            return Some(ListKey::Close);
+        }
+        if total > 0 && take(Key::ArrowDown) {
+            *highlight = (*highlight + 1) % total;
+        } else if total > 0 && take(Key::ArrowUp) {
+            *highlight = (*highlight + total - 1) % total;
+        } else if take(Key::Enter) {
+            return Some(ListKey::Accept);
+        }
+        None
+    })
+}
+
+/// One row of a popup list; returns whether it was clicked.
+pub(crate) fn option_row(
     ui: &mut egui::Ui,
     label: &str,
     tooltip: Option<&str>,

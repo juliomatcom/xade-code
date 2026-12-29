@@ -445,6 +445,8 @@ pub struct Strings {
     pub tool_no_answer: &'static str,
     /// Shows the whole output of a tool call.
     pub tool_show_all: &'static str,
+    /// Hover text of the composer's model button, after the agent's name.
+    pub model_picker_tip: &'static str,
     /// Search input hint inside the model picker popup.
     pub model_search_hint: &'static str,
     /// Shown inside the model picker when no model matches.
@@ -725,6 +727,7 @@ pub const EN: Strings = Strings {
     tool_question: "Question",
     tool_no_answer: "No answer",
     tool_show_all: "Show all",
+    model_picker_tip: "model and thinking",
     model_search_hint: "Search models",
     model_search_empty: "No matching models",
 };

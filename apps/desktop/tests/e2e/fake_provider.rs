@@ -260,6 +260,8 @@ pub struct FakeProvider {
     pub computer_use: bool,
     /// For each process started, whether it was given the `computer` tool.
     pub spawned_with_computer: Arc<Mutex<Vec<bool>>>,
+    /// The model and thinking level each process was started with.
+    pub spawned_with_model: Arc<Mutex<Vec<(String, Effort)>>>,
     /// Whether its CLI is missing, as on a computer that never had it.
     pub not_installed: bool,
 }
@@ -300,6 +302,7 @@ impl FakeProvider {
             prompts: Arc::default(),
             computer_use: false,
             spawned_with_computer: Arc::default(),
+            spawned_with_model: Arc::default(),
             not_installed: false,
         }
     }
@@ -313,12 +316,20 @@ impl AgentProvider for FakeProvider {
         "Fake"
     }
     fn models(&self) -> Vec<ModelOption> {
-        vec![ModelOption {
-            id: "fake-model".into(),
-            label: "Fake model".into(),
-            description: "Scripted".into(),
-            effort_levels: Vec::new(),
-        }]
+        vec![
+            ModelOption {
+                id: "fake-model".into(),
+                label: "Fake model".into(),
+                description: "Scripted".into(),
+                effort_levels: Vec::new(),
+            },
+            ModelOption {
+                id: "fake-thinker".into(),
+                label: "Fake thinker".into(),
+                description: "Scripted, with thinking levels".into(),
+                effort_levels: vec![Effort::Low, Effort::High],
+            },
+        ]
     }
     fn default_model(&self) -> String {
         "fake-model".into()
@@ -346,6 +357,10 @@ impl AgentProvider for FakeProvider {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(cfg.computer_use.is_some());
+        self.spawned_with_model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((cfg.model_id.clone(), cfg.effort));
         let psid = cfg.resume.clone().unwrap_or_else(|| {
             let n = self.next_id.fetch_add(1, Ordering::Relaxed);
             format!("fake-session-{n}")

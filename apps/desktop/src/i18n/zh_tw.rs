@@ -326,6 +326,7 @@ pub const ZH_TW: Strings = Strings {
         composer_send: "傳送",
         composer_stop: "停止",
         composer_thinking_tip: "思考",
+        model_picker_tip: "模型與思考",
         composer_tip_queue: "排隊：回合結束時傳送",
         composer_tip_queue_or_steer: |other| format!("排隊：回合結束時傳送（{other} 可改為引導）"),
         composer_tip_steer_or_queue: |other| format!("引導：傳送至執行中的回合（{other} 可改為排隊）"),

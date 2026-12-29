@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
-use xade_core::{AgentProvider, Role};
+use xade_core::{AgentProvider, Effort, Role};
 
 use crate::fake_provider::FakeProvider;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -43,6 +43,8 @@ pub struct Xade {
     pub local: Option<Arc<xade_local::LocalProvider>>,
     /// For each model process, whether it was given the `computer` tool.
     pub spawned_with_computer: Arc<Mutex<Vec<bool>>>,
+    /// The model and thinking level each model process was started with.
+    pub spawned_with_model: Arc<Mutex<Vec<(String, Effort)>>>,
     // The session manager runs on this; it must outlive the window.
     rt: tokio::runtime::Runtime,
     /// Keep `dir` when this app is dropped for a restart on the same data folder.
@@ -123,6 +125,7 @@ impl Xade {
         let mut provider = FakeProvider::new(&workspace, &[]);
         provider.not_installed = !installed;
         let spawned_with_computer = provider.spawned_with_computer.clone();
+        let spawned_with_model = provider.spawned_with_model.clone();
         let gate = provider.gate.clone();
         let prompts = provider.prompts.clone();
         xade::i18n::assume_system_locale(xade::i18n::Locale::En);
@@ -141,6 +144,7 @@ impl Xade {
             prompts,
             local: None,
             spawned_with_computer,
+            spawned_with_model,
             rt,
             keep_dir: false,
         }
@@ -225,6 +229,7 @@ impl Xade {
         isolate();
         let provider = FakeProvider::new(&workspace, &[]);
         let spawned_with_computer = provider.spawned_with_computer.clone();
+        let spawned_with_model = provider.spawned_with_model.clone();
         let gate = provider.gate.clone();
         let prompts = provider.prompts.clone();
         let providers: Vec<Arc<dyn AgentProvider>> = vec![Arc::new(provider)];
@@ -244,6 +249,7 @@ impl Xade {
             prompts,
             local: None,
             spawned_with_computer,
+            spawned_with_model,
             rt,
             keep_dir: false,
         }
@@ -306,6 +312,7 @@ impl Xade {
         let mut provider = FakeProvider::new(&workspace, history);
         provider.computer_use = computer.is_some();
         let spawned_with_computer = provider.spawned_with_computer.clone();
+        let spawned_with_model = provider.spawned_with_model.clone();
         let gate = provider.gate.clone();
         let prompts = provider.prompts.clone();
         let mut providers: Vec<Arc<dyn AgentProvider>> = vec![Arc::new(provider)];
@@ -345,6 +352,7 @@ impl Xade {
             prompts,
             local,
             spawned_with_computer,
+            spawned_with_model,
             rt,
             keep_dir: false,
         };
