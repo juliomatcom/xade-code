@@ -743,10 +743,8 @@ fn a_provider_change_keeps_who_wrote_what_and_starts_clean() {
     let vm = &app.sessions[&sid];
     assert_eq!(vm.sent_model, "haiku");
     assert_eq!(vm.sent_effort, xade_core::Effort::Low);
-    assert_eq!(
-        vm.messages.iter().map(|m| m.provider_id).last().unwrap(),
-        Some(ProviderId::Codex)
-    );
+    let newest = vm.messages.last().unwrap();
+    assert_eq!(newest.provider_id, Some(ProviderId::Codex));
 
     // A refused change gives the button back and says why.
     let vm = app.sessions.get_mut(&sid).unwrap();
