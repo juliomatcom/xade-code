@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/acp", "crates/claude", "crates/antigravity", "crates/codex", "crates/opencode", "crates/grok", "crates/copilot", "crates/local", "crates/computer", "crates/remote", "crates/sandbox", "crates/store", "crates/proof", "crates/runtime", "crates/tools", "apps/desktop"]
+exclude = ["patches/smithay-clipboard"]
+
+[patch.crates-io]
+smithay-clipboard = { path = "patches/smithay-clipboard" }
 
 [workspace.package]
 edition = "2021"

@@ -1,6 +1,6 @@
 //! Dragging a tab: where it would land, the preview that shows it, and the move on release.
 
-use egui::{pos2, vec2, Id, LayerId, Order, Pos2, Rect, Stroke, Vec2};
+use egui::{pos2, vec2, CornerRadius, Id, LayerId, Order, Pos2, Rect, Stroke, Vec2};
 
 use super::layout::{PaneId, SplitDir};
 use super::WindowKind;
@@ -139,13 +139,13 @@ pub fn sort_by_layer(ctx: &egui::Context, panes: &mut [PaneGeom]) {
 }
 
 /// Paints the accent wash and frame showing where a dragged thing would land.
-pub fn paint_wash(ctx: &egui::Context, rect: Rect) {
+pub fn paint_wash(ctx: &egui::Context, rect: Rect, radius: CornerRadius) {
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("drag_drop_wash")));
     let accent = theme::accent();
-    painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.18));
+    painter.rect_filled(rect, radius, accent.gamma_multiply(0.18));
     painter.rect_stroke(
-        rect.shrink(0.75),
-        0.0,
+        rect,
+        radius,
         Stroke::new(1.5, accent),
         egui::StrokeKind::Inside,
     );
@@ -213,18 +213,41 @@ pub fn paint(
         }
         Some(DropTarget::Split { pane, dir }) => {
             if let Some(p) = geom(pane) {
+                let r = theme::PANE_RADIUS;
+                let radius = match dir {
+                    SplitDir::Left => CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: r,
+                        se: 0,
+                    },
+                    SplitDir::Right => CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 0,
+                        se: r,
+                    },
+                    SplitDir::Down => CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: r,
+                        se: r,
+                    },
+                    SplitDir::Up => CornerRadius::ZERO,
+                };
                 paint_wash(
                     ctx,
                     half(
                         Rect::from_min_max(pos2(p.rect.left(), p.bar.bottom()), p.rect.max),
                         dir,
                     ),
+                    radius,
                 );
             }
         }
         Some(DropTarget::PaneCenter { pane }) => {
             if let Some(p) = geom(pane) {
-                paint_wash(ctx, p.rect);
+                paint_wash(ctx, p.rect, CornerRadius::same(theme::PANE_RADIUS));
             }
         }
         Some(DropTarget::Detach { .. }) | None => {}

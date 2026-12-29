@@ -284,6 +284,9 @@ pub struct App {
     pub file_drag: Option<crate::workspace::file_drag::FileDrag>,
     /// This frame's pane geometry, back to front, for drop hit testing.
     pub pane_geoms: Vec<crate::workspace::tab_drag::PaneGeom>,
+    /// Wayland drag-and-drop state from `smithay-clipboard`, when on Wayland.
+    pub(crate) wayland_dnd:
+        Option<Arc<std::sync::Mutex<crate::workspace::wayland_dnd::WaylandDndState>>>,
     pub config: Config,
     /// The settings.json config on disk, the base for the AI Settings preview and Save.
     pub(crate) disk_config: Config,
@@ -779,6 +782,7 @@ impl App {
             tab_drag: None,
             file_drag: None,
             pane_geoms: Vec::new(),
+            wayland_dnd: None,
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),
             deferred_restore: None,
@@ -982,6 +986,7 @@ impl App {
             tab_drag: None,
             file_drag: None,
             pane_geoms: Vec::new(),
+            wayland_dnd: None,
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),
             deferred_restore: None,

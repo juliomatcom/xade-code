@@ -211,6 +211,214 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn wayland_state(
+    hover: Option<egui::Pos2>,
+    drops: Vec<(egui::Pos2, Vec<PathBuf>)>,
+) -> Option<std::sync::Arc<std::sync::Mutex<crate::workspace::wayland_dnd::WaylandDndState>>> {
+    Some(std::sync::Arc::new(std::sync::Mutex::new(
+        crate::workspace::wayland_dnd::WaylandDndState { hover, drops },
+    )))
+}
+
+fn pane_geom(id: PaneId, rect: egui::Rect, tabs: usize) -> crate::workspace::tab_drag::PaneGeom {
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 30.0));
+    crate::workspace::tab_drag::PaneGeom {
+        id,
+        rect,
+        bar,
+        collapsed: false,
+        tab_rects: (0..tabs)
+            .map(|i| {
+                (
+                    i,
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + 100.0 * i as f32, rect.top()),
+                        egui::vec2(100.0, 30.0),
+                    ),
+                )
+            })
+            .collect(),
+        tabs,
+    }
+}
+
+fn drain_wayland_drops(app: &mut App) {
+    let ctx = egui::Context::default();
+    ctx.run_pass(egui::RawInput::default(), |ctx| app.handle_drops(ctx))
+        .drop_without_applying_deltas();
+}
+
+#[test]
+fn wayland_drop_uses_exact_pointer_and_keeps_draft() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let session = new_session_row();
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    {
+        let vm = app.sessions.get_mut(&id).unwrap();
+        vm.cwd = dir.clone();
+        vm.input = "draft".into();
+    }
+    app.focus(WindowKind::Session(id));
+    app.view = View::Workspace;
+    let pane_id = app.layout.pane_of(WindowKind::Session(id)).unwrap();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+    app.pane_geoms = vec![pane_geom(pane_id, rect, 1)];
+
+    let file = dir.join("a.rs");
+    std::fs::write(&file, "x").unwrap();
+    let pos = egui::pos2(100.0, 150.0);
+    app.wayland_dnd = wayland_state(Some(pos), vec![(pos, vec![file])]);
+    assert_eq!(
+        crate::workspace::wayland_dnd::hover(&app.wayland_dnd),
+        Some(pos)
+    );
+    drain_wayland_drops(&mut app);
+
+    assert_eq!(app.sessions[&id].input, "draft #a.rs ");
+    assert!(app.sessions[&id].focus_input);
+    assert!(app.warning_text().is_none());
+    assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wayland_drop_on_inactive_session_tab_activates_and_attaches() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (s1, s2) = (new_session_row(), new_session_row());
+    let (id1, id2) = (s1.id, s2.id);
+    app.insert_vm(s1, Vec::new());
+    app.insert_vm(s2, Vec::new());
+    {
+        let vm1 = app.sessions.get_mut(&id1).unwrap();
+        vm1.cwd = dir.clone();
+        let vm2 = app.sessions.get_mut(&id2).unwrap();
+        vm2.cwd = dir.clone();
+        vm2.input = "draft".into();
+    }
+    let pane_id = app.layout.pane_of(WindowKind::Session(id1)).unwrap();
+    assert_eq!(app.layout.pane_of(WindowKind::Session(id2)), Some(pane_id));
+    app.layout.focus_tab_index(pane_id, 0);
+    app.view = View::Workspace;
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+    let pane = pane_geom(pane_id, rect, 2);
+    let tab_center = pane.tab_rects[1].1.center();
+    app.pane_geoms = vec![pane];
+
+    let file = dir.join("b.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.wayland_dnd = wayland_state(None, vec![(tab_center, vec![file])]);
+    drain_wayland_drops(&mut app);
+
+    assert_eq!(
+        app.layout.pane(pane_id).unwrap().active_tab(),
+        Some(WindowKind::Session(id2))
+    );
+    assert_eq!(app.sessions[&id2].input, "draft #b.rs ");
+    assert_eq!(app.sessions[&id1].input, "");
+    assert!(app.warning_text().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wayland_drop_on_an_editor_covering_a_chat_is_a_silent_noop() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let session = new_session_row();
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    {
+        let vm = app.sessions.get_mut(&id).unwrap();
+        vm.cwd = dir.clone();
+        vm.input = "draft".into();
+    }
+    app.focus(WindowKind::Session(id));
+    let chat_pane = app.layout.pane_of(WindowKind::Session(id)).unwrap();
+    let editor = app.editors.create(None, "editor".into());
+    let editor_pane = app
+        .layout
+        .open_in_new_window(WindowKind::Editor(editor), Some(SplitDir::Right));
+    app.view = View::Workspace;
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+    app.pane_geoms = vec![
+        pane_geom(chat_pane, rect, 1),
+        pane_geom(editor_pane, rect, 1),
+    ];
+
+    let file = dir.join("c.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![file])]);
+    drain_wayland_drops(&mut app);
+
+    assert_eq!(app.sessions[&id].input, "draft");
+    assert!(app.warning_text().is_none());
+    assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wayland_drop_off_target_does_not_fall_back_to_the_focused_chat() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let session = new_session_row();
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    {
+        let vm = app.sessions.get_mut(&id).unwrap();
+        vm.cwd = dir.clone();
+        vm.input = "draft".into();
+    }
+    app.focus(WindowKind::Session(id));
+    app.view = View::Workspace;
+    let pane_id = app.layout.pane_of(WindowKind::Session(id)).unwrap();
+    let rect = egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(400.0, 300.0));
+    app.pane_geoms = vec![pane_geom(pane_id, rect, 1)];
+    assert_eq!(app.focused_session(), Some(id));
+
+    let file = dir.join("d.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(50.0, 150.0), vec![file])]);
+    drain_wayland_drops(&mut app);
+
+    assert_eq!(app.sessions[&id].input, "draft");
+    assert!(app.warning_text().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wayland_drop_outside_workspace_warns_and_is_not_replayed() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let session = new_session_row();
+    let id = session.id;
+    app.insert_vm(session, Vec::new());
+    {
+        let vm = app.sessions.get_mut(&id).unwrap();
+        vm.cwd = dir.clone();
+        vm.input = "draft".into();
+    }
+    app.focus(WindowKind::Session(id));
+    let pane_id = app.layout.pane_of(WindowKind::Session(id)).unwrap();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+    app.pane_geoms = vec![pane_geom(pane_id, rect, 1)];
+
+    let file = dir.join("e.rs");
+    std::fs::write(&file, "x").unwrap();
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![file])]);
+    app.view = View::Home;
+    drain_wayland_drops(&mut app);
+    assert!(app.warning_text().is_some());
+    assert_eq!(app.sessions[&id].input, "draft");
+    assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
+
+    app.view = View::Workspace;
+    drain_wayland_drops(&mut app);
+    assert_eq!(app.sessions[&id].input, "draft");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn escape_cancels_a_sidebar_file_drag_and_home_keeps_none() {
     let rt = tokio::runtime::Runtime::new().unwrap();

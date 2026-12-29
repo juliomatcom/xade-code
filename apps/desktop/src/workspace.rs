@@ -13,6 +13,7 @@ pub mod scope;
 pub mod tab_bar;
 pub mod tab_drag;
 pub mod terminal;
+pub(crate) mod wayland_dnd;
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};

@@ -330,6 +330,20 @@ impl App {
     /// position while a file is dragged in, so the target falls back to the focused (or only)
     /// chat.
     pub(super) fn handle_drops(&mut self, ctx: &egui::Context) {
+        let wayland_drops = crate::workspace::wayland_dnd::take_drops(&self.wayland_dnd);
+        if !wayland_drops.is_empty() {
+            if self.view == View::Workspace {
+                for (pos, paths) in wayland_drops {
+                    if let Some(hit) =
+                        crate::workspace::file_drag::hit_test(pos, &self.pane_geoms, &self.layout)
+                    {
+                        self.attach_paths_to(hit.target, &paths);
+                    }
+                }
+            } else {
+                self.warn(crate::i18n::t().app.warn_drop_files);
+            }
+        }
         let (dropped, pointer): (Vec<PathBuf>, _) = ctx.input(|i| {
             let files = i.raw.dropped_files.iter();
             (

@@ -277,6 +277,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 app.report_reopened(kept);
             }
             app.check_for_updates();
+            #[cfg(target_os = "linux")]
+            {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = cc.window_handle() {
+                    if let RawWindowHandle::Wayland(wayland) = handle.as_raw() {
+                        let main_surface = wayland.surface.as_ptr() as usize;
+                        tracing::debug!(main_surface, "wayland dnd installed");
+                        app.wayland_dnd = Some(crate::workspace::wayland_dnd::install(
+                            main_surface,
+                            cc.egui_ctx.clone(),
+                        ));
+                    }
+                }
+            }
             open.replace(Some(cc.egui_ctx.clone()));
             Ok(Box::new(app))
         }),

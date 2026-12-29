@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
-use egui::{Pos2, Rect};
+use egui::{CornerRadius, Pos2, Rect};
 
 use super::layout::WorkspaceLayout;
 use super::tab_drag::{self, PaneGeom};
 use super::WindowKind;
-use crate::app::App;
+use crate::app::{App, View};
+use crate::settings::theme;
 
 /// A file being dragged from the sidebar.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +22,7 @@ pub struct FileDrag {
 pub struct DropHit {
     pub target: WindowKind,
     pub highlight: Rect,
+    pub radius: CornerRadius,
 }
 
 fn is_chat(kind: WindowKind) -> bool {
@@ -32,23 +34,32 @@ fn is_chat(kind: WindowKind) -> bool {
 pub fn hit_test(pos: Pos2, panes: &[PaneGeom], layout: &WorkspaceLayout) -> Option<DropHit> {
     let p = panes.iter().rev().find(|p| p.rect.contains(pos))?;
     let pane = layout.pane(p.id)?;
-    let (kind, highlight) = if p.bar.contains(pos) {
+    let (kind, highlight, radius) = if p.bar.contains(pos) {
         if let Some((idx, tab_rect)) = p.tab_rects.iter().find(|(_, r)| r.contains(pos)) {
-            (pane.tabs.get(*idx).copied()?, *tab_rect)
+            (
+                pane.tabs.get(*idx).copied()?,
+                *tab_rect,
+                CornerRadius::same(theme::CHIP_RADIUS),
+            )
         } else {
             let kind = pane.active_tab()?;
             let highlight = if p.collapsed { p.bar } else { p.rect };
-            (kind, highlight)
+            (kind, highlight, CornerRadius::same(theme::PANE_RADIUS))
         }
     } else {
         if p.collapsed {
             return None;
         }
-        (pane.active_tab()?, p.rect)
+        (
+            pane.active_tab()?,
+            p.rect,
+            CornerRadius::same(theme::PANE_RADIUS),
+        )
     };
     is_chat(kind).then_some(DropHit {
         target: kind,
         highlight,
+        radius,
     })
 }
 
@@ -75,7 +86,11 @@ pub fn os_drop_target(
         .pane_of(target)
         .and_then(|id| panes.iter().find(|p| p.id == id))
         .map_or(Rect::NOTHING, |p| if p.collapsed { p.bar } else { p.rect });
-    Some(DropHit { target, highlight })
+    Some(DropHit {
+        target,
+        highlight,
+        radius: CornerRadius::same(theme::PANE_RADIUS),
+    })
 }
 
 /// Cancels a sidebar file drag on Esc before any shortcut sees the key and uses it up.
@@ -105,7 +120,7 @@ pub fn drive(app: &mut App, ctx: &egui::Context) {
         if primary_down {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             if let Some(hit) = hit {
-                tab_drag::paint_wash(ctx, hit.highlight);
+                tab_drag::paint_wash(ctx, hit.highlight, hit.radius);
             }
             if let Some(pos) = pos {
                 tab_drag::paint_ghost(ctx, "file_drag_ghost", pos, &drag.name, None);
@@ -118,12 +133,19 @@ pub fn drive(app: &mut App, ctx: &egui::Context) {
             app.attach_paths_to(hit.target, &[drag.path]);
             ctx.request_repaint();
         }
+    } else if let Some(pos) = match app.view {
+        View::Workspace => super::wayland_dnd::hover(&app.wayland_dnd),
+        View::Home => None,
+    } {
+        if let Some(hit) = hit_test(pos, &app.pane_geoms, &app.layout) {
+            tab_drag::paint_wash(ctx, hit.highlight, hit.radius);
+        }
     } else if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
         let pointer = ctx.pointer_latest_pos();
         let fallback = app.os_drop_fallback();
         if let Some(hit) = os_drop_target(pointer, &app.pane_geoms, &app.layout, fallback) {
             if !hit.highlight.is_negative() {
-                tab_drag::paint_wash(ctx, hit.highlight);
+                tab_drag::paint_wash(ctx, hit.highlight, hit.radius);
             }
         }
     }
