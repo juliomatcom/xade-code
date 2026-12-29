@@ -339,6 +339,8 @@ pub struct Strings {
     pub warn_not_in_workspace: &'static str,
     /// Warning: files must be dropped on a session window.
     pub warn_drop_files: &'static str,
+    /// Warning: a folder was dropped outside a session window.
+    pub warn_drop_folder: &'static str,
     /// Local check: the session's working folder is missing (path).
     pub local_check_bad_cwd: fn(&str) -> String,
     /// Local check: the process could not start (the reason).
@@ -598,6 +600,7 @@ pub const EN: Strings = Strings {
     warn_save_before_reveal: "Save this file before revealing it in the sidebar.",
     warn_not_in_workspace: "This file is not inside an open workspace.",
     warn_drop_files: "Drop files on a session window to mention them.",
+    warn_drop_folder: "Please select a file — folders cannot be opened in the editor.",
     local_check_bad_cwd: |path| format!("Working folder not found: {path}"),
     local_check_start_failed: |name, error| format!("Could not start {name}: {error}"),
     local_check_exit_cannot_run: |name, code| format!("Could not run {name} (exit code {code})"),

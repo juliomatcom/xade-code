@@ -284,6 +284,7 @@ pub const PL: Strings = Strings {
         warn_save_before_reveal: "Zapisz ten plik przed pokazaniem go w pasku bocznym.",
         warn_not_in_workspace: "Ten plik nie znajduje się w otwartym obszarze roboczym.",
         warn_drop_files: "Upuść pliki na okno sesji, aby je wspomnieć.",
+        warn_drop_folder: "Wybierz plik — folderów nie można otworzyć w edytorze.",
         warn_local_checking: "Modele lokalne są wciąż sprawdzane; spróbuj ponownie za chwilę.",
         warn_local_needs_folder: "Najpierw otwórz folder, aby rozpocząć lokalny chat.",
         provider_fallback: "Dostawca",

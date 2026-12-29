@@ -270,6 +270,7 @@ pub const ZH_TW: Strings = Strings {
         warn_save_before_reveal: "請先儲存此檔案，才能在側邊欄中顯示。",
         warn_not_in_workspace: "此檔案不在任何已開啟的工作區內。",
         warn_drop_files: "將檔案拖放到工作階段視窗上即可提及它們。",
+        warn_drop_folder: "請選擇檔案，無法在編輯器中開啟資料夾。",
         warn_local_checking: "本機仍在檢查中；請稍後再試。",
         warn_local_needs_folder: "請先開啟資料夾，才能開始本機對話。",
         provider_fallback: "供應商",

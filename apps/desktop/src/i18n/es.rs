@@ -273,6 +273,7 @@ pub const ES: Strings = Strings {
         warn_save_before_reveal: "Guardar este archivo antes de mostrarlo en la barra lateral.",
         warn_not_in_workspace: "Este archivo no está dentro de un espacio de trabajo abierto.",
         warn_drop_files: "Soltar archivos en una ventana de sesión para mencionarlos.",
+        warn_drop_folder: "Selecciona un archivo: las carpetas no se pueden abrir en el editor.",
         warn_local_checking: "Local todavía está comprobando; intentar de nuevo en un momento.",
         warn_local_needs_folder: "Abrir antes una carpeta para iniciar un chat local.",
         provider_fallback: "Proveedor",

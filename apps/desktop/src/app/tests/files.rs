@@ -365,7 +365,7 @@ fn wayland_drop_on_an_editor_covering_a_chat_opens_supported_files_and_skips_uns
         None,
         vec![(
             egui::pos2(100.0, 150.0),
-            vec![supported.clone(), binary.clone(), folder.clone()],
+            vec![supported.clone(), binary.clone()],
         )],
     );
     drain_wayland_drops(&mut app);
@@ -386,10 +386,18 @@ fn wayland_drop_on_an_editor_covering_a_chat_opens_supported_files_and_skips_uns
             .find_path(&crate::workspace::file_tree::normalize_path(&binary)),
         None
     );
+
+    // Dropping a folder onto an editor pane warns instead of silently doing nothing.
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![folder.clone()])]);
+    drain_wayland_drops(&mut app);
     assert_eq!(
         app.editors
             .find_path(&crate::workspace::file_tree::normalize_path(&folder)),
         None
+    );
+    assert_eq!(
+        app.warning_text(),
+        Some(crate::i18n::t().app.warn_drop_folder)
     );
     assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
 

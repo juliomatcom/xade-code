@@ -478,6 +478,9 @@ impl App {
                 editor::Openable::TooLarge(msg) => {
                     self.warn(msg);
                 }
+                editor::Openable::Folder => {
+                    self.warn(crate::i18n::t().app.warn_drop_folder);
+                }
                 editor::Openable::Unsupported => {}
             }
         }
@@ -496,6 +499,9 @@ impl App {
                 }
                 editor::Openable::TooLarge(msg) => {
                     self.warn(msg);
+                }
+                editor::Openable::Folder => {
+                    self.warn(crate::i18n::t().app.warn_drop_folder);
                 }
                 editor::Openable::Unsupported => {}
             }

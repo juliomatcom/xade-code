@@ -132,17 +132,22 @@ pub fn read_entry(path: &Path) -> Result<FileContent, String> {
 pub enum Openable {
     Yes,
     TooLarge(String),
+    Folder,
     Unsupported,
 }
 
 /// Checks whether `path` can be opened in an editor tab: a regular file that is either a
 /// supported raster image (within `MAX_IMAGE_BYTES`) or a UTF-8 text file (within
 /// `MAX_FILE_BYTES`, sniffed in the first 8 KiB for NUL bytes and invalid UTF-8).
-/// Oversized supported files return `TooLarge` so drops can warn instead of silently ignoring.
+/// Oversized supported files return `TooLarge` and directories return `Folder` so drops can warn
+/// instead of silently ignoring.
 pub fn check_openable_file(path: &Path) -> Openable {
     let Ok(meta) = std::fs::metadata(path) else {
         return Openable::Unsupported;
     };
+    if meta.is_dir() {
+        return Openable::Folder;
+    }
     if !meta.is_file() {
         return Openable::Unsupported;
     }
