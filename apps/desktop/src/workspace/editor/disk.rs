@@ -127,6 +127,71 @@ pub fn read_entry(path: &Path) -> Result<FileContent, String> {
     }
 }
 
+/// Result of checking whether a dropped file can be opened in an editor tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Openable {
+    Yes,
+    TooLarge(String),
+    Unsupported,
+}
+
+/// Checks whether `path` can be opened in an editor tab: a regular file that is either a
+/// supported raster image (within `MAX_IMAGE_BYTES`) or a UTF-8 text file (within
+/// `MAX_FILE_BYTES`, sniffed in the first 8 KiB for NUL bytes and invalid UTF-8).
+/// Oversized supported files return `TooLarge` so drops can warn instead of silently ignoring.
+pub fn check_openable_file(path: &Path) -> Openable {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Openable::Unsupported;
+    };
+    if !meta.is_file() {
+        return Openable::Unsupported;
+    }
+    if is_image_path(path) {
+        return if meta.len() <= MAX_IMAGE_BYTES {
+            Openable::Yes
+        } else {
+            let name = display_name(path);
+            Openable::TooLarge((crate::i18n::t().workspace.editor_too_large)(
+                &name,
+                MAX_IMAGE_BYTES / (1024 * 1024),
+            ))
+        };
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Openable::Unsupported;
+    };
+    let mut buf = [0u8; 8192];
+    let Ok(n) = std::io::Read::read(&mut file, &mut buf) else {
+        return Openable::Unsupported;
+    };
+    let sample = &buf[..n];
+    if sample.contains(&0) {
+        return Openable::Unsupported;
+    }
+    let utf8_ok = match std::str::from_utf8(sample) {
+        Ok(_) => true,
+        // A multi-byte UTF-8 character split at the 8 KiB boundary has `error_len() == None`.
+        Err(e) => e.error_len().is_none() && (n as u64) < meta.len(),
+    };
+    if !utf8_ok {
+        return Openable::Unsupported;
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        let name = display_name(path);
+        return Openable::TooLarge((crate::i18n::t().workspace.editor_too_large)(
+            &name,
+            MAX_FILE_BYTES / (1024 * 1024),
+        ));
+    }
+    Openable::Yes
+}
+
+/// Whether `path` is a supported file type for an editor pane (including oversized ones, so
+/// dropping them can show the size-limit warning).
+pub fn is_openable_file(path: &Path) -> bool {
+    !matches!(check_openable_file(path), Openable::Unsupported)
+}
+
 pub(super) fn display_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),

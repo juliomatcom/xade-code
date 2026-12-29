@@ -738,15 +738,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             prev_min
         };
         let fill = match kind {
-            WindowKind::Session(_)
-            | WindowKind::MultiSession(_)
-            | WindowKind::Guide
+            WindowKind::Session(_) | WindowKind::MultiSession(_) => theme::bg_window(),
+            WindowKind::Guide
             | WindowKind::Database
             | WindowKind::Usage
             | WindowKind::Git
             | WindowKind::ChangesReview(_)
-            | WindowKind::Preview(_) => theme::bg_window(),
-            WindowKind::Editor(_) | WindowKind::Terminal(_) => theme::bg_file(),
+            | WindowKind::Preview(_)
+            | WindowKind::Editor(_)
+            | WindowKind::Terminal(_) => theme::bg_file(),
         };
         // Files and diffs stay plain: code is colored for one flat color. A terminal shows as much
         // of the picture as its own setting says.

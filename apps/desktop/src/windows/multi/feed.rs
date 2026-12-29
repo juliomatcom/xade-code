@@ -381,7 +381,7 @@ pub(super) fn team_feed(
     let feed_id = ("team_feed", vm.multi.id);
     let nav_id = ui.make_persistent_id(feed_id);
     let nav = scroll_nav::take(ui, nav_id);
-    let out = nav.area(feed_id).show_viewport(ui, |ui, viewport| {
+    let out = nav.show_viewport(ui, feed_id, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
         let dims = crate::settings::background::begin_dims(ui);

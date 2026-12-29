@@ -27,7 +27,7 @@ impl Jump {
     /// A chat's scroll area; the jumps happen inside it (`jump_top`, and the caller's
     /// `scroll_to_cursor` for the bottom) because only an in-area request unsticks
     /// `stick_to_bottom`.
-    pub fn area(self, id_salt: impl egui::AsIdSalt) -> egui::ScrollArea {
+    fn area(self, id_salt: impl egui::AsIdSalt) -> egui::ScrollArea {
         let area = egui::ScrollArea::vertical()
             .id_salt(id_salt)
             .stick_to_bottom(true)
@@ -40,6 +40,27 @@ impl Jump {
             Some(margin) => area.content_margin(margin),
             None => area,
         }
+    }
+
+    /// Shows the chat's area (`area`), without egui's edge fade while the theme has a halo behind
+    /// the message box: the fade paints the window's plain color over the halo, ending along a
+    /// straight line. What the area holds keeps its own fades.
+    pub fn show_viewport<R>(
+        self,
+        ui: &mut egui::Ui,
+        id_salt: impl egui::AsIdSalt,
+        add: impl FnOnce(&mut egui::Ui, Rect) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let fade = ui.spacing().scroll.fade;
+        if theme::message_box_glow() {
+            ui.spacing_mut().scroll.fade.strength = 0.0;
+        }
+        let out = self.area(id_salt).show_viewport(ui, |ui, viewport| {
+            ui.spacing_mut().scroll.fade = fade;
+            add(ui, viewport)
+        });
+        ui.spacing_mut().scroll.fade = fade;
+        out
     }
 
     /// Scrolls to the content's origin (`ui.cursor().min` read before adding any content) if asked.

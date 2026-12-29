@@ -64,7 +64,7 @@ pub fn show(
     };
     let height = splitter::fit(state.banner_h, natural, max_h, MIN_BANNER, 0.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::bg_window());
+    ui.painter().rect_filled(rect, 0.0, theme::bg_file());
     let mut inner = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(MARGIN))

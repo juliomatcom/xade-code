@@ -10,7 +10,7 @@ pub(super) fn unified_composer(
     any_busy: bool,
     env: &Env,
     out: &mut ViewOut,
-) {
+) -> egui::Rect {
     let (parsed_target, _) = parse_user_target(&vm.input, handles);
     let sticky_target = vm
         .sticky_to
@@ -416,7 +416,7 @@ pub(super) fn unified_composer(
                 vm.input.clear();
                 vm.attach_note = None;
                 vm.handle_popup_dismissed = false;
-                return;
+                return input_box.response.rect;
             }
             // `/remember` and `/forget` are Xade Code's own: nothing is sent to the team.
             let command = memory::is_command(ui.ctx(), body);
@@ -453,6 +453,7 @@ pub(super) fn unified_composer(
             });
         }
     }
+    input_box.response.rect
 }
 
 /// The `@handle` picker: a popup above the message box (like the `#` file picker), so opening

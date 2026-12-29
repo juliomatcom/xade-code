@@ -69,6 +69,8 @@ pub fn show(
     sync_reviewers(vm, env);
     header(ui, vm, env, &mut out);
     out.reload = fork_strips(ui, vm);
+    let chat = ui.available_rect_before_wrap();
+    let fresh = vm.messages.is_empty() && vm.live_text.is_empty();
     egui::Panel::bottom("composer")
         .resizable(false)
         .show_separator_line(false)
@@ -80,14 +82,17 @@ pub fn show(
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(ui, |ui| {
-            let c = crate::chat::column::show(ui, |ui| {
-                banner(ui, vm, env);
-                composer::show(ui, vm, env)
+            crate::ui::controls::with_message_box_halo(ui, chat, vm.session.id.0, fresh, |ui| {
+                let c = crate::chat::column::show(ui, |ui| {
+                    banner(ui, vm, env);
+                    composer::show(ui, vm, env)
+                });
+                out.attach = c.attach;
+                out.index_files = c.index;
+                out.pasted_image = c.pasted_image;
+                out.config_command = c.config_command;
+                c.input_box
             });
-            out.attach = c.attach;
-            out.index_files = c.index;
-            out.pasted_image = c.pasted_image;
-            out.config_command = c.config_command;
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)

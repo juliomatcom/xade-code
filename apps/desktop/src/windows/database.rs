@@ -488,7 +488,7 @@ fn paint_card(
     let font = egui::TextStyle::Small.resolve(ui.style());
     let strong = egui::TextStyle::Body.resolve(ui.style());
     let radius = CornerRadius::same(theme::CARD_RADIUS);
-    p.rect_filled(rect, radius, theme::bg_window());
+    p.rect_filled(rect, radius, theme::bg_file());
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), CARD_HEAD));
     p.rect_filled(
         head,

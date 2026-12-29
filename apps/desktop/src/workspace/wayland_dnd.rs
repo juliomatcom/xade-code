@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use egui::Pos2;
 
 /// Parses a `text/uri-list` payload into local file paths.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for raw in bytes.split(|&b| b == b'\n') {
@@ -45,6 +46,7 @@ pub(crate) fn parse_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -62,6 +64,7 @@ fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn hex(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -71,13 +74,13 @@ fn hex(b: u8) -> Option<u8> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(target_os = "linux", test)))]
 fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     PathBuf::from(std::ffi::OsString::from_vec(bytes))
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), test))]
 fn bytes_to_path(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }

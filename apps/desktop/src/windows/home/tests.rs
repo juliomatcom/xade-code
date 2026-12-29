@@ -1912,7 +1912,7 @@ fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
 
     let (texts, min_x, max_x) = render(&mut app, vec![]);
     assert!(
-        min_x >= 11.0 && max_x <= 51.0,
+        min_x >= 11.0 && max_x <= 50.0,
         "collapsed rail clipped: {min_x}..{max_x}"
     );
     let sessions_at = texts

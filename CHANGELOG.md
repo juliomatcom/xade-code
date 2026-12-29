@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.72.0 - 2026-12-29
+
+### New ✨
+- **Drag and drop files**: drag files or folders from the sidebar or your file manager (including on Wayland) onto a chat window or tab to attach them, or drop a text file or image onto any other window to open it in a new tab.
+- **Message box glow**: a wide, soft halo of the theme's accent color lights up the background behind the box you type in, and draws back once the chat has started. It is on in every theme but Circuit; turn it on or off for any theme in **Settings > Colors**.
+
+### Improvements 🙌
+- **A blacker Dark theme**: the sidebar, files, terminals and the Git, Usage and database windows now share the background's black, so chats stand out. Colors you picked yourself stay as they are.
+
+### Bug Fixes 🐛
+- **Hidden sidebar**: the right edge of the narrow icon bar is no longer cut off.
+
 ## 0.71.1 - 2026-12-29
 
 ### Bug Fixes 🐛

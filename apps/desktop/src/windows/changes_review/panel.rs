@@ -29,7 +29,7 @@ pub fn show(
     opts: &Opts,
 ) -> Option<ViewAction> {
     ui.painter()
-        .rect_filled(rect, theme::pane_bottom_radius(), theme::bg_window());
+        .rect_filled(rect, theme::pane_bottom_radius(), theme::bg_file());
     let t = &i18n::t().windows;
     let Some(file) = state
         .selected

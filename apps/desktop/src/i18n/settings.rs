@@ -317,6 +317,8 @@ pub struct Strings {
     pub sm_effect_hint: &'static str,
     pub sm_containers: &'static str,
     pub sm_containers_desc: &'static str,
+    pub sm_glow: &'static str,
+    pub sm_glow_desc: &'static str,
     pub sm_animations_3d: &'static str,
     pub sm_animations_3d_desc: &'static str,
     /// Why 3D animations cannot be turned on on this computer.
@@ -506,6 +508,8 @@ pub const EN: Strings = Strings {
     sm_effect_hint: "builtin:embers or a .wgsl file",
     sm_containers: "Message containers",
     sm_containers_desc: "The boxes behind the messages of a chat. Without them only the text shows, with yours on the right in a color of its own, and a moving background is dimmed softly around it. Off by default.",
+    sm_glow: "Message box glow",
+    sm_glow_desc: "A wide, soft halo of the accent color behind the message box. On by default in every theme but Circuit.",
     sm_animations_3d: "3D animations",
     sm_animations_3d_desc: "Moving effects drawn by your graphics card, in every theme: the crystal vessel on check cards and effects such as Blood's drips. Off shows none of them. Ask Configure with AI to change or add an effect. On by default.",
     sm_animations_3d_unavailable: "Not supported by this graphics driver",

@@ -337,7 +337,7 @@ impl App {
                     if let Some(hit) =
                         crate::workspace::file_drag::hit_test(pos, &self.pane_geoms, &self.layout)
                     {
-                        self.attach_paths_to(hit.target, &paths);
+                        self.apply_file_drop(hit.target, &paths);
                     }
                 }
             } else {
@@ -363,7 +363,7 @@ impl App {
                 fallback,
             );
             if let Some(hit) = hit {
-                if self.attach_paths_to(hit.target, &dropped) {
+                if self.apply_file_drop(hit.target, &dropped) {
                     return;
                 }
             }

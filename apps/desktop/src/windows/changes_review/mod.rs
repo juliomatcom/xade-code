@@ -119,7 +119,7 @@ pub fn show(
 fn source_strip(ui: &mut Ui, state: &mut ChangesReviewState, opts: &Opts) -> Option<ViewAction> {
     let t = &i18n::t().windows;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_H), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::bg_window());
+    ui.painter().rect_filled(rect, 0.0, theme::bg_file());
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,

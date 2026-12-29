@@ -169,18 +169,20 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 
 `message_containers` in the same objects is `true` or `false`: whether the messages of a chat lie on boxes. It is `true` in Circuit and `false` in every other theme until you change it. Without the boxes, only the text shows: a moving background is dimmed softly around it, with no edges (a picture is already readable everywhere), and `text_user` tells your messages from the replies. Broadcasts between models keep their outline. Code blocks, tool cards and the message box stay as they are. Set it here, in **Settings > Colors**, or ask **Configure with AI** to "put my messages in boxes".
 
+`message_box_glow` in the same objects is `true` or `false`: a wide, soft halo of the `accent` color behind the message box, drawn back to a faint one once the chat has its first message. It is `false` in Circuit and `true` in every other theme until you change it. Set it here, in **Settings > Colors**, or ask **Configure with AI**.
+
 `effect` in the same objects is what moves on the app's surfaces: `"builtin:blood"` in Blood, `"builtin:circuit"` in Circuit, `null` in the others. See [3D surfaces and effects](#3d-surfaces-and-effects).
 
 | Key | Dark default | Light default | Used for |
 |---|---|---|---|
 | `bg_app` | `#0c0d0f` | `#e3e5e9` | The canvas behind the windows and the sidebar panel; also the top bar. |
-| `bg_sidebar` | `#08090a` | `#e9ebee` | The sidebar panel. |
+| `bg_sidebar` | `#0c0d0f` | `#e9ebee` | The sidebar panel. |
 | `bg_status` | `#0c0d0f` | `#e3e5e9` | Bottom status bar fill (the canvas). |
 | `bg_panel` | `#161a20` | `#d8dce1` | Main panel behind the Home grid. |
 | `bg_window` | `#17181b` | `#f7f8fa` | Session window frame and body. |
 | `bg_selected` | `#0b4a39` | `#c9e6da` | Selected toggles and targets, and the background of selected text: a tint of `accent`. |
 | `bg_row_selected` | `#10b98124` | `#05966924` | The selected workspace and the focused window's file in the sidebar: a faint, translucent fill. |
-| `bg_file` | `#131416` | `#f3f4f6` | File (editor) window frame and body: a step further from the surroundings than `bg_window`. |
+| `bg_file` | `#0c0d0f` | `#f3f4f6` | Frame and body of every window that is not a chat: files, terminals, Git, Usage, database and the like. |
 | `bg_raised` | `#1d1e22` | `#ffffff` | Inputs, the message box, chips and popups. |
 | `bg_card` | `#292a2d` | `#e4e5e6` | The result card at the end of a turn, and its files list. |
 | `bg_hover` | `#26272c` | `#dde1e6` | Hover fill and your message bubbles (while `message_containers` is on); one step away from `bg_raised` and `bg_button`. |

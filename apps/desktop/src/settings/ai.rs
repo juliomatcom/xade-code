@@ -206,7 +206,7 @@ pub fn build_prompt(
     );
     out.push_str("- `null` is a literal value (for example a key whose default is null), never a delete instruction.\n");
     out.push_str(
-        "- Colors, `background_image`, `effect` and `message_containers` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light, Blood and Circuit stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
+        "- Colors, `background_image`, `effect`, `message_containers` and `message_box_glow` always go in `theme_custom`, with `\"theme_mode\": \"custom\"`: it is the user's own theme, and Dark, Light, Abyss, Sunset Light, Blood and Circuit stay as they are. Colors you leave out keep what the user sees now (the current theme block below). Send another theme block only to put it back to its defaults.\n",
     );
     out.push_str(
         "- Code syntax highlighting uses fixed themes per mode; it is not configurable.\n",
@@ -215,6 +215,7 @@ pub fn build_prompt(
     out.push_str("- Every changed key must exist in the defaults schema, with the exact key name and block nesting.\n");
     out.push_str("- When asked for a whole theme, set every color in the block that should change (backgrounds, `text`, `text_user`, `text_muted`, `text_ignored`, borders, accents, selection and diff colors), not just a few.\n");
     out.push_str("- `message_containers` in a theme block is true or false: the boxes, bubbles or containers behind chat messages. Set it to true when they ask for them, and to false to remove them or make them transparent. Without them give `text_user` a soft tint that is easy to tell from `text`, unless they want one color, as the boxes no longer tell their messages from the replies.\n");
+    out.push_str("- `message_box_glow` in a theme block is true or false: the wide, soft halo of the `accent` color behind the message box.\n");
     out.push_str(BACKGROUND_RULES);
     out.push_str(EFFECT_RULES);
     out.push_str("## Settings documentation\n\n");
@@ -416,6 +417,7 @@ pub fn into_custom(changes: &mut Map<String, Value>, current: &Config) -> Option
     );
     whole.insert(theme::EFFECT_KEY.into(), base.effect.clone().into());
     whole.insert(theme::CONTAINERS_KEY.into(), base.message_containers.into());
+    whole.insert(theme::GLOW_KEY.into(), base.message_box_glow.into());
     // The user's messages follow the text color unless they had one of their own.
     if let Some(text) = colors.get("text").filter(|_| base.text_user == base.text) {
         whole.insert("text_user".into(), text.clone());

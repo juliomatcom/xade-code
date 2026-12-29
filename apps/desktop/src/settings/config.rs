@@ -13,7 +13,7 @@ use xade_local::DEFAULT_DISABLED_TOOLS;
 
 use crate::i18n::Locale;
 use crate::settings::keymap::{self, Keymap};
-use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY};
+use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY, GLOW_KEY};
 use crate::voice::models::DEFAULT_MODEL_ID;
 
 mod file;

@@ -61,6 +61,8 @@ const CONTROLS_GAP: i8 = 4;
 pub struct ComposerOut {
     /// The attach button was clicked.
     pub attach: bool,
+    /// Where the message box was drawn.
+    pub input_box: Option<egui::Rect>,
     /// The `#` popup is open and needs the folder's file list.
     pub index: bool,
     /// An image pasted from the clipboard, still to be encoded and saved.
@@ -323,6 +325,7 @@ pub fn show(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) -> ComposerOut {
         }
     }
 
+    out.input_box = Some(input_box.response.rect);
     let box_width = input_box.response.rect.width();
     controls_row(ui, box_width, |ui| controls(ui, vm, env));
     out

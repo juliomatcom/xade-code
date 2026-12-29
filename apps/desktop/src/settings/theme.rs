@@ -102,6 +102,12 @@ pub fn message_containers() -> bool {
     palette.1.message_containers
 }
 
+/// Whether a soft accent light surrounds the message box (`message_box_glow`).
+pub fn message_box_glow() -> bool {
+    let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner());
+    palette.1.message_box_glow
+}
+
 /// Gives the text drawn in `ui` from here on the color of the user's messages.
 pub fn user_text(ui: &mut egui::Ui) {
     let visuals = ui.visuals_mut();
@@ -283,6 +289,8 @@ pub const BACKGROUND_KEY: &str = "background_image";
 pub const EFFECT_KEY: &str = "effect";
 /// The key of a theme block that says whether the messages of a chat lie on boxes.
 pub const CONTAINERS_KEY: &str = "message_containers";
+/// The key of a theme block that says whether the message box glows.
+pub const GLOW_KEY: &str = "message_box_glow";
 
 /// What Abyss changes from the dark preset.
 const ABYSS: &[(&str, &str)] = &[
@@ -460,6 +468,8 @@ macro_rules! palette {
             pub effect: Option<String>,
             /// Whether the messages of a chat lie on boxes.
             pub message_containers: bool,
+            /// Whether a soft accent light surrounds the message box.
+            pub message_box_glow: bool,
         }
 
         impl Default for Palette {
@@ -488,6 +498,8 @@ macro_rules! palette {
                     },
                     // Its scene is too bright and busy for text with nothing behind it.
                     message_containers: mode == Mode::Circuit,
+                    // Circuit's scene already lights up the chat.
+                    message_box_glow: mode != Mode::Circuit,
                 };
                 let (changes, picture) = match mode {
                     Mode::Abyss => (ABYSS, Some(background::BUILTIN_ABYSS)),
@@ -602,10 +614,15 @@ macro_rules! palette {
                 if !map.contains_key("text_user") && palette.text != preset.text {
                     palette.text_user = palette.text;
                 }
-                match map.get(CONTAINERS_KEY) {
-                    None => {}
-                    Some(Value::Bool(on)) => palette.message_containers = *on,
-                    Some(_) => return Err(format!("{block}.{CONTAINERS_KEY} must be true or false")),
+                for (key, field) in [
+                    (CONTAINERS_KEY, &mut palette.message_containers),
+                    (GLOW_KEY, &mut palette.message_box_glow),
+                ] {
+                    match map.get(key) {
+                        None => {}
+                        Some(Value::Bool(on)) => *field = *on,
+                        Some(_) => return Err(format!("{block}.{key} must be true or false")),
+                    }
                 }
                 for (key, field, takes) in [
                     (
@@ -645,8 +662,8 @@ macro_rules! palette {
 palette! {
     /// The canvas behind the panes, the sidebar panel, the top bar and the status bar.
     bg_app = "#0c0d0f", "#e3e5e9";
-    /// Left sidebar panel fill: darker than `bg_window` in both modes.
-    bg_sidebar = "#08090a", "#e9ebee";
+    /// Left sidebar panel fill: darker than `bg_window` in both modes; the canvas color in dark.
+    bg_sidebar = "#0c0d0f", "#e9ebee";
     /// Bottom status bar fill: the canvas.
     bg_status = "#0c0d0f", "#e3e5e9";
     bg_panel = "#161a20", "#d8dce1";
@@ -656,9 +673,9 @@ palette! {
     bg_selected = "#0b4a39", "#c9e6da";
     /// Faint fill of a selected row in the sidebar: the workspace and the focused file.
     bg_row_selected = "#10b98124", "#05966924";
-    /// File (editor) window frame and body: a step further from the surroundings than
-    /// `bg_window`.
-    bg_file = "#131416", "#f3f4f6";
+    /// Frame and body of every window that is not a chat (files, terminals, Git, usage and the
+    /// like); the canvas color in dark.
+    bg_file = "#0c0d0f", "#f3f4f6";
     /// Inputs, the message box, chips and popups.
     bg_raised = "#1d1e22", "#ffffff";
     /// The result card at the end of a turn, and its files list.
@@ -1319,6 +1336,22 @@ mod usage_color_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod palette_tests {
     use super::*;
+
+    #[test]
+    fn the_message_box_glows_in_every_theme_but_circuit_until_one_says_otherwise() {
+        for mode in Mode::ALL {
+            assert_eq!(
+                Palette::preset(mode).message_box_glow,
+                mode != Mode::Circuit
+            );
+        }
+        let parse = |mode, json: &str| Palette::parse(mode, &serde_json::from_str(json).unwrap());
+        let on = parse(Mode::Light, r#"{"message_box_glow":true}"#).unwrap();
+        assert!(on.message_box_glow);
+        let off = parse(Mode::Dark, r#"{"message_box_glow":false}"#).unwrap();
+        assert!(!off.message_box_glow);
+        assert!(parse(Mode::Dark, r#"{"message_box_glow":"yes"}"#).is_err());
+    }
 
     #[test]
     fn only_circuit_has_message_containers_and_any_theme_can_change_that() {

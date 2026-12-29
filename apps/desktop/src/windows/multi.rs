@@ -261,6 +261,13 @@ pub fn show(
         .filter_map(|id| members.get(id)?.session.agent_handle.clone())
         .collect();
     vm.init_sticky_target(&handles);
+    let chat = ui.available_rect_before_wrap();
+    let fresh = vm.team_messages.is_empty()
+        && vm.member_ids.iter().all(|id| {
+            members
+                .get(id)
+                .is_none_or(|m| m.messages.is_empty() && m.live_text.is_empty())
+        });
     egui::Panel::bottom(("multi_composer", vm.multi.id))
         .resizable(false)
         .show_separator_line(false)
@@ -272,15 +279,19 @@ pub fn show(
                 .inner_margin(egui::Margin::same(8)),
         )
         .show(ui, |ui| {
-            crate::chat::column::show(ui, |ui| {
-                if let MultiTab::Member(sid) = vm.active_tab {
-                    if let Some(member) = members.get_mut(&sid) {
-                        session::banner(ui, member, env);
-                        member.transcript.sync(&member.messages);
-                        composer::cost_notes(ui, member, env);
+            crate::ui::controls::with_message_box_halo(ui, chat, vm.multi.id.0, fresh, |ui| {
+                crate::chat::column::show(ui, |ui| {
+                    if let MultiTab::Member(sid) = vm.active_tab {
+                        if let Some(member) = members.get_mut(&sid) {
+                            session::banner(ui, member, env);
+                            member.transcript.sync(&member.messages);
+                            composer::cost_notes(ui, member, env);
+                        }
                     }
-                }
-                unified_composer(ui, vm, &handles, members, any_busy, env, &mut out);
+                    Some(unified_composer(
+                        ui, vm, &handles, members, any_busy, env, &mut out,
+                    ))
+                })
             });
         });
 

@@ -35,8 +35,8 @@ fn every_managed_key_has_a_row_a_color_or_a_shortcut() {
     for (key, value) in config::config_json(&Config::default()) {
         match value {
             serde_json::Value::Object(block) if key.starts_with("theme") => {
-                // Every color, plus the background picture, the effect and the containers.
-                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len() + 3);
+                // Every color, plus the background picture, the effect, the containers and the glow.
+                assert_eq!(block.len(), Palette::default_entries(Mode::Dark).len() + 4);
             }
             serde_json::Value::Object(block) if key == "shortcuts" => {
                 assert_eq!(block.len(), keymap::default_shortcuts().len());

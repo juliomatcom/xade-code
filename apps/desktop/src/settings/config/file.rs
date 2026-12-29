@@ -100,6 +100,7 @@ pub(super) fn colors_json(mode: Mode) -> String {
             ),
             (EFFECT_KEY, Value::from(preset.effect).to_string()),
             (CONTAINERS_KEY, preset.message_containers.to_string()),
+            (GLOW_KEY, preset.message_box_glow.to_string()),
         ]
         .into_iter()
         .chain(
@@ -147,25 +148,29 @@ pub fn reset_appearance(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// `text`, a settings file, with the sidebar colors that earlier versions wrote as defaults moved
-/// to today's; a color the user picked stays.
-pub fn with_darker_sidebar(text: &str) -> Result<String, String> {
-    const KEY: &str = "bg_sidebar";
+/// `text`, a settings file, with the colors that earlier versions wrote as defaults moved to
+/// today's; a color the user picked stays.
+pub fn with_new_colors(text: &str) -> Result<String, String> {
+    const OLD: [(Mode, &str, &[&str]); 3] = [
+        (Mode::Dark, "bg_sidebar", &["#131417", "#08090a"]),
+        (Mode::Dark, "bg_file", &["#131416"]),
+        (Mode::Light, "bg_sidebar", &["#eff1f3"]),
+    ];
     let object: serde_json::Map<String, Value> =
         serde_json::from_str(text).map_err(|e| format!("settings.json is invalid ({e})"))?;
     let mut out = text.to_string();
-    for (mode, old) in [(Mode::Dark, "#131417"), (Mode::Light, "#eff1f3")] {
-        let saved = object.get(mode.block()).and_then(|block| block.get(KEY));
+    for (mode, key, old) in OLD {
+        let saved = object.get(mode.block()).and_then(|block| block.get(key));
         let is_old = saved
             .and_then(Value::as_str)
-            .is_some_and(|hex| hex.eq_ignore_ascii_case(old));
+            .is_some_and(|hex| old.iter().any(|old| hex.eq_ignore_ascii_case(old)));
         let new = Palette::default_entries(mode)
             .into_iter()
-            .find(|(key, _)| *key == KEY);
+            .find(|(k, _)| *k == key);
         if let (true, Some((_, new)), Some(span)) =
             (is_old, new, top_level_values(&out, mode.block()).pop())
         {
-            let block = replace_values(&out[span.clone()], KEY, &Value::from(new).to_string());
+            let block = replace_values(&out[span.clone()], key, &Value::from(new).to_string());
             out.replace_range(span, &block);
         }
     }
@@ -304,6 +309,7 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
                     CONTAINERS_KEY.to_string(),
                     palette.message_containers.into(),
                 ),
+                (GLOW_KEY.to_string(), palette.message_box_glow.into()),
             ]
             .into_iter()
             .chain(

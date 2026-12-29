@@ -9,7 +9,9 @@ use serde_json::{Map, Value};
 use super::items::Setting;
 use crate::settings::config::{self, Config};
 use crate::settings::keymap::Keymap;
-use crate::settings::theme::{self, Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY};
+use crate::settings::theme::{
+    self, Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY, GLOW_KEY,
+};
 
 /// The settings typed as text (their id is `Setting::key`).
 fn is_text(s: Setting) -> bool {
@@ -107,6 +109,10 @@ impl Draft {
                 &color_id(mode, CONTAINERS_KEY),
                 palette.message_containers.to_string(),
             );
+            put(
+                &color_id(mode, GLOW_KEY),
+                palette.message_box_glow.to_string(),
+            );
             for (key, hex) in palette.entries() {
                 put(&color_id(mode, key), hex);
             }
@@ -184,7 +190,7 @@ impl Draft {
                 .parse::<u64>()
                 .map_or_else(|_| Value::from(text), Value::from),
             "font_family" | "code_font_family" if text.trim().is_empty() => Value::Null,
-            _ if id.ends_with(CONTAINERS_KEY) => text
+            _ if id.ends_with(CONTAINERS_KEY) || id.ends_with(GLOW_KEY) => text
                 .parse::<bool>()
                 .map_or_else(|_| Value::from(text), Value::from),
             _ if id.starts_with("shortcuts.") && text.trim().is_empty() => return None,
@@ -348,6 +354,7 @@ impl Draft {
         self.reset_color(mode, BACKGROUND_KEY, d);
         self.reset_color(mode, EFFECT_KEY, d);
         self.reset_color(mode, CONTAINERS_KEY, d);
+        self.reset_color(mode, GLOW_KEY, d);
     }
 
     pub fn shortcut_same(&self, name: &str, d: &Draft) -> bool {

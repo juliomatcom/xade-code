@@ -442,6 +442,15 @@ pub fn containers_match(query: &str) -> bool {
     )
 }
 
+/// Whether the message box glow matches the search.
+pub fn glow_matches(query: &str) -> bool {
+    let t = &crate::i18n::t().settings;
+    matches(
+        query,
+        &[t.sm_glow, t.sm_glow_desc, crate::settings::theme::GLOW_KEY],
+    )
+}
+
 /// Whether a color matches the search: its name, description or key.
 pub fn color_matches(key: &str, query: &str) -> bool {
     let t = &crate::i18n::t().settings;

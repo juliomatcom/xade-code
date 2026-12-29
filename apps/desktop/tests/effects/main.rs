@@ -164,7 +164,8 @@ fn blood_drips_from_the_quota_chart_onto_the_message_box() {
 fn the_heart_beats_in_place_of_the_picture() {
     // Alone, as whether a picture shows is the whole process's.
     let _alone = GPU.write().unwrap_or_else(PoisonError::into_inner);
-    let mut x = start_with("{}");
+    // No halo: its red would pass for the picture's veins.
+    let mut x = start_with(r#"{"message_box_glow":false}"#);
     x.write("say hello");
     x.press(Modifiers::NONE, Key::Enter);
     x.settle();

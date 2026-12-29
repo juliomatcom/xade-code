@@ -1253,9 +1253,11 @@ pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
         .fill(theme::bg_sidebar())
         .corner_radius(theme::PANE_RADIUS)
         .stroke(egui::Stroke::new(1.0, theme::border()))
+        // With the border and the outer margin, 5 is all that leaves the buttons inside the
+        // rail's 50 points; more pushes the right border out of the panel.
         .inner_margin(egui::Margin {
-            left: 6,
-            right: 6,
+            left: 5,
+            right: 5,
             top: 10,
             bottom: 10,
         })

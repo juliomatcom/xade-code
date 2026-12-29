@@ -11,8 +11,8 @@ use crate::settings::update::parse_version;
 use crate::settings::{changelog, config};
 
 /// The appearance the settings are moved to. From before `RESET_BEFORE` the font and colors are
-/// reset; a later one only gets the sidebar's new default color.
-const APPEARANCE: u64 = 3;
+/// reset; a later one only gets the new default colors.
+const APPEARANCE: u64 = 4;
 const RESET_BEFORE: u64 = 2;
 /// The release notes shipped in the app: one `## <version>` section per release, newest first
 /// (`changelog.rs` has the format).
@@ -91,7 +91,7 @@ pub fn run(settings: &Path, current: &str) -> Upgrade {
             state.appearance = APPEARANCE;
         } else if state.appearance >= RESET_BEFORE {
             // Too small a change to announce; the file is still backed up.
-            match rewrite(settings, current, config::with_darker_sidebar) {
+            match rewrite(settings, current, config::with_new_colors) {
                 Ok(_) => state.appearance = APPEARANCE,
                 Err(e) => out.warning = Some(format!("settings were not updated: {e}")),
             }
@@ -348,14 +348,16 @@ mod tests {
     }
 
     #[test]
-    fn the_old_default_sidebar_color_is_moved_once_and_a_custom_one_stays() {
-        let old = "{\n  \"font_family\": \"Menlo\",\n  \"theme\": {\"bg_sidebar\": \"#131417\", \"text\": \"#ffffff\"},\n  \"theme_light\": {\"bg_sidebar\": \"#abcdef\"}\n}\n";
+    fn old_default_colors_are_moved_once_and_custom_ones_stay() {
+        let old = "{\n  \"font_family\": \"Menlo\",\n  \"theme\": {\"bg_file\": \"#131416\", \"bg_sidebar\": \"#131417\", \"text\": \"#ffffff\"},\n  \"theme_light\": {\"bg_sidebar\": \"#abcdef\"}\n}\n";
         let dir = Dir::new(Some(old));
         let state = format!("{{\"appearance\": 2, \"seen_version\": \"{VERSION}\"}}");
         std::fs::write(dir.0.join("ui_state.json"), state).unwrap();
         let up = run(&dir.settings(), VERSION);
         assert_eq!((up.announce, up.backup, up.warning), (None, None, None));
-        let moved = old.replace("#131417", "#08090a");
+        let moved = old
+            .replace("#131417", "#0c0d0f")
+            .replace("#131416", "#0c0d0f");
         assert_eq!(dir.read("settings.json"), moved);
         assert_eq!(dir.read(&format!("settings.json.pre-{VERSION}.bak")), old);
         // Picked again by hand, it stays.

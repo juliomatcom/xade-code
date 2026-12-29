@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use egui::{CornerRadius, Pos2, Rect};
 
-use super::layout::WorkspaceLayout;
+use super::layout::{PaneId, WorkspaceLayout};
 use super::tab_drag::{self, PaneGeom};
 use super::WindowKind;
 use crate::app::{App, View};
@@ -15,12 +15,23 @@ use crate::settings::theme;
 pub struct FileDrag {
     pub path: PathBuf,
     pub name: String,
+    /// Whether `path` can be opened in a non-chat pane as an editor tab.
+    pub openable: bool,
+}
+
+/// What dropping files on a pane does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileDropTarget {
+    /// Attach `#path` mentions into this chat (`Session` or `MultiSession`).
+    Chat(WindowKind),
+    /// Open supported files as new editor tabs in this non-chat pane.
+    OpenInPane(PaneId),
 }
 
 /// Where a dragged file would land and the region to highlight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropHit {
-    pub target: WindowKind,
+    pub target: FileDropTarget,
     pub highlight: Rect,
     pub radius: CornerRadius,
 }
@@ -34,39 +45,56 @@ fn is_chat(kind: WindowKind) -> bool {
 pub fn hit_test(pos: Pos2, panes: &[PaneGeom], layout: &WorkspaceLayout) -> Option<DropHit> {
     let p = panes.iter().rev().find(|p| p.rect.contains(pos))?;
     let pane = layout.pane(p.id)?;
-    let (kind, highlight, radius) = if p.bar.contains(pos) {
+    let pane_highlight = if p.collapsed { p.bar } else { p.rect };
+    if p.bar.contains(pos) {
         if let Some((idx, tab_rect)) = p.tab_rects.iter().find(|(_, r)| r.contains(pos)) {
-            (
-                pane.tabs.get(*idx).copied()?,
-                *tab_rect,
-                CornerRadius::same(theme::CHIP_RADIUS),
-            )
+            let kind = pane.tabs.get(*idx).copied()?;
+            return Some(if is_chat(kind) {
+                DropHit {
+                    target: FileDropTarget::Chat(kind),
+                    highlight: *tab_rect,
+                    radius: CornerRadius::same(theme::CHIP_RADIUS),
+                }
+            } else {
+                DropHit {
+                    target: FileDropTarget::OpenInPane(p.id),
+                    highlight: pane_highlight,
+                    radius: CornerRadius::same(theme::PANE_RADIUS),
+                }
+            });
+        }
+        let kind = pane.active_tab()?;
+        let target = if is_chat(kind) {
+            FileDropTarget::Chat(kind)
         } else {
-            let kind = pane.active_tab()?;
-            let highlight = if p.collapsed { p.bar } else { p.rect };
-            (kind, highlight, CornerRadius::same(theme::PANE_RADIUS))
-        }
+            FileDropTarget::OpenInPane(p.id)
+        };
+        return Some(DropHit {
+            target,
+            highlight: pane_highlight,
+            radius: CornerRadius::same(theme::PANE_RADIUS),
+        });
+    }
+    if p.collapsed {
+        return None;
+    }
+    let kind = pane.active_tab()?;
+    let target = if is_chat(kind) {
+        FileDropTarget::Chat(kind)
     } else {
-        if p.collapsed {
-            return None;
-        }
-        (
-            pane.active_tab()?,
-            p.rect,
-            CornerRadius::same(theme::PANE_RADIUS),
-        )
+        FileDropTarget::OpenInPane(p.id)
     };
-    is_chat(kind).then_some(DropHit {
-        target: kind,
-        highlight,
-        radius,
+    Some(DropHit {
+        target,
+        highlight: p.rect,
+        radius: CornerRadius::same(theme::PANE_RADIUS),
     })
 }
 
 /// Where an OS file drop lands. A pointer position is authoritative when it is inside a pane:
-/// over a chat it picks that chat, over an editor it refuses the drop instead of falling back
-/// to a hidden chat behind it. With no pointer position (macOS) or a pointer outside every pane
-/// (stale X11/Windows position), `fallback` takes the drop.
+/// over a chat it picks that chat, over a non-chat pane it opens supported files in that pane
+/// instead of falling back to a hidden chat behind it. With no pointer position (macOS) or a
+/// pointer outside every pane (stale X11/Windows position), `fallback` takes the drop.
 pub fn os_drop_target(
     pointer: Option<Pos2>,
     panes: &[PaneGeom],
@@ -87,7 +115,7 @@ pub fn os_drop_target(
         .and_then(|id| panes.iter().find(|p| p.id == id))
         .map_or(Rect::NOTHING, |p| if p.collapsed { p.bar } else { p.rect });
     Some(DropHit {
-        target,
+        target: FileDropTarget::Chat(target),
         highlight,
         radius: CornerRadius::same(theme::PANE_RADIUS),
     })
@@ -116,7 +144,9 @@ pub fn drive(app: &mut App, ctx: &egui::Context) {
             return;
         }
         let pos = ctx.pointer_latest_pos();
-        let hit = pos.and_then(|p| hit_test(p, &app.pane_geoms, &app.layout));
+        let hit = pos
+            .and_then(|p| hit_test(p, &app.pane_geoms, &app.layout))
+            .filter(|hit| drag.openable || matches!(hit.target, FileDropTarget::Chat(_)));
         if primary_down {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             if let Some(hit) = hit {
@@ -130,7 +160,7 @@ pub fn drive(app: &mut App, ctx: &egui::Context) {
         }
         app.file_drag = None;
         if let Some(hit) = hit {
-            app.attach_paths_to(hit.target, &[drag.path]);
+            app.apply_file_drop(hit.target, &[drag.path]);
             ctx.request_repaint();
         }
     } else if let Some(pos) = match app.view {
@@ -196,10 +226,13 @@ mod tests {
         let session_tab = g.tab_rects[1].1;
         let hit =
             hit_test(session_tab.center(), std::slice::from_ref(&g), &layout).expect("a chat tab");
-        assert_eq!(hit.target, WindowKind::Session(s));
+        assert_eq!(hit.target, FileDropTarget::Chat(WindowKind::Session(s)));
         assert_eq!(hit.highlight, session_tab);
         let editor_tab = g.tab_rects[0].1;
-        assert_eq!(hit_test(editor_tab.center(), &[g], &layout), None);
+        let hit = hit_test(editor_tab.center(), std::slice::from_ref(&g), &layout)
+            .expect("editor tab opens in pane");
+        assert_eq!(hit.target, FileDropTarget::OpenInPane(id));
+        assert_eq!(hit.highlight, g.rect);
     }
 
     #[test]
@@ -213,18 +246,24 @@ mod tests {
         let expanded = geom(id, r, false, 2);
         let pos = pos2(350.0, 15.0);
         let hit = hit_test(pos, std::slice::from_ref(&expanded), &layout).expect("bar space");
-        assert_eq!(hit.target, WindowKind::MultiSession(m));
+        assert_eq!(
+            hit.target,
+            FileDropTarget::Chat(WindowKind::MultiSession(m))
+        );
         assert_eq!(hit.highlight, r);
 
         let mut collapsed = expanded;
         collapsed.collapsed = true;
         let hit = hit_test(pos, std::slice::from_ref(&collapsed), &layout).expect("collapsed bar");
-        assert_eq!(hit.target, WindowKind::MultiSession(m));
+        assert_eq!(
+            hit.target,
+            FileDropTarget::Chat(WindowKind::MultiSession(m))
+        );
         assert_eq!(hit.highlight, collapsed.bar);
     }
 
     #[test]
-    fn a_collapsed_pane_body_and_non_chat_panes_take_no_drop() {
+    fn a_collapsed_pane_body_takes_no_drop_and_non_chat_panes_open_in_pane() {
         let (s, editor) = (SessionId::new(), EditorId(1));
         let mut layout = WorkspaceLayout::default();
         let session_pane = layout.add_tab(WindowKind::Session(s));
@@ -235,9 +274,13 @@ mod tests {
         let panes = [session, editor];
         // A collapsed pane's body is outside its drawn bar.
         assert_eq!(hit_test(pos2(200.0, 200.0), &panes, &layout), None);
-        // An active editor pane takes nothing in its body or bar.
-        assert_eq!(hit_test(pos2(600.0, 200.0), &panes, &layout), None);
-        assert_eq!(hit_test(pos2(650.0, 15.0), &panes, &layout), None);
+        // An active editor pane opens dropped files as new tabs in that pane.
+        let body_hit = hit_test(pos2(600.0, 200.0), &panes, &layout).expect("editor body");
+        assert_eq!(body_hit.target, FileDropTarget::OpenInPane(editor_pane));
+        assert_eq!(body_hit.highlight, panes[1].rect);
+        let bar_hit = hit_test(pos2(650.0, 15.0), &panes, &layout).expect("editor bar");
+        assert_eq!(bar_hit.target, FileDropTarget::OpenInPane(editor_pane));
+        assert_eq!(bar_hit.highlight, panes[1].rect);
     }
 
     #[test]
@@ -255,11 +298,12 @@ mod tests {
             geom(editor_pane, rect(300.0, 0.0, 600.0, 400.0), false, 1),
         ];
         let overlap = pos2(500.0, 200.0);
-        // Front is the editor: it blocks both chats behind it.
-        assert_eq!(hit_test(overlap, &panes, &layout), None);
+        // Front is the editor: it takes the drop to open in its pane instead of bleeding through.
+        let hit = hit_test(overlap, &panes, &layout).expect("editor on top");
+        assert_eq!(hit.target, FileDropTarget::OpenInPane(editor_pane));
         // Without the editor on top, the front chat gets it.
         let hit = hit_test(overlap, &panes[..2], &layout).expect("front pane");
-        assert_eq!(hit.target, WindowKind::Session(front));
+        assert_eq!(hit.target, FileDropTarget::Chat(WindowKind::Session(front)));
     }
 
     #[test]
@@ -276,25 +320,25 @@ mod tests {
 
         // No pointer (macOS): the fallback takes it, highlighting its pane.
         let hit = os_drop_target(None, &panes, &layout, fallback).expect("fallback");
-        assert_eq!(hit.target, WindowKind::Session(s));
+        assert_eq!(hit.target, FileDropTarget::Chat(WindowKind::Session(s)));
         assert_eq!(hit.highlight, panes[0].rect);
 
         // Pointer outside every pane (stale position): fallback still takes it.
         let outside = Some(pos2(900.0, 500.0));
         let hit = os_drop_target(outside, &panes, &layout, fallback).expect("fallback");
-        assert_eq!(hit.target, WindowKind::Session(s));
+        assert_eq!(hit.target, FileDropTarget::Chat(WindowKind::Session(s)));
 
         // Pointer over the chat: it picks the chat.
         let hit = os_drop_target(Some(pos2(100.0, 150.0)), &panes, &layout, fallback)
             .expect("session pane");
-        assert_eq!(hit.target, WindowKind::Session(s));
+        assert_eq!(hit.target, FileDropTarget::Chat(WindowKind::Session(s)));
         assert_eq!(hit.highlight, panes[0].rect);
 
-        // Pointer over an editor: no drop, not the hidden session behind it.
-        assert_eq!(
-            os_drop_target(Some(pos2(600.0, 150.0)), &panes, &layout, fallback),
-            None
-        );
+        // Pointer over an editor: opens in the editor pane, not the session fallback.
+        let hit = os_drop_target(Some(pos2(600.0, 150.0)), &panes, &layout, fallback)
+            .expect("editor pane");
+        assert_eq!(hit.target, FileDropTarget::OpenInPane(editor_pane));
+        assert_eq!(hit.highlight, panes[1].rect);
 
         // A fallback whose pane was not drawn has nothing to highlight.
         let hit = os_drop_target(None, &[], &layout, fallback).expect("fallback");

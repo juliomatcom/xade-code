@@ -388,7 +388,12 @@ impl App {
             TreeAction::Delete(path) => self.pending_file = Some(PendingFile::Delete(path)),
             TreeAction::DragStart { path, name } => {
                 if self.view == View::Workspace {
-                    self.file_drag = Some(crate::workspace::file_drag::FileDrag { path, name });
+                    let openable = editor::is_openable_file(&path);
+                    self.file_drag = Some(crate::workspace::file_drag::FileDrag {
+                        path,
+                        name,
+                        openable,
+                    });
                 }
             }
         }
@@ -430,6 +435,43 @@ impl App {
             target,
             paths: vec![path],
         });
+    }
+
+    /// Applies a file drop: attaches mentions to a chat, or opens supported files as new editor
+    /// tabs in a non-chat pane. Returns `true` when the target handled the drop.
+    pub(crate) fn apply_file_drop(
+        &mut self,
+        target: crate::workspace::file_drag::FileDropTarget,
+        paths: &[PathBuf],
+    ) -> bool {
+        match target {
+            crate::workspace::file_drag::FileDropTarget::Chat(kind) => {
+                self.attach_paths_to(kind, paths)
+            }
+            crate::workspace::file_drag::FileDropTarget::OpenInPane(pane_id) => {
+                self.open_paths_in_pane(pane_id, paths);
+                true
+            }
+        }
+    }
+
+    /// Opens each supported file in `paths` as a tab in `pane_id`, warning on oversized
+    /// supported files and silently skipping directories and binary files.
+    pub(crate) fn open_paths_in_pane(&mut self, pane_id: PaneId, paths: &[PathBuf]) {
+        for path in paths {
+            match editor::check_openable_file(path) {
+                editor::Openable::Yes => {
+                    if self.layout.pane(pane_id).is_some() {
+                        self.layout.focused_pane = Some(pane_id);
+                    }
+                    self.open_path(path.clone());
+                }
+                editor::Openable::TooLarge(msg) => {
+                    self.warn(msg);
+                }
+                editor::Openable::Unsupported => {}
+            }
+        }
     }
 
     /// Adds `paths` as mentions in `target`'s composer, activating it and focusing its input.

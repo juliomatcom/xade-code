@@ -323,7 +323,7 @@ fn wayland_drop_on_inactive_session_tab_activates_and_attaches() {
 }
 
 #[test]
-fn wayland_drop_on_an_editor_covering_a_chat_is_a_silent_noop() {
+fn wayland_drop_on_an_editor_covering_a_chat_opens_supported_files_and_skips_unsupported() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     let session = new_session_row();
@@ -347,14 +347,68 @@ fn wayland_drop_on_an_editor_covering_a_chat_is_a_silent_noop() {
         pane_geom(editor_pane, rect, 1),
     ];
 
-    let file = dir.join("c.rs");
-    std::fs::write(&file, "x").unwrap();
-    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![file])]);
+    let supported = dir.join("c.rs");
+    std::fs::write(&supported, "fn main() {}\n").unwrap();
+    let binary = dir.join("blob.bin");
+    std::fs::write(&binary, b"\x00\x01\x02\xff").unwrap();
+    let folder = dir.join("subdir");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    app.wayland_dnd = wayland_state(
+        None,
+        vec![(
+            egui::pos2(100.0, 150.0),
+            vec![supported.clone(), binary.clone(), folder.clone()],
+        )],
+    );
     drain_wayland_drops(&mut app);
 
+    // The covered chat stays untouched; only the supported file opens as a new tab in editor_pane.
     assert_eq!(app.sessions[&id].input, "draft");
     assert!(app.warning_text().is_none());
+    let opened = app
+        .editors
+        .find_path(&crate::workspace::file_tree::normalize_path(&supported))
+        .expect("supported text file opened");
+    assert_eq!(
+        app.layout.pane_of(WindowKind::Editor(opened)),
+        Some(editor_pane)
+    );
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&binary)),
+        None
+    );
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&folder)),
+        None
+    );
     assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
+
+    // Dropping an oversized UTF-8 text file onto the editor pane warns instead of failing silently.
+    let huge = dir.join("huge.log");
+    {
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(crate::workspace::editor::MAX_FILE_BYTES + 1)
+            .unwrap();
+        // Fill the first 8 KiB with valid UTF-8 so it is detected as text rather than binary.
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().write(true).open(&huge).unwrap();
+        f.write_all(&[b'a'; 8192]).unwrap();
+    }
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![huge.clone()])]);
+    drain_wayland_drops(&mut app);
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&huge)),
+        None
+    );
+    assert!(
+        app.warning_text().is_some_and(|w| w.contains("huge.log")),
+        "expected size-limit warning, got {:?}",
+        app.warning_text()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -440,6 +494,7 @@ fn escape_cancels_a_sidebar_file_drag_and_home_keeps_none() {
         Some(crate::workspace::file_drag::FileDrag {
             path,
             name: "a.rs".into(),
+            openable: false,
         })
     );
     let ctx = egui::Context::default();
@@ -472,6 +527,7 @@ fn leaving_the_workspace_view_clears_a_file_drag_and_pane_geometries() {
     app.file_drag = Some(crate::workspace::file_drag::FileDrag {
         path: dir.join("a.rs"),
         name: "a.rs".into(),
+        openable: false,
     });
     app.pane_geoms.push(crate::workspace::tab_drag::PaneGeom {
         id: PaneId(0),

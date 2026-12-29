@@ -29,6 +29,74 @@ pub fn message_box(focused: bool) -> egui::Frame {
         ))
 }
 
+/// How far the halo behind a message box reaches sideways, as a share of the box's width.
+const HALO_WIDTH: f32 = 0.75;
+/// How far it reaches up and down, in points, and how much of the accent color its middle has:
+/// before the first message, and once the chat has started.
+const HALO_FRESH: (f32, f32) = (240.0, 0.3);
+const HALO_STARTED: (f32, f32) = (130.0, 0.12);
+/// Seconds the halo takes to go from one to the other.
+const HALO_FADE: f32 = 0.6;
+
+/// Draws a composer with the theme's wide, soft accent halo behind its message box, whose rect
+/// `add` returns. The halo spreads over `area`, the chat, under the box and under whatever is
+/// drawn later, so call it before the messages. It draws back once `chat` is no longer `fresh`,
+/// without any message yet.
+pub fn with_message_box_halo(
+    ui: &mut egui::Ui,
+    area: egui::Rect,
+    chat: uuid::Uuid,
+    fresh: bool,
+    add: impl FnOnce(&mut egui::Ui) -> Option<egui::Rect>,
+) {
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let input = add(ui);
+    if let Some(input) = input.filter(|_| theme::message_box_glow()) {
+        let id = egui::Id::unique(("message_box_halo", chat));
+        let presence = ui.ctx().animate_bool_with_time(id, fresh, HALO_FADE);
+        // A painter of its own: the composer's panel would cut the halo off at its top edge.
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        painter
+            .with_clip_rect(area)
+            .set(slot, halo(input, presence));
+    }
+}
+
+/// An ellipse of accent light around `input`, fading to nothing at its edge; `presence` goes
+/// from 0, a started chat, to 1, a fresh one.
+fn halo(input: egui::Rect, presence: f32) -> egui::Shape {
+    const RINGS: u32 = 16;
+    const SIDES: u32 = 72;
+    let center = input.center();
+    let height = egui::lerp(HALO_STARTED.0..=HALO_FRESH.0, presence);
+    let strength = egui::lerp(HALO_STARTED.1..=HALO_FRESH.1, presence);
+    let radius = egui::vec2(input.width() * HALO_WIDTH, height);
+    let accent = theme::accent();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, accent.gamma_multiply(strength));
+    for ring in 1..=RINGS {
+        let out = ring as f32 / RINGS as f32;
+        // Flat at the middle and at the edge, so neither shows as a line.
+        let color = accent.gamma_multiply(strength * (1.0 - out * out).powi(2));
+        for side in 0..SIDES {
+            let angle = side as f32 / SIDES as f32 * std::f32::consts::TAU;
+            let at = egui::vec2(angle.cos() * radius.x, angle.sin() * radius.y) * out;
+            mesh.colored_vertex(center + at, color);
+        }
+    }
+    // The first ring is a fan around the middle; each later one a band over the ring inside it.
+    for side in 0..SIDES {
+        let next = (side + 1) % SIDES;
+        mesh.add_triangle(0, 1 + side, 1 + next);
+        for ring in 1..RINGS {
+            let (inner, outer) = (1 + (ring - 1) * SIDES, 1 + ring * SIDES);
+            mesh.add_triangle(inner + side, outer + side, outer + next);
+            mesh.add_triangle(inner + side, outer + next, inner + next);
+        }
+    }
+    egui::Shape::mesh(mesh)
+}
+
 /// A cheap deterministic mix of three integers into `0.0..1.0`.
 fn hash01(a: u32, b: u32, c: u32) -> f32 {
     let mut h = a

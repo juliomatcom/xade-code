@@ -151,6 +151,8 @@ fn count(state: &State, tab: Tab, query: &str) -> usize {
                 .count()
                 + usize::from(keep(items::background_matches(query)))
                 + usize::from(keep(items::effect_matches(query)))
+                + usize::from(keep(items::containers_match(query)))
+                + usize::from(keep(items::glow_matches(query)))
         }
         Tab::Shortcuts => state
             .shortcuts
@@ -511,7 +513,19 @@ fn colors(ui: &mut egui::Ui, state: &mut State, query: &str) {
         file_row(ui, state, mode, theme::EFFECT_KEY, texts);
     }
     if query.is_empty() || items::containers_match(query) {
-        containers_row(ui, state, mode);
+        let t = &crate::i18n::t().settings;
+        flag_row(
+            ui,
+            state,
+            mode,
+            theme::CONTAINERS_KEY,
+            t.sm_containers,
+            t.sm_containers_desc,
+        );
+    }
+    if query.is_empty() || items::glow_matches(query) {
+        let t = &crate::i18n::t().settings;
+        flag_row(ui, state, mode, theme::GLOW_KEY, t.sm_glow, t.sm_glow_desc);
     }
     for (group, keys) in COLOR_GROUPS {
         let shown: Vec<&&str> = keys
@@ -565,20 +579,19 @@ fn file_row(
     }
 }
 
-/// Whether the messages of a chat lie on boxes.
-fn containers_row(ui: &mut egui::Ui, state: &mut State, mode: Mode) {
+/// An on/off key of a theme block.
+fn flag_row(ui: &mut egui::Ui, state: &mut State, mode: Mode, key: &str, title: &str, desc: &str) {
     let t = &crate::i18n::t().settings;
     let State {
         draft, defaults, ..
     } = state;
-    let key = theme::CONTAINERS_KEY;
     let id = color_id(mode, key);
     let reset = row(
         ui,
         Row {
-            title: t.sm_containers,
+            title,
             key,
-            desc: t.sm_containers_desc,
+            desc,
             error: None,
             changed: draft.text(&id) != defaults.text(&id),
         },

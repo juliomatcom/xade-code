@@ -180,7 +180,7 @@ pub fn show(
     let current = find_mark
         .as_ref()
         .and_then(|m| m.matches.get(m.current).copied());
-    let out = nav.area(scroll_id).show_viewport(ui, |ui, viewport| {
+    let out = nav.show_viewport(ui, scroll_id, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
         let dims = crate::settings::background::begin_dims(ui);
