@@ -18,8 +18,8 @@ use crate::ui::search_select::{
 
 /// Side of the CLI mark inside the button.
 const MARK: f32 = 16.0;
-/// Longest model and level text the button shows whole.
-const MAX_LABEL_W: f32 = 220.0;
+/// Longest model name the button shows whole; the level after it is never cut.
+const MAX_MODEL_W: f32 = 180.0;
 /// Room left and right of the button's content, and between its parts.
 const PAD: f32 = 8.0;
 const CARET_W: f32 = 14.0;
@@ -63,11 +63,11 @@ struct State {
     dragging: Option<usize>,
 }
 
-/// The button's text: the model, and the level unless it is the model's own default.
-fn trigger_label(model: &str, effort: Effort) -> String {
+/// The button's text after the model: the level, unless it is the model's own default.
+fn level_suffix(effort: Effort) -> String {
     match effort {
-        Effort::Default => model.to_string(),
-        e => format!("{model} \u{b7} {}", effort_label(e)),
+        Effort::Default => String::new(),
+        e => format!(" \u{b7} {}", effort_label(e)),
     }
 }
 
@@ -115,11 +115,15 @@ impl ModelPicker<'_> {
             .iter()
             .find(|m| m.id == self.model_id)
             .map_or(self.model_id, |m| m.label.as_str());
-        let label = trigger_label(model, self.effort);
+        let level = level_suffix(self.effort);
+        let label = format!("{model}{level}");
         let font = TextStyle::Button.resolve(ui.style());
-        let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), font, theme::text());
-        job.wrap = egui::text::TextWrapping::truncate_at_width(MAX_LABEL_W);
-        let galley = ui.painter().layout_job(job);
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(model.into(), font.clone(), theme::text());
+        job.wrap = egui::text::TextWrapping::truncate_at_width(MAX_MODEL_W);
+        let model = ui.painter().layout_job(job);
+        let level = ui.painter().layout_no_wrap(level, font, theme::text());
+        let text_w = model.size().x + level.size().x;
         let mark = conversation::cli_symbol(ui.ctx(), self.provider);
         let mark_w = mark.as_ref().map_or(0.0, |_| MARK + PAD - 2.0);
         let (caret_w, sense) = if self.has_choice() {
@@ -128,7 +132,7 @@ impl ModelPicker<'_> {
             (0.0, Sense::hover())
         };
         let size = vec2(
-            (PAD + mark_w + galley.size().x + PAD + caret_w).ceil(),
+            (PAD + mark_w + text_w + PAD + caret_w).ceil(),
             ui.spacing().interact_size.y,
         );
         let (rect, resp) = ui.allocate_exact_size(size, sense);
@@ -142,9 +146,11 @@ impl ModelPicker<'_> {
             }
             let text_at = pos2(
                 rect.left() + PAD + mark_w,
-                rect.center().y - galley.size().y / 2.0,
+                rect.center().y - model.size().y / 2.0,
             );
-            ui.painter().galley(text_at, galley, theme::text());
+            let level_at = text_at + vec2(model.size().x, 0.0);
+            ui.painter().galley(text_at, model, theme::text());
+            ui.painter().galley(level_at, level, theme::text());
             if self.has_choice() {
                 ui.painter().text(
                     pos2(rect.right() - PAD, rect.center().y),
@@ -445,11 +451,8 @@ mod tests {
 
     #[test]
     fn the_button_names_the_level_unless_it_is_the_default() {
-        assert_eq!(trigger_label("Opus 5.6", Effort::Default), "Opus 5.6");
-        assert_eq!(
-            trigger_label("Opus 5.6", Effort::Medium),
-            "Opus 5.6 \u{b7} Medium"
-        );
+        assert_eq!(level_suffix(Effort::Default), "");
+        assert_eq!(level_suffix(Effort::Medium), " \u{b7} Medium");
     }
 
     #[test]
