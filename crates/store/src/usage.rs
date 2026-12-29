@@ -84,12 +84,13 @@ pub(crate) fn usage(conn: &Connection, days: u32) -> Result<UsageReport, StoreEr
         })?
         .collect::<Result<_, _>>()?;
     // A fork's copied messages are older than its session; they were counted in the original.
+    // After a provider switch the earlier messages name the provider they were written with.
     let activity = conn
         .prepare(concat!(
             "SELECT ",
             day!("m.created_at"),
             ", CAST(strftime('%H', m.created_at, 'localtime') AS INTEGER),
-                s.provider_id, s.workspace_id,
+                COALESCE(m.provider_id, s.provider_id), s.workspace_id,
                 SUM(m.role = 'user' AND m.sender_handle IS NULL), SUM(m.role = 'tool_call')
              FROM messages m JOIN sessions s ON s.id = m.session_id
              WHERE s.origin = 'xade' AND m.role IN ('user', 'tool_call')

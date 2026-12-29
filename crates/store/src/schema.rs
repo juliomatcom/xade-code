@@ -16,10 +16,34 @@ use crate::StoreError;
 
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// The conversations a session left in other providers, one per provider, and how far the current
+/// one is behind: `handoff_after_seq` is the last message it knows until it answers the hand-off
+/// of the later ones (0: it knows none), `NULL` when it is up to date.
+const V19: &str = "
+CREATE TABLE parked_conversations (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    provider_session_id TEXT NOT NULL,
+    seen_seq INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL,
+    instructed_session TEXT,
+    checks_announced INTEGER NOT NULL,
+    reported_cost_usd REAL,
+    context_tokens_used INTEGER NOT NULL,
+    context_window_max INTEGER NOT NULL,
+    sent_model_id TEXT NOT NULL,
+    sent_effort TEXT NOT NULL,
+    PRIMARY KEY (session_id, provider_id)
+);
+CREATE UNIQUE INDEX parked_provider_session
+    ON parked_conversations(provider_id, provider_session_id);
+ALTER TABLE sessions ADD COLUMN handoff_after_seq INTEGER;
+";
 
 /// Local reruns of check commands, one row per `(session_id, command)`.
 const V17: &str = "
@@ -658,6 +682,32 @@ mod tests {
                 assert_eq!(got, input, "{provider} {table}");
             }
         }
+    }
+
+    #[test]
+    fn v19_leaves_existing_sessions_with_nothing_to_hand_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..18] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 18).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
+                model_id, effort, created_at, updated_at)
+             VALUES ('s', 'w', 'claude', 'c1', 't', 'm', 'default', 't', 't');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let row: (String, Option<i64>, i64) = conn
+            .query_row(
+                "SELECT provider_session_id, handoff_after_seq,
+                    (SELECT COUNT(*) FROM parked_conversations) FROM sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("c1".into(), None, 0));
     }
 
     #[test]

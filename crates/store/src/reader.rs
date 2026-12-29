@@ -13,7 +13,10 @@ use xade_core::{
 };
 
 use crate::schema::{self, to_u64};
-use crate::{search, CardTarget, Page, SessionCard, StoreBackup, StoreError};
+use crate::{
+    search, CardTarget, Conversations, Page, ParkedConversation, SessionCard, StoreBackup,
+    StoreError,
+};
 
 /// A stored session that has a `provider_session_id`, as the importer sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +183,26 @@ impl StoreReader {
                 [session_id.0.to_string()],
                 |r| r.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// The session's conversations in other providers and its pending hand-off.
+    pub async fn conversations(&self, id: SessionId) -> Result<Conversations, StoreError> {
+        self.with_conn(move |c| {
+            let key = id.0.to_string();
+            let handoff_after = c
+                .query_row(
+                    "SELECT handoff_after_seq FROM sessions WHERE id = ?1",
+                    [&key],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(Conversations {
+                handoff_after,
+                parked: parked(c, Some(&key))?,
+            })
         })
         .await
     }
@@ -404,13 +427,46 @@ fn load_quota(conn: &Connection) -> Result<Vec<QuotaWindow>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The parked conversations of one session, or of all.
+fn parked(conn: &Connection, session: Option<&str>) -> Result<Vec<ParkedConversation>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id, provider_id, provider_session_id, seen_seq, last_seq,
+                instructed_session, checks_announced, reported_cost_usd, context_tokens_used,
+                context_window_max, sent_model_id, sent_effort
+         FROM parked_conversations WHERE ?1 IS NULL OR session_id = ?1
+         ORDER BY session_id, provider_id",
+    )?;
+    let rows = stmt.query_map([session], |r| {
+        Ok(ParkedConversation {
+            session_id: schema::session_id(0, &r.get::<_, String>(0)?)?,
+            provider_id: schema::parse_provider(1, &r.get::<_, String>(1)?)?,
+            provider_session_id: r.get(2)?,
+            seen_seq: r.get(3)?,
+            last_seq: r.get(4)?,
+            instructed_session: r.get(5)?,
+            checks_announced: r.get(6)?,
+            reported_cost_usd: r.get(7)?,
+            context_tokens_used: to_u64(r.get(8)?),
+            context_window_max: to_u64(r.get(9)?),
+            sent_model_id: r.get(10)?,
+            sent_effort: schema::parse_effort(11, &r.get::<_, String>(11)?)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Parked conversations count as their session's own, so an import never copies them.
 fn import_index(
     conn: &Connection,
     provider: ProviderId,
 ) -> Result<HashMap<String, ImportRef>, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT provider_session_id, id, origin, updated_at FROM sessions
-         WHERE provider_id = ?1 AND provider_session_id IS NOT NULL",
+         WHERE provider_id = ?1 AND provider_session_id IS NOT NULL
+         UNION ALL
+         SELECT p.provider_session_id, s.id, s.origin, s.updated_at
+         FROM parked_conversations p JOIN sessions s ON s.id = p.session_id
+         WHERE p.provider_id = ?1",
     )?;
     let rows = stmt.query_map([schema::provider_str(provider)], |r| {
         Ok((
@@ -607,12 +663,20 @@ fn export_backup(conn: &Connection) -> Result<StoreBackup, StoreError> {
         ))?
         .query_map([], team_message_from_row)?
         .collect::<Result<_, _>>()?;
+    let handoffs = tx
+        .prepare("SELECT id, handoff_after_seq FROM sessions WHERE handoff_after_seq IS NOT NULL")?
+        .query_map([], |r| {
+            Ok((schema::session_id(0, &r.get::<_, String>(0)?)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
     Ok(StoreBackup {
         workspaces,
         sessions,
         messages,
         multi_sessions,
         team_messages,
+        parked: parked(&tx, None)?,
+        handoffs,
     })
 }
 

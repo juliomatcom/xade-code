@@ -214,6 +214,8 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
          DROP TABLE check_runs;
+         DROP TABLE parked_conversations;
+         ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE messages DROP COLUMN sender_handle;
          ALTER TABLE messages DROP COLUMN provider_id;
@@ -629,8 +631,11 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
     let sid = f.add_session("older", 0);
     f.writer.flush().unwrap();
     let conn = rusqlite::Connection::open(&f.path).unwrap();
-    conn.execute_batch("DROP TABLE check_runs; PRAGMA user_version = 16;")
-        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE check_runs; DROP TABLE parked_conversations;
+         ALTER TABLE sessions DROP COLUMN handoff_after_seq; PRAGMA user_version = 16;",
+    )
+    .unwrap();
     drop(conn);
 
     let writer = StoreWriter::spawn(&f.path).unwrap();
@@ -663,6 +668,8 @@ fn check_runs_branch_migration_and_round_trip() {
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
         "DROP TABLE check_runs;
+         DROP TABLE parked_conversations;
+         ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          CREATE TABLE check_runs (
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             command TEXT NOT NULL,
@@ -2781,6 +2788,8 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          DROP TABLE check_runs;
+         DROP TABLE parked_conversations;
+         ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          PRAGMA user_version = 9;",
     )
     .unwrap();
@@ -3434,4 +3443,282 @@ fn turn_models_lists_non_estimated_turns_oldest_first() {
     assert_eq!(models[0].provider_id, ProviderId::Claude);
     assert_eq!(models[0].created_at, at + Duration::seconds(10));
     assert_eq!(models[1].created_at, at + Duration::seconds(20));
+}
+
+/// A session of `fx` in Claude with conversation `c1` and `n` messages.
+fn claude_session(fx: &Fixture, n: i64) -> SessionId {
+    let mut s = session(fx.ws, "switch", fx.base);
+    s.provider_id = ProviderId::Claude;
+    s.provider_session_id = (n > 0).then(|| "c1".into());
+    let id = s.id;
+    fx.writer.send(WriteOp::InsertSession(s)).unwrap();
+    for seq in 1..=n {
+        fx.writer
+            .send(WriteOp::InsertMessage(message(
+                id,
+                seq,
+                Role::User,
+                "claude",
+            )))
+            .unwrap();
+    }
+    id
+}
+
+fn switch(fx: &Fixture, id: SessionId, provider_id: ProviderId) {
+    fx.writer
+        .send(WriteOp::SwitchProvider {
+            session_id: id,
+            provider_id,
+            model_id: format!("{provider_id:?}-model"),
+            effort: Effort::High,
+        })
+        .unwrap();
+}
+
+/// What a provider's `Started` stores.
+fn started(fx: &Fixture, id: SessionId, conversation: &str) {
+    fx.writer
+        .send(WriteOp::UpdateSession {
+            id,
+            title: None,
+            provider_session_id: Some(conversation.into()),
+            model_id: None,
+            effort: None,
+            auto_mode: None,
+            checks_enabled: None,
+            checks_announced: None,
+            instructed_session: Some(conversation.into()),
+            preview_snippet: None,
+            usage: None,
+        })
+        .unwrap();
+}
+
+fn state(fx: &Fixture, id: SessionId) -> (Session, Vec<Message>, xade_store::Conversations) {
+    fx.writer.flush().unwrap();
+    let (s, m) = block_on(fx.reader.load_session(id)).unwrap();
+    (s, m, block_on(fx.reader.conversations(id)).unwrap())
+}
+
+#[test]
+fn a_switch_parks_the_conversation_and_returning_hands_over_only_the_rest() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 2);
+    switch(&fx, id, ProviderId::Codex);
+    let (s, messages, conv) = state(&fx, id);
+    assert_eq!(
+        (s.provider_id, s.provider_session_id, s.effort),
+        (ProviderId::Codex, None, Effort::High)
+    );
+    assert_eq!(s.model_id, "Codex-model");
+    assert_eq!(conv.handoff_after, Some(0), "Codex knows nothing yet");
+    assert_eq!(conv.parked[0].provider_session_id, "c1");
+    assert!(
+        messages
+            .iter()
+            .all(|m| m.provider_id == Some(ProviderId::Claude)),
+        "the earlier messages keep who they were written with"
+    );
+
+    started(&fx, id, "x1");
+    fx.writer.send(WriteOp::HandoffDelivered(id)).unwrap();
+    fx.writer
+        .send(WriteOp::InsertMessage(message(id, 3, Role::User, "codex")))
+        .unwrap();
+    switch(&fx, id, ProviderId::Claude);
+    let (s, messages, conv) = state(&fx, id);
+    assert_eq!(s.provider_session_id.as_deref(), Some("c1"));
+    assert_eq!(conv.handoff_after, Some(2), "Claude misses message 3 only");
+    assert_eq!(conv.parked.len(), 1);
+    assert_eq!(conv.parked[0].provider_session_id, "x1");
+    assert_eq!(conv.parked[0].instructed_session.as_deref(), Some("x1"));
+    assert_eq!(messages[2].provider_id, Some(ProviderId::Codex));
+}
+
+#[test]
+fn a_hand_off_nobody_answered_is_passed_on_whole() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 2);
+    // Changed their mind without sending: nothing to hand over, nothing left behind.
+    switch(&fx, id, ProviderId::Codex);
+    switch(&fx, id, ProviderId::Claude);
+    let (s, _, conv) = state(&fx, id);
+    assert_eq!(s.provider_session_id.as_deref(), Some("c1"));
+    assert_eq!(conv, xade_store::Conversations::default());
+
+    // Codex started but never answered; the next provider still gets everything, and so does
+    // Codex on a later return.
+    switch(&fx, id, ProviderId::Codex);
+    started(&fx, id, "x1");
+    fx.writer
+        .send(WriteOp::InsertMessage(message(id, 3, Role::User, "lost?")))
+        .unwrap();
+    switch(&fx, id, ProviderId::Grok);
+    assert_eq!(state(&fx, id).2.handoff_after, Some(0));
+    switch(&fx, id, ProviderId::Codex);
+    let (s, _, conv) = state(&fx, id);
+    assert_eq!(s.provider_session_id.as_deref(), Some("x1"));
+    assert_eq!(conv.handoff_after, Some(0));
+}
+
+#[test]
+fn a_conversations_cost_and_context_travel_with_it() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 1);
+    let spend = |cost_usd: f64| {
+        fx.writer
+            .send(WriteOp::ApplyTurnUsage {
+                session_id: id,
+                turn: UsageTotals {
+                    context_tokens_used: 500,
+                    context_window_max: 1000,
+                    input_tokens: 10,
+                    cost_usd,
+                    ..UsageTotals::default()
+                },
+            })
+            .unwrap()
+    };
+    spend(2.0);
+    let before = state(&fx, id).0.usage.cost_usd;
+    switch(&fx, id, ProviderId::Codex);
+    assert_eq!(state(&fx, id).0.usage.context_tokens_used, 0);
+    switch(&fx, id, ProviderId::Claude);
+    assert_eq!(state(&fx, id).0.usage.context_tokens_used, 500);
+    // Claude reports a running total: only what it grew by is new.
+    spend(2.5);
+    let grown = state(&fx, id).0.usage.cost_usd - before;
+    assert!((grown - 0.5).abs() < 1e-9, "{grown}");
+}
+
+#[test]
+fn an_empty_or_never_sent_session_has_nothing_to_hand_over() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 0);
+    switch(&fx, id, ProviderId::Codex);
+    let (s, _, conv) = state(&fx, id);
+    assert_eq!(s.provider_id, ProviderId::Codex);
+    assert_eq!(conv, xade_store::Conversations::default());
+
+    // A fork nobody wrote in yet keeps deriving its own hand-off from its copied history.
+    let mut fork = session(fx.ws, "fork", fx.base);
+    fork.provider_session_id = None;
+    let fork_id = fork.id;
+    let mut copied = message(fork_id, 1, Role::User, "copied");
+    copied.provider_id = Some(ProviderId::Codex);
+    fx.writer
+        .send(WriteOp::InsertSessionWithMessages {
+            session: fork,
+            messages: vec![copied],
+        })
+        .unwrap();
+    switch(&fx, fork_id, ProviderId::Grok);
+    let (_, messages, conv) = state(&fx, fork_id);
+    assert_eq!(conv.handoff_after, None);
+    assert_eq!(messages[0].provider_id, Some(ProviderId::Codex));
+}
+
+#[test]
+fn imported_and_team_sessions_never_switch() {
+    let fx = Fixture::new();
+    let mut s = session(fx.ws, "imported", fx.base);
+    s.origin = SessionOrigin::ClaudeCode;
+    s.provider_session_id = Some("theirs".into());
+    let id = s.id;
+    fx.writer.send(WriteOp::InsertSession(s)).unwrap();
+    switch(&fx, id, ProviderId::Codex);
+    assert_eq!(state(&fx, id).0.provider_id, ProviderId::Claude);
+}
+
+#[test]
+fn an_import_skips_a_parked_conversation() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 1);
+    switch(&fx, id, ProviderId::Codex);
+    fx.writer.flush().unwrap();
+    let index = block_on(fx.reader.import_index(ProviderId::Claude)).unwrap();
+    assert_eq!(index["c1"].id, id);
+    assert_eq!(index["c1"].origin, SessionOrigin::Xade);
+
+    let mut copy = session(fx.ws, "copy", fx.base);
+    copy.origin = SessionOrigin::ClaudeCode;
+    copy.provider_session_id = Some("c1".into());
+    let copy_id = copy.id;
+    fx.writer
+        .send(WriteOp::ImportSession {
+            session: copy,
+            messages: vec![message(copy_id, 1, Role::User, "again")],
+            workspace_root: "/tmp/import".into(),
+        })
+        .unwrap();
+    fx.writer.flush().unwrap();
+    assert!(block_on(fx.reader.load_session(copy_id)).is_err());
+}
+
+#[test]
+fn a_rewind_forgets_only_the_conversations_that_hold_an_erased_message() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 2);
+    switch(&fx, id, ProviderId::Codex);
+    started(&fx, id, "x1");
+    fx.writer
+        .send(WriteOp::InsertMessage(message(id, 3, Role::User, "codex")))
+        .unwrap();
+    // Codex never answered: it knows nothing, yet its transcript holds message 3.
+    switch(&fx, id, ProviderId::Grok);
+    fx.writer
+        .send(WriteOp::TruncateSessionMessages {
+            session_id: id,
+            from_seq: 3,
+        })
+        .unwrap();
+    let (_, messages, conv) = state(&fx, id);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(conv.handoff_after, None, "a rewound session starts over");
+    let left: Vec<&str> = conv
+        .parked
+        .iter()
+        .map(|p| p.provider_session_id.as_str())
+        .collect();
+    assert_eq!(left, ["c1"]);
+}
+
+#[test]
+fn a_backup_carries_parked_conversations_and_the_pending_hand_off() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 2);
+    switch(&fx, id, ProviderId::Codex);
+    let (_, _, conv) = state(&fx, id);
+    let backup = block_on(fx.reader.export_backup()).unwrap();
+
+    let other = Fixture::new();
+    let import = |backup| {
+        let (reply, done) = std::sync::mpsc::channel();
+        other
+            .writer
+            .send(WriteOp::ImportBackup { backup, reply })
+            .unwrap();
+        done.recv().unwrap().unwrap()
+    };
+    assert_eq!(import(backup.clone()).sessions_added, 1);
+    assert_eq!(state(&other, id).2, conv);
+    assert_eq!(import(backup.clone()).sessions_added, 0);
+
+    // A file from before provider switching.
+    let mut old = serde_json::to_value(&backup).unwrap();
+    old.as_object_mut().unwrap().remove("parked");
+    old.as_object_mut().unwrap().remove("handoffs");
+    let old: xade_store::StoreBackup = serde_json::from_value(old).unwrap();
+    assert!(old.parked.is_empty() && old.handoffs.is_empty());
+}
+
+#[test]
+fn a_conversation_that_cannot_resume_starts_over_with_everything() {
+    let fx = Fixture::new();
+    let id = claude_session(&fx, 2);
+    fx.writer.send(WriteOp::RestartConversation(id)).unwrap();
+    let (s, _, conv) = state(&fx, id);
+    assert_eq!(s.provider_session_id, None);
+    assert_eq!(conv.handoff_after, Some(0));
 }

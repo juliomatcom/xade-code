@@ -12,8 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
-    QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TeamId,
-    TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
+    ProviderId, QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd,
+    TeamId, TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
     CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
@@ -75,12 +75,28 @@ pub enum WriteOp {
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
-    /// remaining history. With nothing left, the model and effort sent are reset too. Local check
-    /// runs are cleared with them.
+    /// remaining history. Parked conversations holding an erased message are forgotten. With
+    /// nothing left, the model and effort sent are reset too. Local check runs are cleared with
+    /// them.
     TruncateSessionMessages {
         session_id: SessionId,
         from_seq: i64,
     },
+    /// Continues a Xade Code single session in another provider. Its conversation is parked, the
+    /// one it left in `provider_id` earlier (if any) becomes current again, and what that one has
+    /// not seen is recorded as a pending hand-off. Messages written so far name the provider being
+    /// left. Nothing happens when the session already uses `provider_id`.
+    SwitchProvider {
+        session_id: SessionId,
+        provider_id: ProviderId,
+        model_id: String,
+        effort: Effort,
+    },
+    /// The current conversation answered the hand-off: it knows every message.
+    HandoffDelivered(SessionId),
+    /// Gives up on the current conversation, which could not be resumed: the next one starts
+    /// new and is handed the whole history.
+    RestartConversation(SessionId),
     /// Records the model and effort a message was sent with.
     MarkSent {
         id: SessionId,
@@ -196,6 +212,7 @@ impl WriteOp {
                 | WriteOp::SetTreePrint { .. }
                 | WriteOp::SetCheckBranch { .. }
                 | WriteOp::SaveCheckRun(_)
+                | WriteOp::HandoffDelivered(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
@@ -447,6 +464,25 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             insert_session(tx, &session, 0)?;
             insert_messages(tx, &session.id.0.to_string(), messages)?;
         }
+        WriteOp::SwitchProvider {
+            session_id,
+            provider_id,
+            model_id,
+            effort,
+        } => switch_provider(tx, session_id, provider_id, &model_id, effort, now)?,
+        WriteOp::HandoffDelivered(id) => {
+            tx.prepare_cached("UPDATE sessions SET handoff_after_seq = NULL WHERE id = ?1")?
+                .execute([id.0.to_string()])?;
+        }
+        WriteOp::RestartConversation(id) => {
+            tx.execute(
+                "UPDATE sessions SET provider_session_id = NULL, instructed_session = NULL,
+                    checks_announced = 1, reported_cost_usd = 0, context_tokens_used = 0,
+                    handoff_after_seq = 0
+                 WHERE id = ?1",
+                [id.0.to_string()],
+            )?;
+        }
         WriteOp::MarkSent {
             id,
             model_id,
@@ -523,6 +559,10 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 params![id, from_seq],
             )?;
             tx.execute("DELETE FROM check_runs WHERE session_id = ?1", [&id])?;
+            tx.execute(
+                "DELETE FROM parked_conversations WHERE session_id = ?1 AND last_seq >= ?2",
+                params![id, from_seq],
+            )?;
             // No delete trigger on messages: rebuild their search rows from what is left.
             tx.execute(
                 "DELETE FROM search_index WHERE session_id = ?1 AND source = 'msg'",
@@ -551,6 +591,7 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             )?;
             tx.execute(
                 "UPDATE sessions SET provider_session_id = NULL, checks_announced = 1, reported_cost_usd = 0,
+                    handoff_after_seq = NULL,
                     preview_snippet = ?2,
                     updated_at = ?3,
                     sent_model_id = CASE WHEN ?4 = 0 THEN '' ELSE sent_model_id END,
@@ -854,6 +895,108 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
     Ok(())
 }
 
+fn switch_provider(
+    tx: &Connection,
+    session_id: SessionId,
+    target: ProviderId,
+    model_id: &str,
+    effort: Effort,
+    now: &str,
+) -> rusqlite::Result<()> {
+    let id = session_id.0.to_string();
+    let target = schema::provider_str(target);
+    let left: Option<(Option<String>, Option<i64>)> = tx
+        .query_row(
+            "SELECT provider_session_id, handoff_after_seq FROM sessions
+             WHERE id = ?1 AND provider_id <> ?2 AND origin = 'xade' AND multi_session_id IS NULL",
+            params![id, target],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((conversation, pending)) = left else {
+        return Ok(());
+    };
+    let last: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1",
+        [&id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE messages SET provider_id = (SELECT provider_id FROM sessions WHERE id = ?1)
+         WHERE session_id = ?1 AND provider_id IS NULL",
+        [&id],
+    )?;
+    if conversation.is_some() {
+        tx.execute(
+            "INSERT OR REPLACE INTO parked_conversations (session_id, provider_id,
+                provider_session_id, seen_seq, last_seq, instructed_session, checks_announced,
+                reported_cost_usd, context_tokens_used, context_window_max, sent_model_id,
+                sent_effort)
+             SELECT id, provider_id, provider_session_id, ?2, ?3, instructed_session,
+                checks_announced, reported_cost_usd, context_tokens_used, context_window_max,
+                sent_model_id, sent_effort
+             FROM sessions WHERE id = ?1",
+            params![id, pending.unwrap_or(last), last],
+        )?;
+    }
+    let returned: Option<i64> = tx
+        .query_row(
+            "SELECT seen_seq FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2",
+            params![id, target],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let handoff = match returned {
+        Some(seen) => (seen < last).then_some(seen),
+        // Nothing was ever sent here: a fork or a rewound session keeps its own hand-off.
+        None if conversation.is_none() && pending.is_none() => None,
+        None => (last > 0).then_some(0),
+    };
+    // Without a parked row these subqueries are NULL: a conversation that has not started.
+    let parked = |column: &str| {
+        format!(
+            "(SELECT {column} FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2)"
+        )
+    };
+    tx.execute(
+        &format!(
+            "UPDATE sessions SET provider_id = ?2, model_id = ?3, effort = ?4, updated_at = ?5,
+                handoff_after_seq = ?6,
+                provider_session_id = {},
+                instructed_session = {},
+                checks_announced = COALESCE({}, 1),
+                reported_cost_usd = CASE WHEN ?7 THEN {} ELSE 0 END,
+                context_tokens_used = COALESCE({}, 0),
+                context_window_max = COALESCE({}, 0),
+                sent_model_id = COALESCE({}, ''),
+                sent_effort = COALESCE({}, 'default')
+             WHERE id = ?1",
+            parked("provider_session_id"),
+            parked("instructed_session"),
+            parked("checks_announced"),
+            parked("reported_cost_usd"),
+            parked("context_tokens_used"),
+            parked("context_window_max"),
+            parked("sent_model_id"),
+            parked("sent_effort"),
+        ),
+        params![
+            id,
+            target,
+            model_id,
+            schema::effort_str(effort),
+            now,
+            handoff,
+            returned.is_some(),
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM parked_conversations WHERE session_id = ?1 AND provider_id = ?2",
+        params![id, target],
+    )?;
+    Ok(())
+}
+
 fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
@@ -980,7 +1123,13 @@ fn import_session(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if matches!(&existing, Some((_, o)) if o == schema::origin_str(SessionOrigin::Xade)) {
+    let parked: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM parked_conversations
+         WHERE provider_id = ?1 AND provider_session_id = ?2)",
+        params![provider, provider_session_id],
+        |r| r.get(0),
+    )?;
+    if parked || matches!(&existing, Some((_, o)) if o == schema::origin_str(SessionOrigin::Xade)) {
         return Ok(());
     }
 
@@ -1181,6 +1330,8 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             || match session.provider_session_id.as_deref() {
                 Some(psid) => tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sessions
+                     WHERE provider_id = ?1 AND provider_session_id = ?2)
+                     OR EXISTS(SELECT 1 FROM parked_conversations
                      WHERE provider_id = ?1 AND provider_session_id = ?2)",
                     params![schema::provider_str(session.provider_id), psid],
                     |r| r.get(0),
@@ -1205,6 +1356,42 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
         if standalone {
             counts.sessions_added += 1;
         }
+    }
+
+    for (id, after) in backup.handoffs {
+        if inserted_sessions.contains(&id) {
+            tx.execute(
+                "UPDATE sessions SET handoff_after_seq = ?2 WHERE id = ?1",
+                params![id.0.to_string(), after],
+            )?;
+        }
+    }
+    for p in backup.parked {
+        if !inserted_sessions.contains(&p.session_id) {
+            continue;
+        }
+        // `OR IGNORE`: a conversation another session already holds stays there.
+        tx.execute(
+            "INSERT OR IGNORE INTO parked_conversations (session_id, provider_id,
+                provider_session_id, seen_seq, last_seq, instructed_session, checks_announced,
+                reported_cost_usd, context_tokens_used, context_window_max, sent_model_id,
+                sent_effort)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                p.session_id.0.to_string(),
+                schema::provider_str(p.provider_id),
+                p.provider_session_id,
+                p.seen_seq,
+                p.last_seq,
+                p.instructed_session,
+                p.checks_announced,
+                p.reported_cost_usd,
+                to_i64(p.context_tokens_used),
+                to_i64(p.context_window_max),
+                p.sent_model_id,
+                schema::effort_str(p.sent_effort),
+            ],
+        )?;
     }
 
     // Search rows come from the triggers; `OR IGNORE` skips an id another session holds.
@@ -1382,7 +1569,7 @@ fn tail_chars(s: &str, n: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use xade_core::{ProviderId, QuotaKind, QuotaWindow, SessionOrigin, Workspace, WorkspaceId};
+    use xade_core::{QuotaKind, QuotaWindow, SessionOrigin, Workspace, WorkspaceId};
 
     fn open() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();

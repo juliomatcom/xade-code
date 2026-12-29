@@ -13,8 +13,8 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xade_core::{
-    Message, MultiMemberBadge, MultiSession, MultiSessionId, ProviderId, Session, SessionId,
-    SessionOrigin, TeamMessage, Workspace, WorkspaceId,
+    Effort, Message, MultiMemberBadge, MultiSession, MultiSessionId, ProviderId, Session,
+    SessionId, SessionOrigin, TeamMessage, Workspace, WorkspaceId,
 };
 
 pub use reader::{ImportRef, LoadedMultiSession, StoreReader};
@@ -39,6 +39,36 @@ pub enum StoreError {
     Task(String),
 }
 
+/// A conversation a session left in another provider, resumed when the session returns to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParkedConversation {
+    pub session_id: SessionId,
+    pub provider_id: ProviderId,
+    pub provider_session_id: String,
+    /// The last message it knows; the later ones are handed over on return.
+    pub seen_seq: i64,
+    /// The last message when it was left. It may hold prompts past `seen_seq` that were never
+    /// answered, so a rewind compares against this one.
+    pub last_seq: i64,
+    /// These follow the conversation, not the session: see the `Session` fields of the same name.
+    pub instructed_session: Option<String>,
+    pub checks_announced: bool,
+    pub reported_cost_usd: Option<f64>,
+    pub context_tokens_used: u64,
+    pub context_window_max: u64,
+    pub sent_model_id: String,
+    pub sent_effort: Effort,
+}
+
+/// Which conversations a session has besides its current one, and what that one still misses.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Conversations {
+    /// The last message the current conversation knows, while it has not answered a hand-off of
+    /// the later ones; `None` when it is up to date.
+    pub handoff_after: Option<i64>,
+    pub parked: Vec<ParkedConversation>,
+}
+
 /// Everything a backup file holds of the database: the conversations, not live state (quota).
 /// Member sessions of a multi-session are in `sessions`, listed after the standalone ones in
 /// roster order.
@@ -49,6 +79,11 @@ pub struct StoreBackup {
     pub messages: Vec<Message>,
     pub multi_sessions: Vec<MultiSession>,
     pub team_messages: Vec<TeamMessage>,
+    #[serde(default)]
+    pub parked: Vec<ParkedConversation>,
+    /// `Conversations::handoff_after` of the sessions that have one.
+    #[serde(default)]
+    pub handoffs: Vec<(SessionId, i64)>,
 }
 
 /// What `WriteOp::ImportBackup` did. Standalone sessions are counted in `sessions_*`; the member
