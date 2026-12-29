@@ -277,6 +277,8 @@ pub struct Strings {
     pub err_open_multi: &'static str,
     /// Title: a stored session could not be opened.
     pub err_open_session: &'static str,
+    /// Title of a failed provider change.
+    pub err_switch_provider: &'static str,
     /// Error details about a session: the labels of its title, agent CLI, folder and id.
     pub err_detail_name: &'static str,
     pub err_detail_agent: &'static str,
@@ -567,6 +569,7 @@ pub const EN: Strings = Strings {
     err_generic: "Something went wrong",
     err_open_multi: "Could not open the multi-session",
     err_open_session: "Could not open the session",
+    err_switch_provider: "Could not change the provider",
     err_detail_name: "Session",
     err_detail_agent: "Agent",
     err_detail_folder: "Folder",

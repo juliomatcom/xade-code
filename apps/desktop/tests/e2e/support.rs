@@ -226,13 +226,40 @@ impl Xade {
     }
 
     fn resume_existing(dir: PathBuf, workspace: PathBuf, size: impl Into<Vec2>) -> Self {
-        isolate();
+        Self::launch(dir, FakeProvider::new(&workspace, &[]), None, None, size)
+    }
+
+    /// Like `start`, with a second mocked model of another provider, named "Fake Codex", whose
+    /// prompts land in the same list.
+    pub fn start_with_codex(size: impl Into<Vec2>) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("xade-e2e-{}", uuid::Uuid::new_v4()));
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
         let provider = FakeProvider::new(&workspace, &[]);
+        let mut codex = FakeProvider::codex(&workspace);
+        codex.prompts = provider.prompts.clone();
+        let mut xade = Self::launch(dir, provider, Some(codex), Some(workspace), size);
+        xade.wait_until_open();
+        xade
+    }
+
+    fn launch(
+        dir: PathBuf,
+        provider: FakeProvider,
+        also: Option<FakeProvider>,
+        open: Option<PathBuf>,
+        size: impl Into<Vec2>,
+    ) -> Self {
+        isolate();
         let spawned_with_computer = provider.spawned_with_computer.clone();
         let spawned_with_model = provider.spawned_with_model.clone();
         let gate = provider.gate.clone();
         let prompts = provider.prompts.clone();
-        let providers: Vec<Arc<dyn AgentProvider>> = vec![Arc::new(provider)];
+        let providers: Vec<Arc<dyn AgentProvider>> = std::iter::once(provider)
+            .chain(also)
+            .map(|p| Arc::new(p) as Arc<dyn AgentProvider>)
+            .collect();
         xade::i18n::assume_system_locale(xade::i18n::Locale::En);
         let (rt, launch) =
             xade::backend_with(&dir.join("data"), providers).expect("backend starts");
@@ -241,7 +268,7 @@ impl Xade {
             .with_theme(egui::Theme::Dark)
             .with_max_steps(16)
             .with_accessibility_check(false)
-            .build_eframe(|cc| launch.into_app(cc, None));
+            .build_eframe(|cc| launch.into_app(cc, open));
         Xade {
             ui,
             dir,
@@ -356,9 +383,14 @@ impl Xade {
             rt,
             keep_dir: false,
         };
-        // The workspace is added by a background task; every flow starts once its session window
-        // is up and the top bar has enabled the workspace actions.
-        xade.wait_for("the workspace's session window", |ui| {
+        xade.wait_until_open();
+        xade
+    }
+
+    /// The workspace is added by a background task; every flow starts once its session window
+    /// is up and the top bar has enabled the workspace actions.
+    fn wait_until_open(&mut self) {
+        self.wait_for("the workspace's session window", |ui| {
             ui.query_by_label(&icons::with(
                 icons::AUTO,
                 xade::i18n::EN.chat.composer_auto_off,
@@ -368,7 +400,6 @@ impl Xade {
                     .query_by_label(xade::i18n::EN.windows.top_multi)
                     .is_some_and(|n| !n.accesskit_node().is_disabled())
         });
-        xade
     }
 
     /// The runtime the session manager runs on, for a test that starts background work itself.

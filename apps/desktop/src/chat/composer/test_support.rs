@@ -85,6 +85,8 @@ pub(crate) fn vm(input: String) -> SessionVm {
         focus_input: false,
         subagent_msgs: Vec::new(),
         view_subagents: false,
+        switching: None,
+        handoff: None,
         fork_preparing: false,
         review_running: None,
         review_cancelling: false,

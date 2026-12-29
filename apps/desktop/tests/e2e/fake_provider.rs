@@ -250,6 +250,10 @@ pub const BROKEN_SHADER_SOURCE: &str =
     "fn image(pixel: vec2f) -> vec4f {\n    return missing_symbol;\n}";
 
 pub struct FakeProvider {
+    id: ProviderId,
+    name: &'static str,
+    /// Its models, all without thinking levels but the last.
+    models: [(&'static str, &'static str); 2],
     history: Vec<ImportedSession>,
     next_id: AtomicU64,
     /// Let one chunk of a rich turn through per `notify_one`.
@@ -296,6 +300,12 @@ impl FakeProvider {
             })
             .collect();
         FakeProvider {
+            id: ProviderId::Claude,
+            name: "Fake",
+            models: [
+                ("fake-model", "Fake model"),
+                ("fake-thinker", "Fake thinker"),
+            ],
             history,
             next_id: AtomicU64::new(1),
             gate: Arc::default(),
@@ -306,33 +316,49 @@ impl FakeProvider {
             not_installed: false,
         }
     }
+
+    /// A second provider to have beside the first, with nothing to import.
+    pub fn codex(cwd: &Path) -> Self {
+        FakeProvider {
+            id: ProviderId::Codex,
+            name: "Fake Codex",
+            models: [
+                ("codex-model", "Codex model"),
+                ("codex-thinker", "Codex thinker"),
+            ],
+            // Each provider's own ids.
+            next_id: AtomicU64::new(1_000),
+            ..Self::new(cwd, &[])
+        }
+    }
 }
 
 impl AgentProvider for FakeProvider {
     fn id(&self) -> ProviderId {
-        ProviderId::Claude
+        self.id
     }
     fn display_name(&self) -> &'static str {
-        "Fake"
+        self.name
     }
     fn models(&self) -> Vec<ModelOption> {
+        let [plain, thinker] = self.models;
         vec![
             ModelOption {
-                id: "fake-model".into(),
-                label: "Fake model".into(),
+                id: plain.0.into(),
+                label: plain.1.into(),
                 description: "Scripted".into(),
                 effort_levels: Vec::new(),
             },
             ModelOption {
-                id: "fake-thinker".into(),
-                label: "Fake thinker".into(),
+                id: thinker.0.into(),
+                label: thinker.1.into(),
                 description: "Scripted, with thinking levels".into(),
                 effort_levels: vec![Effort::Low, Effort::High],
             },
         ]
     }
     fn default_model(&self) -> String {
-        "fake-model".into()
+        self.models[0].0.into()
     }
     fn effort_levels(&self) -> Vec<Effort> {
         vec![Effort::Default]

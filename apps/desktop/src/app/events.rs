@@ -507,6 +507,22 @@ impl App {
             (Some(id), AppEventKind::RewindFailed { error, .. }) => {
                 self.on_rewind_failed(id, error);
             }
+            (
+                _,
+                AppEventKind::ProviderSwitched {
+                    session,
+                    from,
+                    handoff,
+                },
+            ) => self.on_provider_switched(session, from, handoff),
+            (_, AppEventKind::ProviderSwitchFailed { session_id, error }) => {
+                self.on_provider_switch_failed(session_id, error);
+            }
+            (Some(id), AppEventKind::HandoffPending(note)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.handoff = Some(note);
+                }
+            }
             (Some(id), AppEventKind::SessionDeleted { .. }) => {
                 let store = self.rewind_store.clone();
                 self.rt.spawn_blocking(move || store.delete(id));
@@ -1066,6 +1082,15 @@ impl App {
         let mut quota_stale = false;
         let mut invalidate_multi = None;
         let mut note_edit: Option<time::OffsetDateTime> = None;
+        if matches!(
+            ev,
+            ProviderEvent::TextDelta(_)
+                | ProviderEvent::ThinkingProgress { .. }
+                | ProviderEvent::AssistantText { .. }
+                | ProviderEvent::ToolUse { .. }
+        ) {
+            vm.handoff = None;
+        }
         match ev {
             ProviderEvent::TextDelta(t) => {
                 vm.thinking_tokens = None;

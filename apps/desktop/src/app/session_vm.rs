@@ -110,6 +110,10 @@ pub struct SessionVm {
     pub subagent_msgs: Vec<Message>,
     /// The chat area shows `subagent_msgs` instead of the main transcript.
     pub view_subagents: bool,
+    /// The session is moving to another provider.
+    pub switching: Option<super::provider_switch::Switching>,
+    /// What its provider still has to be told about earlier messages, sent with the next one.
+    pub handoff: Option<xade_runtime::HandoffNote>,
     /// A fork of this session is being prepared; its fork button stays off until it ends.
     pub fork_preparing: bool,
     /// A diff review by this provider is running: the header shows it and offers to stop it.

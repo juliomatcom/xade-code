@@ -2284,7 +2284,8 @@ impl Relay {
                     SessionKind::Single,
                 )
             }
-            (_, AppEventKind::SessionOpened { session, .. }) => {
+            (_, AppEventKind::SessionOpened { session, .. })
+            | (_, AppEventKind::ProviderSwitched { session, .. }) => {
                 self.register_session(&session);
                 self.dirty = true;
                 Vec::new()

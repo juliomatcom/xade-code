@@ -672,6 +672,117 @@ fn a_rewound_session_keeps_its_window_and_drops_the_erased_turns() {
 }
 
 #[test]
+fn a_provider_change_keeps_who_wrote_what_and_starts_clean() {
+    use crate::app::provider_switch::{switch_blocker, switch_provider};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+    let (mut vm, ids) = rewind_vm(&app, 1);
+    let sid = vm.session.id;
+    vm.status = SessionStatus::Error("no quota left".into());
+    vm.error = Some("no quota left".into());
+    vm.computer_on = true;
+    assert_eq!(switch_blocker(&vm), None, "an error is a reason to change");
+    let effort = xade_core::Effort::High;
+    switch_provider(&mut vm, &tx, ProviderId::Codex, "gpt".into(), effort);
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ManagerCmd::SwitchProvider { session_id, provider: ProviderId::Codex, .. })
+            if session_id == sid
+    ));
+    // Sent before the reply came: it is already Codex's.
+    let next = push_user_message(&mut vm, "next".into(), None);
+    let session = Session {
+        provider_id: ProviderId::Codex,
+        model_id: "gpt".into(),
+        effort,
+        ..vm.session.clone()
+    };
+    app.sessions.insert(sid, vm);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::ProviderSwitched {
+            session,
+            from: ProviderId::Claude,
+            handoff: Some(xade_runtime::HandoffNote {
+                resumed: false,
+                messages: 1,
+                bytes: 400,
+            }),
+        },
+    });
+    let vm = &app.sessions[&sid];
+    let author = |id| vm.messages.iter().find(|m| m.id == id).unwrap().provider_id;
+    assert_eq!(author(ids[0]), Some(ProviderId::Claude));
+    assert_eq!(author(next), None);
+    assert_eq!(vm.session.provider_id, ProviderId::Codex);
+    assert_eq!((vm.sent_model.as_str(), vm.sent_effort), ("gpt", effort));
+    assert!(vm.switching.is_none() && vm.error.is_none() && !vm.computer_on);
+    assert_eq!(vm.status, SessionStatus::Idle);
+    assert!(vm.handoff.is_some());
+
+    // Its first output means it got the history.
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Provider(
+            ProviderEvent::TextDelta("hi".into()),
+            OffsetDateTime::now_utc(),
+        ),
+    });
+    assert!(app.sessions[&sid].handoff.is_none());
+
+    // Back on Claude, its own conversation last ran with another model.
+    let session = Session {
+        provider_id: ProviderId::Claude,
+        model_id: "opus".into(),
+        sent_model_id: "haiku".into(),
+        sent_effort: xade_core::Effort::Low,
+        ..app.sessions[&sid].session.clone()
+    };
+    app.on_provider_switched(session, ProviderId::Codex, None);
+    let vm = &app.sessions[&sid];
+    assert_eq!(vm.sent_model, "haiku");
+    assert_eq!(vm.sent_effort, xade_core::Effort::Low);
+    assert_eq!(
+        vm.messages.iter().map(|m| m.provider_id).last().unwrap(),
+        Some(ProviderId::Codex)
+    );
+
+    // A refused change gives the button back and says why.
+    let vm = app.sessions.get_mut(&sid).unwrap();
+    switch_provider(vm, &tx, ProviderId::Codex, "gpt".into(), effort);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::ProviderSwitchFailed {
+            session_id: sid,
+            error: "That provider is not available.".into(),
+        },
+    });
+    let vm = &app.sessions[&sid];
+    assert!(vm.switching.is_none());
+    assert_eq!(vm.session.provider_id, ProviderId::Claude);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn only_a_quiet_session_of_xades_own_changes_provider() {
+    use crate::app::provider_switch::switch_blocker;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (app, dir) = test_app(&rt);
+    let (mut vm, _) = rewind_vm(&app, 1);
+    assert_eq!(switch_blocker(&vm), None);
+    vm.background = 1;
+    assert!(switch_blocker(&vm).is_some(), "its agents still work");
+    vm.background = 0;
+    vm.status = SessionStatus::Streaming;
+    assert!(switch_blocker(&vm).is_some());
+    vm.status = SessionStatus::Idle;
+    vm.session.origin = xade_core::SessionOrigin::ClaudeCode;
+    assert!(switch_blocker(&vm).is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn confirming_starts_the_rewind_and_a_replanned_dialog_cancelled_leaves_the_button_usable() {
     use crate::app::rewind::PendingRewind;
     let rt = tokio::runtime::Runtime::new().unwrap();

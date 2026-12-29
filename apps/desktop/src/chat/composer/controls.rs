@@ -6,7 +6,8 @@ use xade_core::{Effort, ModelOption, SessionStatus};
 use xade_runtime::ManagerCmd;
 
 use super::meters::session_stats;
-use super::model_picker::{ModelPicker, Pick};
+use super::model_picker::{Choice, ModelPicker, Pick};
+use crate::app::provider_switch::{switch_blocker, switch_provider};
 use crate::app::SessionVm;
 use crate::settings::theme;
 use crate::ui::icons;
@@ -61,13 +62,30 @@ pub(crate) fn attach_button(ui: &mut egui::Ui) -> bool {
 pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     let t = &crate::i18n::t().chat;
     let id = vm.session.id;
-    let provider = env
-        .providers
-        .iter()
-        .find(|p| p.id() == vm.session.provider_id);
+    let find = |id| env.providers.iter().find(|p| p.id() == id);
+    // While it changes provider the row shows where it is going.
+    let (provider_id, model_id, effort) = match &vm.switching {
+        Some(s) => (s.provider, s.model_id.clone(), s.effort),
+        None => (
+            vm.session.provider_id,
+            vm.session.model_id.clone(),
+            vm.session.effort,
+        ),
+    };
+    let provider = find(provider_id);
     let models = provider.map(|p| p.models()).unwrap_or_default();
     let fallback = provider.map(|p| p.effort_levels()).unwrap_or_default();
-    let efforts = effort_choices(&models, &vm.session.model_id, &fallback);
+    let efforts = effort_choices(&models, &model_id, &fallback);
+    let choices = || {
+        let available = env.fork_targets.iter().filter_map(|id| find(*id));
+        available
+            .map(|p| Choice {
+                provider: p.id(),
+                name: p.display_name(),
+                models: p.models(),
+            })
+            .collect()
+    };
     // One height for every control in the row: that of a text button or picker.
     let height =
         ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
@@ -75,14 +93,17 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
     ui.horizontal(|ui| {
         let pick = ModelPicker {
             id: ui.make_persistent_id(("model", id)),
-            provider: vm.session.provider_id,
+            provider: provider_id,
             provider_name: provider.map_or(t.composer_agent, |p| p.display_name()),
             models: &models,
-            model_id: &vm.session.model_id,
-            effort: vm.session.effort,
+            model_id: &model_id,
+            effort,
             efforts: &efforts,
             // The runtime refuses a team member's model change.
             model_locked: vm.session.multi_session_id.is_some(),
+            choices: &choices,
+            switch_blocked: switch_blocker(vm),
+            switching: vm.switching.is_some(),
         }
         .show(ui);
         match pick {
@@ -96,6 +117,14 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
                 set_effort(vm, env, reconcile_effort(vm.session.effort, &supported));
             }
             Some(Pick::Effort(effort)) => set_effort(vm, env, effort),
+            Some(Pick::Switch { provider, model_id }) => {
+                let (models, fallback) = find(provider)
+                    .map(|p| (p.models(), p.effort_levels()))
+                    .unwrap_or_default();
+                let supported = effort_choices(&models, &model_id, &fallback);
+                let effort = reconcile_effort(vm.session.effort, &supported);
+                switch_provider(vm, env.cmd_tx, provider, model_id, effort);
+            }
             Some(Pick::ManageLocal) => crate::agents::local_models::request_open(ui.ctx()),
             None => {}
         }

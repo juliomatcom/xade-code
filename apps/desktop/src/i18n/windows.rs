@@ -56,6 +56,10 @@ pub struct Strings {
     pub session_fork_to: fn(&str) -> String,
     /// Tooltip of the fork button.
     pub session_fork_tip: &'static str,
+    /// Why another provider cannot be picked while the session works.
+    pub session_switch_busy: &'static str,
+    /// Why another provider cannot be picked in an imported session.
+    pub session_switch_imported: &'static str,
     /// Tooltip of the header's review button.
     pub session_review_tip: &'static str,
     /// Why the review button is off: no provider to review with.
@@ -1015,6 +1019,8 @@ pub const EN: Strings = Strings {
     session_fork_no_provider: "No provider available to fork to",
     session_fork_to: |name| format!("Fork to {name}"),
     session_fork_tip: "Fork this session to a provider",
+    session_switch_busy: "wait until the session is idle",
+    session_switch_imported: "an imported session keeps its provider; fork it instead",
     session_review_tip: "Have another provider review the uncommitted changes",
     session_review_no_provider: "No provider available to review",
     session_review_no_changes: "This session has not changed any file yet",

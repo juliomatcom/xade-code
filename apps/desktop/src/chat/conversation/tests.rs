@@ -151,6 +151,8 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         focus_input: false,
         subagent_msgs: Vec::new(),
         view_subagents: false,
+        switching: None,
+        handoff: None,
         fork_preparing: false,
         review_running: None,
         review_cancelling: false,
@@ -1611,6 +1613,40 @@ fn a_guest_review_is_named_and_tagged_and_the_turns_changes_card_stays_above_it(
         "the card ends the turn, above the review"
     );
     assert_eq!(shapes.iter().filter(|(t, _)| *t == "1 file").count(), 1);
+}
+
+#[test]
+fn a_provider_change_is_marked_above_the_first_message_after_it() {
+    let by = |provider, role, text: &str| {
+        let mut m = msg(role, text, None, None);
+        m.provider_id = provider;
+        m
+    };
+    let codex = Some(ProviderId::Codex);
+    let messages = vec![
+        by(codex, Role::User, "one"),
+        by(codex, Role::Assistant, "first"),
+        // An aside by a third provider is not a change.
+        guest_review("Bug at a.rs:3.", ProviderId::Antigravity),
+        by(None, Role::User, "two"),
+        by(None, Role::Assistant, "second"),
+    ];
+    assert_eq!(
+        provider_changes(&messages, ProviderId::Claude),
+        [(3, (ProviderId::Codex, ProviderId::Claude))]
+    );
+    let mut v = vm(messages);
+    v.provider_names = vec![(ProviderId::Codex, "Codex"), (ProviderId::Claude, "Claude")];
+    let shapes = drawn_texts(&mut v);
+    let top = |needle: &str| shapes.iter().find(|(t, _)| t == needle).unwrap().1.top();
+    let line = top("Codex \u{2192} Claude");
+    assert!(top("first") < line && line < top("two"), "{shapes:?}");
+
+    // A team's member never changes provider.
+    v.session.multi_session_id = Some(xade_core::MultiSessionId::new());
+    assert!(!drawn_texts(&mut v)
+        .iter()
+        .any(|(t, _)| t.contains('\u{2192}')));
 }
 
 #[test]

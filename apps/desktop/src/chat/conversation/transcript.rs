@@ -202,6 +202,27 @@ pub(crate) fn with_time_and<R>(
     body(ui)
 }
 
+/// Where the conversation went on with another provider: the first message after each change, the
+/// provider before it and the one after. `session` wrote the messages that name no provider.
+pub(super) fn provider_changes(
+    messages: &[Message],
+    session: ProviderId,
+) -> Vec<(usize, (ProviderId, ProviderId))> {
+    let mut changes = Vec::new();
+    let mut last = None;
+    for (i, m) in messages.iter().enumerate() {
+        // A guest's review is an aside: the session's provider goes on after it.
+        if is_diff_review(m) {
+            continue;
+        }
+        let author = m.provider_id.unwrap_or(session);
+        if let Some(before) = last.replace(author).filter(|p| *p != author) {
+            changes.push((i, (before, author)));
+        }
+    }
+    changes
+}
+
 /// A review a guest provider wrote about the session's uncommitted changes: it sits between
 /// turns, outside their changes cards and not among the model's own replies.
 pub fn is_diff_review(m: &Message) -> bool {

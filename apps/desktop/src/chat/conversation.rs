@@ -154,6 +154,12 @@ pub fn show(
             running: background_checks,
         },
     );
+    // A team's member is always the same provider, whoever wrote the history it started with.
+    let provider_changes = match multi_id {
+        Some(_) => Vec::new(),
+        None => provider_changes(messages, provider),
+    };
+    let mut provider_changes = provider_changes.into_iter().peekable();
     // Scrolls to the current match once per step.
     let jump = find_mark
         .as_ref()
@@ -192,6 +198,16 @@ pub fn show(
                     let width = ui.available_width();
                     let mut rows = row_heights.begin(ui, content_top.y, viewport);
                     for (i, m) in messages.iter().enumerate() {
+                        if let Some((_, change)) = provider_changes.next_if(|(at, _)| *at == i) {
+                            let spec = RowSpec {
+                                key: scroll_list::key((m.id, "provider")),
+                                estimate: ui.spacing().interact_size.y,
+                                force: false,
+                            };
+                            rows.row(ui, spec, |ui| {
+                                row(ui, |ui| provider_divider(ui, change, provider_names))
+                            });
+                        }
                         let run = transcript.run_of[i].as_ref();
                         // A group is drawn once, with its first call.
                         let draw = run.is_none_or(|(a, _)| *a == i)

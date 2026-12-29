@@ -791,16 +791,7 @@ impl App {
             .find(|w| w.id == session.workspace_id)
             .map(|w| w.root_path.clone())
             .unwrap_or_default();
-        let sent_model = if session.sent_model_id.is_empty() {
-            session.model_id.clone()
-        } else {
-            session.sent_model_id.clone()
-        };
-        let sent_effort = if session.sent_model_id.is_empty() {
-            session.effort
-        } else {
-            session.sent_effort
-        };
+        let (sent_model, sent_effort) = sent_choice(&session);
         let has_tree_print = messages.iter().any(|m| {
             m.role == Role::ToolResult
                 && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
@@ -859,6 +850,8 @@ impl App {
             focus_input: false,
             subagent_msgs: Vec::new(),
             view_subagents: false,
+            switching: None,
+            handoff: None,
             fork_preparing: false,
             review_running: None,
             review_cancelling: false,
@@ -1001,6 +994,16 @@ impl App {
                 )
             })
             .count()
+    }
+}
+
+/// The model and effort the session's conversation last ran with, which a different choice is
+/// compared with: the current ones when nothing was sent yet.
+pub(super) fn sent_choice(session: &Session) -> (String, xade_core::Effort) {
+    if session.sent_model_id.is_empty() {
+        (session.model_id.clone(), session.effort)
+    } else {
+        (session.sent_model_id.clone(), session.sent_effort)
     }
 }
 

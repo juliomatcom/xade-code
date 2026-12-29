@@ -15,6 +15,7 @@ pub(crate) mod local_check;
 mod marks;
 mod msg;
 mod preview;
+pub(crate) mod provider_switch;
 mod providers;
 mod restore;
 mod rewind;

@@ -246,6 +246,7 @@ pub const ES: Strings = Strings {
         err_generic: "Algo salió mal",
         err_open_multi: "No se pudo abrir la multisesión",
         err_open_session: "No se pudo abrir la sesión",
+        err_switch_provider: "No se pudo cambiar el proveedor",
         err_detail_name: "Sesión",
         err_detail_agent: "Agente",
         err_detail_folder: "Carpeta",
@@ -376,6 +377,14 @@ pub const ES: Strings = Strings {
         note_effort_changed: |from, to| format!("Esfuerzo de razonamiento cambiado de {from} a {to}"),
         note_model_changed: |from, to| format!("Modelo cambiado de {from} a {to}"),
         note_resend: |changes, tokens| format!("{changes}. El siguiente mensaje reenvía ~{tokens} tokens de contexto a precio completo."),
+        note_handoff_new: |name, tokens| format!("{name} recibirá esta conversación con tu próximo mensaje (~{tokens} tokens)"),
+        note_handoff_back: |name, n, tokens| {
+            let missed = match n {
+                1 => "el mensaje que se perdió".to_string(),
+                n => format!("los {n} mensajes que se perdió"),
+            };
+            format!("{name} sigue donde lo dejó y recibe {missed} (~{tokens} tokens)")
+        },
         picker_multi_badge: "Multi",
         picker_new_multi: "Nueva multisesión",
         picker_new_session: "Nueva sesión",
@@ -720,6 +729,8 @@ pub const ES: Strings = Strings {
         session_fork_no_provider: "No hay ningún proveedor disponible al que bifurcar",
         session_fork_to: |name| format!("Bifurcar a {name}"),
         session_fork_tip: "Bifurcar esta sesión a un proveedor",
+        session_switch_busy: "espera a que la sesión esté inactiva",
+        session_switch_imported: "una sesión importada conserva su proveedor; bifúrcala",
         session_multi_busy: "Añadir modelos cuando la sesión esté inactiva",
         session_multi_no_provider: "No hay ningún proveedor disponible",
         session_multi_tip: "Añadir modelos para continuar como multisesión",

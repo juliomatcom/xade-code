@@ -161,6 +161,10 @@ pub struct Strings {
     pub note_model_changed: fn(&str, &str) -> String,
     /// Warning that the next message resends the context (changes joined by `; `, tokens).
     pub note_resend: fn(&str, &str) -> String,
+    /// The new provider gets the conversation so far (provider, tokens).
+    pub note_handoff_new: fn(&str, &str) -> String,
+    /// A provider used before resumes and gets what it missed (provider, messages, tokens).
+    pub note_handoff_back: fn(&str, usize, &str) -> String,
     /// Badge of a multi-session card.
     pub picker_multi_badge: &'static str,
     /// Title of an untitled multi-session card.
@@ -556,6 +560,16 @@ pub const EN: Strings = Strings {
     note_model_changed: |from, to| format!("Model changed from {from} to {to}"),
     note_resend: |changes, tokens| {
         format!("{changes}. The next message resends ~{tokens} tokens of context at full price.")
+    },
+    note_handoff_new: |name, tokens| {
+        format!("{name} gets this conversation with your next message (~{tokens} tokens)")
+    },
+    note_handoff_back: |name, n, tokens| {
+        let missed = match n {
+            1 => "the message it missed".to_string(),
+            n => format!("the {n} messages it missed"),
+        };
+        format!("{name} picks up where it left off and gets {missed} (~{tokens} tokens)")
     },
     picker_multi_badge: "Multi",
     picker_new_multi: "New Multi-Session",

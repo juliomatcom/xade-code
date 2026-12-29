@@ -347,15 +347,39 @@ pub(super) fn avatar_provider(m: &Message, session: ProviderId) -> ProviderId {
     m.provider_id.unwrap_or(session)
 }
 
+fn name_of(names: &[(ProviderId, &'static str)], id: Option<ProviderId>) -> &'static str {
+    id.and_then(|id| names.iter().find(|(p, _)| *p == id))
+        .map_or(crate::i18n::t().windows.session_agent_fallback, |(_, n)| n)
+}
+
+/// The line where the session went on with another provider.
+pub(super) fn provider_divider(
+    ui: &mut egui::Ui,
+    (from, to): (ProviderId, ProviderId),
+    names: &[(ProviderId, &'static str)],
+) {
+    let text = format!(
+        "{} \u{2192} {}",
+        name_of(names, Some(from)),
+        name_of(names, Some(to))
+    );
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(text, font, theme::text_muted());
+    let at = egui::Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);
+    let line = egui::Stroke::new(1.0, theme::border());
+    painter.hline(rect.left()..=at.left() - 12.0, rect.center().y, line);
+    painter.hline(at.right() + 12.0..=rect.right(), rect.center().y, line);
+    painter.galley(at.min, galley, theme::text_muted());
+}
+
 /// Above a guest's review: who wrote it, tagged so it reads as a review of the changes.
 pub(super) fn review_header(ui: &mut egui::Ui, m: &Message, names: &[(ProviderId, &'static str)]) {
-    let fallback = crate::i18n::t().windows.session_agent_fallback;
-    let name = m
-        .provider_id
-        .and_then(|id| names.iter().find(|(p, _)| *p == id))
-        .map_or(fallback, |(_, name)| *name);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).strong());
+        ui.label(RichText::new(name_of(names, m.provider_id)).strong());
         crate::ui::controls::badge(ui, crate::i18n::t().chat.review_badge, theme::text_muted());
         // What the review spent; absent for old reviews and providers that report none.
         if let Some(u) = xade_runtime::parse_review_usage(m.tool_payload_json.as_deref()) {

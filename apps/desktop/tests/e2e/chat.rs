@@ -59,6 +59,79 @@ fn the_next_prompt_runs_with_the_model_and_thinking_level_picked_in_one_popup() 
     assert_eq!(last, Some(("fake-thinker".into(), xade_core::Effort::High)));
 }
 
+/// Opens the model button, now on `current`, lists `provider`'s models from the rail and picks
+/// `model`.
+fn go_on_with(x: &mut Xade, current: &str, provider: &str, model: &str) {
+    use egui::accesskit::Role;
+    x.ui.get_by_role_and_label(Role::ComboBox, current).click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, provider).click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, model).click();
+    x.wait_for("the session on the other provider", |ui| {
+        ui.query_by_role(Role::Slider).is_none()
+            && ui
+                .query_by_role_and_label(Role::Button, model)
+                .is_some_and(|n| !n.accesskit_node().is_disabled())
+            && ui.query_by_role_and_label(Role::ComboBox, model).is_some()
+    });
+    x.press(Modifiers::NONE, Key::Escape);
+}
+
+/// Sends `text` and waits for the `n`th short reply; returns the prompt the provider got.
+fn short_reply(x: &mut Xade, text: &str, n: usize) -> String {
+    use crate::fake_provider::STICKY_PROMPT;
+    x.write(&format!("{STICKY_PROMPT} {text}"));
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply", |ui| {
+        ui.query_all_by_label("Short reply.").count() == n
+    });
+    x.settle();
+    x.prompts().pop().unwrap_or_default()
+}
+
+/// The same session goes on with another provider, which is told the conversation; going back
+/// resumes the first one's own conversation, which is told only what it missed.
+#[test]
+fn a_session_goes_on_with_another_provider_and_comes_back() {
+    let mut x = Xade::start_with_codex([1280.0, 900.0]);
+    short_reply(&mut x, "the door is blue", 1);
+
+    go_on_with(&mut x, "Fake model", "Fake Codex", "Codex model");
+    x.wait_for("the note before the message", |ui| {
+        ui.query_by_label_contains("Fake Codex gets this conversation")
+            .is_some()
+    });
+    let prompt = short_reply(&mut x, "paint it red", 2);
+    assert!(prompt.contains("the door is blue"), "{prompt}");
+    assert!(prompt.ends_with("paint it red"), "{prompt}");
+    x.ui.get_by_label("Fake \u{2192} Fake Codex");
+    assert!(x
+        .ui
+        .query_by_label_contains("gets this conversation")
+        .is_none());
+
+    go_on_with(&mut x, "Codex model", "Fake", "Fake model");
+    x.wait_for("the note before the message", |ui| {
+        ui.query_by_label_contains("Fake picks up where it left off and gets the 2 messages")
+            .is_some()
+    });
+    let prompt = short_reply(&mut x, "which color?", 3);
+    assert!(prompt.contains("paint it red"), "{prompt}");
+    assert!(!prompt.contains("the door is blue"), "{prompt}");
+    x.ui.get_by_label("Fake Codex \u{2192} Fake");
+}
+
+/// Nothing was said yet: the first message starts the other provider with nothing to hand over.
+#[test]
+fn a_new_session_changes_provider_before_its_first_message() {
+    let mut x = Xade::start_with_codex([1280.0, 900.0]);
+    go_on_with(&mut x, "Fake model", "Fake Codex", "Codex model");
+    let prompt = short_reply(&mut x, "hello there", 1);
+    assert!(prompt.ends_with("hello there"), "{prompt}");
+    assert!(x.ui.query_by_label_contains("\u{2192}").is_none());
+}
+
 #[test]
 fn the_live_token_rate_and_ttft_stay_after_the_turn_and_clear_on_the_next() {
     use crate::fake_provider::{RATE_PROMPT, RATE_REPLY};

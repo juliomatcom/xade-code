@@ -658,6 +658,7 @@ impl App {
         vm.turn_models = retained_models;
         vm.result_cards = Default::default();
         vm.session.provider_session_id = None;
+        vm.handoff = None;
         vm.has_tree_print = messages.iter().any(|m| {
             m.role == Role::ToolResult
                 && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()

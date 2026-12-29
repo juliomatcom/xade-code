@@ -31,13 +31,14 @@ use xade_runtime::ManagerCmd;
 use crate::agents::memory::card;
 use crate::agents::memory::{self, SharedMemory};
 use crate::app::{push_user_message, SessionVm};
+use crate::chat::conversation::is_diff_review;
 use crate::settings::config::SendMode;
 use crate::settings::keymap::{self, Action};
 use crate::settings::theme;
 use crate::ui::icons;
 use crate::workspace::{Env, WindowKind};
 use mention_popup::{mention_popup_show, mention_popup_start};
-use notes::{running_subagents, send_note, settings_note, subagent_badge};
+use notes::{handoff_note, running_subagents, send_note, settings_note, subagent_badge};
 
 /// The input grows with its text between these row counts, then scrolls.
 const INPUT_MIN_ROWS: usize = 2;
@@ -432,9 +433,15 @@ pub(crate) fn action_row(ui: &mut egui::Ui, attach: &mut bool, add: impl FnOnce(
     );
 }
 
-/// Warns above the input when the next message resends the whole context at full price: the
-/// model or effort changed, or the prompt cache of an idle session expired.
+/// Warns above the input when the next message costs more than its text: the provider changed and
+/// gets the conversation, or the whole context goes out again at full price because the model or
+/// effort changed or the prompt cache of an idle session expired.
 pub(crate) fn cost_notes(ui: &mut egui::Ui, vm: &SessionVm, env: &Env) {
+    if matches!(vm.status, SessionStatus::Idle | SessionStatus::Error(_)) {
+        if let Some(text) = handoff_note(vm, env) {
+            note_frame(ui, &text);
+        }
+    }
     if let Some(text) = settings_note(vm, env) {
         note_frame(ui, &text);
     }
@@ -497,6 +504,17 @@ pub fn send_now(vm: &mut SessionVm, env_cmd: &Env, text: String, delivery: Optio
 /// time, providers lacking a transcript read as expired an hour after the session opened. Reads
 /// `vm.transcript`, synced by the caller.
 fn last_activity(vm: &SessionVm) -> time::OffsetDateTime {
+    if vm.handoff.is_some_and(|h| h.resumed) {
+        // Back to a provider that has sat out the messages since its own last one.
+        let own = vm
+            .messages
+            .iter()
+            .filter(|m| m.provider_id == Some(vm.session.provider_id) && !is_diff_review(m));
+        return own
+            .map(|m| m.created_at)
+            .max()
+            .unwrap_or(vm.session.updated_at);
+    }
     let mtime = vm.sync.transcript.mtime.map(time::OffsetDateTime::from);
     let newest = vm.transcript.newest();
     [mtime, newest]
@@ -674,6 +692,26 @@ mod tests {
         let at = m.created_at;
         v.messages.push(m);
         v.transcript.sync(&v.messages);
+        assert_eq!(last_activity(&v), at);
+    }
+
+    #[test]
+    fn a_provider_gone_back_to_was_last_active_when_it_last_wrote() {
+        let mut v = vm(String::new());
+        let mut own = crate::app::new_message(&v, xade_core::Role::Assistant, "ok".into(), None);
+        own.provider_id = Some(v.session.provider_id);
+        own.created_at -= time::Duration::hours(3);
+        let at = own.created_at;
+        let mut other = crate::app::new_message(&v, xade_core::Role::Assistant, "hi".into(), None);
+        other.provider_id = Some(xade_core::ProviderId::Codex);
+        v.messages = vec![own, other];
+        v.transcript.sync(&v.messages);
+        assert_ne!(last_activity(&v), at);
+        v.handoff = Some(xade_runtime::HandoffNote {
+            resumed: true,
+            messages: 1,
+            bytes: 2,
+        });
         assert_eq!(last_activity(&v), at);
     }
 

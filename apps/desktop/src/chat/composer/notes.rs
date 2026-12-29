@@ -66,6 +66,24 @@ pub(super) fn settings_note(vm: &SessionVm, env: &Env) -> Option<String> {
     Some((t.note_resend)(&changes.join("; "), &fmt_tokens(context)))
 }
 
+/// Says what the next message carries besides itself after a provider change.
+pub(super) fn handoff_note(vm: &SessionVm, env: &Env) -> Option<String> {
+    let t = &crate::i18n::t().chat;
+    let note = vm.handoff?;
+    let name = env
+        .providers
+        .iter()
+        .find(|p| p.id() == vm.session.provider_id)?
+        .display_name();
+    // About four bytes to a token.
+    let tokens = fmt_tokens(note.bytes as u64 / 4);
+    Some(if note.resumed {
+        (t.note_handoff_back)(name, note.messages, &tokens)
+    } else {
+        (t.note_handoff_new)(name, &tokens)
+    })
+}
+
 /// Subagents (the `Task` / `Agent` tool) whose call has no result yet; none once the turn ended.
 /// Reads `vm.transcript`, synced by the caller.
 pub(super) fn running_subagents(vm: &SessionVm) -> usize {
@@ -209,6 +227,49 @@ mod tests {
             settings_note(&v, &env).is_none(),
             "the message went out with Low"
         );
+    }
+
+    #[test]
+    fn a_new_provider_is_named_with_what_it_gets() {
+        let providers: [std::sync::Arc<dyn xade_core::AgentProvider>; 1] =
+            [std::sync::Arc::new(crate::app::StubProvider::claude())];
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let env = Env {
+            presnap: None,
+            workspace_last_edit: None,
+            app_started_at: time::OffsetDateTime::UNIX_EPOCH,
+            checks_loading: false,
+            bridge: &crate::app::Bridge::for_test(),
+            take_local_prints: false,
+            cmd_tx: &tx,
+            providers: &providers,
+            fork_targets: &[],
+            send_mode: crate::settings::config::SendMode::Queue,
+            send_on_enter: false,
+            break_all: true,
+            ide_context: None,
+            focused: false,
+            media: &Default::default(),
+        };
+        let mut v = vm(String::new());
+        assert_eq!(handoff_note(&v, &env), None);
+        let mut note = xade_runtime::HandoffNote {
+            resumed: false,
+            messages: 9,
+            bytes: 8_000,
+        };
+        v.handoff = Some(note);
+        let text = handoff_note(&v, &env).unwrap();
+        assert!(text.starts_with("Claude gets this conversation"), "{text}");
+        assert!(text.contains("~2.0k tokens"), "{text}");
+        note.resumed = true;
+        v.handoff = Some(note);
+        let text = handoff_note(&v, &env).unwrap();
+        assert!(text.contains("gets the 9 messages it missed"), "{text}");
+        note.messages = 1;
+        v.handoff = Some(note);
+        let text = handoff_note(&v, &env).unwrap();
+        assert!(text.contains("gets the message it missed"), "{text}");
     }
 
     #[test]
