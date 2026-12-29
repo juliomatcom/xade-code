@@ -454,6 +454,7 @@ fn show_picture(
             let point_id = crate::chat::rich::message::lightbox_point_id(&key);
             let _ = point::cancel_on_escape(ui, &media.points, point_id);
             media.show(ui.ctx(), &key, false, None);
+            media.play(ui.ctx(), &key, false);
             let state = media.state(&key, false);
             match state {
                 Some(MediaState::Ready {

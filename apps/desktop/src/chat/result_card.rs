@@ -1616,6 +1616,9 @@ fn show_picture_content(
     let size = size.max(egui::vec2(1.0, 1.0));
     let fitted = fit_inside(size, area.width(), area.height());
     let img_rect = egui::Rect::from_center_size(area.center(), fitted);
+    if ui.is_rect_visible(img_rect) {
+        media.play(ui.ctx(), &spec.key, false);
+    }
     let corners = picture_corners(img_rect, area, has_row);
     ui.painter()
         .rect_filled(img_rect, corners, theme::media_bg());

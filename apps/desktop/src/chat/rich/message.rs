@@ -985,6 +985,7 @@ impl Picture<'_> {
         // Only what is on screen is loaded, and stays cached.
         if ui.is_rect_visible(rect) {
             media.show(ui.ctx(), &self.key, false, self.source);
+            media.play(ui.ctx(), &self.key, false);
         }
         if let (true, Some(source)) = (open, self.source) {
             code(ui, cache, id.with("code"), "xml", source);
@@ -1097,6 +1098,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     media.show(ctx, &zoom.key, false, source);
     let mut shown = media.state(&zoom.key, false);
     let mut upgrading = false;
+    let mut large_shown = false;
     // A small raster already at 1:1 has nothing more to give: no second read or decode.
     let sharper = match &shown {
         Some(MediaState::Ready {
@@ -1113,11 +1115,15 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     if sharper {
         media.show(ctx, &zoom.key, true, source);
         match media.state(&zoom.key, true) {
-            Some(large @ MediaState::Ready { .. }) => shown = Some(large),
+            Some(large @ MediaState::Ready { .. }) => {
+                shown = Some(large);
+                large_shown = true;
+            }
             Some(MediaState::Failed(_)) => {}
             None | Some(MediaState::Loading) => upgrading = true,
         }
     }
+    media.play(ctx, &zoom.key, large_shown);
     let known = media.known_size(&zoom.key);
     let margins = Vec2::splat(2.0 * f32::from(crate::ui::MODAL_MARGIN));
     let room = ctx.content_rect().size() * LIGHTBOX_SHARE - margins;
