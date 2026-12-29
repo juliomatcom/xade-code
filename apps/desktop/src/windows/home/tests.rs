@@ -1867,7 +1867,9 @@ fn collapsed_sidebar_fits_fifty_pixels_and_reopens_on_rail_tabs() {
         ..Default::default()
     };
     let mut render = |app: &mut App, events: Vec<egui::Event>| {
-        let mut out = ctx.run_ui(input(events), |ui| sidebar_collapsed(app, ui));
+        let mut out = ctx.run_ui(input(events), |ui| {
+            sidebar_collapsed(app, ui);
+        });
         out.textures_delta.clear();
         let mut texts = Vec::new();
         let mut min_x = f32::INFINITY;

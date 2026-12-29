@@ -3,8 +3,8 @@
 //! on reopen once the conversation has history.
 
 use crate::chat::conversation::cli_symbol;
-use crate::settings::theme;
-use eframe::egui::{self, RichText};
+use crate::settings::{background, theme};
+use eframe::egui::{self, RichText, TextStyle, TextWrapMode};
 use xade_core::ProviderId;
 
 const ICON: f32 = 44.0;
@@ -25,6 +25,14 @@ pub fn show(ui: &mut egui::Ui, clis: &[ProviderId], message: &str) {
             }
         });
         ui.add_space(12.0);
-        ui.label(RichText::new(message).color(theme::text_muted()));
+        // Centered by hand: the backing fills as wide as what it holds, so it must hug the text.
+        let text = egui::WidgetText::from(RichText::new(message).color(theme::text_muted()));
+        let wrap = (ui.available_width() - 24.0).max(0.0);
+        let galley = text.into_galley(ui, Some(TextWrapMode::Wrap), wrap, TextStyle::Body);
+        let lead = ((ui.available_width() - galley.size().x) / 2.0).max(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(lead);
+            background::backed(ui, |ui| ui.label(galley));
+        });
     });
 }

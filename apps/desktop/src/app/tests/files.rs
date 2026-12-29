@@ -198,7 +198,7 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
     assert_eq!(app.sessions[&id].input, "#a.rs ");
     assert!(app.warning_text().is_none());
 
-    // On Home there is no session window to receive it.
+    // On Home there is no session window, so a supported file opens as a regular file instead.
     app.view = View::Home;
     let raw = egui::RawInput {
         dropped_files: vec![std::sync::Arc::new(Dropped(dir.join("b.rs")))],
@@ -207,7 +207,14 @@ fn dropped_files_become_mentions_without_a_pointer_position() {
     ctx.run_pass(raw, |ctx| app.handle_drops(ctx))
         .drop_without_applying_deltas();
     assert_eq!(app.sessions[&id].input, "#a.rs ");
-    assert!(app.warning_text().is_some());
+    assert!(app.view == View::Workspace);
+    assert!(app
+        .editors
+        .find_path(&crate::workspace::file_tree::normalize_path(
+            &dir.join("b.rs")
+        ))
+        .is_some());
+    assert!(app.warning_text().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -413,7 +420,7 @@ fn wayland_drop_on_an_editor_covering_a_chat_opens_supported_files_and_skips_uns
 }
 
 #[test]
-fn wayland_drop_off_target_does_not_fall_back_to_the_focused_chat() {
+fn wayland_drop_on_sidebar_is_ignored_and_empty_canvas_opens_file() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     let session = new_session_row();
@@ -427,22 +434,45 @@ fn wayland_drop_off_target_does_not_fall_back_to_the_focused_chat() {
     app.focus(WindowKind::Session(id));
     app.view = View::Workspace;
     let pane_id = app.layout.pane_of(WindowKind::Session(id)).unwrap();
-    let rect = egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(400.0, 300.0));
+    app.sidebar_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 400.0));
+    app.drop_canvas_rect =
+        egui::Rect::from_min_size(egui::pos2(180.0, 0.0), egui::vec2(720.0, 400.0));
+    let rect = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(400.0, 300.0));
     app.pane_geoms = vec![pane_geom(pane_id, rect, 1)];
     assert_eq!(app.focused_session(), Some(id));
 
     let file = dir.join("d.rs");
     std::fs::write(&file, "x").unwrap();
-    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(50.0, 150.0), vec![file])]);
+    // Over the sidebar: ignored, no fallback to chat and no file opened.
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(50.0, 150.0), vec![file.clone()])]);
     drain_wayland_drops(&mut app);
-
     assert_eq!(app.sessions[&id].input, "draft");
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&file)),
+        None
+    );
+    assert!(app.warning_text().is_none());
+
+    // Over empty workspace canvas (not sidebar, not session): opens as a regular file.
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(700.0, 150.0), vec![file.clone()])]);
+    drain_wayland_drops(&mut app);
+    assert_eq!(app.sessions[&id].input, "draft");
+    let opened = app
+        .editors
+        .find_path(&crate::workspace::file_tree::normalize_path(&file))
+        .expect("opened as regular file");
+    assert_ne!(
+        app.layout.pane_of(WindowKind::Editor(opened)),
+        Some(pane_id),
+        "opened in its own window, not inside the session pane"
+    );
     assert!(app.warning_text().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn wayland_drop_outside_workspace_warns_and_is_not_replayed() {
+fn wayland_drop_on_home_opens_supported_file_and_ignores_sidebar() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (mut app, dir) = test_app(&rt);
     let session = new_session_row();
@@ -454,21 +484,32 @@ fn wayland_drop_outside_workspace_warns_and_is_not_replayed() {
         vm.input = "draft".into();
     }
     app.focus(WindowKind::Session(id));
-    let pane_id = app.layout.pane_of(WindowKind::Session(id)).unwrap();
-    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
-    app.pane_geoms = vec![pane_geom(pane_id, rect, 1)];
+    app.sidebar_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 400.0));
+    app.drop_canvas_rect =
+        egui::Rect::from_min_size(egui::pos2(180.0, 0.0), egui::vec2(720.0, 400.0));
+    app.pane_geoms.clear();
 
     let file = dir.join("e.rs");
     std::fs::write(&file, "x").unwrap();
-    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(100.0, 150.0), vec![file])]);
     app.view = View::Home;
+    // Over sidebar on Home: ignored.
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(50.0, 150.0), vec![file.clone()])]);
     drain_wayland_drops(&mut app);
-    assert!(app.warning_text().is_some());
-    assert_eq!(app.sessions[&id].input, "draft");
-    assert!(crate::workspace::wayland_dnd::take_drops(&app.wayland_dnd).is_empty());
+    assert!(app.view == View::Home);
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&file)),
+        None
+    );
 
-    app.view = View::Workspace;
+    // Over Home canvas (not sidebar): switches to Workspace and opens as a regular file.
+    app.wayland_dnd = wayland_state(None, vec![(egui::pos2(400.0, 150.0), vec![file.clone()])]);
     drain_wayland_drops(&mut app);
+    assert!(app.view == View::Workspace);
+    assert!(app
+        .editors
+        .find_path(&crate::workspace::file_tree::normalize_path(&file))
+        .is_some());
     assert_eq!(app.sessions[&id].input, "draft");
     let _ = std::fs::remove_dir_all(&dir);
 }

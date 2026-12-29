@@ -1454,6 +1454,24 @@ fn releasing_a_sidebar_file_drag_off_target_does_nothing_and_does_not_warn() {
     let gap = egui::pos2((left.right() + right.left()) * 0.5, left.center().y);
     let file = dir.join("a.rs");
     std::fs::write(&file, "x").unwrap();
+    // Releasing over the sidebar does nothing and does not warn.
+    app.sidebar_rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 900.0));
+    app.tree_action(crate::workspace::file_tree::TreeAction::DragStart {
+        path: file.clone(),
+        name: "a.rs".into(),
+    });
+    drag_file_to(&ctx, &mut app, screen, egui::pos2(20.0, 100.0));
+    assert!(app.file_drag.is_none());
+    assert_eq!(app.sessions[&id1].input, "draft");
+    assert_eq!(app.sessions[&id2].input, "draft");
+    assert_eq!(
+        app.editors
+            .find_path(&crate::workspace::file_tree::normalize_path(&file)),
+        None
+    );
+    assert!(app.warning_text().is_none());
+
+    // Releasing on the empty workspace gap (not sidebar, not session) opens it as a regular file.
     app.tree_action(crate::workspace::file_tree::TreeAction::DragStart {
         path: file.clone(),
         name: "a.rs".into(),
@@ -1462,6 +1480,10 @@ fn releasing_a_sidebar_file_drag_off_target_does_nothing_and_does_not_warn() {
     assert!(app.file_drag.is_none());
     assert_eq!(app.sessions[&id1].input, "draft");
     assert_eq!(app.sessions[&id2].input, "draft");
+    assert!(app
+        .editors
+        .find_path(&crate::workspace::file_tree::normalize_path(&file))
+        .is_some());
     assert!(app.warning_text().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

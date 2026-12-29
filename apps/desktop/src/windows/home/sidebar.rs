@@ -1247,7 +1247,7 @@ fn rail_tab_button(ui: &mut egui::Ui, glyph: &str, tip: &str, active: bool) -> e
 
 /// The thin strip left of the central area while the sidebar is hidden, holding the arrow
 /// that brings it back, tab shortcuts and Add Directory.
-pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
+pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
     let t = &crate::i18n::t().windows;
     let frame = egui::Frame::new()
         .fill(theme::bg_sidebar())
@@ -1299,7 +1299,9 @@ pub fn sidebar_collapsed(app: &mut App, ui: &mut egui::Ui) {
                 }
                 add_folder_button(app, ui);
             });
-        });
+        })
+        .response
+        .rect
 }
 
 /// Forces a refresh of every provider's sessions; shows progress while it runs.

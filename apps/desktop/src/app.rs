@@ -284,6 +284,10 @@ pub struct App {
     pub file_drag: Option<crate::workspace::file_drag::FileDrag>,
     /// This frame's pane geometry, back to front, for drop hit testing.
     pub pane_geoms: Vec<crate::workspace::tab_drag::PaneGeom>,
+    /// This frame's sidebar rectangle; drops over it are ignored.
+    pub sidebar_rect: egui::Rect,
+    /// This frame's central canvas rectangle, highlighted when a drop opens a new file window.
+    pub drop_canvas_rect: egui::Rect,
     /// Wayland drag-and-drop state from `smithay-clipboard`, when on Wayland.
     pub(crate) wayland_dnd:
         Option<Arc<std::sync::Mutex<crate::workspace::wayland_dnd::WaylandDndState>>>,
@@ -782,6 +786,8 @@ impl App {
             tab_drag: None,
             file_drag: None,
             pane_geoms: Vec::new(),
+            sidebar_rect: egui::Rect::NOTHING,
+            drop_canvas_rect: egui::Rect::NOTHING,
             wayland_dnd: None,
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),
@@ -986,6 +992,8 @@ impl App {
             tab_drag: None,
             file_drag: None,
             pane_geoms: Vec::new(),
+            sidebar_rect: egui::Rect::NOTHING,
+            drop_canvas_rect: egui::Rect::NOTHING,
             wayland_dnd: None,
             restoring: HashSet::new(),
             restoring_terminals: HashSet::new(),

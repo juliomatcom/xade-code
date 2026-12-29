@@ -11,6 +11,7 @@
 
 ### Bug Fixes 🐛
 - **Hidden sidebar**: the right edge of the narrow icon bar is no longer cut off.
+- **Readable greeting**: the line that welcomes you to an empty chat now sits on the same glass backing as messages when **Message containers** is on, so it stays legible over a busy background such as Circuit.
 
 ## 0.71.1 - 2026-12-29
 

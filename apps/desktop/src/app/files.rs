@@ -437,8 +437,9 @@ impl App {
         });
     }
 
-    /// Applies a file drop: attaches mentions to a chat, or opens supported files as new editor
-    /// tabs in a non-chat pane. Returns `true` when the target handled the drop.
+    /// Applies a file drop: attaches mentions to a chat, opens supported files as new editor
+    /// tabs in a non-chat pane, or opens them as regular file windows. Returns `true` when the
+    /// target handled the drop.
     pub(crate) fn apply_file_drop(
         &mut self,
         target: crate::workspace::file_drag::FileDropTarget,
@@ -451,6 +452,33 @@ impl App {
             crate::workspace::file_drag::FileDropTarget::OpenInPane(pane_id) => {
                 self.open_paths_in_pane(pane_id, paths);
                 true
+            }
+            crate::workspace::file_drag::FileDropTarget::OpenNew => {
+                self.open_paths_as_files(paths);
+                true
+            }
+        }
+    }
+
+    /// Opens each supported file in `paths` as a regular file window (the first in its own window,
+    /// any additional ones as tabs beside it), warning on oversized supported files and skipping
+    /// directories and binary files.
+    pub(crate) fn open_paths_as_files(&mut self, paths: &[PathBuf]) {
+        let mut opened_any = false;
+        for path in paths {
+            match editor::check_openable_file(path) {
+                editor::Openable::Yes => {
+                    if !opened_any {
+                        self.open_path_in_new_window(path.clone());
+                        opened_any = true;
+                    } else {
+                        self.open_path(path.clone());
+                    }
+                }
+                editor::Openable::TooLarge(msg) => {
+                    self.warn(msg);
+                }
+                editor::Openable::Unsupported => {}
             }
         }
     }

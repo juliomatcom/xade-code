@@ -326,22 +326,19 @@ impl App {
         }
     }
 
-    /// Files dropped on the window become mentions in a chat's input. macOS reports no pointer
-    /// position while a file is dragged in, so the target falls back to the focused (or only)
-    /// chat.
+    /// Files dropped on the window attach to a chat when dropped on a session, are ignored over
+    /// the sidebar, and otherwise open supported files as regular editor windows or tabs.
     pub(super) fn handle_drops(&mut self, ctx: &egui::Context) {
         let wayland_drops = crate::workspace::wayland_dnd::take_drops(&self.wayland_dnd);
-        if !wayland_drops.is_empty() {
-            if self.view == View::Workspace {
-                for (pos, paths) in wayland_drops {
-                    if let Some(hit) =
-                        crate::workspace::file_drag::hit_test(pos, &self.pane_geoms, &self.layout)
-                    {
-                        self.apply_file_drop(hit.target, &paths);
-                    }
-                }
-            } else {
-                self.warn(crate::i18n::t().app.warn_drop_files);
+        for (pos, paths) in wayland_drops {
+            if let Some(hit) = crate::workspace::file_drag::hit_test(
+                pos,
+                &self.pane_geoms,
+                &self.layout,
+                self.sidebar_rect,
+                self.drop_canvas_rect,
+            ) {
+                self.apply_file_drop(hit.target, &paths);
             }
         }
         let (dropped, pointer): (Vec<PathBuf>, _) = ctx.input(|i| {
@@ -354,21 +351,21 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if self.view == View::Workspace {
-            let fallback = self.os_drop_fallback();
-            let hit = crate::workspace::file_drag::os_drop_target(
-                pointer,
-                &self.pane_geoms,
-                &self.layout,
-                fallback,
-            );
-            if let Some(hit) = hit {
-                if self.apply_file_drop(hit.target, &dropped) {
-                    return;
-                }
+        let fallback = (self.view == View::Workspace)
+            .then(|| self.os_drop_fallback())
+            .flatten();
+        if let Some(hit) = crate::workspace::file_drag::os_drop_target(
+            pointer,
+            &self.pane_geoms,
+            &self.layout,
+            self.sidebar_rect,
+            self.drop_canvas_rect,
+            fallback,
+        ) {
+            if !self.apply_file_drop(hit.target, &dropped) {
+                self.warn(crate::i18n::t().app.warn_drop_files);
             }
         }
-        self.warn(crate::i18n::t().app.warn_drop_files);
     }
 
     /// The chat an OS file drop goes to when the pointer says nothing: the focused session,
@@ -424,14 +421,15 @@ impl App {
             status_bar::Click::Support => self.support_open = true,
             status_bar::Click::Update => self.open_update_modal(),
         }
-        if self.sidebar_visible {
+        self.sidebar_rect = if self.sidebar_visible {
             let sidebar_max_w = (ui.available_width() * 0.4).max(home::SIDEBAR_MIN);
             let sidebar_rect = home::sidebar(self, ui);
             let ctx = ui.ctx().clone();
             self.sidebar_splitter(&ctx, sidebar_rect, sidebar_max_w);
+            sidebar_rect
         } else {
-            home::sidebar_collapsed(self, ui);
-        }
+            home::sidebar_collapsed(self, ui)
+        };
         // Session windows sit close to the edge, but the Home grid keeps its breathing room.
         let startup_loading = self.startup_loading();
         let margin = match self.view {
@@ -448,7 +446,7 @@ impl App {
         let frame = egui::Frame::new()
             .fill(background::canvas_fill(ui.ctx()))
             .inner_margin(margin);
-        egui::CentralPanel::default()
+        let central = egui::CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| match self.view {
                 View::Home if startup_loading => {
@@ -457,6 +455,10 @@ impl App {
                 View::Home => home::grid(self, ui),
                 View::Workspace => workspace::show(self, ui),
             });
+        self.drop_canvas_rect = central.response.rect;
+        if self.view != View::Workspace {
+            crate::workspace::file_drag::drive(self, ui.ctx());
+        }
         crate::ui::effects::end_canvas(ui.ctx());
         self.drain_preview_requests();
         let ctx = ui.ctx().clone();
