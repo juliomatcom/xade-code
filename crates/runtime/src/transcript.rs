@@ -1,13 +1,21 @@
-//! The hand-off text for a forked session: its copied history as one block the new provider
-//! reads from a file. Pure; never stored.
+//! The hand-off text of a session's history as one block another provider reads: from a file for
+//! a fork, in the prompt after a provider switch. Pure; never stored.
 
-use xade_core::{Message, Role};
+use xade_core::{Message, ProviderId, Role};
 
 const HEAD: &str = "<previous_conversation>\nThis conversation started in another agent session in this same directory. Its history follows; continue from where it ends.\n\n";
 const TAIL: &str = "</previous_conversation>";
 /// Largest transcript handed to a refresh snapshot turn: one tool read page, not the whole history.
 pub(crate) const REFRESH_TRANSCRIPT_MAX_BYTES: usize = 60 * 1024;
 const REFRESH_OMITTED_LINE: &str = "[... older messages omitted ...]\n";
+
+/// Largest history put in the prompt after a provider switch: about 30k tokens.
+const SWITCH_MAX_BYTES: usize = 120 * 1024;
+/// The same for local models, whose context windows are small.
+const SWITCH_MAX_BYTES_LOCAL: usize = 16 * 1024;
+/// Characters kept from the end of each tool result, where errors and totals are.
+const RESULT_TAIL_CHARS: usize = 2_000;
+const CUT: &str = "[...]";
 
 /// Payload keys that name what a tool call acts on, most specific first.
 const TARGET_KEYS: [&str; 8] = [
@@ -152,6 +160,176 @@ pub(crate) fn transcript_capped(messages: &[Message], label: &str, max_bytes: us
     }
     out.push_str(TAIL);
     out
+}
+
+/// The history a session hands to the provider it switched to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct History {
+    /// What goes in the prompt.
+    pub prompt: String,
+    /// All of it, with nothing cut; `None` when `prompt` already is.
+    pub full: Option<String>,
+    /// How many of the user's and the agents' messages it tells, cut ones included.
+    pub messages: usize,
+}
+
+/// The messages after `after` for `target`, which left the session there (0: it was never here).
+/// `None` when there is nothing to tell. `file` is where `full` will be saved, named in the prompt
+/// so the provider can read what was cut. When all of it does not fit, the first and last request
+/// and the last answer stay, then the newest messages.
+pub(crate) fn switch_history(
+    messages: &[Message],
+    after: i64,
+    target: ProviderId,
+    file: Option<&str>,
+) -> Option<History> {
+    let max = match target {
+        ProviderId::Local => SWITCH_MAX_BYTES_LOCAL,
+        _ => SWITCH_MAX_BYTES,
+    };
+    let rows: Vec<(&Message, String)> = messages
+        .iter()
+        .filter(|m| m.seq > after)
+        .filter_map(|m| Some((m, switch_item(m, target)?)))
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let told = |role| matches!(role, Role::User | Role::Assistant);
+    let messages = rows.iter().filter(|(m, _)| told(m.role)).count();
+    let intro = if after == 0 {
+        "This conversation started with another agent in this same directory. Its history follows; continue from where it ends."
+    } else {
+        "Since your last answer the user continued this conversation with another agent in this same directory. What was said follows; continue from where it ends."
+    };
+    let block = |note: &str, items: &str| {
+        format!("<previous_conversation>\n{intro}{note}\n\n{items}{TAIL}")
+    };
+    let join = |items: &mut dyn Iterator<Item = &str>| {
+        items.fold(String::new(), |out, line| out + line + "\n")
+    };
+    let short: Vec<String> = rows.iter().map(|(_, line)| tail_result(line)).collect();
+    let whole = join(&mut short.iter().map(String::as_str));
+    let cut_results = rows.iter().zip(&short).any(|((_, line), s)| line != s);
+    let full = || block("", &join(&mut rows.iter().map(|(_, line)| line.as_str())));
+    let note = match file {
+        Some(path) => {
+            format!(" Parts marked {CUT} are cut; the complete history is in the file {path}.")
+        }
+        None => format!(" Parts marked {CUT} are cut."),
+    };
+    let overhead = block(&note, "").len();
+    if overhead + whole.len() <= max {
+        return Some(if cut_results {
+            History {
+                prompt: block(&note, &whole),
+                full: Some(full()),
+                messages,
+            }
+        } else {
+            History {
+                prompt: block("", &whole),
+                full: None,
+                messages,
+            }
+        });
+    }
+    let last = |role: Role| rows.iter().rposition(|(m, _)| m.role == role);
+    let pinned = [
+        rows.iter().position(|(m, _)| m.role == Role::User),
+        last(Role::User),
+        last(Role::Assistant),
+    ];
+    let kept = keep(&short, &pinned, max.saturating_sub(overhead));
+    Some(History {
+        prompt: block(&note, &kept),
+        full: Some(full()),
+        messages,
+    })
+}
+
+/// The `pinned` items first, then the newest that fit in `max` bytes, in their own order with a
+/// line where some are missing. A pinned item too large for its share loses its middle.
+fn keep(items: &[String], pinned: &[Option<usize>], max: usize) -> String {
+    let gap = CUT.len() + 1;
+    let mut pins: Vec<usize> = pinned.iter().flatten().copied().collect();
+    pins.sort_unstable();
+    pins.dedup();
+    // One gap before each pinned item and one before the newest run.
+    let mut budget = max.saturating_sub(gap * (pins.len() + 1));
+    let mut kept: Vec<Option<String>> = vec![None; items.len()];
+    for (n, &i) in pins.iter().enumerate() {
+        let line = fit_middle(&items[i], (budget / (pins.len() - n)).saturating_sub(1));
+        budget = budget.saturating_sub(line.len() + 1);
+        kept[i] = Some(line);
+    }
+    for i in (0..items.len()).rev() {
+        if kept[i].is_some() {
+            continue;
+        }
+        if items[i].len() + 1 > budget {
+            break;
+        }
+        budget -= items[i].len() + 1;
+        kept[i] = Some(items[i].clone());
+    }
+    let mut out = String::new();
+    let mut in_gap = false;
+    for line in &kept {
+        match line {
+            Some(line) => {
+                out.push_str(line);
+                out.push('\n');
+                in_gap = false;
+            }
+            None if !in_gap => {
+                out.push_str(CUT);
+                out.push('\n');
+                in_gap = true;
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// Like `item`, naming who wrote each answer and keeping tool results.
+fn switch_item(m: &Message, target: ProviderId) -> Option<String> {
+    if m.role == Role::ToolResult {
+        let text = m.content_text.trim();
+        let kind = if m.is_error {
+            "tool_error"
+        } else {
+            "tool_result"
+        };
+        return (!text.is_empty()).then(|| format!("[{kind}] {text}"));
+    }
+    // A message without a provider was written by the session's current one.
+    let author = m.provider_id.unwrap_or(target);
+    item(m, crate::handoff::provider_name(author))
+}
+
+/// A tool result keeps its end; any other line stays whole.
+fn tail_result(line: &str) -> String {
+    let Some((kind, text)) = ["[tool_result] ", "[tool_error] "]
+        .into_iter()
+        .find_map(|kind| Some((kind, line.strip_prefix(kind)?)))
+    else {
+        return line.to_string();
+    };
+    match text.char_indices().rev().nth(RESULT_TAIL_CHARS - 1) {
+        Some((at, _)) if at > 0 => format!("{kind}{CUT}{}", &text[at..]),
+        _ => line.to_string(),
+    }
+}
+
+/// `line` with its middle cut out to fit in `max` bytes.
+fn fit_middle(line: &str, max: usize) -> String {
+    if line.len() <= max {
+        return line.to_string();
+    }
+    let half = max.saturating_sub(CUT.len()) / 2;
+    format!("{}{CUT}{}", fit_start(line, half), fit_end(line, half))
 }
 
 fn fit_end(line: &str, max_bytes: usize) -> String {
@@ -399,5 +577,101 @@ mod tests {
         );
         assert!(out.contains("FIRST_USER_MARKER"));
         assert!(out.contains("OVERSIZED_END_MARKER"));
+    }
+
+    fn row(seq: i64, role: Role, text: &str) -> Message {
+        Message {
+            seq,
+            provider_id: Some(ProviderId::Claude),
+            ..msg(role, text)
+        }
+    }
+
+    #[test]
+    fn a_switch_names_the_authors_and_keeps_tool_results() {
+        let mut review = row(4, Role::Assistant, "looks fine");
+        review.provider_id = Some(ProviderId::Grok);
+        let mut failed = row(3, Role::ToolResult, "exit 1");
+        failed.is_error = true;
+        let rows = [
+            row(1, Role::User, "fix it"),
+            row(2, Role::Assistant, "on it"),
+            failed,
+            review,
+        ];
+        let h = switch_history(&rows, 0, ProviderId::Codex, Some("/f")).expect("history");
+        assert_eq!((h.full, h.messages), (None, 3));
+        assert!(
+            h.prompt.ends_with(
+                "ends.\n\n[user] fix it\n[claude] on it\n[tool_error] exit 1\n[grok] looks fine\n</previous_conversation>"
+            ),
+            "{}",
+            h.prompt
+        );
+        assert!(!h.prompt.contains("/f"), "nothing was cut");
+    }
+
+    #[test]
+    fn a_returning_provider_gets_only_what_it_missed() {
+        let rows = [
+            row(1, Role::User, "old"),
+            row(2, Role::Assistant, "older answer"),
+            row(3, Role::User, "new"),
+        ];
+        let h = switch_history(&rows, 2, ProviderId::Claude, None).expect("history");
+        assert!(h.prompt.contains("Since your last answer"));
+        assert!(h.prompt.contains("[user] new") && !h.prompt.contains("old"));
+        assert_eq!(switch_history(&rows, 3, ProviderId::Claude, None), None);
+    }
+
+    #[test]
+    fn a_long_tool_result_keeps_its_end_and_the_file_has_it_whole() {
+        let long = format!("BEGIN{}\u{e9}nd", "\u{e9}".repeat(3_000));
+        let rows = [row(1, Role::User, "run"), row(2, Role::ToolResult, &long)];
+        let h = switch_history(&rows, 0, ProviderId::Codex, Some("/tmp/h.md")).expect("history");
+        assert!(h.prompt.contains("in the file /tmp/h.md."));
+        assert!(!h.prompt.contains('@'), "a mention would embed the file");
+        assert!(h.prompt.contains("\u{e9}nd\n") && !h.prompt.contains("BEGIN"));
+        assert!(h.full.expect("full").contains(&long));
+    }
+
+    #[test]
+    fn a_history_too_long_keeps_the_ends_and_the_newest() {
+        let mut rows = vec![row(1, Role::User, "FIRST REQUEST")];
+        for seq in 2..200 {
+            rows.push(row(
+                seq,
+                Role::Assistant,
+                &format!("mid{seq} {}", "x".repeat(2_000)),
+            ));
+        }
+        rows.push(row(200, Role::User, "LAST REQUEST"));
+        // A turn of tool calls long enough to push the request out by itself.
+        for seq in 201..400 {
+            rows.push(row(
+                seq,
+                Role::ToolResult,
+                &format!("out{seq} {}", "y".repeat(1_900)),
+            ));
+        }
+        let h = switch_history(&rows, 0, ProviderId::Codex, None).expect("history");
+        assert!(h.prompt.len() <= SWITCH_MAX_BYTES);
+        assert!(h.prompt.len() > SWITCH_MAX_BYTES - 5_000, "uses its room");
+        for want in ["FIRST REQUEST", "LAST REQUEST", "mid199", "out399"] {
+            assert!(h.prompt.contains(want), "{want}");
+        }
+        assert!(!h.prompt.contains("mid100 ") && !h.prompt.contains("out201 "));
+        let local = switch_history(&rows, 0, ProviderId::Local, None).expect("history");
+        assert!(local.prompt.len() <= SWITCH_MAX_BYTES_LOCAL);
+        assert!(local.prompt.contains("LAST REQUEST"));
+    }
+
+    #[test]
+    fn one_huge_message_is_cut_in_its_middle_at_a_character() {
+        let huge = format!("BEGIN{}FINISH", "\u{1f600}".repeat(60_000));
+        let rows = [row(1, Role::User, &huge)];
+        let h = switch_history(&rows, 0, ProviderId::Codex, None).expect("history");
+        assert!(h.prompt.len() <= SWITCH_MAX_BYTES);
+        assert!(h.prompt.contains("[user] BEGIN") && h.prompt.contains("FINISH\n"));
     }
 }

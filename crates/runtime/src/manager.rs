@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ use xade_core::{
     SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TargetResolution,
     TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
 };
-use xade_store::{throwaway, StoreReader, WriteOp, WriterHandle};
+use xade_store::{throwaway, StoreError, StoreReader, WriteOp, WriterHandle};
 
 mod scheduler;
 
@@ -34,11 +34,11 @@ use crate::multi::{
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
 };
-use crate::session_actor::{Actor, ActorCmd, ScheduledSignal};
+use crate::session_actor::{Actor, ActorCmd, Released, ScheduledSignal};
 use crate::team::{TeamStore, TeamStoreError};
 use crate::throwaway::Throwaways;
 use crate::transcript::{transcript, transcript_sections};
-use crate::{flush, AppEvent, AppEventKind, ManagerCmd, ReviewScope};
+use crate::{flush, AppEvent, AppEventKind, HandoffNote, ManagerCmd, ReviewScope};
 
 pub struct SessionManager {
     providers: Vec<Arc<dyn AgentProvider>>,
@@ -192,9 +192,13 @@ struct Dormant {
     cwd: std::path::PathBuf,
     provider: Arc<dyn AgentProvider>,
     next_seq: i64,
-    /// Set while the provider has not stored a session id yet: a fork's history or a team member's
-    /// history.
+    /// Set while the provider has not stored a session id yet (a fork's history or a team member's
+    /// history), or after a provider change.
     handoff: Option<String>,
+    /// Set after a change back to a provider: the whole history, if its conversation is gone.
+    restart_history: Option<String>,
+    /// A session with no row yet: one nobody wrote in changed provider.
+    unstored: bool,
     /// Team rules and roster for a team member's top instructions.
     team_rules: Option<String>,
     computer_use: Option<McpSpec>,
@@ -203,6 +207,15 @@ struct Dormant {
     /// Diff reviews stored while it was dormant, `(reviewer name, text)`: given to the provider
     /// with the first prompt after waking.
     guest_reviews: Vec<(String, String)>,
+}
+
+/// What a session about to wake owes its provider.
+#[derive(Default)]
+struct PendingHandoff {
+    handoff: Option<String>,
+    restart_history: Option<String>,
+    /// Set only after a provider change.
+    note: Option<HandoffNote>,
 }
 
 impl SessionManager {
@@ -387,7 +400,7 @@ impl SessionManager {
                     continue;
                 }
                 Some(done) = review_done.recv() => {
-                    self.finish_review(done);
+                    self.finish_review(done).await;
                     continue;
                 }
                 Some(sig) = scheduled.recv() => {
@@ -480,6 +493,20 @@ impl SessionManager {
                     session_id,
                     from_message_id,
                 } => self.rewind_session(session_id, from_message_id).await,
+                ManagerCmd::SwitchProvider {
+                    session_id,
+                    provider,
+                    model_id,
+                    effort,
+                } => {
+                    if let Err(error) = self
+                        .switch_provider(session_id, provider, model_id, effort)
+                        .await
+                    {
+                        let kind = AppEventKind::ProviderSwitchFailed { session_id, error };
+                        self.emit(Some(session_id), kind);
+                    }
+                }
                 ManagerCmd::Interrupt { session_id } => {
                     let mut should_forward = true;
                     let mut cancelled_refresh = false;
@@ -829,7 +856,8 @@ impl SessionManager {
                 | ActorCmd::LinkTeam(_)
                 | ActorCmd::AppendGuestReview(_)
                 | ActorCmd::Close
-                | ActorCmd::Shutdown => return,
+                | ActorCmd::Shutdown
+                | ActorCmd::Release(_) => return,
             }
         }
         let sent = self.live.get(&id).map(|a| a.tx.send(cmd).is_ok());
@@ -906,7 +934,7 @@ impl SessionManager {
         match spawned {
             Ok(handle) => {
                 let delivered = handle.instructions_delivered;
-                let actor = Actor::new(
+                let mut actor = Actor::new(
                     d.session,
                     d.cwd,
                     d.provider,
@@ -916,6 +944,7 @@ impl SessionManager {
                     d.next_seq,
                 )
                 .with_handoff(d.handoff)
+                .with_restart_history(d.restart_history)
                 .with_top_instructions(Top {
                     text,
                     delivered,
@@ -929,10 +958,18 @@ impl SessionManager {
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
                 .with_saved_team(self.teams_on_disk.clone(), saved_team);
+                if d.unstored {
+                    actor = actor.unstored();
+                }
                 self.start_actor(actor);
                 true
             }
             Err(e) => {
+                if d.unstored {
+                    // No row to open it from again: the next send tries once more.
+                    let team_rules = None;
+                    self.dormant.insert(id, Dormant { team_rules, ..d });
+                }
                 let err = SessionStatus::Error(e.to_string());
                 if let Some(&multi_id) = self.member_to_team.get(&id) {
                     if let Some(team) = self.teams.get_mut(&multi_id) {
@@ -1369,16 +1406,8 @@ impl SessionManager {
                 Err(e) => return fail(self, format!("Could not delete the session: {e}")),
             };
         }
-        if let (Some(psid), Some(provider)) = (
-            session.provider_session_id.clone(),
-            self.provider(session.provider_id),
-        ) {
-            let done = tokio::task::spawn_blocking(move || provider.delete_session(&psid)).await;
-            match done {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => return fail(self, format!("Could not delete the transcript: {e}")),
-                Err(e) => return fail(self, format!("Could not delete the transcript: {e}")),
-            }
+        if let Err(e) = self.delete_conversations(&session, 0).await {
+            return fail(self, format!("Could not delete the transcript: {e}"));
         }
         if let Err(e) = self.writer.send(WriteOp::DeleteSession(id)) {
             return fail(self, format!("Could not delete the session: {e}"));
@@ -1392,6 +1421,161 @@ impl SessionManager {
         }
         self.places.remove(&id);
         self.emit(Some(id), AppEventKind::SessionDeleted { session_id: id });
+    }
+
+    /// Deletes the providers' own copies of a session's messages from `from_seq` on: the parked
+    /// conversations holding any of them, then the current one, so a failure halfway leaves the
+    /// session able to go on.
+    async fn delete_conversations(&self, session: &Session, from_seq: i64) -> Result<(), String> {
+        let conversations = self.reader.conversations(session.id).await;
+        let parked = conversations.map_err(|e| e.to_string())?.parked;
+        let parked = parked
+            .into_iter()
+            .filter(|p| p.last_seq >= from_seq)
+            .map(|p| (p.provider_id, p.provider_session_id));
+        let current = session
+            .provider_session_id
+            .clone()
+            .map(|psid| (session.provider_id, psid));
+        for (provider, psid) in parked.chain(current) {
+            let Some(provider) = self.provider(provider) else {
+                continue;
+            };
+            match tokio::task::spawn_blocking(move || provider.delete_session(&psid)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Continues session `id` with provider `target`; `Err` says why nothing changed. The process
+    /// ends first, then the store moves the session over, and it wakes dormant from there: only
+    /// the next send starts the new provider.
+    async fn switch_provider(
+        &mut self,
+        id: SessionId,
+        target: ProviderId,
+        model_id: String,
+        effort: Effort,
+    ) -> Result<(), String> {
+        if self.member_to_team.contains_key(&id) {
+            return Err("Team members cannot change provider.".into());
+        }
+        let Some(provider) = self.provider(target) else {
+            return Err("That provider is not available.".into());
+        };
+        flush(&self.writer).await;
+        let row = match self.reader.load_session(id).await {
+            Ok((session, _)) => Some(session),
+            // Nobody wrote in it yet: its actor, or `dormant`, holds all of it.
+            Err(StoreError::NotFound) => None,
+            Err(e) => return Err(format!("Could not change the provider: {e}")),
+        };
+        if let Some(s) = &row {
+            if s.origin != SessionOrigin::Xade || s.multi_session_id.is_some() {
+                return Err("Only sessions created in Xade Code can change provider.".into());
+            }
+            if s.provider_id == target {
+                return Err("The session already uses that provider.".into());
+            }
+        }
+        let mut unstored = None;
+        if let Some(actor) = self.live.get(&id).filter(|a| !a.tx.is_closed()) {
+            let (reply, answer) = oneshot::channel();
+            let _ = actor.tx.send(ActorCmd::Release(reply));
+            match timeout(Duration::from_secs(10), answer).await {
+                Ok(Ok(Released::Busy)) => {
+                    return Err("Wait for the session to finish before changing provider.".into())
+                }
+                Ok(Ok(Released::Stored)) => {}
+                Ok(Ok(Released::Unstored(session))) => unstored = Some(*session),
+                // It ended by itself, because its provider did.
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    return Err(
+                        "Could not change the provider: the session did not stop in time.".into(),
+                    )
+                }
+            }
+            // Its last bookkeeping must not land on the next actor of this session.
+            let _ = timeout(Duration::from_secs(10), actor.tx.closed()).await;
+        } else if self.dormant.get(&id).is_some_and(|d| d.unstored) {
+            unstored = self.dormant.remove(&id).map(|d| d.session);
+        }
+        self.live.remove(&id);
+
+        if let Some(old) = unstored {
+            let Some(cwd) = self.places.get(&id).map(|p| p.cwd.clone()) else {
+                return Err("The session is not open.".into());
+            };
+            let from = old.provider_id;
+            let session = Session {
+                provider_id: target,
+                provider_session_id: None,
+                instructed_session: None,
+                checks_announced: true,
+                sent_model_id: String::new(),
+                sent_effort: effort,
+                model_id,
+                effort,
+                usage: UsageTotals::default(),
+                ..old
+            };
+            self.dormant.insert(
+                id,
+                Dormant {
+                    session: session.clone(),
+                    cwd,
+                    provider,
+                    next_seq: 1,
+                    handoff: None,
+                    restart_history: None,
+                    unstored: true,
+                    team_rules: None,
+                    computer_use: None,
+                    team: None,
+                    guest_reviews: Vec::new(),
+                },
+            );
+            self.emit(
+                Some(id),
+                AppEventKind::ProviderSwitched {
+                    session,
+                    from,
+                    handoff: None,
+                },
+            );
+            return Ok(());
+        }
+        let Some(from) = row.map(|s| s.provider_id) else {
+            return Err("The session is not open.".into());
+        };
+        self.dormant.remove(&id);
+        let sent = self.writer.send(WriteOp::SwitchProvider {
+            session_id: id,
+            provider_id: target,
+            model_id,
+            effort,
+        });
+        // Whatever the store did, the session wakes from it.
+        let handoff = self.open_inner(id, false).await;
+        sent.map_err(|e| format!("Could not change the provider: {e}"))?;
+        match self.dormant.get(&id).map(|d| d.session.clone()) {
+            Some(session) if session.provider_id == target => {
+                self.emit(
+                    Some(id),
+                    AppEventKind::ProviderSwitched {
+                        session,
+                        from,
+                        handoff,
+                    },
+                );
+                Ok(())
+            }
+            _ => Err("Could not change the provider: the change was not saved.".into()),
+        }
     }
 
     /// Erases message `from_message_id` and all after it, like `delete` for the part of the
@@ -1461,20 +1645,9 @@ impl SessionManager {
                 }
             };
         }
-        if let (Some(psid), Some(provider)) = (
-            session.provider_session_id.clone(),
-            self.provider(session.provider_id),
-        ) {
-            let done = tokio::task::spawn_blocking(move || provider.delete_session(&psid)).await;
-            let error = match done {
-                Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(e.to_string()),
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(e) = error {
-                self.open_inner(id, false).await;
-                return fail(self, format!("Could not erase the transcript: {e}"));
-            }
+        if let Err(e) = self.delete_conversations(&session, from_seq).await {
+            self.open_inner(id, false).await;
+            return fail(self, format!("Could not erase the transcript: {e}"));
         }
         if let Err(e) = self.writer.send(WriteOp::TruncateSessionMessages {
             session_id: id,
@@ -1652,7 +1825,7 @@ impl SessionManager {
     }
 
     /// A review task reported: stores its text in the session, or reports the failure.
-    fn finish_review(&mut self, done: ReviewDone) {
+    async fn finish_review(&mut self, done: ReviewDone) {
         let ReviewDone {
             session_id,
             run,
@@ -1719,7 +1892,15 @@ impl SessionManager {
             &usage,
             suggested_prompt.as_deref(),
         );
-        self.write(WriteOp::InsertMessage(message.clone()));
+        let unstored = std::mem::take(&mut dormant.unstored).then(|| dormant.session.clone());
+        if let Some(session) = unstored {
+            self.write(WriteOp::InsertSession(session));
+            self.write(WriteOp::InsertMessage(message.clone()));
+            flush(&self.writer).await;
+            self.emit(Some(session_id), AppEventKind::SessionStored);
+        } else {
+            self.write(WriteOp::InsertMessage(message.clone()));
+        }
         self.emit(
             Some(session_id),
             AppEventKind::DiffReviewReady {
@@ -1737,10 +1918,11 @@ impl SessionManager {
         self.open_inner(id, true).await;
     }
 
-    /// `announce` is false when the window already shows the session (after a rewind).
-    async fn open_inner(&mut self, id: SessionId, announce: bool) {
+    /// `announce` is false when the window already shows the session (after a rewind or a provider
+    /// change). Returns what the next send hands over after a provider change.
+    async fn open_inner(&mut self, id: SessionId, announce: bool) -> Option<HandoffNote> {
         if self.dormant.contains_key(&id) || self.live.get(&id).is_some_and(|a| !a.tx.is_closed()) {
-            return;
+            return None;
         }
         self.live.remove(&id);
         // Flush earlier writes from a recent Close so `provider_session_id` and `next_seq` are up
@@ -1748,44 +1930,53 @@ impl SessionManager {
         flush(&self.writer).await;
         let (session, messages) = match self.reader.load_session(id).await {
             Ok(x) => x,
-            Err(e) => return self.emit(Some(id), AppEventKind::Error(e.to_string())),
+            Err(e) => {
+                self.emit(Some(id), AppEventKind::Error(e.to_string()));
+                return None;
+            }
         };
         if session.multi_session_id.is_some() {
-            return self.emit(
+            self.emit(
                 Some(id),
                 AppEventKind::Error(
                     "Open the multi-session instead of an individual member.".into(),
                 ),
             );
+            return None;
         }
         let cwd = match self.reader.list_workspaces().await {
             Ok(ws) => ws
                 .into_iter()
                 .find(|w| w.id == session.workspace_id)
                 .map(|w| w.root_path),
-            Err(e) => return self.emit(Some(id), AppEventKind::Error(e.to_string())),
+            Err(e) => {
+                self.emit(Some(id), AppEventKind::Error(e.to_string()));
+                return None;
+            }
         };
         // A wrong guess here would reuse sequence numbers of stored messages.
         let next_seq = match self.reader.max_seq(id).await {
             Ok(seq) => seq + 1,
             Err(e) => {
-                return self.emit(
-                    Some(id),
-                    AppEventKind::Error(format!("Could not open the session: {e}")),
-                )
+                let error = format!("Could not open the session: {e}");
+                self.emit(Some(id), AppEventKind::Error(error));
+                return None;
             }
         };
-        let handoff = if session.provider_session_id.is_none() {
-            let (dir, text) = (self.forks_dir.clone(), transcript(&messages));
-            tokio::task::spawn_blocking(move || handoff::first_prompt(dir.as_deref(), id, text))
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "fork hand-off task failed");
-                    None
-                })
-        } else {
-            None
+        let pending = match self.pending_handoff(&session, &messages).await {
+            Ok(pending) => pending,
+            // Opening without it would start the provider with no idea of the conversation.
+            Err(e) => {
+                let error = format!("Could not open the session: {e}");
+                self.emit(Some(id), AppEventKind::Error(error));
+                return None;
+            }
         };
+        let PendingHandoff {
+            handoff,
+            restart_history,
+            note,
+        } = pending;
         let _ = self
             .writer
             .send(WriteOp::TouchWorkspace(session.workspace_id));
@@ -1797,6 +1988,9 @@ impl SessionManager {
                     messages,
                 },
             );
+            if let Some(note) = note {
+                self.emit(Some(id), AppEventKind::HandoffPending(note));
+            }
         }
         match (cwd, self.provider(session.provider_id)) {
             (Some(cwd), Some(provider)) => {
@@ -1814,6 +2008,8 @@ impl SessionManager {
                         provider,
                         next_seq,
                         handoff,
+                        restart_history,
+                        unstored: false,
                         team_rules: None,
                         team: None,
                         computer_use: None,
@@ -1831,6 +2027,53 @@ impl SessionManager {
                 AppEventKind::Status(SessionStatus::Error("unknown provider".into())),
             ),
         }
+        note
+    }
+
+    /// What the first prompt of a session about to wake carries in front of the user's text.
+    async fn pending_handoff(
+        &self,
+        session: &Session,
+        messages: &[Message],
+    ) -> Result<PendingHandoff, String> {
+        let (id, target) = (session.id, session.provider_id);
+        let conversations = self.reader.conversations(id).await;
+        let after = conversations.map_err(|e| e.to_string())?.handoff_after;
+        let resumes = session.provider_session_id.is_some();
+        let dir = self.forks_dir.clone();
+        let Some(after) = after else {
+            if resumes {
+                return Ok(PendingHandoff::default());
+            }
+            let text = transcript(messages);
+            let first = move || handoff::first_prompt(dir.as_deref(), id, text);
+            let handoff = tokio::task::spawn_blocking(first).await;
+            return Ok(PendingHandoff {
+                handoff: handoff.map_err(|e| e.to_string())?,
+                ..Default::default()
+            });
+        };
+        let rows = messages.to_vec();
+        let (missed, whole) = tokio::task::spawn_blocking(move || {
+            let tell = |after| handoff::switch_prompt(dir.as_deref(), id, &rows, after, target);
+            // The whole history goes last: both keep what they cut in one file, and it has it all.
+            (tell(after), resumes.then(|| tell(0)).flatten())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if missed.is_none() {
+            // Nothing readable was said since: the conversation is up to date.
+            self.write(WriteOp::HandoffDelivered(id));
+        }
+        Ok(PendingHandoff {
+            note: missed.as_ref().map(|h| HandoffNote {
+                resumed: resumes,
+                messages: h.messages,
+                bytes: h.prompt.len(),
+            }),
+            restart_history: missed.as_ref().and(whole).map(|h| h.prompt),
+            handoff: missed.map(|h| h.prompt),
+        })
     }
 
     // ---- saved teams -------------------------------------------------------------------------
@@ -2197,6 +2440,8 @@ impl SessionManager {
                     provider,
                     next_seq: 1,
                     handoff: None,
+                    restart_history: None,
+                    unstored: false,
                     team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
@@ -2470,6 +2715,8 @@ impl SessionManager {
                     provider,
                     next_seq: msgs.len() as i64 + 1,
                     handoff,
+                    restart_history: None,
+                    unstored: false,
                     team_rules: Some(team_rules.clone()),
                     team: Some((self.team_tx.clone(), generation)),
                     computer_use: None,
@@ -2640,6 +2887,8 @@ impl SessionManager {
                             provider,
                             next_seq,
                             handoff,
+                            restart_history: None,
+                            unstored: false,
                             team_rules: Some(team_rules.clone()),
                             team: Some((self.team_tx.clone(), generation)),
                             computer_use: None,
@@ -3223,6 +3472,8 @@ impl SessionManager {
                 provider,
                 next_seq,
                 handoff: Some(handoff::mention(&snapshot)),
+                restart_history: None,
+                unstored: false,
                 team_rules: Some(team_rules),
                 computer_use,
                 team: Some((self.team_tx.clone(), generation)),

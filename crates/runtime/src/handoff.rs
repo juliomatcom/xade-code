@@ -1,13 +1,16 @@
 //! The files a fork hands to its provider: `<fork id>.transcript.md` (the history),
 //! `<fork id>.snapshot.md` (a state summary the source provider wrote) and `<fork id>.resume.md`
 //! (the preamble that tells the new provider to continue, not discuss the hand-off), in one
-//! private temp folder. Never pruned except when the session is deleted. `<fork id>.throwaway` marks
+//! private temp folder. After a provider switch `<session id>.history.md` holds what its hand-off
+//! had to cut. Never pruned except when the session is deleted. `<fork id>.throwaway` marks
 //! the snapshot turn's conversation until it is deleted, and outlives its session's files.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use xade_core::{ProviderId, SessionId};
+use xade_core::{Message, ProviderId, SessionId};
+
+use crate::transcript::{switch_history, History};
 
 /// The fork folder; a fork hands its history over inline without one.
 pub(crate) fn default_dir() -> Option<PathBuf> {
@@ -72,6 +75,32 @@ pub(crate) fn resume_path(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{}.resume.md", id.0))
 }
 
+fn history_path(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{}.history.md", id.0))
+}
+
+/// What a session's current provider is told after a switch: the messages after `after`, with the
+/// complete text saved beside it when some was cut. Blocking.
+pub(crate) fn switch_prompt(
+    dir: Option<&Path>,
+    id: SessionId,
+    messages: &[Message],
+    after: i64,
+    target: ProviderId,
+) -> Option<History> {
+    let path = dir.map(|dir| history_path(dir, id));
+    // Named as plain text: an `@` mention would put the whole file in the prompt.
+    let shown = path.as_ref().map(|p| p.display().to_string());
+    let history = switch_history(messages, after, target, shown.as_deref())?;
+    if let (Some(path), Some(full)) = (&path, &history.full) {
+        if let Err(e) = write_private(path, full) {
+            tracing::warn!(error = %e, "could not write the switch history");
+            return switch_history(messages, after, target, None);
+        }
+    }
+    Some(history)
+}
+
 /// Creates (or replaces) `path`, and its folder when missing; private to the user on unix.
 pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -104,7 +133,7 @@ fn marker_path(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{}{MARKER_EXT}", id.0))
 }
 
-fn provider_name(p: ProviderId) -> &'static str {
+pub(crate) fn provider_name(p: ProviderId) -> &'static str {
     match p {
         ProviderId::Claude => "claude",
         ProviderId::Antigravity => "antigravity",

@@ -144,6 +144,16 @@ pub enum ManagerCmd {
         session_id: SessionId,
         from_message_id: uuid::Uuid,
     },
+    /// Xade-origin, single sessions only, while idle: the same session continues with `provider`.
+    /// Nothing starts until the next send, which hands over what that provider has not seen; its
+    /// own earlier conversation in this session, if any, is resumed. Replies `ProviderSwitched`,
+    /// or `ProviderSwitchFailed` (nothing changed) on any failure.
+    SwitchProvider {
+        session_id: SessionId,
+        provider: ProviderId,
+        model_id: String,
+        effort: Effort,
+    },
     /// Copies the session's history into a new Xade Code session for `provider`, which continues
     /// there with a one-time hand-off: a state snapshot the source provider writes from
     /// `handoff_prompt`, else the history transcript, followed by `resume_prompt`. Replies `ForkPreparing`, then
@@ -342,6 +352,17 @@ pub enum ManagerCmd {
     ShutdownAll(oneshot::Sender<()>),
 }
 
+/// What a session's provider gets in front of the next message after a provider change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandoffNote {
+    /// It continues its own earlier conversation and only gets what it missed.
+    pub resumed: bool,
+    /// The user's and the agents' messages it is told.
+    pub messages: usize,
+    /// Size of the whole text.
+    pub bytes: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct AppEvent {
     /// `None` for global events (quota, import, git).
@@ -411,6 +432,20 @@ pub enum AppEventKind {
         session_id: SessionId,
         error: String,
     },
+    /// Reply to `SwitchProvider`: the session with its new provider, and the one it left, which
+    /// wrote every message so far that names no provider.
+    ProviderSwitched {
+        session: Session,
+        from: ProviderId,
+        handoff: Option<HandoffNote>,
+    },
+    /// A `SwitchProvider` ended with nothing changed; `error` is ready to show.
+    ProviderSwitchFailed {
+        session_id: SessionId,
+        error: String,
+    },
+    /// Follows `SessionOpened` when the session changed provider and has sent nothing since.
+    HandoffPending(HandoffNote),
     /// A `Fork` started (the session id is the source); it always ends with `SessionForked` or
     /// `ForkFailed` for that source.
     ForkPreparing {

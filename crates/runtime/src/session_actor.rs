@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
@@ -96,6 +96,28 @@ pub(crate) enum ActorCmd {
     /// Stops the child and ends the actor without reporting `Closed` (a context refresh swaps
     /// the actor for a fresh dormant session).
     Shutdown,
+    /// `Shutdown` only when nothing runs, background agents included; the answer says whether it
+    /// did, after every write of the session was sent.
+    Release(oneshot::Sender<Released>),
+}
+
+/// The answer to `ActorCmd::Release`.
+pub(crate) enum Released {
+    /// Something runs: the actor goes on.
+    Busy,
+    /// The actor ended.
+    Stored,
+    /// The actor ended with nothing in the store, so this is all there is of the session.
+    Unstored(Box<Session>),
+}
+
+/// A prompt the provider got, with what it was built from.
+struct SentPrompt {
+    context: Option<String>,
+    text: String,
+    notice: bool,
+    /// The exact text sent.
+    sent: String,
 }
 
 /// Where a team member turn's starting snapshot came from (or why it has none).
@@ -170,7 +192,12 @@ pub(crate) struct Actor {
     /// Stop/Close/Shutdown or a planned respawn prevents a startup fallback for this spawn.
     spawn_retry_blocked: bool,
     /// Prompts sent to the current child with no output yet, in order, for a startup retry.
-    pending_prompts: VecDeque<String>,
+    pending_prompts: VecDeque<SentPrompt>,
+    /// The whole history, for a fresh conversation if the one this actor resumed is gone. Only
+    /// after a provider change, and only until the resumed one answers.
+    restart_history: Option<String>,
+    /// The conversation given up for a fresh one that has not started yet.
+    abandoned: Option<String>,
     /// A startup error held back until we know whether the process exits and the retry works.
     pending_error_event: Option<(String, OffsetDateTime)>,
     /// Top-instruction read errors already shown to the user in this actor.
@@ -293,6 +320,8 @@ impl Actor {
             spawn_output_seen: false,
             spawn_retry_blocked: false,
             pending_prompts: VecDeque::new(),
+            restart_history: None,
+            abandoned: None,
             pending_error_event: None,
             instructions_errors: HashSet::new(),
             handoff_sent: None,
@@ -336,6 +365,12 @@ impl Actor {
         self
     }
 
+    /// The whole history, for when the resumed conversation is gone (see `restart_history`).
+    pub(crate) fn with_restart_history(mut self, history: Option<String>) -> Self {
+        self.restart_history = history;
+        self
+    }
+
     /// The top-instruction text, fixed inputs and how the spawn delivered them.
     pub(crate) fn with_top_instructions(mut self, top: Top) -> Self {
         self.instructions = top.text;
@@ -362,6 +397,15 @@ impl Actor {
             && !self.spawn_output_seen
             && !self.spawn_retry_blocked
             && !self.skip_instruction_channel
+    }
+
+    /// A resumed conversation that died before any output can be replaced once by a fresh one.
+    fn can_restart_conversation(&self) -> bool {
+        self.restart_history.is_some() && !self.spawn_output_seen && !self.spawn_retry_blocked
+    }
+
+    fn can_retry_startup(&self) -> bool {
+        self.can_retry_spawn_without_instructions() || self.can_restart_conversation()
     }
 
     /// Reviews that arrived while the session was dormant, for the first prompt.
@@ -650,11 +694,19 @@ impl Actor {
         }
     }
 
-    /// Sends a prompt to the current child and remembers it until any output arrives, for the
-    /// one startup retry without the instruction channel.
-    fn send_prompt(&mut self, prompt: String) {
-        self.pending_prompts.push_back(prompt.clone());
-        self.command(SessionCommand::SendPrompt(prompt));
+    /// Builds a prompt, sends it to the current child and remembers it until any output arrives,
+    /// for a startup retry.
+    async fn send_prompt(&mut self, context: Option<String>, text: String, notice: bool) {
+        let sent = self
+            .build_prompt(context.clone(), text.clone(), notice)
+            .await;
+        self.pending_prompts.push_back(SentPrompt {
+            context,
+            text,
+            notice,
+            sent: sent.clone(),
+        });
+        self.command(SessionCommand::SendPrompt(sent));
     }
 
     /// Returns false when the actor should end.
@@ -732,8 +784,7 @@ impl Actor {
                     self.store_message(msg);
                     self.mark_sent_if_changed();
                     self.human_turn = false;
-                    let prompt = self.build_prompt(None, prompt_text, true).await;
-                    self.send_prompt(prompt);
+                    self.send_prompt(None, prompt_text, true).await;
                     return true;
                 }
                 // Broadcasts queue and steer only into a running turn: if a turn started before
@@ -765,8 +816,7 @@ impl Actor {
                 self.human_turn = false;
                 self.pending_turn_start = false;
                 self.set_status(SessionStatus::Streaming);
-                let prompt = self.build_prompt(None, prompt_text, true).await;
-                self.send_prompt(prompt);
+                self.send_prompt(None, prompt_text, true).await;
             }
             ActorCmd::Interrupt => {
                 self.spawn_retry_blocked = true;
@@ -874,6 +924,22 @@ impl Actor {
                 self.clear_team_turn();
                 return false;
             }
+            ActorCmd::Release(reply) => {
+                let idle = self.status == SessionStatus::Idle && self.background == 0;
+                if !idle {
+                    let _ = reply.send(Released::Busy);
+                    return true;
+                }
+                self.spawn_retry_blocked = true;
+                self.shutdown_child().await;
+                self.stop_background_tasks();
+                let _ = reply.send(if self.unstored {
+                    Released::Unstored(Box::new(self.session.clone()))
+                } else {
+                    Released::Stored
+                });
+                return false;
+            }
         }
         true
     }
@@ -939,8 +1005,7 @@ impl Actor {
             self.set_status(SessionStatus::Streaming);
         }
         let prompt_text = crate::file_mentions::expand_file_mentions(&text, &self.cwd);
-        let prompt = self.build_prompt(context, prompt_text, true).await;
-        self.send_prompt(prompt);
+        self.send_prompt(context, prompt_text, true).await;
     }
 
     /// The provider answered, so the current conversation has received the top instructions.
@@ -992,10 +1057,8 @@ impl Actor {
         self.pending_turn_start = false;
         self.set_status(SessionStatus::Streaming);
         self.mark_sent_if_changed();
-        let prompt = self
-            .build_prompt(None, RUN_CHECKS_ONCE.to_string(), false)
+        self.send_prompt(None, RUN_CHECKS_ONCE.to_string(), false)
             .await;
-        self.send_prompt(prompt);
     }
 
     /// Stores the waiting diff reviews, if the session is idle.
@@ -1334,7 +1397,7 @@ impl Actor {
         let mut ev = ev;
         loop {
             let hold = matches!(&ev, ProviderEvent::TurnComplete { is_error: true, .. })
-                && self.can_retry_spawn_without_instructions();
+                && self.can_retry_startup();
             if !hold {
                 return self.process_event(ev).await;
             }
@@ -1397,6 +1460,7 @@ impl Actor {
         ) {
             self.spawn_output_seen = true;
             self.pending_prompts.clear();
+            self.restart_history = None;
         }
         // The provider answering means it processed the prompt, hand-off included.
         if matches!(
@@ -1407,7 +1471,9 @@ impl Actor {
                 | ProviderEvent::AssistantText { .. }
                 | ProviderEvent::ToolUse { .. }
         ) {
-            self.handoff_sent = None;
+            if self.handoff_sent.take().is_some() {
+                self.write(WriteOp::HandoffDelivered(self.session.id));
+            }
             self.guest_reviews_sent.clear();
             self.confirm_instructions();
             self.confirm_checks_notice();
@@ -1471,6 +1537,9 @@ impl Actor {
                     }
                 }
                 if self.session.provider_session_id.as_deref() != Some(provider_session_id) {
+                    if let Some(gone) = self.abandoned.take() {
+                        self.replace_conversation(gone);
+                    }
                     self.session.provider_session_id = Some(provider_session_id.clone());
                     let mut op = self.update();
                     if let WriteOp::UpdateSession {
@@ -1654,7 +1723,7 @@ impl Actor {
                 self.reset_meter();
                 tracing::warn!(session = %self.session.id.0, %msg, "provider error");
                 self.last_error = Some(msg.clone());
-                if self.can_retry_spawn_without_instructions() {
+                if self.can_retry_startup() {
                     self.pending_error_event = Some((msg.clone(), event_at));
                     return true;
                 }
@@ -1672,8 +1741,19 @@ impl Actor {
                         error = %msg,
                         "provider exited before any output; retrying without top instructions in the channel"
                     );
-                    if self.retry_spawn_without_instructions().await.is_ok() {
+                    self.skip_instruction_channel = true;
+                    if self.respawn_after_exit().is_ok() {
                         self.resend_pending_prompts();
+                        return true;
+                    }
+                }
+                if self.can_restart_conversation() {
+                    tracing::warn!(
+                        session = %self.session.id.0,
+                        error = %msg,
+                        "the conversation could not be resumed; starting a new one with the whole history"
+                    );
+                    if self.restart_conversation().await.is_ok() {
                         return true;
                     }
                 }
@@ -1919,10 +1999,9 @@ impl Actor {
         }
     }
 
-    /// Starts one replacement process without the top-instruction channel after a child died
-    /// before any output. Later spawns of this actor skip the channel too.
-    async fn retry_spawn_without_instructions(&mut self) -> Result<(), String> {
-        self.skip_instruction_channel = true;
+    /// Starts one replacement process on the session's current conversation after a child died
+    /// before any output.
+    fn respawn_after_exit(&mut self) -> Result<(), String> {
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let cfg = SpawnConfig {
@@ -1933,11 +2012,11 @@ impl Actor {
             resume,
             computer_use: self.computer_use.clone(),
             tools: self.tools.clone(),
-            instructions: None,
+            instructions: self.spawn_instructions(),
         };
         let handle = self.provider.spawn(cfg).map_err(|e| e.to_string())?;
+        self.instructions_delivered = handle.instructions_delivered;
         self.handle = handle;
-        self.instructions_delivered = false;
         self.instructions_resumed = resumed;
         self.spawn_instructions_done = false;
         self.spawn_output_seen = false;
@@ -1952,27 +2031,65 @@ impl Actor {
     /// instructions in front of the first real prompt when this spawn needs them and they are
     /// not already present there.
     fn resend_pending_prompts(&mut self) {
-        let prompts: Vec<String> = self.pending_prompts.drain(..).collect();
-        if prompts.is_empty() {
-            return;
-        }
         let mut needs_instructions = if self.provider.supports_instructions() {
             true
         } else {
             !instructions::has_receipt(&self.session)
         };
-        for mut prompt in prompts {
-            if needs_instructions && !is_slash_command(&prompt) {
+        let mut prompts = std::mem::take(&mut self.pending_prompts);
+        for prompt in &mut prompts {
+            if needs_instructions && !is_slash_command(&prompt.sent) {
                 if let Some(top) = self.instructions.as_deref() {
-                    if !prompt.starts_with(top) {
-                        prompt = format!("{top}\n{prompt}");
+                    if !prompt.sent.starts_with(top) {
+                        prompt.sent = format!("{top}\n{}", prompt.sent);
                     }
                     self.instructions_sent = Some(top.to_string());
                 }
                 needs_instructions = false;
             }
-            self.command(SessionCommand::SendPrompt(prompt));
+            self.command(SessionCommand::SendPrompt(prompt.sent.clone()));
         }
+        self.pending_prompts = prompts;
+    }
+
+    /// Replaces a conversation that cannot be resumed with a fresh one, which gets the whole
+    /// history and the unanswered prompts, built anew. The store keeps the old one until the
+    /// fresh one starts, so a provider that cannot start at all loses nothing.
+    async fn restart_conversation(&mut self) -> Result<(), String> {
+        let gone = self.session.provider_session_id.take();
+        self.skip_instruction_channel = false;
+        if let Err(e) = self.respawn_after_exit() {
+            self.session.provider_session_id = gone;
+            return Err(e);
+        }
+        self.abandoned = gone;
+        // What the old conversation knew, the new one does not.
+        self.session.instructed_session = None;
+        self.session.checks_announced = true;
+        self.session.usage.context_tokens_used = 0;
+        self.instructions_sent = None;
+        self.checks_sent = None;
+        self.handoff_sent = None;
+        self.handoff = self.restart_history.take();
+        let mut reviews = std::mem::take(&mut self.guest_reviews_sent);
+        reviews.append(&mut self.pending_guest_reviews);
+        self.pending_guest_reviews = reviews;
+        for p in std::mem::take(&mut self.pending_prompts) {
+            self.send_prompt(p.context, p.text, p.notice).await;
+        }
+        Ok(())
+    }
+
+    /// The fresh conversation started: the store forgets `gone`, and so does the provider, or an
+    /// import would bring it back as another session.
+    fn replace_conversation(&self, gone: String) {
+        self.write(WriteOp::RestartConversation(self.session.id));
+        let provider = self.provider.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = provider.delete_session(&gone) {
+                tracing::warn!(error = %e, "could not delete a replaced conversation");
+            }
+        });
     }
 
     /// Asks the child to stop and waits (bounded) for its `Exited`.
@@ -2319,7 +2436,7 @@ mod tests {
         assert!(actor
             .pending_prompts
             .back()
-            .is_some_and(|p| p.starts_with("[Team broadcast |")));
+            .is_some_and(|p| p.sent.starts_with("[Team broadcast |")));
         let mut messages = Vec::new();
         while let Ok(ev) = out_rx.try_recv() {
             if let AppEventKind::MemberMessage(m) = ev.kind {

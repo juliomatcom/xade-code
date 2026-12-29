@@ -4350,3 +4350,475 @@ async fn the_cancel_channel_stops_the_turn_with_a_cancelled_reply() {
     assert_eq!(*agy.deleted.lock().unwrap(), ["fake-session"]);
     assert_eq!(markers_left(&h), 0);
 }
+
+/// What a `SwitchProvider` replied with.
+type Switched = (
+    xade_core::Session,
+    ProviderId,
+    Option<xade_runtime::HandoffNote>,
+);
+
+/// Sends `SwitchProvider` and returns its reply.
+async fn switch(h: &mut Harness, id: SessionId, to: ProviderId) -> Result<Switched, String> {
+    h.tx.send(ManagerCmd::SwitchProvider {
+        session_id: id,
+        provider: to,
+        model_id: "other".into(),
+        effort: Effort::High,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(
+                e.kind,
+                AppEventKind::ProviderSwitched { .. } | AppEventKind::ProviderSwitchFailed { .. }
+            )
+        })
+        .await;
+    match evs.into_iter().last().map(|e| e.kind) {
+        Some(AppEventKind::ProviderSwitched {
+            session,
+            from,
+            handoff,
+        }) => Ok((session, from, handoff)),
+        Some(AppEventKind::ProviderSwitchFailed { error, .. }) => Err(error),
+        _ => unreachable!(),
+    }
+}
+
+fn resumes(p: &FakeProvider) -> Vec<Option<String>> {
+    let spawns = p.spawns.lock().unwrap();
+    spawns.iter().map(|c| c.resume.clone()).collect()
+}
+
+fn answers(p: &FakeProvider, text: &str) {
+    *p.answer.lock().unwrap() = Some(text.into());
+}
+
+async fn stored(h: &Harness, id: SessionId) -> (xade_core::Session, Vec<xade_core::Message>) {
+    xade_runtime::flush(&h.writer).await;
+    h.reader.load_session(id).await.unwrap()
+}
+
+/// A Claude session with one answered turn, then switched to Antigravity.
+async fn switched(
+    dir: &std::path::Path,
+) -> (Harness, Arc<FakeProvider>, Arc<FakeProvider>, SessionId) {
+    let (mut h, claude, agy) = both(dir).await;
+    answers(&claude, "claude says apple");
+    answers(&agy, "agy says pear");
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first question").await;
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    (h, claude, agy, id)
+}
+
+#[tokio::test]
+async fn an_empty_session_changes_provider_without_starting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    let (session, from, handoff) = switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    assert_eq!((session.id, from), (id, ProviderId::Claude));
+    assert_eq!(handoff, None);
+    assert!(agy.spawns.lock().unwrap().is_empty());
+    // Nothing is stored until someone writes in it, and it can change again meanwhile.
+    xade_runtime::flush(&h.writer).await;
+    assert!(h.reader.load_session(id).await.is_err());
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+
+    send(&mut h, id, "hello").await;
+    assert_eq!(agy.prompts(), ["hello"]);
+    assert!(claude.prompts().is_empty());
+    let (row, msgs) = stored(&h, id).await;
+    assert_eq!(row.provider_id, ProviderId::Antigravity);
+    assert_eq!((row.model_id.as_str(), row.effort), ("other", Effort::High));
+    assert_eq!(msgs[0].content_text, "hello");
+}
+
+#[tokio::test]
+async fn a_new_provider_gets_the_whole_history_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy) = both(dir.path()).await;
+    answers(&claude, "claude says apple");
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first question").await;
+    let (session, from, handoff) = switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    assert_eq!(from, ProviderId::Claude);
+    assert_eq!(session.provider_id, ProviderId::Antigravity);
+    assert_eq!(session.provider_session_id, None);
+    let note = handoff.expect("a hand-off");
+    assert_eq!((note.resumed, note.messages), (false, 2));
+    assert!(agy.spawns.lock().unwrap().is_empty(), "nothing starts yet");
+
+    send(&mut h, id, "go on").await;
+    send(&mut h, id, "and on").await;
+    let prompts = agy.prompts();
+    assert!(prompts[0].starts_with("<previous_conversation>"));
+    assert!(prompts[0].contains("[user] first question"));
+    assert!(prompts[0].contains("[claude] claude says apple"));
+    assert!(prompts[0].contains("[tool_result] contents"));
+    assert!(prompts[0].ends_with("\ngo on"));
+    assert_eq!(prompts[1], "and on", "the history goes once");
+
+    // Each message keeps its author, and the hand-off is never stored.
+    let (row, msgs) = stored(&h, id).await;
+    assert_eq!(row.provider_session_id.as_deref(), Some("fake-session"));
+    let (old, new) = msgs.split_at(4);
+    assert!(old
+        .iter()
+        .all(|m| m.provider_id == Some(ProviderId::Claude)));
+    assert!(new.iter().all(|m| m.provider_id.is_none()));
+    assert_eq!(new[0].content_text, "go on");
+}
+
+#[tokio::test]
+async fn going_back_resumes_the_conversation_with_only_what_it_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy, id) = switched(dir.path()).await;
+    send(&mut h, id, "second question").await;
+    let (session, _, handoff) = switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    assert_eq!(session.provider_session_id.as_deref(), Some("fake-session"));
+    let note = handoff.expect("a hand-off");
+    assert_eq!((note.resumed, note.messages), (true, 2));
+
+    send(&mut h, id, "third question").await;
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] second question"), "{last}");
+    assert!(last.contains("[antigravity] agy says pear"), "{last}");
+    assert!(!last.contains("claude says apple"), "{last}");
+    assert!(last.ends_with("\nthird question"), "{last}");
+    assert_eq!(resumes(&claude), [None, Some("fake-session".into())]);
+
+    // And the other way: only Claude's last turn.
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    send(&mut h, id, "fourth question").await;
+    let last = agy.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] third question") && !last.contains("second question"));
+    assert_eq!(resumes(&agy), [None, Some("fake-session".into())]);
+}
+
+#[tokio::test]
+async fn changing_your_mind_before_sending_costs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy, id) = switched(dir.path()).await;
+    let (session, _, handoff) = switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    assert_eq!(session.provider_session_id.as_deref(), Some("fake-session"));
+    assert_eq!(handoff, None);
+    send(&mut h, id, "go on").await;
+    assert_eq!(claude.prompts().last().unwrap(), "go on");
+    assert_eq!(resumes(&claude), [None, Some("fake-session".into())]);
+    assert!(agy.spawns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn passing_through_a_provider_unused_still_hands_over_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Arc::new(FakeProvider::new(ProviderId::Claude));
+    let agy = Arc::new(FakeProvider::new(ProviderId::Antigravity));
+    let codex = Arc::new(FakeProvider::new(ProviderId::Codex));
+    let all = vec![
+        claude.clone() as Arc<dyn AgentProvider>,
+        agy.clone(),
+        codex.clone(),
+    ];
+    let mut h = common::start_with(dir.path(), all).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first question").await;
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    let (_, from, handoff) = switch(&mut h, id, ProviderId::Codex).await.unwrap();
+    assert_eq!(from, ProviderId::Antigravity);
+    assert_eq!(handoff.expect("a hand-off").messages, 2);
+    send(&mut h, id, "go on").await;
+    let first = codex.prompts()[0].clone();
+    assert!(first.contains("[user] first question"), "{first}");
+    assert!(first.contains("[claude] pong"), "{first}");
+}
+
+#[tokio::test]
+async fn a_pending_hand_off_survives_closing_until_the_provider_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _claude, agy, id) = switched(dir.path()).await;
+    // Closed right after the change.
+    close(&mut h, id).await;
+    h.tx.send(ManagerCmd::Open { session_id: id }).unwrap();
+    let evs = h.until_status(5, SessionStatus::Idle).await;
+    assert!(evs.iter().any(
+        |e| matches!(&e.kind, AppEventKind::HandoffPending(n) if !n.resumed && n.messages == 2)
+    ));
+    // Closed after it started but before it said anything.
+    *agy.next_turn.lock().unwrap() = Some(Turn::StartedThenStop);
+    send(&mut h, id, "stopped").await;
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "go on").await;
+    let last = agy.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] first question"), "{last}");
+    assert!(last.contains("[user] stopped"), "{last}");
+    assert_eq!(resumes(&agy), [None, Some("fake-session".into())]);
+    // Answered: a later start owes nothing.
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "done").await;
+    assert_eq!(agy.prompts().last().unwrap(), "done");
+}
+
+#[tokio::test]
+async fn a_slash_command_leaves_the_hand_off_for_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _claude, agy, id) = switched(dir.path()).await;
+    send(&mut h, id, "/status").await;
+    assert_eq!(agy.prompts(), ["/status"]);
+    // Even when the app closes in between, though the provider has a conversation by now.
+    close(&mut h, id).await;
+    open(&mut h, id).await;
+    send(&mut h, id, "go on").await;
+    let last = agy.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] first question"), "{last}");
+}
+
+/// A session back in Claude, whose conversation there is gone, after a turn in Antigravity.
+async fn back_to_a_lost_conversation(
+    dir: &std::path::Path,
+) -> (Harness, Arc<FakeProvider>, SessionId) {
+    let (mut h, claude, _agy, id) = switched(dir).await;
+    send(&mut h, id, "second question").await;
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    (h, claude, id)
+}
+
+#[tokio::test]
+async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_history() {
+    // Dying on the prompt, or before it.
+    for on_spawn in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
+        let counter = if on_spawn {
+            &claude.exit_on_spawn
+        } else {
+            &claude.exit_before_output
+        };
+        counter.store(1, Ordering::SeqCst);
+        h.tx.send(ManagerCmd::Send {
+            message_id: None,
+            session_id: id,
+            text: "third question".into(),
+            delivery: None,
+            context: None,
+        })
+        .unwrap();
+        let evs = h.until_status(5, SessionStatus::Idle).await;
+        assert!(!evs
+            .iter()
+            .any(|e| matches!(e.kind, AppEventKind::Provider(ProviderEvent::Error(_), _))));
+
+        assert_eq!(resumes(&claude), [None, Some("fake-session".into()), None]);
+        let last = claude.prompts().last().cloned().unwrap();
+        assert!(last.contains("[user] first question"), "{last}");
+        assert!(last.contains("[antigravity] agy says pear"), "{last}");
+        assert_eq!(last.matches("<previous_conversation>").count(), 1);
+        assert_eq!(last.matches("third question").count(), 1);
+        let (row, msgs) = stored(&h, id).await;
+        assert_eq!(row.provider_session_id.as_deref(), Some("fake-session-2"));
+        assert_eq!(
+            msgs.iter()
+                .filter(|m| m.content_text == "third question")
+                .count(),
+            1
+        );
+        let conversations = h.reader.conversations(id).await.unwrap();
+        assert_eq!(conversations.handoff_after, None);
+        // The lost one is gone for good, or an import would bring it back.
+        eventually(|| claude.deleted.lock().unwrap().as_slice() == ["fake-session"]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_start_at_all_loses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
+    claude.exit_before_output.store(2, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "third question".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(&e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    let (row, _) = stored(&h, id).await;
+    assert_eq!(row.provider_session_id.as_deref(), Some("fake-session"));
+    assert!(claude.deleted.lock().unwrap().is_empty());
+
+    // Working again: the same conversation, told what it missed.
+    open(&mut h, id).await;
+    send(&mut h, id, "fourth question").await;
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] second question"), "{last}");
+    assert!(last.contains("[user] third question"), "{last}");
+    assert!(!last.contains("first question"), "{last}");
+    assert_eq!(
+        resumes(&claude).last().unwrap().as_deref(),
+        Some("fake-session")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_conversation_keeps_its_instructions_channel_when_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, _agy, id) = switched(dir.path()).await;
+    send(&mut h, id, "second question").await;
+    claude.instructions_supported.store(true, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    // First without the channel, as for any startup failure, then a new conversation.
+    claude.exit_before_output.store(2, Ordering::SeqCst);
+    send(&mut h, id, "third question").await;
+    let seen: Vec<(bool, bool)> = {
+        let spawns = claude.spawns.lock().unwrap();
+        spawns[1..]
+            .iter()
+            .map(|c| (c.resume.is_some(), c.instructions.is_some()))
+            .collect()
+    };
+    assert_eq!(seen, [(true, true), (true, false), (false, true)]);
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.starts_with("<previous_conversation>"), "{last}");
+    assert!(last.ends_with("\nthird question"), "{last}");
+}
+
+#[tokio::test]
+async fn an_import_never_copies_a_conversation_left_in_another_provider() {
+    // Imports skip temp dirs, so the project lives under the target dir.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (mut h, claude, _agy, id) = switched(dir.path()).await;
+    send(&mut h, id, "second question").await;
+    *claude.import.lock().unwrap() = vec![
+        imported("fake-session", &h.cwd, "first question"),
+        imported("someone-elses", &h.cwd, "hi"),
+    ];
+    assert_eq!(import_count(&mut h, 2).await, 1);
+    let index = h.reader.import_index(ProviderId::Claude).await.unwrap();
+    assert_eq!(index["fake-session"].id, id);
+    assert_ne!(index["someone-elses"].id, id);
+}
+
+#[tokio::test]
+async fn deleting_a_session_deletes_its_conversation_in_every_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy, id) = switched(dir.path()).await;
+    send(&mut h, id, "second question").await;
+    h.tx.send(ManagerCmd::DeleteSession { session_id: id })
+        .unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::SessionDeleted { .. }))
+        .await;
+    assert_eq!(claude.deleted.lock().unwrap().as_slice(), ["fake-session"]);
+    assert_eq!(agy.deleted.lock().unwrap().as_slice(), ["fake-session"]);
+}
+
+#[tokio::test]
+async fn a_rewind_erases_only_the_conversations_that_saw_the_erased_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy, id) = switched(dir.path()).await;
+    let second = send_as(&mut h, id, "second question").await;
+    let left = rewind(&mut h, id, second).await.expect("rewound");
+    assert_eq!(left.len(), 4);
+    assert_eq!(agy.deleted.lock().unwrap().as_slice(), ["fake-session"]);
+    assert!(claude.deleted.lock().unwrap().is_empty());
+    // Claude saw nothing of it, so it just goes on.
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    send(&mut h, id, "go on").await;
+    assert_eq!(claude.prompts().last().unwrap(), "go on");
+
+    // Erasing the first turn takes Claude's as well.
+    let first = stored(&h, id).await.1[0].id;
+    rewind(&mut h, id, first).await.expect("rewound");
+    assert_eq!(claude.deleted.lock().unwrap().as_slice(), ["fake-session"]);
+}
+
+#[tokio::test]
+async fn cost_and_instructions_follow_each_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy) = both(dir.path()).await;
+    h.tx.send(ManagerCmd::SetPreamble(Some(NOTE.into())))
+        .unwrap();
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "one").await;
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    send(&mut h, id, "two").await;
+    assert!(agy.prompts()[0].starts_with("[note]\n<previous_conversation>"));
+    switch(&mut h, id, ProviderId::Claude).await.unwrap();
+    send(&mut h, id, "three").await;
+    assert!(!claude.prompts()[1].contains(NOTE), "it has them already");
+    let (row, _) = stored(&h, id).await;
+    // The fake reports the same running total, 0.25, on every turn: once per conversation.
+    assert!(
+        (row.usage.cost_usd - 0.5).abs() < 1e-9,
+        "{}",
+        row.usage.cost_usd
+    );
+}
+
+#[tokio::test]
+async fn a_provider_change_is_refused_where_it_cannot_be_made() {
+    // Imports skip temp dirs, so the project lives under the target dir.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (mut h, claude, _agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first question").await;
+    for to in [ProviderId::Claude, ProviderId::Codex] {
+        assert!(switch(&mut h, id, to).await.is_err(), "{to:?}");
+    }
+    // A turn is running: it goes on undisturbed.
+    *claude.next_turn.lock().unwrap() = Some(Turn::Hold);
+    send_no_wait(&h, id, "slow");
+    h.until_status(5, SessionStatus::Streaming).await;
+    let err = switch(&mut h, id, ProviderId::Antigravity)
+        .await
+        .unwrap_err();
+    assert!(err.contains("Wait"), "{err}");
+    h.tx.send(ManagerCmd::Interrupt { session_id: id }).unwrap();
+    h.until_status(5, SessionStatus::Idle).await;
+    assert_eq!(stored(&h, id).await.0.provider_id, ProviderId::Claude);
+
+    // Imported sessions belong to their CLI.
+    *claude.import.lock().unwrap() = vec![imported("theirs", &h.cwd, "hi")];
+    assert_eq!(import_count(&mut h, 2).await, 1);
+    let index = h.reader.import_index(ProviderId::Claude).await.unwrap();
+    let theirs = index["theirs"].id;
+    assert!(switch(&mut h, theirs, ProviderId::Antigravity)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_session_whose_provider_failed_goes_on_with_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, agy) = both(dir.path()).await;
+    let id = create(&mut h, ProviderId::Claude).await;
+    send(&mut h, id, "first question").await;
+    claude.exit_before_output.store(1, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "out of quota".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(&e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+    send(&mut h, id, "go on").await;
+    let first = agy.prompts()[0].clone();
+    assert!(first.contains("[user] first question"), "{first}");
+    assert!(first.contains("[user] out of quota"), "{first}");
+}
