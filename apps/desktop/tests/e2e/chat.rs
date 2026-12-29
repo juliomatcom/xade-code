@@ -43,8 +43,9 @@ fn the_next_prompt_runs_with_the_model_and_thinking_level_picked_in_one_popup() 
     x.settle();
     x.ui.get_by_role(Role::Slider).focus();
     x.settle();
-    x.press(Modifiers::NONE, Key::ArrowRight);
-    x.press(Modifiers::NONE, Key::ArrowRight);
+    for _ in 0..3 {
+        x.press(Modifiers::NONE, Key::ArrowRight);
+    }
     x.press(Modifiers::NONE, Key::Escape);
     assert!(x.ui.query_by_role(Role::Slider).is_none(), "Esc closes it");
     x.ui.get_by_role_and_label(Role::ComboBox, "Fake thinker \u{b7} High");
@@ -146,8 +147,9 @@ fn the_thinking_level_picked_right_after_a_provider_change_is_used() {
         });
         x.ui.get_by_role(Role::Slider).focus();
         x.settle();
-        x.press(Modifiers::NONE, Key::ArrowRight);
-        x.press(Modifiers::NONE, Key::ArrowRight);
+        for _ in 0..3 {
+            x.press(Modifiers::NONE, Key::ArrowRight);
+        }
         x.press(Modifiers::NONE, Key::Escape);
         x.ui.get_by_role_and_label(Role::ComboBox, "Codex thinker \u{b7} High");
 

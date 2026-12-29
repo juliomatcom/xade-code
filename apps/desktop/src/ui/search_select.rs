@@ -12,7 +12,7 @@ use crate::ui::icons;
 
 /// Maximum height of the scrollable option list inside the popup.
 pub(crate) const MAX_LIST_H: f32 = 340.0;
-pub(crate) const ROW_H: f32 = 25.0;
+const ROW_H: f32 = 25.0;
 const ICON_SIZE: f32 = 14.0;
 
 /// One selectable entry in a [`SearchSelect`] popup.
@@ -293,7 +293,6 @@ impl<'a> SearchSelect<'a> {
                                             if option_row(
                                                 ui,
                                                 opt.label,
-                                                None,
                                                 opt.tooltip,
                                                 is_current,
                                                 is_hi,
@@ -312,7 +311,6 @@ impl<'a> SearchSelect<'a> {
                                             if option_row(
                                                 ui,
                                                 &label,
-                                                None,
                                                 None,
                                                 false,
                                                 is_hi,
@@ -437,12 +435,9 @@ pub(crate) fn take_list_keys(
     })
 }
 
-/// One row of a popup list, with an optional muted `detail` at its right end; returns whether it
-/// was clicked.
-pub(crate) fn option_row(
+fn option_row(
     ui: &mut egui::Ui,
     label: &str,
-    detail: Option<&str>,
     tooltip: Option<&str>,
     selected: bool,
     highlighted: bool,
@@ -450,10 +445,7 @@ pub(crate) fn option_row(
 ) -> bool {
     let width = ui.available_width();
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
-    resp.widget_info(|| {
-        let name = detail.map_or_else(|| label.to_string(), |d| format!("{label}, {d}"));
-        WidgetInfo::selected(Role::Button, true, selected, name)
-    });
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     if let Some(tip) = tooltip {
         resp = resp.on_hover_text(tip);
     }
@@ -467,19 +459,8 @@ pub(crate) fn option_row(
     if fill != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
     }
-    let mut inner = rect.shrink2(vec2(6.0, 0.0));
-    if let Some(detail) = detail {
-        let at = ui.painter().text(
-            inner.right_center(),
-            Align2::RIGHT_CENTER,
-            detail,
-            TextStyle::Small.resolve(ui.style()),
-            theme::text_muted(),
-        );
-        inner.max.x = at.left() - 8.0;
-    }
     let inner = egui::UiBuilder::new()
-        .max_rect(inner)
+        .max_rect(rect.shrink2(vec2(6.0, 0.0)))
         .layout(Layout::left_to_right(Align::Center));
     ui.scope_builder(inner, |ui| {
         let mut text = RichText::new(label).color(theme::text());

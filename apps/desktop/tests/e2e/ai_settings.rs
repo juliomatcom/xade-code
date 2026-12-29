@@ -73,6 +73,53 @@ fn config_slash_command_previews_live_and_saves_to_settings() {
     });
 }
 
+/// The panel has the session's model button: another provider's model and its thinking level are
+/// picked in one popup, name what answers, and answer the next request.
+#[test]
+fn the_panel_picks_provider_model_and_level_in_one_popup() {
+    let mut x = Xade::start_with_codex([1280.0, 900.0]);
+    open_config(&mut x, None);
+    // The session's own button is behind the panel.
+    x.ui.get_all_by_role_and_label(Role::ComboBox, "Fake model")
+        .last()
+        .expect("the panel's model button")
+        .click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, "Fake Codex")
+        .click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, "Codex thinker")
+        .click();
+    x.settle();
+    x.ui.get_by_role(Role::Slider).focus();
+    x.settle();
+    for _ in 0..4 {
+        x.press(Modifiers::NONE, Key::ArrowRight);
+    }
+    x.press(Modifiers::NONE, Key::Escape);
+    x.ui.get_by_role_and_label(Role::ComboBox, "Codex thinker \u{b7} X-High");
+    assert!(
+        x.ui.query_all_by_label(ai().ai_title).next().is_some(),
+        "Esc closed the popup, not the panel"
+    );
+
+    x.ui.get_all_by_role(Role::MultilineTextInput)
+        .last()
+        .expect("the panel's message box")
+        .click();
+    x.settle();
+    x.type_text("make the text larger");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.wait_for("the model's settings reply", |ui| {
+        ui.query_by_label("Made the text larger.").is_some()
+    });
+    let last = x.spawned_with_model.lock().unwrap().last().cloned();
+    assert_eq!(
+        last,
+        Some(("codex-thinker".into(), xade_core::Effort::XHigh))
+    );
+}
+
 #[test]
 fn gear_right_click_opens_the_panel() {
     let mut x = Xade::start_with_settings([1280.0, 800.0], "{}");

@@ -1,16 +1,15 @@
 //! The floating Configure with AI panel, laid out like a session: transcript, message box, then
-//! the provider and model pickers with the Undo, Discard and Save icons.
+//! the session's model and thinking button with the Undo, Discard and Save icons.
 
 use egui::{RichText, Stroke};
 use xade_core::{Effort, ProviderId};
 
 use crate::app::ai_settings::AiSettingsErrorKind;
 use crate::app::App;
-use crate::chat::composer::{self, effort_choices, effort_label};
+use crate::chat::composer::{self, effort_choices, reconcile_effort, Choice, ModelPicker, Pick};
 use crate::settings::ai;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
-use crate::windows::multi::modal::with_provider_icon;
 
 const WIDTH: f32 = 540.0;
 const MAX_HEIGHT: f32 = 680.0;
@@ -28,14 +27,6 @@ struct Actions {
     save: bool,
     close: bool,
     open_url: Option<String>,
-}
-
-struct Pick {
-    id: ProviderId,
-    name: &'static str,
-    models: Vec<xade_core::ModelOption>,
-    fallback: Vec<Effort>,
-    default_model: String,
 }
 
 fn take_plain_enter(input: &mut egui::InputState) -> bool {
@@ -274,18 +265,17 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
     let mut model_id = state.model_id.clone();
     let mut effort = state.effort;
 
-    let picks: Vec<Pick> = app
+    let agents: Vec<(Choice, Vec<Effort>)> = app
         .visible_providers()
         .into_iter()
         .filter_map(|id| {
             let p = app.provider(id)?;
-            Some(Pick {
-                id,
+            let choice = Choice {
+                provider: id,
                 name: p.display_name(),
                 models: p.models(),
-                fallback: p.effort_levels(),
-                default_model: p.default_model(),
-            })
+            };
+            Some((choice, p.effort_levels()))
         })
         .collect();
     let provider_names: Vec<(ProviderId, &'static str)> = app
@@ -302,7 +292,6 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
     let disk_error = app.disk_config_error.clone();
     let t = &crate::i18n::t().settings;
     let app_t = &crate::i18n::t().app;
-    let chat_t = &crate::i18n::t().chat;
 
     let area = ctx.content_rect();
     // Above the status bar, whose height is about 24 pt including its bottom margin.
@@ -496,104 +485,51 @@ pub fn show(app: &mut App, ctx: &egui::Context, modal_open: bool) {
             let can_change = has_active && !saving;
             let can_save = has_active && !saving && !running && disk_error.is_none();
             ui.horizontal(|ui| {
-                let actions_width = 3.0 * (ICON_BUTTON + ui.spacing().item_spacing.x) + 8.0;
                 ui.add_enabled_ui(!running && !saving, |ui| {
-                    egui::ComboBox::from_id_salt("ai_settings_provider")
-                        .selected_text(with_provider_icon(
-                            ui.ctx(),
-                            provider,
-                            provider_name(provider),
-                        ))
-                        .width(130.0)
-                        .truncate()
-                        .show_ui(ui, |ui| {
-                            for pick in &picks {
-                                if ui
-                                    .selectable_label(
-                                        provider == pick.id,
-                                        with_provider_icon(ui.ctx(), pick.id, pick.name),
-                                    )
-                                    .clicked()
-                                    && provider != pick.id
-                                {
-                                    provider = pick.id;
-                                    let (model, level) =
-                                        crate::app::dialogs::review::initial_choice(
-                                            &pick.models,
-                                            &pick.fallback,
-                                            pick.default_model.clone(),
-                                            None,
-                                        );
-                                    model_id = model;
-                                    effort = level;
-                                    picker_changed = true;
-                                }
-                            }
-                        });
-                    let current = picks.iter().find(|pick| pick.id == provider);
-                    let models = current.map_or(&[][..], |pick| pick.models.as_slice());
-                    let fallback = current.map_or(&[][..], |pick| pick.fallback.as_slice());
-                    let has_models = !models.is_empty();
-                    let show_effort = effort_choices(models, &model_id, fallback)
-                        .iter()
-                        .any(|level| *level != Effort::Default);
-                    if has_models {
-                        let spacing = ui.spacing().item_spacing.x;
-                        let effort_width = 110.0;
-                        let reserved = if show_effort {
-                            effort_width + spacing
-                        } else {
-                            0.0
-                        };
-                        let model_width =
-                            (ui.available_width() - reserved - actions_width).clamp(60.0, 180.0);
-                        let options: Vec<crate::ui::search_select::SearchOption<'_>> = models
-                            .iter()
-                            .map(|m| crate::ui::search_select::SearchOption {
-                                id: &m.id,
-                                label: &m.label,
-                                tooltip: None,
-                            })
-                            .collect();
-                        let changed = crate::ui::search_select::SearchSelect {
-                            id: ui.make_persistent_id("ai_settings_model"),
-                            placeholder: "",
-                            search_hint: chat_t.model_search_hint,
-                            empty_text: chat_t.model_search_empty,
-                            hover_text: Some(t.ai_model_hint),
-                            width: model_width,
-                            max_width: None,
-                            popup_width: 260.0,
-                            allow_custom: false,
-                            monospace: false,
-                            icon: None,
-                        }
-                        .show_options(ui, &options, &mut model_id, |_| false);
-                        if changed {
-                            if !effort_choices(models, &model_id, fallback).contains(&effort) {
-                                effort = Effort::Default;
-                            }
-                            picker_changed = true;
-                        }
+                    ui.spacing_mut().interact_size.y = ICON_BUTTON;
+                    let of = |id| {
+                        let found = agents.iter().find(|(c, _)| c.provider == id);
+                        found.map_or((&[][..], &[][..]), |(c, levels)| {
+                            (&c.models[..], &levels[..])
+                        })
+                    };
+                    let (models, levels) = of(provider);
+                    let efforts = effort_choices(models, &model_id, levels);
+                    let choices = || agents.iter().map(|(c, _)| c.clone()).collect();
+                    let pick = ModelPicker {
+                        id: ui.make_persistent_id("ai_settings_model"),
+                        provider,
+                        provider_name: provider_name(provider),
+                        models,
+                        model_id: &model_id,
+                        effort,
+                        efforts: &efforts,
+                        model_locked: false,
+                        choices: &choices,
+                        switch_blocked: None,
+                        switching: running || saving,
+                        tip: t.ai_model_hint,
                     }
-                    let efforts = effort_choices(models, &model_id, fallback);
-                    if efforts.iter().any(|level| *level != Effort::Default) {
-                        egui::ComboBox::from_id_salt("ai_settings_effort")
-                            .selected_text(effort_label(effort))
-                            .width(110.0)
-                            .truncate()
-                            .show_ui(ui, |ui| {
-                                for level in &efforts {
-                                    if ui
-                                        .selectable_label(effort == *level, effort_label(*level))
-                                        .clicked()
-                                        && effort != *level
-                                    {
-                                        effort = *level;
-                                        picker_changed = true;
-                                    }
-                                }
-                            });
+                    .show(ui);
+                    let picked = match pick {
+                        Some(Pick::Model(model)) => Some((provider, model)),
+                        Some(Pick::Switch { provider, model_id }) => Some((provider, model_id)),
+                        Some(Pick::Effort(level)) => {
+                            effort = level;
+                            picker_changed = true;
+                            None
+                        }
+                        Some(Pick::ManageLocal) => {
+                            crate::agents::local_models::request_open(ui.ctx());
+                            None
+                        }
+                        None => None,
+                    };
+                    if let Some((to, model)) = picked {
+                        let (models, levels) = of(to);
+                        effort = reconcile_effort(effort, &effort_choices(models, &model, levels));
+                        (provider, model_id) = (to, model);
+                        picker_changed = true;
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

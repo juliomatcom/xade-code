@@ -1,9 +1,9 @@
-//! The composer's one control for what answers: a button with the agent, model and thinking level
-//! that opens the providers, their searchable models and a thinking slider.
+//! The one control for what answers: a button with the agent, model and thinking level that opens
+//! the providers, their searchable models and a thinking slider.
 
 use egui::{
-    pos2, vec2, CornerRadius, Frame, Id, Margin, Order, Rect, RichText, Role, Sense, Stroke,
-    TextEdit, TextStyle, WidgetInfo,
+    pos2, vec2, Align, Align2, CornerRadius, Frame, Id, Layout, Margin, Order, Rect, RichText,
+    Role, Sense, Stroke, TextEdit, TextStyle, WidgetInfo,
 };
 use xade_core::{Effort, ModelOption, ProviderId};
 
@@ -12,8 +12,8 @@ use crate::chat::conversation;
 use crate::settings::theme;
 use crate::ui::icons;
 use crate::ui::search_select::{
-    filter_option_indices, option_row, paint_trigger, popup_pos, take_list_keys, ListKey,
-    SearchOption, MAX_LIST_H, ROW_H,
+    filter_option_indices, paint_trigger, popup_pos, take_list_keys, ListKey, SearchOption,
+    MAX_LIST_H,
 };
 
 /// Side of the CLI mark inside the button.
@@ -22,24 +22,33 @@ const MARK: f32 = 16.0;
 const MAX_MODEL_W: f32 = 180.0;
 /// Room left and right of the button's content, and between its parts.
 const PAD: f32 = 8.0;
-const CARET_W: f32 = 14.0;
+const CARET_W: f32 = 18.0;
+/// Gap between the model's name and its level in the button.
+const LEVEL_GAP: f32 = 6.0;
 /// Popup width limits: it fits its longest model between them.
 const MIN_POPUP_W: f32 = 260.0;
 const MAX_POPUP_W: f32 = 340.0;
-/// Room for the level's name beside the slider, so the slider does not move with it.
-const LEVEL_W: f32 = 64.0;
+/// Height of a model's row, of the search field over them and of the thinking level under them.
+const ROW_H: f32 = 32.0;
+const SEARCH_H: f32 = 38.0;
+const LEVEL_H: f32 = 44.0;
+/// Room around the rail, the list and what they hold.
+const INSET: f32 = 6.0;
+/// The slider's rail and handle.
+const LEVEL_RAIL_H: f32 = 14.0;
+const HANDLE_H: f32 = 24.0;
 /// Side of a provider's button in the rail, and of the mark inside it.
-const RAIL_BUTTON: f32 = 30.0;
+const RAIL_BUTTON: f32 = 32.0;
 const RAIL_MARK: f32 = 18.0;
 /// Gap between the rail's buttons.
 const RAIL_GAP: f32 = 2.0;
 /// Tallest list beside the rail. Its height is the same for every provider, so the rail stays
 /// under the pointer.
-const MAX_RAIL_LIST_H: f32 = 260.0;
+const MAX_RAIL_LIST_H: f32 = 7.0 * ROW_H;
 
 /// What the user picked this frame.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Pick {
+pub(crate) enum Pick {
     Model(String),
     Effort(Effort),
     /// A model of another provider: the session goes on there.
@@ -52,13 +61,14 @@ pub(super) enum Pick {
 }
 
 /// A provider in the popup's rail.
-pub(super) struct Choice {
+#[derive(Clone)]
+pub(crate) struct Choice {
     pub provider: ProviderId,
     pub name: &'static str,
     pub models: Vec<ModelOption>,
 }
 
-pub(super) struct ModelPicker<'a> {
+pub(crate) struct ModelPicker<'a> {
     pub id: Id,
     pub provider: ProviderId,
     pub provider_name: &'static str,
@@ -73,8 +83,10 @@ pub(super) struct ModelPicker<'a> {
     pub choices: &'a dyn Fn() -> Vec<Choice>,
     /// Why the session cannot move to another provider now.
     pub switch_blocked: Option<&'static str>,
-    /// The session is moving to `provider`: nothing can be picked until it has.
+    /// The session is moving to `provider`, or is busy with it: nothing can be picked until then.
     pub switching: bool,
+    /// Hover text of the button, after the provider's name.
+    pub tip: &'static str,
 }
 
 #[derive(Clone, Default)]
@@ -92,14 +104,6 @@ struct State {
     dragging: Option<usize>,
 }
 
-/// The button's text after the model: the level, unless it is the model's own default.
-fn level_suffix(effort: Effort) -> String {
-    match effort {
-        Effort::Default => String::new(),
-        e => format!(" \u{b7} {}", effort_label(e)),
-    }
-}
-
 /// Hover text for a model row; `None` when the provider gives no description, so egui does not
 /// paint an empty tooltip box.
 fn model_tooltip(m: &ModelOption) -> Option<&str> {
@@ -108,7 +112,7 @@ fn model_tooltip(m: &ModelOption) -> Option<&str> {
 }
 
 impl ModelPicker<'_> {
-    pub(super) fn show(self, ui: &mut egui::Ui) -> Option<Pick> {
+    pub(crate) fn show(self, ui: &mut egui::Ui) -> Option<Pick> {
         let state_id = self.id.with("state");
         let mut state: State = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
         let trigger = self.trigger(ui, state.open);
@@ -137,22 +141,33 @@ impl ModelPicker<'_> {
         !self.model_locked || self.efforts.len() > 1
     }
 
+    /// The thinking level the button names beside the model; `None` when the model has none.
+    fn level(&self) -> Option<&'static str> {
+        let known = self.efforts.len() > 1 || self.effort != Effort::Default;
+        known.then(|| effort_label(self.effort))
+    }
+
     fn trigger(&self, ui: &mut egui::Ui, open: bool) -> egui::Response {
-        let t = &crate::i18n::t().chat;
         let model = self
             .models
             .iter()
             .find(|m| m.id == self.model_id)
             .map_or(self.model_id, |m| m.label.as_str());
-        let level = level_suffix(self.effort);
-        let label = format!("{model}{level}");
+        let level = self.level();
+        let label = match level {
+            Some(level) => format!("{model} \u{b7} {level}"),
+            None => model.to_string(),
+        };
         let font = TextStyle::Button.resolve(ui.style());
         let mut job =
             egui::text::LayoutJob::simple_singleline(model.into(), font.clone(), theme::text());
         job.wrap = egui::text::TextWrapping::truncate_at_width(MAX_MODEL_W);
         let model = ui.painter().layout_job(job);
-        let level = ui.painter().layout_no_wrap(level, font, theme::text());
-        let text_w = model.size().x + level.size().x;
+        let level = level.map(|level| {
+            let text = level.to_string();
+            ui.painter().layout_no_wrap(text, font, theme::text_muted())
+        });
+        let text_w = model.size().x + level.as_ref().map_or(0.0, |l| LEVEL_GAP + l.size().x);
         let mark = conversation::cli_symbol(ui.ctx(), self.provider);
         let mark_w = mark.as_ref().map_or(0.0, |_| MARK + PAD - 2.0);
         let (caret_w, sense) = if self.has_choice() {
@@ -177,9 +192,11 @@ impl ModelPicker<'_> {
                 rect.left() + PAD + mark_w,
                 rect.center().y - model.size().y / 2.0,
             );
-            let level_at = text_at + vec2(model.size().x, 0.0);
+            let level_at = text_at + vec2(model.size().x + LEVEL_GAP, 0.0);
             ui.painter().galley(text_at, model, theme::text());
-            ui.painter().galley(level_at, level, theme::text());
+            if let Some(level) = level {
+                ui.painter().galley(level_at, level, theme::text_muted());
+            }
             if self.has_choice() {
                 ui.painter().text(
                     pos2(rect.right() - PAD, rect.center().y),
@@ -193,7 +210,7 @@ impl ModelPicker<'_> {
         if open {
             return resp;
         }
-        resp.on_hover_text(format!("{}: {}", self.provider_name, t.model_picker_tip))
+        resp.on_hover_text(format!("{}: {}", self.provider_name, self.tip))
     }
 
     /// The rail's providers: the session's own is always one, and the only one while its model is
@@ -229,9 +246,9 @@ impl ModelPicker<'_> {
             })
             .fold(0.0, f32::max);
         let width = if choices.len() > 1 {
-            MAX_POPUP_W + RAIL_BUTTON
+            MAX_POPUP_W + RAIL_BUTTON + 2.0 * INSET
         } else {
-            (longest + 38.0).ceil().clamp(MIN_POPUP_W, MAX_POPUP_W)
+            (longest + 60.0).ceil().clamp(MIN_POPUP_W, MAX_POPUP_W)
         };
         let screen = ui.ctx().content_rect();
         let mut pick = None;
@@ -248,9 +265,9 @@ impl ModelPicker<'_> {
                     .fill(theme::bg_raised())
                     .stroke(Stroke::new(1.0, theme::border_strong()))
                     .corner_radius(CornerRadius::ZERO)
-                    .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_width(width - 12.0);
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         if self.switching {
                             ui.disable();
                         }
@@ -288,12 +305,25 @@ impl ModelPicker<'_> {
     /// picks and closes.
     fn model_list(&self, ui: &mut egui::Ui, choices: &[Choice], state: &mut State) -> Option<Pick> {
         let t = &crate::i18n::t().chat;
-        let edit = ui.add(
-            TextEdit::singleline(&mut state.query)
-                .id(self.id.with("query"))
-                .hint_text(t.model_search_hint)
-                .desired_width(f32::INFINITY),
-        );
+        let edit = Frame::new()
+            .inner_margin(Margin::symmetric(12, 0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_height(SEARCH_H);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new(icons::SEARCH).color(theme::text_muted()));
+                    ui.add(
+                        TextEdit::singleline(&mut state.query)
+                            .id(self.id.with("query"))
+                            .hint_text(t.model_search_hint)
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .inner
+            })
+            .inner;
+        rule(ui);
         if std::mem::take(&mut state.focus_search) {
             edit.request_focus();
         }
@@ -332,16 +362,13 @@ impl ModelPicker<'_> {
             }
             None => {}
         }
-        ui.add_space(4.0);
         let manage = viewed == ProviderId::Local;
         let list = egui::ScrollArea::vertical().id_salt(self.id.with(("scroll", viewed)));
         let list = if rail {
             let rail_h = choices.len() as f32 * (RAIL_BUTTON + RAIL_GAP) - RAIL_GAP;
             let most = choices.iter().map(|c| c.models.len()).max().unwrap_or(0);
-            let height = (most as f32 * (ROW_H + 1.0))
-                .min(MAX_RAIL_LIST_H)
-                .max(rail_h);
-            let footer = if manage { ROW_H + 8.0 } else { 0.0 };
+            let height = (most as f32 * ROW_H).min(MAX_RAIL_LIST_H).max(rail_h);
+            let footer = if manage { ROW_H + 1.0 } else { 0.0 };
             list.max_height(height - footer).auto_shrink([false, false])
         } else {
             list.max_height(MAX_LIST_H).auto_shrink([false, true])
@@ -350,36 +377,59 @@ impl ModelPicker<'_> {
         ui.horizontal_top(|ui| {
             // Results are of every provider: a mark beside a row would look like that row's own.
             if rail && !searching {
-                self.rail(ui, choices, state);
+                let column = Frame::new().inner_margin(Margin::same(INSET as i8));
+                let column = column.show(ui, |ui| self.rail(ui, choices, state));
+                let x = column.response.rect.right();
+                ui.painter().vline(
+                    x,
+                    column.response.rect.y_range(),
+                    Stroke::new(1.0, theme::border()),
+                );
             }
-            ui.vertical(|ui| {
-                list.show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    if shown.is_empty() {
-                        ui.label(
-                            RichText::new(t.model_search_empty)
-                                .small()
-                                .color(theme::text_muted()),
-                        );
-                    }
-                    for (pos, &i) in shown.iter().enumerate() {
-                        let (choice, o) = (listed[i].0, options[i]);
-                        let detail = (rail && searching).then_some(choice.name);
-                        let current = choice.provider == self.provider && o.id == self.model_id;
-                        let highlighted = pos == state.highlight;
-                        if option_row(ui, o.label, detail, o.tooltip, current, highlighted, false) {
-                            state.highlight = pos;
-                            chosen = Some(listed[i]);
+            Frame::new()
+                .inner_margin(Margin::same(INSET as i8))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        list.show(ui, |ui| {
+                            if shown.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(t.model_search_empty)
+                                        .small()
+                                        .color(theme::text_muted()),
+                                );
+                            }
+                            for (pos, &i) in shown.iter().enumerate() {
+                                let (choice, o) = (listed[i].0, options[i]);
+                                let row = Row {
+                                    label: o.label,
+                                    detail: (rail && searching).then_some(choice.name),
+                                    current: choice.provider == self.provider
+                                        && o.id == self.model_id,
+                                    highlighted: pos == state.highlight,
+                                };
+                                let mut resp = row.show(ui);
+                                if let Some(tip) = o.tooltip {
+                                    resp = resp.on_hover_text(tip);
+                                }
+                                if resp.clicked() {
+                                    state.highlight = pos;
+                                    chosen = Some(listed[i]);
+                                }
+                            }
+                        });
+                        if manage {
+                            rule(ui);
+                            let row = Row {
+                                label: t.composer_manage_local,
+                                detail: None,
+                                current: false,
+                                highlighted: false,
+                            };
+                            manage_clicked = row.show(ui).clicked();
                         }
-                    }
+                    });
                 });
-                if manage {
-                    ui.separator();
-                    manage_clicked = ui
-                        .selectable_label(false, t.composer_manage_local)
-                        .clicked();
-                }
-            });
         });
         if manage_clicked {
             state.open = false;
@@ -421,14 +471,9 @@ impl ModelPicker<'_> {
                 resp.widget_info(|| {
                     WidgetInfo::selected(Role::Button, blocked.is_none(), shown, c.name)
                 });
-                let hot = blocked.is_none() && (resp.hovered() || resp.has_focus());
-                if shown || hot {
-                    let fill = if shown {
-                        theme::bg_selected()
-                    } else {
-                        theme::bg_hover()
-                    };
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+                if shown || blocked.is_none() && (resp.hovered() || resp.has_focus()) {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::ZERO, theme::bg_hover());
                 }
                 ui.scope(|ui| {
                     if blocked.is_some() {
@@ -464,7 +509,7 @@ impl ModelPicker<'_> {
             return None;
         }
         if !self.model_locked {
-            ui.separator();
+            rule(ui);
         }
         let last = self.efforts.len() - 1;
         let current = self
@@ -473,59 +518,144 @@ impl ModelPicker<'_> {
             .position(|e| *e == self.effort)
             .unwrap_or(0);
         let mut stop = state.dragging.unwrap_or(current).min(last);
-        ui.horizontal(|ui| {
-            let height = ui.spacing().interact_size.y;
-            let (name_rect, name) = ui.allocate_exact_size(vec2(LEVEL_W, height), Sense::hover());
-            ui.spacing_mut().slider_width = ui.available_width();
-            // The app's sliders have an accent rail; here only the part up to the level is.
-            ui.visuals_mut().widgets.inactive.bg_fill = theme::border();
-            let slider = ui
-                .add(egui::Slider::new(&mut stop, 0..=last).show_value(false))
-                .labelled_by(name.id);
-            self.stops(ui, slider.rect, stop, last);
-            let level = effort_label(self.efforts[stop]);
-            name.widget_info(|| {
-                let tip = crate::i18n::t().chat.composer_thinking_tip;
-                WidgetInfo::labeled(Role::Label, true, format!("{tip}: {level}"))
-            });
-            ui.painter().text(
-                pos2(name_rect.left() + 6.0, name_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                level,
-                TextStyle::Button.resolve(ui.style()),
-                theme::text(),
-            );
-            state.dragging = slider.dragged().then_some(stop);
-            let done = slider.drag_stopped() || (slider.changed() && !slider.dragged());
-            (done && stop != current).then(|| self.efforts[stop])
+        // The slider does not move with the level: its name takes the room of the longest one.
+        let font = TextStyle::Button.resolve(ui.style());
+        let name = |e: Effort| {
+            let text = effort_label(e).to_string();
+            ui.painter()
+                .layout_no_wrap(text, font.clone(), theme::text())
+        };
+        let names: Vec<_> = self.efforts.iter().map(|e| name(*e)).collect();
+        let name_w = names.iter().map(|n| n.size().x).fold(0.0, f32::max).ceil();
+        let row = Frame::new().inner_margin(Margin::symmetric(12, 0));
+        row.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_height(LEVEL_H);
+                let (at, name) = ui.allocate_exact_size(vec2(name_w, HANDLE_H), Sense::hover());
+                name.widget_info(|| {
+                    let tip = crate::i18n::t().chat.composer_thinking_tip;
+                    let level = effort_label(self.efforts[stop]);
+                    WidgetInfo::labeled(Role::Label, true, format!("{tip}: {level}"))
+                });
+                ui.add_space(14.0);
+                ui.spacing_mut().interact_size.y = HANDLE_H;
+                ui.spacing_mut().slider_width = ui.available_width();
+                let slider = ui
+                    .add(egui::Slider::new(&mut stop, 0..=last).show_value(false))
+                    .labelled_by(name.id);
+                paint_level(ui, &slider, stop, last);
+                let shown = names[stop].clone();
+                let y = at.center().y - shown.size().y / 2.0;
+                ui.painter()
+                    .galley(pos2(at.left(), y), shown, theme::text());
+                state.dragging = slider.dragged().then_some(stop);
+                let done = slider.drag_stopped() || (slider.changed() && !slider.dragged());
+                (done && stop != current).then(|| self.efforts[stop])
+            })
+            .inner
         })
         .inner
     }
+}
 
-    /// Fills the slider's rail up to its handle and puts a dot at every other level.
-    fn stops(&self, ui: &egui::Ui, slider: Rect, at: usize, last: usize) {
-        // egui keeps the handle this far from the rail's ends, and draws it 3/4 as wide.
-        let inset = slider.height() / 2.5;
-        let (left, right) = (slider.left() + inset, slider.right() - inset);
-        let x = |i: usize| egui::lerp(left..=right, i as f32 / last as f32);
-        let y = slider.center().y;
-        let half = ui.spacing().slider_rail_height / 2.0;
-        let filled = Rect::from_min_max(
-            pos2(slider.left(), y - half),
-            pos2(x(at) - inset * 0.75, y + half),
-        );
-        if at > 0 {
-            ui.painter().rect_filled(filled, half, theme::accent());
-        }
-        for i in (0..=last).filter(|i| *i != at) {
-            let color = if i < at {
-                theme::bg_raised()
-            } else {
-                theme::text_muted()
+/// A line across the popup, between its parts.
+fn rule(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, theme::border());
+}
+
+/// A model in the popup's list.
+struct Row<'a> {
+    label: &'a str,
+    /// Muted text at the right end.
+    detail: Option<&'a str>,
+    /// The model in use: it has a check mark.
+    current: bool,
+    highlighted: bool,
+}
+
+impl Row<'_> {
+    fn show(self, ui: &mut egui::Ui) -> egui::Response {
+        let size = vec2(ui.available_width(), ROW_H);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        resp.widget_info(|| {
+            let name = match self.detail {
+                Some(detail) => format!("{}, {detail}", self.label),
+                None => self.label.to_string(),
             };
-            ui.painter().circle_filled(pos2(x(i), y), 1.5, color);
+            WidgetInfo::selected(Role::Button, true, self.current, name)
+        });
+        if self.highlighted || resp.hovered() || resp.has_focus() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, theme::bg_hover());
         }
+        let mut inner = rect.shrink2(vec2(10.0, 0.0));
+        let mut at_end = |text: &str, style: TextStyle, color| {
+            let font = style.resolve(ui.style());
+            let painted = ui.painter().text(
+                inner.right_center(),
+                Align2::RIGHT_CENTER,
+                text,
+                font,
+                color,
+            );
+            inner.max.x = painted.left() - 8.0;
+        };
+        if self.current {
+            at_end(icons::APPROVE, TextStyle::Button, theme::accent());
+        }
+        if let Some(detail) = self.detail {
+            at_end(detail, TextStyle::Small, theme::text_muted());
+        }
+        let inner = egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center));
+        ui.scope_builder(inner, |ui| {
+            let label = RichText::new(self.label).color(theme::text());
+            ui.add(egui::Label::new(label).truncate().selectable(false));
+        });
+        resp
     }
+}
+
+/// Paints the thinking slider over egui's own: a thick rail filled up to a round handle, with a
+/// dot at every level.
+fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize) {
+    let (rect, painter) = (slider.rect, ui.painter());
+    // egui keeps the handle this far from the rail's ends.
+    let inset = rect.height() / 2.5;
+    let (left, right) = (rect.left() + inset, rect.right() - inset);
+    let y = rect.center().y;
+    let x = |i: usize| egui::lerp(left..=right, i as f32 / last as f32);
+    let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), LEVEL_RAIL_H));
+    let round = LEVEL_RAIL_H / 2.0;
+    painter.rect_filled(rect, CornerRadius::ZERO, theme::bg_raised());
+    painter.rect_filled(rail, round, theme::border());
+    if at > 0 {
+        let filled = rail.with_max_x(x(at));
+        painter.rect_filled(filled, round, theme::accent_fill());
+    }
+    for i in (0..=last).filter(|i| *i != at) {
+        let color = if i < at {
+            theme::on_accent()
+        } else {
+            theme::text_muted()
+        };
+        painter.circle_filled(pos2(x(i), y), 2.0, color);
+    }
+    let hot = slider.hovered() || slider.dragged() || slider.has_focus();
+    let edge = if hot || at > 0 {
+        theme::accent()
+    } else {
+        theme::border_strong()
+    };
+    painter.circle(
+        pos2(x(at), y),
+        rect.height() / 2.0 - 1.0,
+        theme::bg_window(),
+        Stroke::new(if hot { 2.0 } else { 1.0 }, edge),
+    );
 }
 
 #[cfg(test)]
@@ -546,6 +676,15 @@ mod tests {
         switching: bool,
         picks: Vec<Pick>,
     }
+
+    /// What Claude's models take.
+    const LEVELS: [Effort; 5] = [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
 
     fn model(id: &str, label: &str, effort_levels: Vec<Effort>) -> ModelOption {
         ModelOption {
@@ -570,7 +709,7 @@ mod tests {
 
     fn harness_with(demo: Demo) -> Harness<'static, Demo> {
         let models = [
-            model("opus", "Opus 5.6", vec![Effort::Low, Effort::High]),
+            model("opus", "Opus 5.6", LEVELS.to_vec()),
             model("haiku", "Haiku 5.5", vec![]),
         ];
         let mut h = Harness::builder()
@@ -608,6 +747,7 @@ mod tests {
                         choices: &choices,
                         switch_blocked: d.blocked,
                         switching: d.switching,
+                        tip: "model and thinking",
                     }
                     .show(ui);
                     match &pick {
@@ -629,9 +769,14 @@ mod tests {
     }
 
     #[test]
-    fn the_button_names_the_level_unless_it_is_the_default() {
-        assert_eq!(level_suffix(Effort::Default), "");
-        assert_eq!(level_suffix(Effort::Medium), " \u{b7} Medium");
+    fn the_button_names_the_model_and_its_level() {
+        let mut h = harness(false);
+        h.get_by_role_and_label(Role::ComboBox, "Opus 5.6 \u{b7} Default");
+        h.state_mut().effort = Effort::XHigh;
+        h.run();
+        h.get_by_role_and_label(Role::ComboBox, "Opus 5.6 \u{b7} X-High");
+        // No levels, no name for one.
+        harness_on("haiku", false).get_by_role_and_label(Role::ComboBox, "Haiku 5.5");
     }
 
     #[test]
@@ -676,13 +821,27 @@ mod tests {
         assert!(h.query_by_role(Role::TextInput).is_none());
     }
 
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     #[test]
     fn a_click_on_the_rail_picks_that_level() {
         let mut h = harness(false);
         open(&mut h);
-        h.get_by_role(Role::Slider).click();
+        let rail = h.get_by_role(Role::Slider).rect();
+        let high = pos2(egui::lerp(rail.x_range(), 0.59), rail.center().y);
+        h.event(egui::Event::PointerMoved(high));
+        h.event(button(high, true));
         h.run();
-        assert_eq!(h.state().picks, [Pick::Effort(Effort::Low)]);
+        h.event(button(high, false));
+        h.run();
+        assert_eq!(h.state().picks, [Pick::Effort(Effort::High)]);
     }
 
     #[test]
@@ -699,14 +858,11 @@ mod tests {
         open(&mut h);
         h.get_by_role(Role::Slider).focus();
         h.run();
-        h.key_press(egui::Key::ArrowRight);
-        h.run();
-        h.key_press(egui::Key::ArrowRight);
-        h.run();
-        assert_eq!(
-            h.state().picks,
-            [Pick::Effort(Effort::Low), Pick::Effort(Effort::High)]
-        );
+        for _ in LEVELS {
+            h.key_press(egui::Key::ArrowRight);
+            h.run();
+        }
+        assert_eq!(h.state().picks, LEVELS.map(Pick::Effort));
     }
 
     #[test]
@@ -714,12 +870,6 @@ mod tests {
         let mut h = harness(false);
         open(&mut h);
         let rail = h.get_by_role(Role::Slider).rect();
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
         let at = |x: f32| pos2(egui::lerp(rail.x_range(), x), rail.center().y);
         h.event(egui::Event::PointerMoved(at(0.05)));
         h.event(button(at(0.05), true));
@@ -731,7 +881,7 @@ mod tests {
         assert!(h.state().picks.is_empty(), "still dragging");
         h.event(button(at(0.95), false));
         h.run();
-        assert_eq!(h.state().picks, [Pick::Effort(Effort::High)]);
+        assert_eq!(h.state().picks, [Pick::Effort(Effort::Max)]);
     }
 
     fn with_codex() -> Demo {

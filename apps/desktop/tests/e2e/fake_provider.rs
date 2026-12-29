@@ -353,7 +353,13 @@ impl AgentProvider for FakeProvider {
                 id: thinker.0.into(),
                 label: thinker.1.into(),
                 description: "Scripted, with thinking levels".into(),
-                effort_levels: vec![Effort::Low, Effort::High],
+                effort_levels: vec![
+                    Effort::Low,
+                    Effort::Medium,
+                    Effort::High,
+                    Effort::XHigh,
+                    Effort::Max,
+                ],
             },
         ]
     }

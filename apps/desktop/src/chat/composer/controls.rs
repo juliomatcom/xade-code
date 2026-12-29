@@ -104,6 +104,7 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             choices: &choices,
             switch_blocked: switch_blocker(vm),
             switching: vm.switching.is_some(),
+            tip: t.model_picker_tip,
         }
         .show(ui);
         match pick {
@@ -303,7 +304,7 @@ pub(crate) fn effort_choices(
 }
 
 /// Keeps `current` when supported, else falls back to `Default`.
-fn reconcile_effort(current: Effort, supported: &[Effort]) -> Effort {
+pub(crate) fn reconcile_effort(current: Effort, supported: &[Effort]) -> Effort {
     if supported.contains(&current) {
         current
     } else {
