@@ -11,6 +11,9 @@ use crate::frames::{
     AssistantBlock, ControlRequest, InFrame, RateWindow, ResultFrame, StreamEvent, UserFrame,
 };
 
+/// How Claude Code (checked with 2.1.358) starts its error for a `--resume` of an unknown id.
+const CONVERSATION_GONE: &str = "No conversation found with session ID";
+
 #[derive(Debug, Default)]
 pub struct Translator {
     /// Set by the command loop when it writes an interrupt; consumed by the next `result`.
@@ -123,6 +126,11 @@ impl Translator {
             InFrame::User(u) => {
                 let parent = u.parent_tool_use_id.clone();
                 wrap(parent, tool_results(u))
+            }
+            // The answer to a `--resume` of a conversation that is gone. The process exits half a
+            // second later, and that exit is the error: a turn did not end here.
+            InFrame::Result(r) if r.errors.iter().any(|e| e.starts_with(CONVERSATION_GONE)) => {
+                vec![]
             }
             InFrame::Result(r) => vec![self.turn_complete(r)],
             InFrame::ControlRequest {
@@ -309,6 +317,23 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_missing_conversation_ends_no_turn_and_any_other_error_does() {
+        let mut t = Translator::default();
+        let failed = |error: &str| {
+            format!(
+                r#"{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["{error}"]}}"#
+            )
+        };
+        let gone =
+            failed("No conversation found with session ID: 00000000-0000-4000-8000-000000000000");
+        assert!(feed(&mut t, &gone).is_empty());
+        assert!(matches!(
+            feed(&mut t, &failed("Overloaded")).as_slice(),
+            [ProviderEvent::TurnComplete { is_error: true, .. }]
+        ));
     }
 
     #[test]

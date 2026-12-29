@@ -231,6 +231,8 @@ fn thread_error(err: &RpcError, resuming: bool) -> String {
     let lower = err.message.to_lowercase();
     if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
         NOT_SIGNED_IN.to_string()
+    } else if resuming && lower.contains("already has an active writer") {
+        xade_core::CONVERSATION_IN_USE.to_string()
     } else if resuming {
         format!("Could not resume the Codex thread: {}", err.message)
     } else {
@@ -1095,5 +1097,13 @@ mod tests {
         };
         assert!(thread_error(&resume, true).starts_with("Could not resume the Codex thread:"));
         assert!(thread_error(&resume, false).starts_with("Codex could not start a thread:"));
+        let open_elsewhere = RpcError {
+            code: -32600,
+            message: "thread abc already has an active writer".into(),
+        };
+        assert_eq!(
+            thread_error(&open_elsewhere, true),
+            xade_core::CONVERSATION_IN_USE
+        );
     }
 }

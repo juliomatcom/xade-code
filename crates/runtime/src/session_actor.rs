@@ -35,6 +35,10 @@ use crate::write_ledger::ledger;
 use crate::{AppEvent, AppEventKind, TtftEvent};
 use xade_proof::{is_edit_tool, is_shell_tool, shell_command};
 
+/// How long a failed first turn waits to see whether the CLI is leaving, when that would mean the
+/// resumed conversation is gone. Codex and Grok take about 0.1 s.
+const LOST_CONVERSATION_EXIT: Duration = Duration::from_secs(1);
+
 /// What a scheduled run's first turn tells the manager, which decides how the run ended.
 pub(crate) enum ScheduledSignal {
     /// A finished assistant text block, whose last `<schedule_status>` tag is the verdict.
@@ -1401,7 +1405,12 @@ impl Actor {
             if !hold {
                 return self.process_event(ev).await;
             }
-            let next = timeout(Duration::from_millis(250), self.handle.events.recv()).await;
+            let wait = if self.can_restart_conversation() {
+                LOST_CONVERSATION_EXIT
+            } else {
+                Duration::from_millis(250)
+            };
+            let next = timeout(wait, self.handle.events.recv()).await;
             match next {
                 Ok(Some(ProviderEvent::Exited { code })) => {
                     // Drop the held error TurnComplete; Exited takes the startup retry path.
@@ -1537,8 +1546,9 @@ impl Actor {
                     }
                 }
                 if self.session.provider_session_id.as_deref() != Some(provider_session_id) {
-                    if let Some(gone) = self.abandoned.take() {
-                        self.replace_conversation(gone);
+                    // The provider keeps the old one: the failure may not have meant it was gone.
+                    if self.abandoned.take().is_some() {
+                        self.write(WriteOp::RestartConversation(self.session.id));
                     }
                     self.session.provider_session_id = Some(provider_session_id.clone());
                     let mut op = self.update();
@@ -1723,6 +1733,9 @@ impl Actor {
                 self.reset_meter();
                 tracing::warn!(session = %self.session.id.0, %msg, "provider error");
                 self.last_error = Some(msg.clone());
+                if msg == xade_core::CONVERSATION_IN_USE {
+                    self.spawn_retry_blocked = true;
+                }
                 if self.can_retry_startup() {
                     self.pending_error_event = Some((msg.clone(), event_at));
                     return true;
@@ -2078,18 +2091,6 @@ impl Actor {
             self.send_prompt(p.context, p.text, p.notice).await;
         }
         Ok(())
-    }
-
-    /// The fresh conversation started: the store forgets `gone`, and so does the provider, or an
-    /// import would bring it back as another session.
-    fn replace_conversation(&self, gone: String) {
-        self.write(WriteOp::RestartConversation(self.session.id));
-        let provider = self.provider.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = provider.delete_session(&gone) {
-                tracing::warn!(error = %e, "could not delete a replaced conversation");
-            }
-        });
     }
 
     /// Asks the child to stop and waits (bounded) for its `Exited`.

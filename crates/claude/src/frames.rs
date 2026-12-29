@@ -145,6 +145,8 @@ pub struct ResultFrame {
     #[serde(default)]
     pub is_error: bool,
     #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
     pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub usage: Option<Usage>,

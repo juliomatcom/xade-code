@@ -23,6 +23,11 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".into())
 }
 
+/// The `ProviderEvent::Error` of a conversation that cannot be resumed only because another app has
+/// it open: it is not lost, so the session never replaces it with a new one.
+pub const CONVERSATION_IN_USE: &str =
+    "This conversation is open in another app or terminal. Close it there, then send your message again.";
+
 /// User-facing error text when a provider child exits without being asked to shut down.
 /// Includes the exit code or Unix signal name/number and any non-empty stderr tail.
 pub fn unexpected_exit_message(

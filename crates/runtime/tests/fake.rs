@@ -53,6 +53,10 @@ struct FakeProvider {
     exit_before_output: Arc<AtomicUsize>,
     /// When set, an exit before output emits an error TurnComplete between Error and Exited.
     exit_with_turn_complete: Arc<AtomicBool>,
+    /// How long the process takes to go after its last words, in milliseconds.
+    exit_takes: Arc<AtomicUsize>,
+    /// What an exit before output says, instead of its own text.
+    exit_says: Arc<Mutex<Option<String>>>,
     /// How many spawns exit immediately before any prompt arrives.
     exit_on_spawn: Arc<AtomicUsize>,
     /// An interrupt of a held turn exits with an error instead of ending the turn.
@@ -125,6 +129,8 @@ impl FakeProvider {
             instructions_write_fails: AtomicBool::new(false),
             exit_before_output: Arc::new(AtomicUsize::new(0)),
             exit_with_turn_complete: Arc::new(AtomicBool::new(false)),
+            exit_takes: Arc::default(),
+            exit_says: Arc::default(),
             exit_on_spawn: Arc::new(AtomicUsize::new(0)),
             exit_on_interrupt: Arc::new(AtomicBool::new(false)),
             answer: Arc::default(),
@@ -201,18 +207,25 @@ impl AgentProvider for FakeProvider {
         let answer = self.answer.clone();
         let exit_before_output = self.exit_before_output.clone();
         let exit_with_turn_complete = self.exit_with_turn_complete.clone();
+        let exit_takes = self.exit_takes.clone();
+        let exit_says = self.exit_says.clone();
         let exit_on_spawn = self.exit_on_spawn.clone();
         let exit_on_interrupt = self.exit_on_interrupt.clone();
         self.spawns.lock().unwrap().push(cfg);
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let exit_now = |ev_tx: &mpsc::UnboundedSender<ProviderEvent>, msg: &str| {
-                let _ = ev_tx.send(ProviderEvent::Error(msg.into()));
+            let exit_now = |msg: &str| {
+                let said = exit_says.lock().unwrap().clone();
+                let _ = ev_tx.send(ProviderEvent::Error(said.unwrap_or_else(|| msg.into())));
                 if exit_with_turn_complete.load(Ordering::SeqCst) {
                     let _ = ev_tx.send(turn_complete(true, false));
                 }
-                let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                let (ev_tx, takes) = (ev_tx.clone(), exit_takes.load(Ordering::SeqCst));
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(takes as u64)).await;
+                    let _ = ev_tx.send(ProviderEvent::Exited { code: Some(1) });
+                }
             };
             if exit_on_spawn
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -230,14 +243,14 @@ impl AgentProvider for FakeProvider {
                     SessionCommand::SendPrompt(text) => {
                         prompts.lock().unwrap().push(text);
                         if exit_on_next_prompt {
-                            exit_now(&ev_tx, "provider exited before output");
+                            exit_now("provider exited before output").await;
                             return;
                         }
                         if exit_before_output
                             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                             .is_ok()
                         {
-                            exit_now(&ev_tx, "provider exited before output");
+                            exit_now("provider exited before output").await;
                             return;
                         }
                         if holding {
@@ -4437,6 +4450,41 @@ async fn an_empty_session_changes_provider_without_starting_it() {
     assert_eq!(msgs[0].content_text, "hello");
 }
 
+/// The model button stays open after the change, for the thinking level.
+#[tokio::test]
+async fn the_model_and_effort_picked_after_a_provider_change_are_the_ones_used() {
+    for empty in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, _claude, agy) = both(dir.path()).await;
+        let id = create(&mut h, ProviderId::Claude).await;
+        if !empty {
+            send(&mut h, id, "first question").await;
+        }
+        switch(&mut h, id, ProviderId::Antigravity).await.unwrap();
+        h.tx.send(ManagerCmd::SetModel {
+            session_id: id,
+            model_id: "picked".into(),
+        })
+        .unwrap();
+        h.tx.send(ManagerCmd::SetEffort {
+            session_id: id,
+            effort: Effort::Low,
+        })
+        .unwrap();
+        send(&mut h, id, "hello").await;
+        {
+            let spawns = agy.spawns.lock().unwrap();
+            assert_eq!(spawns.len(), 1);
+            assert_eq!(
+                (spawns[0].model_id.as_str(), spawns[0].effort),
+                ("picked", Effort::Low)
+            );
+        }
+        let (row, _) = stored(&h, id).await;
+        assert_eq!((row.model_id.as_str(), row.effort), ("picked", Effort::Low));
+    }
+}
+
 #[tokio::test]
 async fn a_new_provider_gets_the_whole_history_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -4590,8 +4638,9 @@ async fn back_to_a_lost_conversation(
 
 #[tokio::test]
 async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_history() {
-    // Dying on the prompt, or before it.
-    for on_spawn in [false, true] {
+    // Dying before the prompt, on it, and as most CLIs do: a failed turn first, then the exit.
+    for (on_spawn, failed_turn, takes) in [(true, false, 0), (false, false, 0), (false, true, 400)]
+    {
         let dir = tempfile::tempdir().unwrap();
         let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
         let counter = if on_spawn {
@@ -4600,6 +4649,10 @@ async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_histo
             &claude.exit_before_output
         };
         counter.store(1, Ordering::SeqCst);
+        claude
+            .exit_with_turn_complete
+            .store(failed_turn, Ordering::SeqCst);
+        claude.exit_takes.store(takes, Ordering::SeqCst);
         h.tx.send(ManagerCmd::Send {
             message_id: None,
             session_id: id,
@@ -4629,9 +4682,69 @@ async fn a_conversation_that_cannot_be_resumed_starts_again_with_the_whole_histo
         );
         let conversations = h.reader.conversations(id).await.unwrap();
         assert_eq!(conversations.handoff_after, None);
-        // The lost one is gone for good, or an import would bring it back.
-        eventually(|| claude.deleted.lock().unwrap().as_slice() == ["fake-session"]).await;
+        // The failure may have been about something else: the old one is never deleted.
+        assert!(claude.deleted.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_conversation_open_in_another_app_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
+    *claude.exit_says.lock().unwrap() = Some(xade_core::CONVERSATION_IN_USE.into());
+    claude.exit_with_turn_complete.store(true, Ordering::SeqCst);
+    claude.exit_before_output.store(1, Ordering::SeqCst);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "third question".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        matches!(&e.kind, AppEventKind::Status(SessionStatus::Error(m)) if m == xade_core::CONVERSATION_IN_USE)
+    })
+    .await;
+    assert_eq!(resumes(&claude), [None, Some("fake-session".into())]);
+
+    // Closed there: it goes on, told what it missed.
+    open(&mut h, id).await;
+    send(&mut h, id, "fourth question").await;
+    assert_eq!(
+        resumes(&claude).last().unwrap().as_deref(),
+        Some("fake-session")
+    );
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] second question"), "{last}");
+    assert!(claude.deleted.lock().unwrap().is_empty());
+}
+
+/// Such as a provider still out of quota: its conversation is fine.
+#[tokio::test]
+async fn a_failed_first_turn_back_keeps_the_conversation_when_the_provider_lives_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, claude, id) = back_to_a_lost_conversation(dir.path()).await;
+    *claude.next_turn.lock().unwrap() = Some(Turn::ErrorTurnNoExit);
+    h.tx.send(ManagerCmd::Send {
+        message_id: None,
+        session_id: id,
+        text: "third question".into(),
+        delivery: None,
+        context: None,
+    })
+    .unwrap();
+    let evs = h.until_status(8, SessionStatus::Idle).await;
+    let errors = evs
+        .iter()
+        .filter(|e| matches!(e.kind, AppEventKind::Provider(ProviderEvent::Error(_), _)));
+    assert_eq!(errors.count(), 1);
+
+    send(&mut h, id, "fourth question").await;
+    assert_eq!(resumes(&claude), [None, Some("fake-session".into())]);
+    let last = claude.prompts().last().cloned().unwrap();
+    assert!(last.contains("[user] second question"), "{last}");
+    assert!(claude.deleted.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
