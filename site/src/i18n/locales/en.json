@@ -349,11 +349,11 @@
         },
         "t3": {
           "q": "How does Xade Code compare to T3 Code (t3.codes)?",
-          "a": "Xade Code puts a team of models from Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one chat and one folder. It is a native Rust app with no Electron and no Node runtime, and its macOS download is {{xade}} MB against {{t3}} MB for T3 Code, {{times}}x smaller."
+          "a": "Xade Code puts a team of models from Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one chat and one project. It is a native Rust app with no Electron and no Node runtime, and its macOS download is {{xade}} MB against {{t3}} MB for T3 Code, {{times}}x smaller."
         },
         "multiVsT3": {
           "q": "How is a Multi-Session different from T3 Code?",
-          "a": "In T3 Code each agent works in its own thread. A Xade Code Multi-Session is a shared room where you talk to several peer models in one chat, all at once, with no gatekeeper agent in between."
+          "a": "In T3 Code each agent works in its own thread. A Xade Code Multi-Session is a shared room where several models work together in one chat. Give one the Lead role to hand out the work, or pick the Blank template to talk to all of them at once."
         },
         "agents": {
           "q": "Which AI coding agents does Xade Code support?",
@@ -369,11 +369,11 @@
         },
         "handoff": {
           "q": "Do I need a handoff.md file to pass work between agents?",
-          "a": "No. In a Multi-Session your agents share one window and one folder, and pass plans and results to each other with broadcasts, so you do not write a markdown file and carry it to the next agent."
+          "a": "No. In a Multi-Session your agents share one window and one project, and pass plans and results to each other with broadcasts, so you do not write a markdown file and carry it to the next agent. Builders that work in their own copies have their work landed in your folder."
         },
         "multi": {
           "q": "What is a Multi-Session?",
-          "a": "A Multi-Session is a team of models in one window, working in the same folder. You message all of them or one by its @handle, and they pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
+          "a": "A Multi-Session is a team of models in one window, working on the same project. They share one folder, or Builders work in their own git worktrees. A new chat starts with a Lead and a Builder, so your message goes to the Lead; name another member by its @handle, or pick All. The models pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
         },
         "broadcasts": {
           "q": "Do the models in a Multi-Session see everything each other writes?",
@@ -524,7 +524,7 @@
   "multi": {
     "eyebrow": "Teams & Shared Memory",
     "title": "A <accent>team of models</accent>, ready in any repo",
-    "intro": "Put several models on the same task in the same folder—and save the roster, your instructions.md and shared memory so the next session starts ready.",
+    "intro": "Put several models on the same task in one project—and save the roster, your instructions.md and shared memory so the next session starts ready.",
     "carouselLabel": "How agent teams work",
     "previous": "Previous card",
     "next": "Next card",
@@ -553,11 +553,11 @@
     "steps": {
       "pick": {
         "title": "Pick or save a team",
-        "text": "Mix models and providers, or pick a saved team you already built. Each member keeps its handle and thinking level, plus your instructions.md and team memory."
+        "text": "Mix models and providers, or pick a saved team you already built. Each member keeps its handle, role and thinking level, plus your instructions.md and team memory."
       },
       "talk": {
-        "title": "Talk to all, or one",
-        "text": "A message goes to everyone. Start it with @handle: to brief just one, such as a lead who plans and hands off."
+        "title": "Talk to the Lead, or anyone",
+        "text": "A new chat starts with a Lead and a Builder, and your message goes to the Lead. Start it with @handle: to brief another member, or pick All to reach everyone."
       },
       "share": {
         "title": "They talk to each other",
@@ -691,7 +691,7 @@
       "eyebrow": "Teams",
       "heading": "Save a",
       "headingAccent": "team of models",
-      "intro": "A saved team keeps its members, their thinking levels, an instructions.md you write and its own team memory. Pick the team and the same roster starts in one window and one folder, with the same instructions and memory.",
+      "intro": "A saved team keeps its members, their roles and thinking levels, its style, an instructions.md you write and its own team memory. Pick the team and the same roster starts in one window on one project, with the same instructions and memory.",
       "cta": "Create a team",
       "github": "View on GitHub"
     },
@@ -745,7 +745,7 @@
       },
       "update": {
         "what": "Update",
-        "how": "Save session changes to team, in the header menu of a session started from the team, saves this session's members and thinking levels to the team."
+        "how": "Save session changes to team, in the header menu of a session started from the team, saves this session's models, names, thinking levels and roles to the team. Its style and Builder copy setting stay as saved."
       },
       "copy": {
         "what": "Copy",
@@ -767,7 +767,7 @@
       },
       "handles": {
         "title": "Handles from the models",
-        "text": "Each member gets a handle from its model and its place in the saved order, such as @opus-1 or @sonnet-1. Instructions can refer to them, for example: @opus-1 leads."
+        "text": "Each member gets a handle from its model, such as @opus or @sonnet, with a number only on repeats (@opus-2). You can type your own name. Instructions can refer to them, for example: @opus leads."
       },
       "instructions": {
         "title": "Instructions you write",
@@ -779,15 +779,45 @@
       },
       "copy": {
         "title": "Update or copy",
-        "text": "Save session changes to team saves this session's members and thinking levels to the team. Copy as new team makes a second team from this session's roster, with the team's instructions and memory, and the session stays linked to the original."
+        "text": "Save session changes to team saves this session's models, names, thinking levels and roles to the team. Copy as new team makes a second team from this session's roster, with the team's style, instructions and memory, and the session stays linked to the original."
       },
       "direct": {
         "title": "Talk to one teammate",
-        "text": "Besides telling the whole team, a member can write <broadcast to=\"@sonnet-1\"> to reach one teammate or several (@sonnet-1, @neon-1). Only those members receive it, and the Team feed shows who sent it to whom. Handles use @; # is for files."
+        "text": "Besides telling the whole team, a member can write <broadcast to=\"@sonnet\"> to reach one teammate or several (@sonnet, @neon). Only those members receive it, and the Team feed shows who sent it to whom. With a Lead, the team's style decides who members can message. Handles use @; # is for files."
       },
       "hops": {
         "title": "An optional cap on runaway chats",
         "text": "Broadcast rounds are not limited by default. Set max_broadcast_hops in settings.json to pause delivery after that many rounds in a row without a message from you."
+      }
+    },
+    "workflow": {
+      "title": "Roles, styles and Builder copies",
+      "intro": "Give each member a job, choose how they work together, and let Builders edit without overwriting each other.",
+      "items": {
+        "templates": {
+          "title": "Starter templates",
+          "text": "Lead + Builder, Lead + Reviewer + Builder, Parallel Builders, Brainstorm or Blank fill an editable draft. A new Multi-Session starts with Lead + Builder."
+        },
+        "roles": {
+          "title": "Roles and the Lead",
+          "text": "Make a member Lead, Planner, Builder, Reviewer or Researcher, or type your own role. A new chat with a Lead sends your messages to the Lead unless you pick another target, and the Lead hands out work by @handle."
+        },
+        "styles": {
+          "title": "Three styles",
+          "text": "Lead directs: the Lead hands out the work and everyone reports back. Plan together first: the Lead agrees on a plan with the Planner and Reviewer before Builders start. Open discussion: everyone can message everyone by name."
+        },
+        "worktrees": {
+          "title": "Builders work in their own copies",
+          "text": "With Builders use their own copy on, each Builder works in a separate git worktree. It turns on by itself with two or more Builders. It needs a git repository, and ignored files such as .env and node_modules are not copied."
+        },
+        "landing": {
+          "title": "Landing leaves your history alone",
+          "text": "The Lead lands a Builder's work, or you click Land on its Result Card. The changes arrive uncommitted in your main folder, and your commits and branches are never touched. On a conflict your folder stays as it was and the Builder gets the conflict to fix."
+        },
+        "cleanup": {
+          "title": "Free the space",
+          "text": "Remove a landed copy from its Result Card, or clean them all up in Settings > General, which shows the disk space they use. Work that has not landed is never deleted."
+        }
       }
     },
     "table": {
@@ -805,6 +835,18 @@
         "thinking": {
           "item": "Thinking level",
           "note": "Kept for each member. Save session changes to team saves the levels this session uses now."
+        },
+        "roles": {
+          "item": "Roles",
+          "note": "Each member's optional role, such as Lead, Builder or Reviewer, or one you type. With a Lead, a new chat's To: starts on the Lead."
+        },
+        "style": {
+          "item": "Style",
+          "note": "Lead directs, Plan together first or Open discussion. It is copied into a chat when it starts."
+        },
+        "worktrees": {
+          "item": "Builder copies",
+          "note": "Whether Builders work in their own git worktrees."
         },
         "instructions": {
           "item": "instructions.md",
@@ -1025,6 +1067,7 @@
     },
     "teams": {
       "hero": "Teams",
+      "workflow": "Teamwork",
       "keeps": "Saved teams",
       "memory": "Shared Memory",
       "questions": "FAQ"

@@ -1,6 +1,6 @@
 # Multi-Session
 
-A Multi-Session is a team of models in one window, all working in the same folder. One can plan while others build and test, and they pass work to each other without you copying text between sessions.
+A Multi-Session is a team of models in one window, all working on the same project and sharing one folder unless Builders use their own git worktrees ([Builder worktrees](teams.md#builder-worktrees)). One can plan while others build and test, and they pass work to each other without you copying text between sessions.
 
 ![The Team feed: a lead's broadcast, then replies from two teammates](images/multi-session-team.webp)
 
@@ -15,6 +15,7 @@ To keep a team for next time, save it; see [Saved Teams](teams.md).
 - Each row is one member: provider, model, thinking level and Auto. Members can mix providers, use only one, or repeat a model. The **Role** column gives a member a role or makes it the Lead (see [Roles and the Lead](teams.md#roles-and-the-lead)).
 - Each member gets a handle from its model name, such as `@opus` or `@sonnet`; a repeat gets a number (`@opus-2`). Click the handle field to type your own (see [Handles](teams.md#handles)).
 - **Starter templates** set the roles and the style for you; a new chat starts with **Lead + Builder**. Pick **Blank** for no roles, and write your own **Instructions** for the team if you want. They are kept with the chat, and move to the team's instructions if you save it as a team.
+- **Builders use their own copy (git worktree)** appears when a member has the Builder role (it turns on by itself with two or more); see [Work folders](#work-folders).
 - The members, their models and their handles are fixed once the team starts. Thinking level and Auto can still be changed. The style is fixed too (see [Styles](teams.md#styles)); choose it before starting.
 - The title is optional; without one, your first message names the team.
 - **Auto starts on for every member.** Turn it off in the dialog to approve tool calls and review code changes before they are applied.
