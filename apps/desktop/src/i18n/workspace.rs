@@ -138,9 +138,7 @@ pub struct Strings {
     pub file_no_session: &'static str,
     pub file_nothing_to_paste: &'static str,
     pub file_paste_failed: &'static str,
-    pub file_rename_button: &'static str,
     pub file_rename_failed: &'static str,
-    pub file_rename_title: fn(&str) -> String,
     /// Title of the New folder dialog (the parent folder's name).
     pub folder_new_title: fn(&str) -> String,
     /// Copies the full path of a file or folder.
@@ -262,9 +260,7 @@ pub const EN: Strings = Strings {
     file_no_session: "Open a session first, then attach",
     file_nothing_to_paste: "Nothing to paste: copy a file first",
     file_paste_failed: "Could not paste",
-    file_rename_button: "Rename",
     file_rename_failed: "Could not rename",
-    file_rename_title: |name| format!("Rename {name}"),
     folder_new_title: |dir| format!("New folder in {dir}"),
     path_copy_full: "Copy full path",
     path_copy_relative: "Copy relative path",

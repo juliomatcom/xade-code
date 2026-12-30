@@ -536,6 +536,21 @@ impl Xade {
         self.settle();
     }
 
+    /// Two clicks in a row. A test frame lasts 0.25 s and each press or release takes one, so the
+    /// usual 0.3 s between clicks is not enough here.
+    pub fn double_click(&mut self, at: Pos2) {
+        self.ui
+            .ctx
+            .options_mut(|o| o.input_options.max_double_click_delay = 0.6);
+        self.ui.event(Event::PointerMoved(at));
+        self.ui.step();
+        for _ in 0..2 {
+            self.button(at, PointerButton::Primary, true);
+            self.button(at, PointerButton::Primary, false);
+        }
+        self.settle();
+    }
+
     pub fn right_click(&mut self, at: Pos2) {
         self.ui.event(Event::PointerMoved(at));
         self.ui.step();

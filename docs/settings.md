@@ -96,6 +96,8 @@ While a [terminal](terminal.md) has the keyboard, a Ctrl key without Shift or Al
 
 A `settings.json` from before terminal windows is updated once, after a backup: `new_multi_session` moves from `cmd+shift+t` to `cmd+shift+n` and `new_terminal` is added (`cmd+alt+t` if your own shortcuts use `cmd+shift+t`).
 
+In the sidebar's **Files** tab, F2 renames the file or folder you clicked last; on macOS, Enter does too, and so does a double click on a file. These are fixed, not part of `shortcuts`.
+
 While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from any app: it stops the session controlling your computer. It is fixed, not part of `shortcuts`.
 
 **Sessions**

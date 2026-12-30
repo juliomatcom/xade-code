@@ -659,12 +659,6 @@ impl Editors {
         id
     }
 
-    /// The window still waiting for `path` to be read.
-    pub fn find_loading(&self, path: &Path) -> Option<EditorId> {
-        self.find_path(path)
-            .filter(|id| self.map.get(id).is_some_and(|vm| vm.loading))
-    }
-
     pub fn create(&mut self, path: Option<PathBuf>, text: String) -> EditorId {
         self.next_id += 1;
         let id = EditorId(self.next_id);

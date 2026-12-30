@@ -41,6 +41,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
                         })
                         .collect();
                     let selected_file = focused_file(app);
+                    let mut renaming = app.tree.take_renaming();
                     egui::ScrollArea::vertical()
                         .id_salt("workspaces")
                         .auto_shrink([false, false])
@@ -65,6 +66,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
                                                 1,
                                                 changed,
                                                 selected_file.as_deref(),
+                                                &mut renaming,
                                                 &mut actions,
                                             );
                                             if scrolled {
@@ -78,6 +80,7 @@ pub fn sidebar(app: &mut App, ui: &mut egui::Ui) -> egui::Rect {
                                 }
                             }
                         });
+                    app.tree.put_renaming(renaming);
                 });
             });
             effects::end(ui, effect);

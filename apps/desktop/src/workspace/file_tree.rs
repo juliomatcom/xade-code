@@ -16,6 +16,8 @@ use crate::ui::icons;
 pub const MAX_ENTRIES: usize = 2000;
 const INDENT: f32 = 14.0;
 const CHEVRON_W: f32 = 14.0;
+/// Room for the icon beside the field of a row being renamed.
+const ICON_W: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -81,8 +83,16 @@ pub enum TreeAction {
     Copy(PathBuf),
     /// Copy (after Cut, move) the clipboard's files into this folder.
     Paste(PathBuf),
-    /// Ask for a new name.
-    Rename(PathBuf),
+    /// Edit this entry's name in its row, in the tree of the workspace at `root`.
+    Rename {
+        root: PathBuf,
+        path: PathBuf,
+    },
+    /// Give this entry the name typed in its row.
+    RenameTo {
+        path: PathBuf,
+        name: String,
+    },
     /// Ask before moving to the Trash.
     Delete(PathBuf),
     /// Start dragging this file or folder onto a chat's composer.
@@ -92,10 +102,24 @@ pub enum TreeAction {
     },
 }
 
+/// The row whose name is being edited.
+#[derive(Debug)]
+pub struct Renaming {
+    /// Nested workspaces show the same path in two trees; only this one's row is edited.
+    root: PathBuf,
+    path: PathBuf,
+    name: String,
+    /// The field still has to take focus.
+    focus: bool,
+    /// The row was found this frame; one that is gone ends the edit.
+    drawn: bool,
+}
+
 /// A folder is expanded exactly when it has a node.
 #[derive(Default)]
 pub struct FileTree {
     nodes: HashMap<PathBuf, Node>,
+    renaming: Option<Renaming>,
     /// File row waiting to be scrolled into view once its parent folder loads.
     scroll_to: Option<PathBuf>,
 }
@@ -107,6 +131,35 @@ impl FileTree {
 
     pub fn has_expanded(&self) -> bool {
         !self.nodes.is_empty()
+    }
+
+    /// Turns the row of `path`, in the tree of `root`, into a field with its name.
+    pub fn start_rename(&mut self, root: PathBuf, path: PathBuf) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.renaming = Some(Renaming {
+            root,
+            path,
+            name,
+            focus: true,
+            drawn: false,
+        });
+    }
+
+    /// Takes the edit out while the rows are drawn; `put_renaming` gives it back.
+    pub fn take_renaming(&mut self) -> Option<Renaming> {
+        let mut renaming = self.renaming.take()?;
+        renaming.drawn = false;
+        Some(renaming)
+    }
+
+    /// Keeps an edit whose row was drawn, unless another one started meanwhile.
+    pub fn put_renaming(&mut self, renaming: Option<Renaming>) {
+        if self.renaming.is_none() {
+            self.renaming = renaming.filter(|r| r.drawn);
+        }
     }
 
     pub fn scroll_target(&self) -> Option<&Path> {
@@ -461,6 +514,7 @@ fn target_dir(e: &Entry) -> PathBuf {
 /// `dir` is the workspace root: the right-click menu copies paths relative to it. The row of
 /// `selected`, the focused window's file, is highlighted with `theme::bg_row_selected()`.
 /// Returns `true` when `tree.scroll_target()` was drawn and scrolled into view.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     tree: &FileTree,
@@ -468,6 +522,7 @@ pub fn show(
     depth: usize,
     changed: Option<&HashSet<PathBuf>>,
     selected: Option<&Path>,
+    renaming: &mut Option<Renaming>,
     out: &mut Vec<TreeAction>,
 ) -> bool {
     let mut scrolled = false;
@@ -479,6 +534,7 @@ pub fn show(
         depth,
         changed,
         selected,
+        renaming,
         out,
         &mut scrolled,
     );
@@ -494,6 +550,7 @@ fn show_in(
     depth: usize,
     changed: Option<&HashSet<PathBuf>>,
     selected: Option<&Path>,
+    renaming: &mut Option<Renaming>,
     out: &mut Vec<TreeAction>,
     scrolled: &mut bool,
 ) {
@@ -507,10 +564,17 @@ fn show_in(
                 let dirty = changed.is_some_and(|c| c.contains(&e.path));
                 let highlighted = selected == Some(e.path.as_path());
                 let scroll_to = tree.scroll_target() == Some(e.path.as_path());
-                let (action, did_scroll) =
-                    row(ui, root, depth, e, open, dirty, highlighted, scroll_to);
-                *scrolled |= did_scroll;
-                out.extend(action);
+                let edited = renaming
+                    .as_ref()
+                    .is_some_and(|r| r.path == e.path && r.root == root);
+                if edited {
+                    out.extend(rename_row(ui, depth, e, open, renaming));
+                } else {
+                    let (action, did_scroll) =
+                        row(ui, root, depth, e, open, dirty, highlighted, scroll_to);
+                    *scrolled |= did_scroll;
+                    out.extend(action);
+                }
                 if open {
                     show_in(
                         ui,
@@ -520,6 +584,7 @@ fn show_in(
                         depth + 1,
                         changed,
                         selected,
+                        renaming,
                         out,
                         scrolled,
                     );
@@ -577,7 +642,7 @@ pub fn paint_row(
         if highlighted {
             ui.painter()
                 .rect_filled(rect, theme::BUTTON_RADIUS, theme::bg_row_selected());
-        } else if resp.hovered() {
+        } else if resp.hovered() || resp.has_focus() {
             ui.painter()
                 .rect_filled(rect, theme::BUTTON_RADIUS, theme::bg_hover());
         }
@@ -621,6 +686,76 @@ pub fn paint_row(
     resp
 }
 
+/// How many characters of `name` a rename selects: a file's extension is left out.
+fn stem_chars(name: &str, is_dir: bool) -> usize {
+    let stem = Path::new(name).file_stem().filter(|_| !is_dir);
+    stem.map_or(name.chars().count(), |s| {
+        s.to_string_lossy().chars().count()
+    })
+}
+
+/// The row being renamed: its icon and a field with the name. Enter or a click elsewhere renames,
+/// Esc cancels, and a blank or unchanged name does nothing.
+fn rename_row(
+    ui: &mut egui::Ui,
+    depth: usize,
+    e: &Entry,
+    open: bool,
+    renaming: &mut Option<Renaming>,
+) -> Option<TreeAction> {
+    let edit = renaming.as_mut()?;
+    edit.drawn = true;
+    let (rect, _) = row_rect(ui, Sense::hover());
+    let x = rect.left() + INDENT * depth as f32;
+    let icon = if e.kind.is_dir() {
+        let (chevron, icon) = if open {
+            (icons::EXPANDED, icons::FOLDER_OPEN)
+        } else {
+            (icons::COLLAPSED, icons::FOLDER)
+        };
+        paint_text(ui, rect, x, chevron, theme::text_muted());
+        icon
+    } else {
+        icons::for_file(&e.name)
+    };
+    paint_text(ui, rect, x + CHEVRON_W, icon, theme::text());
+
+    let id = egui::Id::unique(("tree_rename", &edit.root, &edit.path));
+    if std::mem::take(&mut edit.focus) {
+        let end = stem_chars(&edit.name, e.kind.is_dir());
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(end),
+            )));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let field = egui::Rect::from_min_max(
+        egui::pos2(x + CHEVRON_W + ICON_W, rect.top()),
+        rect.right_bottom(),
+    );
+    let resp = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut edit.name)
+            .id(id)
+            .margin(egui::Margin::symmetric(4, 0))
+            .align(egui::Align2::LEFT_CENTER)
+            .min_size(field.size())
+            .desired_width(f32::INFINITY),
+    );
+    if resp.has_focus() {
+        return None;
+    }
+    // Focus lost without `lost_focus`: the row was hidden meanwhile, so the edit is off.
+    let confirmed = resp.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let Renaming { path, name, .. } = renaming.take()?;
+    (confirmed && !name.trim().is_empty() && name != e.name)
+        .then_some(TreeAction::RenameTo { path, name })
+}
+
 /// One entry row and what the user asked of it. Rows scrolled out of view are allocated, not
 /// painted. `dirty`: the entry (or a file inside it) has uncommitted changes.
 #[allow(clippy::too_many_arguments)]
@@ -654,6 +789,10 @@ fn row(
         scroll_to,
         Sense::click_and_drag(),
     );
+    let rename = || TreeAction::Rename {
+        root: root.to_path_buf(),
+        path: e.path.clone(),
+    };
     let mut action = None;
     if resp.drag_started_by(egui::PointerButton::Primary) {
         action = Some(TreeAction::DragStart {
@@ -761,7 +900,7 @@ fn row(
             .button(icons::with(icons::RENAME, t.tree_rename))
             .clicked()
         {
-            action = Some(TreeAction::Rename(e.path.clone()));
+            action = Some(rename());
             ui.close();
         }
         if ui
@@ -772,7 +911,18 @@ fn row(
             ui.close();
         }
     });
-    if resp.clicked() {
+    // As in Finder. egui also reports Enter on a focused row as a click, so this goes first.
+    let mac = cfg!(target_os = "macos");
+    let rename_key = resp.has_focus()
+        && ui.input(|i| {
+            i.key_pressed(egui::Key::F2)
+                || (mac && i.modifiers.is_none() && i.key_pressed(egui::Key::Enter))
+        });
+    if rename_key || (mac && !e.kind.is_dir() && resp.double_clicked()) {
+        action = Some(rename());
+    } else if resp.clicked() {
+        // The row keeps the keyboard, so the rename keys work on it.
+        resp.request_focus();
         action = Some(click_action(e));
     }
     (action, scroll_to)
@@ -846,6 +996,33 @@ mod tests {
         assert!(!flags(&outside)[0].1, "no repo, no rules");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_rename_selects_the_name_without_its_extension() {
+        for (name, is_dir, chars) in [
+            ("a.txt", false, 1),
+            ("a.tar.gz", false, 5),
+            (".env", false, 4),
+            ("Makefile", false, 8),
+            ("año.md", false, 3),
+            ("my.dir", true, 6),
+        ] {
+            assert_eq!(stem_chars(name, is_dir), chars, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_rename_ends_when_its_row_is_gone() {
+        let mut tree = FileTree::default();
+        tree.start_rename("/r".into(), "/r/a.txt".into());
+        let mut edit = tree.take_renaming();
+        edit.as_mut().unwrap().drawn = true;
+        tree.put_renaming(edit);
+        assert!(tree.renaming.is_some(), "its row was drawn");
+        let edit = tree.take_renaming();
+        tree.put_renaming(edit);
+        assert!(tree.renaming.is_none(), "its row was not");
     }
 
     #[test]
@@ -1004,7 +1181,7 @@ mod tests {
             };
             let mut out = Vec::new();
             let mut full = ctx.run_ui(input, |ui| {
-                show(ui, &tree, &root, 0, None, None, &mut out);
+                show(ui, &tree, &root, 0, None, None, &mut None, &mut out);
             });
             full.textures_delta.clear();
             out
@@ -1049,7 +1226,7 @@ mod tests {
             };
             let mut out = Vec::new();
             let mut full = ctx.run_ui(input, |ui| {
-                show(ui, &tree, &root, 0, None, None, &mut out);
+                show(ui, &tree, &root, 0, None, None, &mut None, &mut out);
             });
             full.textures_delta.clear();
             out
@@ -1106,7 +1283,7 @@ mod tests {
             };
             let mut out = Vec::new();
             let mut full = ctx.run_ui(input, |ui| {
-                show(ui, &tree, &root, 0, None, None, &mut out);
+                show(ui, &tree, &root, 0, None, None, &mut None, &mut out);
             });
             full.textures_delta.clear();
             out
@@ -1239,7 +1416,7 @@ mod tests {
         let mut out = Vec::new();
         let full = ctx.run_ui(input, |ui| {
             let selected = Some(open_file.path.as_path());
-            show(ui, &tree, &root, 0, None, selected, &mut out);
+            show(ui, &tree, &root, 0, None, selected, &mut None, &mut out);
         });
         fn has_fill(s: &egui::Shape, color: egui::Color32) -> bool {
             match s {

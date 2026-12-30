@@ -993,3 +993,40 @@ fn unsaved_files_are_copied_when_the_app_has_to_reopen() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "on disk");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_file_renamed_while_it_loads_still_opens() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (old, new) = (dir.join("old.txt"), dir.join("new.txt"));
+    for read_before_rename in [true, false] {
+        std::fs::write(&old, "text").unwrap();
+        app.open_path(old.clone());
+        let id = app.editors.find_path(&old).expect("a window");
+        let mut opened = app.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if !read_before_rename {
+            opened = UiMsg::FileOpened {
+                id,
+                path: old.clone(),
+                content: Err("No such file".into()),
+            };
+        }
+        std::fs::rename(&old, &new).unwrap();
+        app.on_file_changed(FileChange::Renamed {
+            from: old.clone(),
+            to: new.clone(),
+        });
+        app.on_msg(opened);
+        if !read_before_rename {
+            assert!(app.editors.map[&id].loading, "read again where it is now");
+            let msg = app.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            app.on_msg(msg);
+        }
+        let vm = &app.editors.map[&id];
+        assert!(!vm.loading);
+        assert_eq!((vm.text.as_str(), vm.path.as_ref()), ("text", Some(&new)));
+        app.close_editor(id);
+    }
+    assert!(app.errors.current().is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -171,10 +171,12 @@ fn a_window_that_fails_to_reopen_is_skipped_and_reported() {
     };
     app.on_msg(event(gone, AppEventKind::Error("not found".into())));
     app.on_msg(UiMsg::FileOpened {
+        id: app.editors.find_path(&missing).unwrap(),
         path: missing,
         content: Err("No such file".into()),
     });
     app.on_msg(UiMsg::FileOpened {
+        id: app.editors.find_path(&present).unwrap(),
         path: present.clone(),
         content: Ok(Box::new(
             editor::FileContent::Text("fn main() {}".into()).into(),
@@ -1481,6 +1483,7 @@ fn a_restored_file_that_fails_to_open_is_closed_reported_and_ends_the_restore() 
     app.restore_windows(file);
     assert!(!app.restoring.is_empty(), "the file is still being read");
     app.on_msg(UiMsg::FileOpened {
+        id: app.editors.find_path(&missing).unwrap(),
         path: missing.clone(),
         content: Err("No such file".into()),
     });
