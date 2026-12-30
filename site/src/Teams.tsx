@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Footer, GitHubIcon, Header, REPO, TeamsIcon } from "./Layout";
 import Backdrop from "./Backdrop";
 import MarkdownBlock from "./MarkdownBlock";
-import { docsUrl, example, manage, questions, rows, steps } from "./teamsContent";
+import { docsUrl, example, manage, questions, rows, steps, workflow } from "./teamsContent";
 import { href } from "./i18n";
 
 function TeamContrastFigure() {
@@ -98,6 +98,19 @@ export default function Teams() {
               <div key={id} className="py-5">
                 <dt className="text-base font-semibold text-white">{t(`teams.steps.${id}.title`)}</dt>
                 <dd className="mt-1.5 text-sm leading-relaxed text-slate-400">{t(`teams.steps.${id}.text`)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+
+        <section data-toc={t("toc.teams.workflow")} className="pb-20" aria-labelledby="workflow">
+          <h2 id="workflow" className="text-3xl font-semibold tracking-tight text-white">{t("teams.workflow.title")}</h2>
+          <p className="mt-3 max-w-2xl leading-relaxed text-slate-400">{t("teams.workflow.intro")}</p>
+          <dl className="mt-8 grid gap-x-10 divide-y divide-edge border-y border-edge md:grid-cols-2">
+            {workflow.map((id) => (
+              <div key={id} className="py-5">
+                <dt className="text-base font-semibold text-white">{t(`teams.workflow.items.${id}.title`)}</dt>
+                <dd className="mt-1.5 text-sm leading-relaxed text-slate-400">{t(`teams.workflow.items.${id}.text`)}</dd>
               </div>
             ))}
           </dl>
