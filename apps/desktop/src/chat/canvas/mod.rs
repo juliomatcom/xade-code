@@ -218,7 +218,7 @@ impl Snapshots {
         image: Arc<egui::ColorImage>,
     ) {
         let pass = ctx.cumulative_pass_nr();
-        let bytes = image.pixels.len().saturating_mul(4).saturating_mul(2);
+        let bytes = image.pixels().len().saturating_mul(4).saturating_mul(2);
         let texture = ctx.load_texture(
             "canvas_snapshot",
             Arc::clone(&image),

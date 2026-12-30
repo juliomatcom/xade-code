@@ -1,6 +1,6 @@
 [package]
 name = "xade"
-version = "0.74.1"
+version = "0.74.2"
 edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
@@ -33,18 +33,18 @@ global-hotkey = "=0.11.0"
 fontdb = "=0.24.0"
 nucleo-matcher = "=0.3.1"
 # `experimental`: the widget style providers `theme.rs` styles buttons with.
-egui = { version = "=0.37.0", features = ["experimental", "monochrome_emoji_fonts"] }
-egui_commonmark = { version = "=0.26.0", features = ["better_syntax_highlighting"] }
+egui = { version = "=0.38.1", features = ["experimental", "monochrome_emoji_fonts"] }
+egui_commonmark = { version = "=0.27.0", features = ["better_syntax_highlighting"] }
 # Not `svg_text`: egui_commonmark installs this crate's SVG loader on the UI thread, where it would
 # then scan the system fonts. `resvg` turns text on for `media.rs`, which loads them off-thread.
-egui_extras = { version = "=0.37.0", features = ["syntect", "svg"] }
+egui_extras = { version = "=0.38.1", features = ["syntect", "svg"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
-eframe = "=0.37.0"
+eframe = "=0.38.1"
 # The event loop `graphics.rs` runs eframe in; the version eframe has.
 winit = { version = "=0.30.13", default-features = false }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 rfd = "=0.18.0"
-resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "system-fonts"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 similar = "=3.2.1"
@@ -93,7 +93,7 @@ winresource = "=0.1.34"
 [dev-dependencies]
 # The in-process phone of the Remote Relay e2e test.
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
-egui_kittest = { version = "=0.37.0", features = ["eframe", "wgpu"] }
+egui_kittest = { version = "=0.38.1", features = ["eframe", "wgpu"] }
 # The made-up history of the demo's Usage screenshot.
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 # The pinned `whisper-cli` archive of the install test (`voice/runtime.rs`).

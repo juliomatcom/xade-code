@@ -1275,8 +1275,8 @@ mod tests {
     }
 
     fn pixel_at(image: &egui::ColorImage, x: usize, y: usize) -> [u8; 4] {
-        let width = image.size[0];
-        let [r, g, b, a] = image.pixels[y * width + x].to_srgba_unmultiplied();
+        let width = image.resolution()[0];
+        let [r, g, b, a] = image.pixels()[y * width + x].to_srgba_unmultiplied();
         [r, g, b, a]
     }
 
@@ -1307,7 +1307,7 @@ mod tests {
             let SnapshotOutcome::Ready(image) = result.outcome else {
                 unreachable!();
             };
-            assert!(image.size[0] >= 640 && image.size[1] >= 400, "{:?}", image.size);
+            assert!(image.resolution()[0] >= 640 && image.resolution()[1] >= 400, "{:?}", image.resolution());
             let [r, g, b, _] = pixel_at(&image, 10, 10);
             assert!(
                 (i32::from(r) - 0x12).abs() <= 8

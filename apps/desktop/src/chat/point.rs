@@ -232,8 +232,8 @@ fn clamp01(v: f32) -> f32 {
 
 /// Copies the pixels covered by `rect` out of `image`, clamped to image bounds and at least 1×1.
 pub fn crop_box(image: &ColorImage, rect: NormalizedRect) -> ColorImage {
-    let w = image.size[0].max(1);
-    let h = image.size[1].max(1);
+    let w = image.resolution()[0].max(1);
+    let h = image.resolution()[1].max(1);
     let r = rect.clamped();
     // The tiny epsilon keeps exact edges from gaining a pixel to float rounding.
     let x0 = ((r.x * w as f32 + 1e-4).floor() as usize).min(w - 1);
@@ -245,7 +245,7 @@ pub fn crop_box(image: &ColorImage, rect: NormalizedRect) -> ColorImage {
     let mut pixels = Vec::with_capacity(cw * ch);
     for y in y0..y1 {
         let row = y * w + x0;
-        pixels.extend_from_slice(&image.pixels[row..row + cw]);
+        pixels.extend_from_slice(&image.pixels()[row..row + cw]);
     }
     ColorImage::new([cw, ch], pixels)
 }
@@ -259,19 +259,19 @@ pub(crate) fn matches_current_frame(
     is_pin: bool,
 ) -> bool {
     let expected = if is_pin {
-        let w = current.size[0].max(1) as f32;
-        let h = current.size[1].max(1) as f32;
+        let w = current.resolution()[0].max(1) as f32;
+        let h = current.resolution()[1].max(1) as f32;
         let r = rect.clamped();
         crop_pin(current, r.x * w, r.y * h, None).0
     } else {
         crop_box(current, rect)
     };
-    if expected.size != crop.size {
+    if expected.resolution() != crop.resolution() {
         return false;
     }
     let mut total = 0u64;
     let mut channels = 0u64;
-    for (a, b) in crop.pixels.iter().zip(&expected.pixels) {
+    for (a, b) in crop.pixels().iter().zip(expected.pixels()) {
         let a = a.to_srgba_unmultiplied();
         let b = b.to_srgba_unmultiplied();
         for (x, y) in a.into_iter().zip(b) {
@@ -295,8 +295,8 @@ pub fn crop_pin(
     y: f32,
     bg: Option<Color32>,
 ) -> (ColorImage, NormalizedRect) {
-    let w = image.size[0].max(1);
-    let h = image.size[1].max(1);
+    let w = image.resolution()[0].max(1);
+    let h = image.resolution()[1].max(1);
     let side = ((w.min(h) as f32 * 0.25).round() as usize)
         .clamp(96, 320)
         .min(w)
@@ -319,7 +319,7 @@ pub fn crop_pin(
     let mut pixels = Vec::with_capacity(side * side);
     for row in 0..side {
         let src = (top + row) * w + left;
-        pixels.extend_from_slice(&image.pixels[src..src + side]);
+        pixels.extend_from_slice(&image.pixels()[src..src + side]);
     }
     let pin_x = (center_x.clamp(left as isize, (left + side - 1) as isize) as usize) - left;
     let pin_y = (center_y.clamp(top as isize, (top + side - 1) as isize) as usize) - top;
@@ -328,7 +328,7 @@ pub fn crop_pin(
     if let Some(bg) = bg {
         crop = flatten_on(&crop, bg);
     }
-    let pin_pixel = crop.pixels[pin_y * side + pin_x];
+    let pin_pixel = crop.pixels()[pin_y * side + pin_x];
     let light = {
         let [r, g, b, _] = pin_pixel.to_srgba_unmultiplied();
         (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 150
@@ -352,8 +352,8 @@ pub fn crop_pin(
             let vertical = dx.abs() <= 0.7 && dy.abs() >= arm_in && dy.abs() <= arm_out;
             let horizontal = dy.abs() <= 0.7 && dx.abs() >= arm_in && dx.abs() <= arm_out;
             if ring || vertical || horizontal {
-                let base = crop.pixels[yy * side + xx];
-                crop.pixels[yy * side + xx] = blend_pixel(base, ink, 0.85);
+                let base = crop.pixels()[yy * side + xx];
+                crop.pixels_mut()[yy * side + xx] = blend_pixel(base, ink, 0.85);
             }
         }
     }
@@ -380,8 +380,8 @@ fn blend_pixel(base: Color32, ink: Color32, alpha: f32) -> Color32 {
 /// Alpha-composites a cropped picture over an opaque background (SVGs carry transparency).
 fn flatten_on(image: &ColorImage, bg: Color32) -> ColorImage {
     let [br, bgc, bb, _] = bg.to_srgba_unmultiplied();
-    let mut pixels = Vec::with_capacity(image.pixels.len());
-    for pixel in &image.pixels {
+    let mut pixels = Vec::with_capacity(image.pixels().len());
+    for pixel in image.pixels() {
         let [r, g, b, a] = pixel.to_srgba_unmultiplied();
         let alpha = f32::from(a) / 255.0;
         let mix = |src: u8, dst: u8| {
@@ -394,7 +394,7 @@ fn flatten_on(image: &ColorImage, bg: Color32) -> ColorImage {
             255,
         ));
     }
-    ColorImage::new(image.size, pixels)
+    ColorImage::new(image.resolution(), pixels)
 }
 
 fn percent(v: f32) -> u32 {
@@ -515,16 +515,16 @@ pub fn append_point_draft(
 }
 
 fn screen_to_local(rect: Rect, image: &ColorImage, pos: Pos2) -> Pos2 {
-    let w = image.size[0].max(1) as f32;
-    let h = image.size[1].max(1) as f32;
+    let w = image.resolution()[0].max(1) as f32;
+    let h = image.resolution()[1].max(1) as f32;
     let nx = ((pos.x - rect.min.x) / rect.width().max(1e-6)).clamp(0.0, 1.0);
     let ny = ((pos.y - rect.min.y) / rect.height().max(1e-6)).clamp(0.0, 1.0);
     Pos2::new(nx * w, ny * h)
 }
 
 fn local_to_screen(rect: Rect, image: &ColorImage, local: Pos2) -> Pos2 {
-    let w = image.size[0].max(1) as f32;
-    let h = image.size[1].max(1) as f32;
+    let w = image.resolution()[0].max(1) as f32;
+    let h = image.resolution()[1].max(1) as f32;
     Pos2::new(
         rect.min.x + (local.x / w) * rect.width(),
         rect.min.y + (local.y / h) * rect.height(),
@@ -533,8 +533,8 @@ fn local_to_screen(rect: Rect, image: &ColorImage, local: Pos2) -> Pos2 {
 
 fn screen_to_norm(rect: Rect, image: &ColorImage, pos: Pos2) -> Pos2 {
     let local = screen_to_local(rect, image, pos);
-    let w = image.size[0].max(1) as f32;
-    let h = image.size[1].max(1) as f32;
+    let w = image.resolution()[0].max(1) as f32;
+    let h = image.resolution()[1].max(1) as f32;
     Pos2::new(clamp01(local.x / w), clamp01(local.y / h))
 }
 
@@ -719,8 +719,8 @@ mod tests {
                 h: 1.0,
             },
         );
-        assert_eq!(full.size, [200, 100]);
-        assert_eq!(full.pixels, img.pixels);
+        assert_eq!(full.resolution(), [200, 100]);
+        assert_eq!(full.pixels(), img.pixels());
 
         let part = crop_box(
             &img,
@@ -731,8 +731,8 @@ mod tests {
                 h: 0.5,
             },
         );
-        assert_eq!(part.size, [100, 50]);
-        assert_eq!(part.pixels[0], img.pixels[50 * 200 + 50]);
+        assert_eq!(part.resolution(), [100, 50]);
+        assert_eq!(part.pixels()[0], img.pixels()[50 * 200 + 50]);
 
         for rect in [
             NormalizedRect {
@@ -761,9 +761,16 @@ mod tests {
             },
         ] {
             let out = crop_box(&img, rect);
-            assert!(out.size[0] >= 1 && out.size[1] >= 1, "{:?}", out.size);
-            assert!(out.size[0] <= 200 && out.size[1] <= 100);
-            assert_eq!(out.pixels.len(), out.size[0] * out.size[1]);
+            assert!(
+                out.resolution()[0] >= 1 && out.resolution()[1] >= 1,
+                "{:?}",
+                out.resolution()
+            );
+            assert!(out.resolution()[0] <= 200 && out.resolution()[1] <= 100);
+            assert_eq!(
+                out.pixels().len(),
+                out.resolution()[0] * out.resolution()[1]
+            );
         }
     }
 
@@ -771,7 +778,7 @@ mod tests {
     fn crop_pin_returns_a_ringed_square_and_the_normalized_pin() {
         let img = image(400, 200);
         let (crop, pin) = crop_pin(&img, 200.0, 100.0, None);
-        assert_eq!(crop.size, [96, 96]);
+        assert_eq!(crop.resolution(), [96, 96]);
         assert_eq!(pin.x, 0.5);
         assert_eq!(pin.y, 0.5);
         assert_eq!((pin.w, pin.h), (0.0, 0.0));
@@ -786,16 +793,16 @@ mod tests {
             },
         );
         assert!(
-            crop.pixels
+            crop.pixels()
                 .iter()
-                .zip(&original.pixels)
+                .zip(original.pixels())
                 .any(|(a, b)| a != b),
             "the ring/crosshair was not drawn"
         );
 
         let small = image(40, 20);
         let (crop, pin) = crop_pin(&small, 0.0, 0.0, None);
-        assert_eq!(crop.size, [20, 20]);
+        assert_eq!(crop.resolution(), [20, 20]);
         assert_eq!((pin.x, pin.y), (0.0, 0.0));
 
         let (_, edge) = crop_pin(&img, 9999.0, -50.0, None);
@@ -965,7 +972,7 @@ mod tests {
         let area = crop_box(&base, rect);
         assert!(matches_current_frame(&base, &area, rect, false));
         let mut noisy = base.clone();
-        for pixel in &mut noisy.pixels {
+        for pixel in noisy.pixels_mut() {
             let [r, g, b, a] = pixel.to_srgba_unmultiplied();
             *pixel = Color32::from_rgba_unmultiplied(
                 r.saturating_add(4),
@@ -979,7 +986,7 @@ mod tests {
             "compression noise is tolerated"
         );
         let mut changed = base.clone();
-        for pixel in &mut changed.pixels {
+        for pixel in changed.pixels_mut() {
             let [r, g, b, a] = pixel.to_srgba_unmultiplied();
             *pixel = Color32::from_rgba_unmultiplied(r, g.saturating_add(60), b, a);
         }
@@ -1131,7 +1138,7 @@ mod tests {
             } => {
                 assert!(is_pin);
                 assert_eq!((rect.x, rect.y, rect.w, rect.h), (0.5, 0.5, 0.0, 0.0));
-                assert_eq!(crop.size, [96, 96]);
+                assert_eq!(crop.resolution(), [96, 96]);
             }
         }
         assert!(!host.is_active(id));
@@ -1169,7 +1176,7 @@ mod tests {
                 assert_eq!(rect.y, 0.2);
                 assert_eq!(rect.w, 0.5);
                 assert_eq!(rect.h, 0.5);
-                assert_eq!(crop.size, [100, 50]);
+                assert_eq!(crop.resolution(), [100, 50]);
             }
         }
 
@@ -1235,7 +1242,7 @@ mod tests {
             } => {
                 assert!(!is_pin);
                 assert_eq!((rect.x, rect.y, rect.w, rect.h), (0.5, 0.5, 0.5, 0.5));
-                assert_eq!(crop.size, [100, 50]);
+                assert_eq!(crop.resolution(), [100, 50]);
             }
         }
     }
@@ -1272,12 +1279,12 @@ mod tests {
         assert_eq!(actions.len(), 1);
         match &actions[0] {
             PointAction::Draft { crop, .. } => {
-                assert!(crop.pixels.iter().all(|p| p.a() == 255));
+                assert!(crop.pixels().iter().all(|p| p.a() == 255));
                 let [br, bg, bb, _] = theme::media_bg().to_srgba_unmultiplied();
-                let [r, g, b, _] = crop.pixels[0].to_srgba_unmultiplied();
+                let [r, g, b, _] = crop.pixels()[0].to_srgba_unmultiplied();
                 assert_eq!((r, g, b), (br, bg, bb));
                 assert!(
-                    crop.pixels.iter().any(|p| {
+                    crop.pixels().iter().any(|p| {
                         let [r, g, b, _] = p.to_srgba_unmultiplied();
                         [r, g, b] != [br, bg, bb]
                     }),
@@ -1407,10 +1414,10 @@ mod tests {
         assert_eq!(actions.len(), 1);
         match &actions[0] {
             PointAction::Draft { crop, .. } => {
-                assert!(crop.pixels.iter().all(|p| p.a() == 255));
+                assert!(crop.pixels().iter().all(|p| p.a() == 255));
                 let [br, bg, bb, _] = theme::media_bg().to_srgba_unmultiplied();
                 let dark = crop
-                    .pixels
+                    .pixels()
                     .iter()
                     .filter(|p| {
                         let [r, g, b, _] = p.to_srgba_unmultiplied();
@@ -1418,7 +1425,7 @@ mod tests {
                     })
                     .count();
                 assert!(dark > 0, "ring should be dark over media_bg");
-                assert!(crop.pixels.iter().any(|p| {
+                assert!(crop.pixels().iter().any(|p| {
                     let [r, g, b, _] = p.to_srgba_unmultiplied();
                     [r, g, b] == [br, bg, bb]
                 }));
@@ -1476,7 +1483,7 @@ mod tests {
             } => {
                 assert!(is_pin);
                 assert_eq!((rect.w, rect.h), (0.0, 0.0));
-                assert_eq!(crop.size, [96, 96]);
+                assert_eq!(crop.resolution(), [96, 96]);
             }
         }
     }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.74.2 - 2026-12-30
+
+### Bug Fixes 🐛
+- **Long pasted logs and file paths no longer push chat text past the left edge.**
+
 ## 0.74.1 - 2026-12-30
 
 ### Bug Fixes 🐛
