@@ -432,6 +432,12 @@ pub struct App {
     git_stale: HashSet<PathBuf>,
     git_started: HashMap<PathBuf, Instant>,
     git_throttled: HashSet<PathBuf>,
+    /// The one turn background git reads take, first come first served.
+    git_queue: Arc<tokio::sync::Semaphore>,
+    /// Queued reads that have not started: `refresh_git` may still take them over.
+    git_waiting: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    /// Folders the last tick queued and that have not answered yet.
+    git_round: HashSet<PathBuf>,
     editors_refresh_pending: bool,
     git_dir: Option<PathBuf>,
     git_checked: Instant,
@@ -967,6 +973,9 @@ impl App {
             git_stale: HashSet::new(),
             git_started: HashMap::new(),
             git_throttled: HashSet::new(),
+            git_queue: Arc::new(tokio::sync::Semaphore::new(1)),
+            git_waiting: Arc::default(),
+            git_round: HashSet::new(),
             editors_refresh_pending: false,
             git_dir: None,
             git_checked: Instant::now(),
@@ -1185,6 +1194,9 @@ impl App {
             git_stale: HashSet::new(),
             git_started: HashMap::new(),
             git_throttled: HashSet::new(),
+            git_queue: Arc::new(tokio::sync::Semaphore::new(1)),
+            git_waiting: Arc::default(),
+            git_round: HashSet::new(),
             editors_refresh_pending: false,
             git_dir: None,
             git_checked: Instant::now(),

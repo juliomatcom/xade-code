@@ -634,3 +634,136 @@ fn the_git_window_opens_once_closes_and_a_file_click_preselects_it_in_the_dialog
     assert_eq!(app.git_modal.as_ref().unwrap().selected, None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn background_git_reads_wait_their_turn_and_are_asked_once() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let turn = app.git_queue.clone().try_acquire_owned().unwrap();
+    app.queue_git_refresh(dir.clone());
+    app.queue_git_refresh(dir.clone());
+    let wait = Duration::from_millis(200);
+    assert!(
+        app.events_rx.recv_timeout(wait).is_err(),
+        "not its turn yet"
+    );
+    drop(turn);
+    pump(&mut app);
+    assert!(app.git.contains_key(&dir) && app.git_inflight.is_empty());
+    assert!(app.events_rx.recv_timeout(wait).is_err(), "asked only once");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_scan_answer_does_not_end_a_read_still_waiting_its_turn() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let _turn = app.git_queue.clone().try_acquire_owned().unwrap();
+    app.queue_git_refresh(dir.clone());
+    app.on_msg(UiMsg::App(Box::new(AppEvent {
+        session_id: None,
+        kind: AppEventKind::Git {
+            dir: dir.clone(),
+            state: dirty(&[]),
+            scan: true,
+        },
+    })));
+    assert!(app.git.contains_key(&dir));
+    assert!(app.git_round.contains(&dir) && app.git_inflight.contains(&dir));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_refresh_takes_over_a_read_still_waiting_its_turn() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let turn = app.git_queue.clone().try_acquire_owned().unwrap();
+    app.queue_git_refresh(dir.clone());
+    app.refresh_git(dir.clone());
+    // Answered with the turn still taken.
+    pump(&mut app);
+    assert!(app.git.contains_key(&dir));
+    assert!(app.git_round.is_empty() && app.git_inflight.is_empty());
+    drop(turn);
+    let wait = Duration::from_millis(200);
+    assert!(app.events_rx.recv_timeout(wait).is_err(), "read only once");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn switching_folders_does_not_postpone_the_tick_which_queues_the_dirty_folders() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (_, root) = workspace(&mut app, &dir);
+    let one = root.join("one");
+    app.git.insert(one.clone(), dirty(&[&one.join("a.rs")]));
+    app.repo_cache
+        .insert(root.clone(), RepoEntry::Resolved(None));
+    // Holding the turn keeps what was queued in view.
+    let _turn = app.git_queue.clone().try_acquire_owned().unwrap();
+    let long_ago = Instant::now().checked_sub(GIT_REFRESH).unwrap();
+    app.git_checked = long_ago;
+    app.sync_active_git();
+    assert_eq!(
+        app.git_checked, long_ago,
+        "only the tick restarts the timer"
+    );
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        focused: true,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.update(ui.ctx()));
+    out.textures_delta.clear();
+    assert!(app.git_checked > long_ago);
+    assert!(app.git_round.contains(&one));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_status_that_timed_out_keeps_the_tree_coloured() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (_, root) = workspace(&mut app, &dir);
+    let one = root.join("one");
+    let timed_out = |dir: &Path| {
+        UiMsg::App(Box::new(AppEvent {
+            session_id: None,
+            kind: AppEventKind::Git {
+                dir: dir.to_path_buf(),
+                state: GitState::TimedOut,
+                scan: false,
+            },
+        }))
+    };
+    app.git.insert(one.clone(), dirty(&[&one.join("a.rs")]));
+    app.rebuild_git_changed();
+    app.on_msg(timed_out(&one));
+    assert_eq!(app.git[&one], dirty(&[&one.join("a.rs")]));
+    assert!(app.git_changed[&root].contains(&one.join("a.rs")));
+    // With no status to keep, the folder stays unknown.
+    let two = root.join("group/two");
+    app.on_msg(timed_out(&two));
+    assert!(!app.git.contains_key(&two));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn every_dirty_status_in_an_open_workspace_is_read_again_so_a_commit_elsewhere_clears_the_tree() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (_, root) = workspace(&mut app, &dir);
+    let (one, two) = (root.join("one"), root.join("group/two"));
+    // A session's folder inside `one`, left dirty after its last turn.
+    let cwd = one.join("src");
+    app.git.insert(cwd.clone(), dirty(&[&cwd.join("a.rs")]));
+    app.git.insert(two.clone(), dirty(&[&two.join("b.rs")]));
+    app.git.insert(root.join("plain"), dirty(&[]));
+    let outside = dir.join("elsewhere");
+    app.git
+        .insert(outside.clone(), dirty(&[&outside.join("c.rs")]));
+    let mut got = app.dirty_cached_repos();
+    got.sort();
+    assert_eq!(got, [two, cwd], "clean and outside statuses are left alone");
+    let _ = std::fs::remove_dir_all(dir);
+}
