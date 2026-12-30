@@ -112,7 +112,7 @@ pub fn show(
                     ui,
                     &clis,
                     crate::chat::welcome::Row {
-                        large: false,
+                        large: true,
                         lead: false,
                     },
                     &(t.welcome_single)(name),
