@@ -1,7 +1,7 @@
 //! Routes `ManagerCmd`s to session actors; owns the map of live sessions.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -13,13 +13,15 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{is_computer_tool, stored_input, stored_output};
 use xade_core::{
-    assign_named_handles, cache_expired, extract_broadcasts, panic_message, parse_memory_slash_cmd,
-    parse_user_target, resolve_targets, AgentProvider, Delivery, Effort, ImportedSession, McpSpec,
+    assign_team_handles, cache_expired, extract_broadcasts, extract_land_tags, panic_message,
+    parse_memory_slash_cmd, parse_user_target, resolve_style, resolve_targets, role_snapshot,
+    route_broadcast, AgentProvider, Delivery, Effort, ImportedSession, McpSpec, MemberRole,
     MemorySlashCmd, Message, MultiMemberSpec, MultiSession, MultiSessionId, ProviderId, Role,
-    SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig, TargetResolution,
-    TeamId, TeamMessage, TeamMessageKind, UsageTotals, WorkspaceId,
+    Route, SavedTeam, Session, SessionId, SessionOrigin, SessionStatus, SpawnConfig,
+    TargetResolution, TeamId, TeamMessage, TeamMessageKind, TeamSetup, TeamStyle, UsageTotals,
+    WorkspaceId, LEAD_ROLE,
 };
-use xade_store::{throwaway, StoreError, StoreReader, WriteOp, WriterHandle};
+use xade_store::{throwaway, LoadedMultiSession, StoreError, StoreReader, WriteOp, WriterHandle};
 
 mod scheduler;
 
@@ -28,8 +30,9 @@ use crate::handoff;
 use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    team_preamble, wave_snapshot, MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch,
-    PendingUserMsg, RefreshState, TeamMember, TeamState,
+    is_landing, land_busy_text, land_conflict_text, land_error_text, land_no_worktree_text,
+    team_preamble, wave_snapshot, LandRequest, LandingHold, Landings, MemberSignal, MemberSnapshot,
+    PendingBroadcast, PendingDispatch, PendingUserMsg, RefreshState, TeamMember, TeamState,
 };
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
@@ -103,6 +106,18 @@ pub struct SessionManager {
     active_runs: HashMap<SessionId, scheduler::ActiveScheduledRun>,
     /// Monotonic id for manager-spawned lazy context refresh runs.
     next_refresh_run: u64,
+    /// `<data dir>/worktrees`, where Builder worktrees are created; `None` without a data folder.
+    worktrees_dir: Option<PathBuf>,
+    /// Worktree git tasks running off the manager loop.
+    worktree_tx: UnboundedSender<WorktreeDone>,
+    pending_worktrees: HashMap<u64, PendingWorktree>,
+    next_worktree_job: u64,
+    /// Commands for a session whose CLI wake waits for its missing worktree folder.
+    pending_wake_cmds: HashMap<SessionId, VecDeque<ActorCmd>>,
+    /// Builders whose worktree is being landed right now; each `LandingHold` removes its own.
+    landings: Landings,
+    /// Builders whose worktree folder is being removed right now.
+    pending_removals: HashSet<SessionId>,
 }
 
 /// Most steers one member may emit during a single turn before they are held as normal broadcasts.
@@ -111,6 +126,8 @@ const MAX_TURN_STEERS: u32 = 50;
 /// Team feed message ids still waiting to be delivered: held broadcasts with a live target and
 /// every live member's queued broadcasts and user prompts, unique in encounter order.
 fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
+    let lead = team.multi.leader();
+    let is_lead = |m: &TeamMember| lead.is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle));
     let mut ids = Vec::new();
     let mut push = |id: Uuid| {
         if !ids.contains(&id) {
@@ -119,9 +136,13 @@ fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
     };
     for sender in &team.members {
         for b in &sender.held {
+            if b.notice {
+                continue;
+            }
             let has_live_target = team.members.iter().any(|m| {
                 m.session_id != sender.session_id
-                    && !matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                    && !matches!(m.status, SessionStatus::Closed)
+                    && (!matches!(m.status, SessionStatus::Error(_)) || is_lead(m))
                     && (b.targets.is_empty() || b.targets.contains(&m.handle))
             });
             if has_live_target {
@@ -130,17 +151,66 @@ fn pending_message_ids(team: &TeamState) -> Vec<Uuid> {
         }
     }
     for m in &team.members {
-        if matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed) {
+        if matches!(m.status, SessionStatus::Closed)
+            || (matches!(m.status, SessionStatus::Error(_)) && !is_lead(m))
+        {
             continue;
         }
         for b in &m.queued_broadcasts {
-            push(b.team_message_id);
+            if !b.notice {
+                push(b.team_message_id);
+            }
         }
-        for u in &m.queued_user {
-            push(u.team_message_id);
+        if !matches!(m.status, SessionStatus::Error(_)) {
+            for u in &m.queued_user {
+                push(u.team_message_id);
+            }
         }
     }
     ids
+}
+
+/// The hand-off for member `idx` when it has no provider conversation yet: its own messages, and
+/// for later members the seeded history of a promoted chat from member 0.
+fn member_handoff(
+    members: &[(Session, Vec<Message>)],
+    idx: usize,
+    multi_created_at: OffsetDateTime,
+) -> Option<String> {
+    let (session, messages) = members.get(idx)?;
+    if session.provider_session_id.is_some() {
+        return None;
+    }
+    let own_label = session
+        .agent_handle
+        .as_deref()
+        .filter(|handle| !handle.is_empty())
+        .map(|handle| format!("@{handle}"))
+        .unwrap_or_else(|| "assistant".into());
+    let history = if idx == 0 {
+        transcript_sections(&[(messages.as_slice(), &own_label)])
+    } else {
+        let seeded: Vec<Message> = members
+            .first()
+            .map(|(_, msgs)| {
+                msgs.iter()
+                    .filter(|m| m.created_at <= multi_created_at)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let member0_label = members
+            .first()
+            .and_then(|(session, _)| session.agent_handle.as_deref())
+            .filter(|handle| !handle.is_empty())
+            .map(|handle| format!("@{handle}"))
+            .unwrap_or_else(|| "assistant".into());
+        transcript_sections(&[
+            (seeded.as_slice(), &member0_label),
+            (messages.as_slice(), &own_label),
+        ])
+    };
+    (!history.is_empty()).then_some(history)
 }
 
 /// Whether an `Idle` member's lazy context refresh guards and triggers all pass.
@@ -173,6 +243,309 @@ fn apply_member_snapshot(member: &mut TeamMember, snapshot: MemberSnapshot) {
     member.background = snapshot.background;
 }
 
+/// `(handle, worktree folder)` in roster order for the sessions that have a worktree.
+fn session_worktrees<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> Vec<(String, String)> {
+    sessions
+        .into_iter()
+        .filter_map(|session| {
+            let handle = session.agent_handle.clone()?;
+            let path = session.worktree_path.as_ref()?;
+            Some((handle, path.display().to_string()))
+        })
+        .collect()
+}
+
+/// First 8 characters of a chat id, naming its worktrees folder.
+fn chat_worktree_dir(multi_id: MultiSessionId) -> String {
+    multi_id.0.to_string().chars().take(8).collect()
+}
+
+/// Creates the worktree at `root` and answers its working folder for `main`.
+async fn create_worktree_at(main: &Path, root: &Path) -> Result<PathBuf, String> {
+    crate::worktree::create(main, root)
+        .await
+        .map_err(|e| e.to_string())?;
+    let working = match crate::worktree::working_dir(root, main).await {
+        // A workspace folder holding only ignored files is not in the worktree.
+        Ok(dir) => std::fs::create_dir_all(&dir)
+            .map(|()| dir)
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if working.is_err() {
+        let _ = crate::worktree::remove(main, root).await;
+    }
+    working
+}
+
+/// Makes sure a Builder's worktree folder exists, recreating it at the same path when it is one
+/// of this app's own worktrees. Shared by CLI wake and the start of a Builder's turn.
+pub(crate) async fn ensure_worktree(
+    main: &Path,
+    working: &Path,
+    root: Option<&Path>,
+) -> Result<(), String> {
+    if working.exists() {
+        return Ok(());
+    }
+    let Some(root) = root else {
+        return Err("its folder is missing and is not in Xade Code's data folder".into());
+    };
+    crate::worktree::ensure_root(main, root, working)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !working.exists() {
+        return Err(format!(
+            "could not recreate the worktree at {}",
+            working.display()
+        ));
+    }
+    Ok(())
+}
+
+fn any_landing(landings: &Landings) -> bool {
+    !landings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+}
+
+async fn stop_actor(tx: Option<UnboundedSender<ActorCmd>>) -> (bool, bool) {
+    let Some(tx) = tx else {
+        return (false, false);
+    };
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if tx.send(ActorCmd::Release(reply_tx)).is_err() {
+        return (false, true);
+    }
+    match reply_rx.await {
+        Ok(Released::Busy) => (true, false),
+        Ok(Released::Stored) | Ok(Released::Unstored(_)) | Err(_) => (false, true),
+    }
+}
+
+async fn remove_worktree_outcome(main: &Path, root: &Path) -> (bool, Option<String>) {
+    match crate::worktree::remove(main, root).await {
+        Ok(()) => (true, None),
+        Err(crate::worktree::WorktreeError::Unlanded(_)) => {
+            (false, Some("work not landed".to_string()))
+        }
+        Err(e) => (false, Some(e.to_string())),
+    }
+}
+
+async fn remove_orphan_outcome(root: &Path) -> (bool, Option<String>) {
+    match crate::worktree::remove_orphan(root).await {
+        Ok(()) => (true, None),
+        Err(crate::worktree::WorktreeError::Unlanded(_)) => {
+            (false, Some("work not landed".to_string()))
+        }
+        Err(e) => (false, Some(e.to_string())),
+    }
+}
+
+async fn scan_clean_worktrees(
+    base: PathBuf,
+    reader: StoreReader,
+    open: Vec<OpenCleanSession>,
+) -> WorktreeJobResult {
+    // Without the saved chats, a live one could be taken for an orphan.
+    let sessions = match reader.worktree_sessions().await {
+        Ok(sessions) => sessions,
+        Err(e) => {
+            return WorktreeJobResult::Cleaned {
+                removed: 0,
+                kept: vec![(base, format!("could not read the saved chats: {e}"))],
+                finished: Vec::new(),
+            }
+        }
+    };
+    let mut known_roots: HashMap<PathBuf, (SessionId, PathBuf)> = HashMap::new();
+    for session in sessions {
+        if let Some(working) = &session.worktree_path {
+            if let Some(root) = worktree_root(Some(&base), working) {
+                known_roots.insert(root, (session.id, working.clone()));
+            }
+        }
+    }
+    let mut open_by_id: HashMap<SessionId, OpenCleanSession> =
+        open.into_iter().map(|o| (o.session_id, o)).collect();
+    for info in open_by_id.values() {
+        known_roots
+            .entry(info.root.clone())
+            .or_insert((info.session_id, info.working.clone()));
+    }
+    for (root, (sid, working)) in &known_roots {
+        if let Some(info) = open_by_id.get_mut(sid) {
+            info.root.clone_from(root);
+            info.working.clone_from(working);
+        }
+    }
+    let mut removed = 0usize;
+    let mut kept: Vec<(PathBuf, String)> = Vec::new();
+    let mut finished: Vec<CleanFinished> = Vec::new();
+    let entries = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut list: Vec<_> = read.filter_map(Result::ok).collect();
+        list.sort_by_key(|e| e.file_name());
+        list
+    };
+    for chat in entries(&base) {
+        let chat_path = chat.path();
+        let Ok(meta) = std::fs::symlink_metadata(&chat_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        for entry in entries(&chat_path) {
+            let root = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&root) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                continue;
+            }
+            let known = known_roots.get(&root).cloned();
+            if let Some((sid, working)) = &known {
+                if let Some(info) = open_by_id.get(sid) {
+                    if let Some(reason) = &info.busy {
+                        kept.push((info.working.clone(), reason.clone()));
+                        continue;
+                    }
+                    let (busy, released) = stop_actor(info.tx.clone()).await;
+                    if busy {
+                        kept.push((info.working.clone(), "in use".to_string()));
+                        finished.push(CleanFinished {
+                            session_id: *sid,
+                            released: false,
+                            busy: true,
+                        });
+                        continue;
+                    }
+                    let (ok, reason) = remove_worktree_outcome(&info.main_cwd, &info.root).await;
+                    if ok {
+                        removed += 1;
+                    } else {
+                        kept.push((
+                            info.working.clone(),
+                            reason.unwrap_or_else(|| "could not remove".to_string()),
+                        ));
+                    }
+                    finished.push(CleanFinished {
+                        session_id: *sid,
+                        released,
+                        busy: false,
+                    });
+                    continue;
+                }
+                let (ok, reason) = remove_orphan_outcome(&root).await;
+                if ok {
+                    removed += 1;
+                } else {
+                    kept.push((
+                        working.clone(),
+                        reason.unwrap_or_else(|| "could not remove".to_string()),
+                    ));
+                }
+            } else {
+                let (ok, reason) = remove_orphan_outcome(&root).await;
+                if ok {
+                    removed += 1;
+                } else {
+                    kept.push((
+                        root.clone(),
+                        reason.unwrap_or_else(|| "could not remove".to_string()),
+                    ));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&chat_path);
+    }
+    WorktreeJobResult::Cleaned {
+        removed,
+        kept,
+        finished,
+    }
+}
+
+/// Creates all Builder worktrees or none: a failure removes the ones already made.
+async fn create_builder_worktrees(
+    main: PathBuf,
+    chat_dir: PathBuf,
+    items: Vec<(SessionId, String)>,
+) -> WorktreeJobResult {
+    let mut paths = HashMap::new();
+    let mut roots = Vec::new();
+    for (sid, handle) in items {
+        let root = chat_dir.join(&handle);
+        match create_worktree_at(&main, &root).await {
+            Ok(dir) => {
+                roots.push(root);
+                paths.insert(sid, dir);
+            }
+            Err(e) => {
+                for root in roots {
+                    if let Err(remove) = crate::worktree::remove(&main, &root).await {
+                        tracing::warn!(error = %remove, path = %root.display(), "worktree cleanup failed");
+                    }
+                }
+                return WorktreeJobResult::Failed(e);
+            }
+        }
+    }
+    WorktreeJobResult::Created(paths)
+}
+
+/// The worktree root of a Builder's working folder, which may be a subfolder of it:
+/// `<worktrees_dir>/<chat>/<handle>`. `None` for a folder that is not one of this app's own, such
+/// as one from a backup made on another computer.
+fn worktree_root(worktrees_dir: Option<&Path>, working: &Path) -> Option<PathBuf> {
+    let dir = worktrees_dir?;
+    let mut parts = working.strip_prefix(dir).ok()?.components();
+    let (Some(Component::Normal(chat)), Some(Component::Normal(handle))) =
+        (parts.next(), parts.next())
+    else {
+        return None;
+    };
+    parts
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| dir.join(chat).join(handle))
+}
+
+/// `(session, handle)` of the members whose role is exactly Builder.
+fn builders<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+    roles: &[MemberRole],
+) -> Vec<(SessionId, String)> {
+    sessions
+        .into_iter()
+        .filter_map(|session| {
+            let handle = session.agent_handle.as_ref()?;
+            roles
+                .iter()
+                .any(|r| r.handle == *handle && r.role == "Builder")
+                .then(|| (session.id, handle.clone()))
+        })
+        .collect()
+}
+
+/// Removes a deleted chat's worktree, or says why it stays.
+async fn remove_deleted_worktree(main: &Path, root: &Path) -> Option<String> {
+    let path = root.display();
+    match crate::worktree::remove(main, root).await {
+        Ok(()) => None,
+        Err(crate::worktree::WorktreeError::Unlanded(_)) => Some(format!(
+            "Kept the Builder's worktree at {path} because it has unlanded work"
+        )),
+        Err(e) => Some(format!(
+            "Could not remove the Builder's worktree at {path}: {e}"
+        )),
+    }
+}
+
 /// A live session actor's command channel and mirrored status watch.
 struct LiveActor {
     tx: UnboundedSender<ActorCmd>,
@@ -189,7 +562,10 @@ struct ActiveReview {
 /// transcript, so it waits for the user to send something.
 struct Dormant {
     session: Session,
+    /// Where the provider works: the Builder's worktree folder or the main folder.
     cwd: std::path::PathBuf,
+    /// The main workspace folder, for Shared Memory and team rules.
+    main_cwd: std::path::PathBuf,
     provider: Arc<dyn AgentProvider>,
     next_seq: i64,
     /// Set while the provider has not stored a session id yet (a fork's history or a team member's
@@ -216,6 +592,109 @@ struct PendingHandoff {
     restart_history: Option<String>,
     /// Set only after a provider change.
     note: Option<HandoffNote>,
+}
+
+struct WorktreeDone {
+    job: u64,
+    result: WorktreeJobResult,
+}
+
+enum WorktreeJobResult {
+    /// All Builders created, else the task removed them and returned `Failed`.
+    Created(HashMap<SessionId, PathBuf>),
+    Failed(String),
+    /// One answer per Builder that had a missing folder on reopen.
+    Reopened(HashMap<SessionId, Result<PathBuf, String>>),
+    /// A missing folder before waking a dormant session's CLI.
+    Ensured(Result<(), String>),
+    Removed {
+        session_id: SessionId,
+        path: PathBuf,
+        removed: bool,
+        reason: Option<String>,
+        busy: bool,
+        released: bool,
+    },
+    Cleaned {
+        removed: usize,
+        kept: Vec<(PathBuf, String)>,
+        finished: Vec<CleanFinished>,
+    },
+}
+
+struct CleanFinished {
+    session_id: SessionId,
+    released: bool,
+    busy: bool,
+}
+
+struct OpenCleanSession {
+    session_id: SessionId,
+    working: PathBuf,
+    root: PathBuf,
+    main_cwd: PathBuf,
+    busy: Option<String>,
+    tx: Option<UnboundedSender<ActorCmd>>,
+}
+
+enum WakeOutcome {
+    Ready,
+    Pending,
+    Failed,
+}
+
+struct CreateMultiPrep {
+    workspace_id: WorkspaceId,
+    cwd: PathBuf,
+    multi: MultiSession,
+    sessions: Vec<Session>,
+    team_members: Vec<TeamMember>,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    saved_team: Option<TeamRef>,
+    roles: Vec<MemberRole>,
+    style: Option<TeamStyle>,
+    scratchpad: Option<PathBuf>,
+    inline_instructions: Option<String>,
+}
+
+struct PromoteMultiPrep {
+    source_session_id: SessionId,
+    workspace_id: WorkspaceId,
+    cwd: PathBuf,
+    multi: MultiSession,
+    member_pairs: Vec<(Session, Vec<Message>)>,
+    team_members: Vec<TeamMember>,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    saved_team: Option<TeamRef>,
+    roles: Vec<MemberRole>,
+    style: Option<TeamStyle>,
+    scratchpad: Option<PathBuf>,
+    team_messages: Vec<TeamMessage>,
+    inline_instructions: Option<String>,
+}
+
+struct OpenMultiPrep {
+    multi_id: MultiSessionId,
+    loaded: LoadedMultiSession,
+    cwd: PathBuf,
+    next_team_seq: i64,
+    saved_team: Option<TeamRef>,
+}
+
+enum PendingWorktree {
+    CreateMulti(CreateMultiPrep),
+    PromoteMulti(PromoteMultiPrep),
+    OpenMulti(OpenMultiPrep),
+    Wake {
+        id: SessionId,
+        dormant: Box<Dormant>,
+    },
+    Remove {
+        session_id: SessionId,
+    },
+    Clean {
+        pending_open: Vec<SessionId>,
+    },
 }
 
 impl SessionManager {
@@ -303,6 +782,11 @@ impl SessionManager {
         let (team_tx, team_rx) = mpsc::unbounded_channel();
         let (review_tx, review_rx) = mpsc::unbounded_channel();
         let (scheduled_tx, scheduled_rx) = mpsc::unbounded_channel();
+        let (worktree_tx, worktree_rx) = mpsc::unbounded_channel();
+        let worktrees_dir = memory_dir
+            .as_ref()
+            .and_then(|m| m.parent())
+            .map(|d| d.join("worktrees"));
         let supervisor_events = events.clone();
         // Snapshot conversations an earlier run left: hidden from imports until deleted.
         let leftovers = forks_dir.as_deref().map(handoff::read_markers);
@@ -351,6 +835,13 @@ impl SessionManager {
             scheduled_tx,
             active_runs: HashMap::new(),
             next_refresh_run: 1,
+            worktrees_dir,
+            worktree_tx,
+            pending_worktrees: HashMap::new(),
+            next_worktree_job: 1,
+            pending_wake_cmds: HashMap::new(),
+            landings: Landings::default(),
+            pending_removals: HashSet::new(),
         };
         let task = tokio::spawn(manager.run(
             cmd_rx,
@@ -358,6 +849,7 @@ impl SessionManager {
             team_rx,
             review_rx,
             scheduled_rx,
+            worktree_rx,
             schedules_path,
         ));
         tokio::spawn(supervise(
@@ -370,6 +862,7 @@ impl SessionManager {
         (cmd_tx, event_rx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         mut self,
         mut rx: UnboundedReceiver<ManagerCmd>,
@@ -377,6 +870,7 @@ impl SessionManager {
         mut team_signals: UnboundedReceiver<MemberSignal>,
         mut review_done: UnboundedReceiver<ReviewDone>,
         mut scheduled: UnboundedReceiver<ScheduledSignal>,
+        mut worktree_done: UnboundedReceiver<WorktreeDone>,
         schedules_path: Option<PathBuf>,
     ) {
         if let Some(path) = schedules_path {
@@ -405,6 +899,10 @@ impl SessionManager {
                 }
                 Some(sig) = scheduled.recv() => {
                     self.on_scheduled_signal(sig).await;
+                    continue;
+                }
+                Some(done) = worktree_done.recv() => {
+                    self.on_worktree_done(done).await;
                     continue;
                 }
                 () = async {
@@ -450,6 +948,8 @@ impl SessionManager {
                         agent_handle: None,
                         schedule_status: None,
                         archived: false,
+                        worktree_path: None,
+                        worktree_landed_at: None,
                     };
                     self.create(session, cwd).await;
                 }
@@ -516,6 +1016,7 @@ impl SessionManager {
                                 m.queued_user.clear();
                                 m.queued_broadcasts.clear();
                                 m.held.clear();
+                                m.pending_lands.clear();
                                 m.interrupt_epoch += 1;
                                 if let Some(refresh) = m.refresh.take() {
                                     let _ = refresh.cancel.send(true);
@@ -605,6 +1106,7 @@ impl SessionManager {
                     if self.member_to_team.contains_key(&session_id) {
                         continue;
                     }
+                    self.pending_wake_cmds.remove(&session_id);
                     if self.dormant.remove(&session_id).is_some() {
                         self.emit(
                             Some(session_id),
@@ -614,6 +1116,9 @@ impl SessionManager {
                     self.close_live(session_id);
                 }
                 ManagerCmd::DeleteSession { session_id } => self.delete(session_id).await,
+                ManagerCmd::LandWorktree { session_id } => self.land_worktree(session_id),
+                ManagerCmd::RemoveWorktree { session_id } => self.remove_worktree(session_id).await,
+                ManagerCmd::CleanWorktrees => self.clean_worktrees().await,
                 ManagerCmd::Fork {
                     session_id,
                     provider,
@@ -708,8 +1213,9 @@ impl SessionManager {
                     title,
                     members,
                     team_id,
+                    setup,
                 } => {
-                    self.create_multi(workspace_id, cwd, title, members, team_id)
+                    self.create_multi(workspace_id, cwd, title, members, team_id, setup)
                         .await
                 }
                 ManagerCmd::PromoteToMulti {
@@ -719,6 +1225,7 @@ impl SessionManager {
                     title,
                     members,
                     team_id,
+                    setup,
                 } => {
                     self.promote_to_multi(
                         source_session_id,
@@ -727,6 +1234,7 @@ impl SessionManager {
                         title,
                         members,
                         team_id,
+                        setup,
                     )
                     .await
                 }
@@ -777,11 +1285,21 @@ impl SessionManager {
                     self.teams.clear();
                     self.member_to_team.clear();
                     self.dormant.clear();
+                    self.pending_wake_cmds.clear();
                     for (_, actor) in self.live.drain() {
                         let _ = actor.tx.send(ActorCmd::Close);
                     }
-                    for t in self.tasks.drain(..) {
-                        if timeout(Duration::from_secs(10), t).await.is_err() {
+                    for mut t in self.tasks.drain(..) {
+                        // A landing is never cut short: that could leave the main folder half
+                        // written.
+                        let finished = loop {
+                            match timeout(Duration::from_secs(10), &mut t).await {
+                                Ok(done) => break done.is_ok(),
+                                Err(_) if any_landing(&self.landings) => {}
+                                Err(_) => break false,
+                            }
+                        };
+                        if !finished {
                             tracing::warn!("a session did not finish before shutdown");
                         }
                     }
@@ -831,33 +1349,61 @@ impl SessionManager {
     }
 
     async fn forward(&mut self, id: SessionId, cmd: ActorCmd) {
-        if self.dormant.contains_key(&id) {
-            match cmd {
-                ActorCmd::Send(..)
+        let starts_turn = matches!(
+            &cmd,
+            ActorCmd::Send(..)
                 | ActorCmd::SendTeamUser { .. }
                 | ActorCmd::SendBroadcast { .. }
-                | ActorCmd::RunChecks => {
-                    if !self.wake(id).await {
+                | ActorCmd::RunChecks
+        );
+        if self.pending_wake_cmds.contains_key(&id)
+            || self.pending_removals.contains(&id)
+            || (starts_turn && is_landing(&self.landings, id))
+        {
+            match cmd {
+                ActorCmd::Close | ActorCmd::Shutdown => {
+                    self.pending_wake_cmds.remove(&id);
+                    self.pending_removals.remove(&id);
+                }
+                ActorCmd::Release(_) => {}
+                // Settings too: they apply in the order they were made.
+                cmd => self.pending_wake_cmds.entry(id).or_default().push_back(cmd),
+            }
+            return;
+        }
+        if self.dormant.contains_key(&id) {
+            if starts_turn {
+                match self.wake(id).await {
+                    WakeOutcome::Ready => {}
+                    WakeOutcome::Pending => {
+                        self.pending_wake_cmds.entry(id).or_default().push_back(cmd);
                         return;
                     }
+                    WakeOutcome::Failed => return,
                 }
-                ActorCmd::SetAutoMode(_)
-                | ActorCmd::SetChecksEnabled(_)
-                | ActorCmd::SetComputerUse(_)
-                | ActorCmd::SetModel(_)
-                | ActorCmd::SetEffort(_)
-                | ActorCmd::Rename(_) => {
-                    return self.configure_dormant(id, cmd);
+            } else {
+                match cmd {
+                    ActorCmd::SetAutoMode(_)
+                    | ActorCmd::SetChecksEnabled(_)
+                    | ActorCmd::SetComputerUse(_)
+                    | ActorCmd::SetModel(_)
+                    | ActorCmd::SetEffort(_)
+                    | ActorCmd::Rename(_) => self.configure_dormant(id, cmd),
+                    // Nothing runs, so there is nothing to interrupt or approve.
+                    // A dormant session takes its team from `places` when it wakes.
+                    ActorCmd::Interrupt
+                    | ActorCmd::Respond { .. }
+                    | ActorCmd::LinkTeam(_)
+                    | ActorCmd::AppendGuestReview(_)
+                    | ActorCmd::Close
+                    | ActorCmd::Shutdown
+                    | ActorCmd::Release(_) => {}
+                    ActorCmd::Send(..)
+                    | ActorCmd::SendTeamUser { .. }
+                    | ActorCmd::SendBroadcast { .. }
+                    | ActorCmd::RunChecks => {}
                 }
-                // Nothing runs, so there is nothing to interrupt or approve.
-                // A dormant session takes its team from `places` when it wakes.
-                ActorCmd::Interrupt
-                | ActorCmd::Respond { .. }
-                | ActorCmd::LinkTeam(_)
-                | ActorCmd::AppendGuestReview(_)
-                | ActorCmd::Close
-                | ActorCmd::Shutdown
-                | ActorCmd::Release(_) => return,
+                return;
             }
         }
         let sent = self.live.get(&id).map(|a| a.tx.send(cmd).is_ok());
@@ -875,18 +1421,22 @@ impl SessionManager {
     async fn gather_top_instructions(
         &self,
         session: &Session,
-        cwd: &std::path::Path,
+        main_cwd: &std::path::Path,
         team_rules: Option<String>,
+        team_instructions: Option<String>,
         saved_team: Option<TeamRef>,
     ) -> (Option<String>, Fixed, Vec<String>) {
         let fixed = Fixed {
             team_rules,
+            team_instructions,
             rich_output: self.preamble.clone(),
             checks: self.checks_prompt.clone(),
+            worktree_path: session.worktree_path.clone(),
         };
         let place = Place {
             workspace_id: session.workspace_id,
-            cwd: cwd.to_path_buf(),
+            cwd: main_cwd.to_path_buf(),
+            worktree: session.worktree_path.clone(),
             team: saved_team.clone(),
         };
         let (text, errors) = instructions::gather(
@@ -904,14 +1454,43 @@ impl SessionManager {
         (text, fixed, errors)
     }
 
-    /// Starts the provider process of a dormant session; false (after reporting) on failure.
-    async fn wake(&mut self, id: SessionId) -> bool {
+    /// Starts the provider process of a dormant session, after recreating a missing worktree.
+    async fn wake(&mut self, id: SessionId) -> WakeOutcome {
         let Some(d) = self.dormant.remove(&id) else {
-            return true;
+            return WakeOutcome::Ready;
         };
+        if let Some(working) = d.session.worktree_path.clone() {
+            if !working.exists() {
+                let root = worktree_root(self.worktrees_dir.as_deref(), &working);
+                let main = d.main_cwd.clone();
+                self.spawn_worktree_job(
+                    PendingWorktree::Wake {
+                        id,
+                        dormant: Box::new(d),
+                    },
+                    async move {
+                        WorktreeJobResult::Ensured(
+                            ensure_worktree(&main, &working, root.as_deref()).await,
+                        )
+                    },
+                );
+                return WakeOutcome::Pending;
+            }
+        }
         let saved_team = self.places.get(&id).and_then(|p| p.team.clone());
+        let team_instructions = self
+            .member_to_team
+            .get(&id)
+            .and_then(|mid| self.teams.get(mid))
+            .and_then(|t| t.inline_instructions.clone());
         let (text, fixed, reported_errors) = self
-            .gather_top_instructions(&d.session, &d.cwd, d.team_rules, saved_team.clone())
+            .gather_top_instructions(
+                &d.session,
+                &d.main_cwd,
+                d.team_rules,
+                team_instructions,
+                saved_team.clone(),
+            )
             .await;
         let instructions = d
             .provider
@@ -934,9 +1513,15 @@ impl SessionManager {
         match spawned {
             Ok(handle) => {
                 let delivered = handle.instructions_delivered;
+                let worktree_root = d
+                    .session
+                    .worktree_path
+                    .as_deref()
+                    .and_then(|path| worktree_root(self.worktrees_dir.as_deref(), path));
                 let mut actor = Actor::new(
                     d.session,
                     d.cwd,
+                    d.main_cwd,
                     d.provider,
                     self.writer.clone(),
                     self.events.clone(),
@@ -957,12 +1542,13 @@ impl SessionManager {
                 .with_guest_reviews(d.guest_reviews)
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
+                .with_worktree_root(worktree_root)
                 .with_saved_team(self.teams_on_disk.clone(), saved_team);
                 if d.unstored {
                     actor = actor.unstored();
                 }
                 self.start_actor(actor);
-                true
+                WakeOutcome::Ready
             }
             Err(e) => {
                 if d.unstored {
@@ -979,7 +1565,7 @@ impl SessionManager {
                     }
                 }
                 self.emit(Some(id), AppEventKind::Status(err));
-                false
+                WakeOutcome::Failed
             }
         }
     }
@@ -1038,20 +1624,54 @@ impl SessionManager {
         });
     }
 
-    /// Records where a session works.
+    /// Records where a session works; `cwd` is always the main workspace folder.
     fn settle(
         &mut self,
         id: SessionId,
         workspace_id: WorkspaceId,
         cwd: &std::path::Path,
+        worktree: Option<&std::path::Path>,
         team: Option<TeamRef>,
     ) {
         let place = Place {
             workspace_id,
             cwd: cwd.to_path_buf(),
+            worktree: worktree.map(Path::to_path_buf),
             team,
         };
         self.places.insert(id, place);
+    }
+
+    /// Where the session works: its worktree folder when it has one, else the main folder.
+    fn work_dir_for(&self, id: SessionId) -> Option<PathBuf> {
+        self.places.get(&id).map(|p| p.work_dir().to_path_buf())
+    }
+
+    fn has_worktree(&self, id: SessionId) -> bool {
+        self.places.get(&id).is_some_and(|p| p.worktree.is_some())
+    }
+
+    fn spawn_worktree_job(
+        &mut self,
+        pending: PendingWorktree,
+        task: impl std::future::Future<Output = WorktreeJobResult> + Send + 'static,
+    ) {
+        let job = self.next_worktree_job;
+        self.next_worktree_job += 1;
+        self.pending_worktrees.insert(job, pending);
+        let tx = self.worktree_tx.clone();
+        let task = tokio::spawn(async move {
+            let result = task.await;
+            let _ = tx.send(WorktreeDone { job, result });
+        });
+        self.tasks.retain(|t| !t.is_finished());
+        self.tasks.push(tokio::spawn(supervise(
+            task,
+            "A worktree",
+            None,
+            self.events.clone(),
+            None,
+        )));
     }
 
     /// Stores a model, effort, auto-mode or title change for the first spawn.
@@ -1307,7 +1927,7 @@ impl SessionManager {
             return Err("unknown provider".into());
         };
         let (text, fixed, reported_errors) = self
-            .gather_top_instructions(&session, &cwd, None, None)
+            .gather_top_instructions(&session, &cwd, None, None, None)
             .await;
         let instructions = provider
             .supports_instructions()
@@ -1335,7 +1955,8 @@ impl SessionManager {
         self.emit(Some(id), AppEventKind::SessionCreated(session.clone()));
         let actor = Actor::new(
             session,
-            cwd,
+            cwd.clone(),
+            cwd.clone(),
             provider,
             self.writer.clone(),
             self.events.clone(),
@@ -1353,10 +1974,11 @@ impl SessionManager {
         .with_tools(tools)
         .with_memory(self.memory.clone())
         .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
-        self.settle(id, workspace_id, &place_cwd, None);
+        self.settle(id, workspace_id, &place_cwd, None, None);
         self.push_memory_snapshot(Place {
             workspace_id,
             cwd: place_cwd,
+            worktree: None,
             team: None,
         });
         self.start_actor(actor);
@@ -1508,9 +2130,11 @@ impl SessionManager {
         self.cancel_review(id);
 
         if let Some(old) = unstored {
-            let Some(cwd) = self.places.get(&id).map(|p| p.cwd.clone()) else {
+            let Some(place) = self.places.get(&id).cloned() else {
                 return Err("The session is not open.".into());
             };
+            let cwd = place.work_dir().to_path_buf();
+            let main_cwd = place.cwd;
             let from = old.provider_id;
             let session = Session {
                 provider_id: target,
@@ -1529,6 +2153,7 @@ impl SessionManager {
                 Dormant {
                     session: session.clone(),
                     cwd,
+                    main_cwd,
                     provider,
                     next_seq: 1,
                     handoff: None,
@@ -1742,7 +2367,7 @@ impl SessionManager {
         if self.provider(reviewer).is_none() {
             return reject(self, "That provider is not available.");
         }
-        let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
+        let Some(cwd) = self.work_dir_for(session_id) else {
             return reject(self, "The session is not open.");
         };
         let run = self.next_review_run;
@@ -2005,17 +2630,19 @@ impl SessionManager {
         }
         match (cwd, self.provider(session.provider_id)) {
             (Some(cwd), Some(provider)) => {
-                self.settle(id, session.workspace_id, &cwd, None);
+                self.settle(id, session.workspace_id, &cwd, None, None);
                 self.push_memory_snapshot(Place {
                     workspace_id: session.workspace_id,
                     cwd: cwd.clone(),
+                    worktree: None,
                     team: None,
                 });
                 self.dormant.insert(
                     id,
                     Dormant {
                         session,
-                        cwd,
+                        cwd: cwd.clone(),
+                        main_cwd: cwd,
                         provider,
                         next_seq,
                         handoff,
@@ -2121,16 +2748,24 @@ impl SessionManager {
         None
     }
 
-    /// The saved team `id` names, if it still exists.
-    async fn resolve_team(&self, id: Option<TeamId>) -> Option<TeamRef> {
+    /// The saved team `id` names, if it still exists, with its raw style.
+    async fn resolve_team(
+        &self,
+        id: Option<TeamId>,
+    ) -> Option<(TeamRef, Option<TeamStyle>, bool, bool)> {
         let id = id?;
         let team = self
             .team_task("read the team", move |teams| teams.get(id))
             .await??;
-        Some(TeamRef {
-            id,
-            name: team.name,
-        })
+        Some((
+            TeamRef {
+                id,
+                name: team.name,
+            },
+            team.style,
+            team.builders_use_worktrees,
+            team.bare_handles,
+        ))
     }
 
     async fn list_teams(&self) {
@@ -2219,9 +2854,30 @@ impl SessionManager {
     }
 
     async fn link_multi_team(&mut self, multi_id: MultiSessionId, team_id: TeamId) {
-        let Some(saved) = self.resolve_team(Some(team_id)).await else {
+        let Some((saved, _, _, _)) = self.resolve_team(Some(team_id)).await else {
             return;
         };
+        // A running one-off that is saved as a team hands its inline instructions to the team's
+        // file, then follows that file like any other chat of the team.
+        if let Some(text) = self
+            .teams
+            .get(&multi_id)
+            .and_then(|team| team.inline_instructions.clone())
+            .filter(|text| !text.trim().is_empty())
+        {
+            let write = move |teams: TeamStore| teams.write_instructions(team_id, &text, None);
+            if let Some(hash) = self.team_task("write the team instructions", write).await {
+                self.write(WriteOp::SetMultiInstructions {
+                    id: multi_id,
+                    instructions: None,
+                });
+                if let Some(team) = self.teams.get_mut(&multi_id) {
+                    team.inline_instructions = None;
+                    team.multi.inline_instructions = None;
+                }
+                self.emit(None, AppEventKind::TeamInstructionsSaved { team_id, hash });
+            }
+        }
         self.write(WriteOp::SetMultiTeamId {
             id: multi_id,
             team_id: Some(team_id),
@@ -2310,6 +2966,90 @@ impl SessionManager {
 
     // ---- multi-session coordination ----------------------------------------------------------
 
+    /// Reopens a team member whose provider failed so the user can start its next turn.
+    async fn revive_error_member(
+        &mut self,
+        multi_id: MultiSessionId,
+        session_id: SessionId,
+    ) -> bool {
+        flush(&self.writer).await;
+        let Ok(loaded) = self.reader.load_multi_session(multi_id).await else {
+            return false;
+        };
+        let Some(idx) = loaded
+            .members
+            .iter()
+            .position(|(session, _)| session.id == session_id)
+        else {
+            return false;
+        };
+        let handoff = member_handoff(&loaded.members, idx, loaded.multi.created_at);
+        let (session, messages) = &loaded.members[idx];
+        let session = session.clone();
+        let next_seq = messages.last().map_or(1, |m| m.seq + 1);
+        let Some(place) = self.places.get(&session_id).cloned() else {
+            return false;
+        };
+        let cwd = place.work_dir().to_path_buf();
+        let main_cwd = place.cwd;
+        let Some(provider) = self.provider(session.provider_id) else {
+            return false;
+        };
+        let Some((generation, roster, roles, style)) = self.teams.get(&multi_id).map(|team| {
+            (
+                team.generation,
+                team.members
+                    .iter()
+                    .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                    .collect::<Vec<_>>(),
+                team.multi.roles.clone(),
+                team.multi.style,
+            )
+        }) else {
+            return false;
+        };
+        let worktrees = session_worktrees(loaded.members.iter().map(|(s, _)| s));
+        let scratchpad = Self::team_scratchpad(multi_id);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+            &worktrees,
+        );
+        self.dormant.insert(
+            session_id,
+            Dormant {
+                session: session.clone(),
+                cwd,
+                main_cwd,
+                provider,
+                next_seq,
+                handoff,
+                restart_history: None,
+                unstored: false,
+                team_rules: Some(team_rules),
+                team: Some((self.team_tx.clone(), generation)),
+                computer_use: None,
+                guest_reviews: Vec::new(),
+            },
+        );
+        if let Some(member) = self
+            .teams
+            .get_mut(&multi_id)
+            .and_then(|t| t.member_mut(session_id))
+        {
+            member.status = SessionStatus::Idle;
+            member.provider_session_id = session.provider_session_id;
+            member.context_tokens_used = session.usage.context_tokens_used;
+            member.context_window_max = session.usage.context_window_max;
+            member.suppress_broadcasts = false;
+            member.background = 0;
+        }
+        true
+    }
+
     fn new_team_member(
         session: &Session,
         handle: String,
@@ -2336,6 +3076,7 @@ impl SessionManager {
             refresh: None,
             refresh_failed: false,
             stale_provider_session: None,
+            pending_lands: Vec::new(),
         }
     }
 
@@ -2358,6 +3099,7 @@ impl SessionManager {
         title: String,
         specs: Vec<MultiMemberSpec>,
         team_id: Option<TeamId>,
+        setup: Option<TeamSetup>,
     ) {
         if specs.is_empty() {
             return self.emit(
@@ -2375,7 +3117,33 @@ impl SessionManager {
         let now = OffsetDateTime::now_utc();
         let multi_id = MultiSessionId::new();
         // Resolve before persisting so a failed preceding SaveTeam never leaves a dangling id.
-        let saved_team = self.resolve_team(team_id).await;
+        let resolved_team = self.resolve_team(team_id).await;
+        let saved_style = setup
+            .as_ref()
+            .map(|s| s.style)
+            .unwrap_or_else(|| resolved_team.as_ref().and_then(|(_, style, _, _)| *style));
+        let use_worktrees = setup.as_ref().map_or_else(
+            || resolved_team.as_ref().is_some_and(|(_, _, on, _)| *on),
+            |s| s.builders_use_worktrees,
+        );
+        let bare_handles = resolved_team.as_ref().is_none_or(|(_, _, _, bare)| *bare);
+        let inline_instructions = setup
+            .and_then(|s| s.instructions)
+            .filter(|s| !s.trim().is_empty());
+        let saved_team = resolved_team.map(|(team, _, _, _)| team);
+        let named: Vec<(&str, &str)> = resolved
+            .iter()
+            .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
+            .collect();
+        let handles = assign_team_handles(&named, bare_handles);
+        let roles = role_snapshot(
+            handles
+                .iter()
+                .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
+        );
+        let has_lead = roles.iter().any(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE));
+        let style = resolve_style(saved_style, has_lead);
+        let scratchpad = Self::team_scratchpad(multi_id);
         let multi = MultiSession {
             id: multi_id,
             workspace_id,
@@ -2385,19 +3153,10 @@ impl SessionManager {
             updated_at: now,
             team_id: saved_team.as_ref().map(|t| t.id),
             archived: false,
+            roles: roles.clone(),
+            style,
+            inline_instructions: inline_instructions.clone(),
         };
-        let named: Vec<(&str, &str)> = resolved
-            .iter()
-            .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
-            .collect();
-        let handles = assign_named_handles(&named);
-        let roster: Vec<(String, ProviderId, String)> = handles
-            .iter()
-            .zip(resolved.iter())
-            .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
-            .collect();
-        let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
 
         let mut sessions = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2426,11 +3185,87 @@ impl SessionManager {
                 agent_handle: Some(handle.clone()),
                 schedule_status: None,
                 archived: false,
+                worktree_path: None,
+                worktree_landed_at: None,
             };
             team_members.push(Self::new_team_member(&session, handle.clone(), None));
             sessions.push(session);
         }
+        let providers: Vec<Arc<dyn AgentProvider>> = resolved
+            .iter()
+            .map(|(_, provider)| provider.clone())
+            .collect();
+        let prep = CreateMultiPrep {
+            workspace_id,
+            cwd,
+            multi,
+            sessions,
+            team_members,
+            providers,
+            saved_team,
+            roles,
+            style,
+            scratchpad,
+            inline_instructions,
+        };
+        let builders = builders(&prep.sessions, &prep.roles);
+        if use_worktrees && !builders.is_empty() {
+            if let Some(dir) = self.worktrees_dir.clone() {
+                let chat_dir = dir.join(chat_worktree_dir(multi_id));
+                let main = prep.cwd.clone();
+                self.spawn_worktree_job(PendingWorktree::CreateMulti(prep), async move {
+                    create_builder_worktrees(main, chat_dir, builders).await
+                });
+                return;
+            }
+            self.emit(
+                None,
+                AppEventKind::Error(
+                    "Builder worktrees were not created, so Builders share the main folder: no data folder is set."
+                        .into(),
+                ),
+            );
+        }
+        self.finish_create_multi(prep, HashMap::new()).await;
+    }
 
+    async fn finish_create_multi(
+        &mut self,
+        prep: CreateMultiPrep,
+        worktree_paths: HashMap<SessionId, PathBuf>,
+    ) {
+        let CreateMultiPrep {
+            workspace_id,
+            cwd,
+            multi,
+            mut sessions,
+            team_members,
+            providers,
+            saved_team,
+            roles,
+            style,
+            scratchpad,
+            inline_instructions,
+        } = prep;
+        for session in &mut sessions {
+            if let Some(path) = worktree_paths.get(&session.id) {
+                session.worktree_path = Some(path.clone());
+            }
+        }
+        let worktrees = session_worktrees(sessions.iter());
+        let roster: Vec<(String, ProviderId, String)> = sessions
+            .iter()
+            .filter_map(|s| Some((s.agent_handle.clone()?, s.provider_id, s.model_id.clone())))
+            .collect();
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+            &worktrees,
+        );
+        let multi_id = multi.id;
         self.write(WriteOp::TouchWorkspace(workspace_id));
         if let Err(e) = self.writer.send(WriteOp::InsertMultiSession {
             multi: multi.clone(),
@@ -2453,14 +3288,21 @@ impl SessionManager {
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
 
-        for (session, (_, provider)) in sessions.iter().zip(resolved) {
+        for (session, provider) in sessions.iter().zip(providers) {
             self.member_to_team.insert(session.id, multi_id);
-            self.settle(session.id, workspace_id, &cwd, saved_team.clone());
+            self.settle(
+                session.id,
+                workspace_id,
+                &cwd,
+                session.worktree_path.as_deref(),
+                saved_team.clone(),
+            );
             self.dormant.insert(
                 session.id,
                 Dormant {
                     session: session.clone(),
-                    cwd: cwd.clone(),
+                    cwd: session.worktree_path.clone().unwrap_or_else(|| cwd.clone()),
+                    main_cwd: cwd.clone(),
                     provider,
                     next_seq: 1,
                     handoff: None,
@@ -2482,7 +3324,9 @@ impl SessionManager {
                 next_team_seq: 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
+                inline_instructions,
             },
         );
         let member_ids: Vec<SessionId> = sessions.iter().map(|s| s.id).collect();
@@ -2499,10 +3343,12 @@ impl SessionManager {
         self.push_memory_snapshot(Place {
             workspace_id,
             cwd,
+            worktree: None,
             team: saved_team,
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn promote_to_multi(
         &mut self,
         source_session_id: SessionId,
@@ -2511,6 +3357,7 @@ impl SessionManager {
         title: String,
         specs: Vec<MultiMemberSpec>,
         team_id: Option<TeamId>,
+        setup: Option<TeamSetup>,
     ) {
         if specs.is_empty() {
             return self.emit(
@@ -2593,7 +3440,33 @@ impl SessionManager {
             .max()
             .map_or(now, |last| now.max(last));
         let multi_id = MultiSessionId::new();
-        let saved_team = self.resolve_team(team_id).await;
+        let resolved_team = self.resolve_team(team_id).await;
+        let saved_style = setup
+            .as_ref()
+            .map(|s| s.style)
+            .unwrap_or_else(|| resolved_team.as_ref().and_then(|(_, style, _, _)| *style));
+        let use_worktrees = setup.as_ref().map_or_else(
+            || resolved_team.as_ref().is_some_and(|(_, _, on, _)| *on),
+            |s| s.builders_use_worktrees,
+        );
+        let bare_handles = resolved_team.as_ref().is_none_or(|(_, _, _, bare)| *bare);
+        let inline_instructions = setup
+            .and_then(|s| s.instructions)
+            .filter(|s| !s.trim().is_empty());
+        let saved_team = resolved_team.map(|(team, _, _, _)| team);
+        let named: Vec<(&str, &str)> = resolved
+            .iter()
+            .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
+            .collect();
+        let handles = assign_team_handles(&named, bare_handles);
+        let roles = role_snapshot(
+            handles
+                .iter()
+                .zip(resolved.iter().map(|(spec, _)| spec.role.as_str())),
+        );
+        let has_lead = roles.iter().any(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE));
+        let style = resolve_style(saved_style, has_lead);
+        let scratchpad = Self::team_scratchpad(multi_id);
         let multi = MultiSession {
             id: multi_id,
             workspace_id,
@@ -2603,19 +3476,10 @@ impl SessionManager {
             updated_at: multi_created_at,
             team_id: saved_team.as_ref().map(|t| t.id),
             archived: false,
+            roles: roles.clone(),
+            style,
+            inline_instructions: inline_instructions.clone(),
         };
-        let named: Vec<(&str, &str)> = resolved
-            .iter()
-            .map(|(s, _)| (s.model_id.as_str(), s.name.as_str()))
-            .collect();
-        let handles = assign_named_handles(&named);
-        let roster: Vec<(String, ProviderId, String)> = handles
-            .iter()
-            .zip(resolved.iter())
-            .map(|(h, (spec, _))| (h.clone(), spec.provider_id, spec.model_id.clone()))
-            .collect();
-        let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
 
         let mut member_pairs: Vec<(Session, Vec<Message>)> = Vec::with_capacity(resolved.len());
         let mut team_members = Vec::with_capacity(resolved.len());
@@ -2644,6 +3508,8 @@ impl SessionManager {
                 agent_handle: Some(handle.clone()),
                 schedule_status: None,
                 archived: false,
+                worktree_path: None,
+                worktree_landed_at: None,
             };
             let msgs = if idx == 0 {
                 filtered
@@ -2692,7 +3558,85 @@ impl SessionManager {
                 created_at: m.created_at,
             })
             .collect();
+        let providers: Vec<Arc<dyn AgentProvider>> = resolved
+            .iter()
+            .map(|(_, provider)| provider.clone())
+            .collect();
+        let prep = PromoteMultiPrep {
+            source_session_id,
+            workspace_id,
+            cwd,
+            multi,
+            member_pairs,
+            team_members,
+            providers,
+            saved_team,
+            roles,
+            style,
+            scratchpad,
+            team_messages,
+            inline_instructions,
+        };
+        let builders = builders(prep.member_pairs.iter().map(|(s, _)| s), &prep.roles);
+        if use_worktrees && !builders.is_empty() {
+            if let Some(dir) = self.worktrees_dir.clone() {
+                let chat_dir = dir.join(chat_worktree_dir(multi_id));
+                let main = prep.cwd.clone();
+                self.spawn_worktree_job(PendingWorktree::PromoteMulti(prep), async move {
+                    create_builder_worktrees(main, chat_dir, builders).await
+                });
+                return;
+            }
+            self.emit(
+                None,
+                AppEventKind::Error(
+                    "Builder worktrees were not created, so Builders share the main folder: no data folder is set."
+                        .into(),
+                ),
+            );
+        }
+        self.finish_promote_to_multi(prep, HashMap::new()).await;
+    }
 
+    async fn finish_promote_to_multi(
+        &mut self,
+        prep: PromoteMultiPrep,
+        worktree_paths: HashMap<SessionId, PathBuf>,
+    ) {
+        let PromoteMultiPrep {
+            source_session_id,
+            workspace_id,
+            cwd,
+            multi,
+            mut member_pairs,
+            team_members,
+            providers,
+            saved_team,
+            roles,
+            style,
+            scratchpad,
+            team_messages,
+            inline_instructions,
+        } = prep;
+        for (session, _) in &mut member_pairs {
+            if let Some(path) = worktree_paths.get(&session.id) {
+                session.worktree_path = Some(path.clone());
+            }
+        }
+        let worktrees = session_worktrees(member_pairs.iter().map(|(s, _)| s));
+        let roster: Vec<(String, ProviderId, String)> = member_pairs
+            .iter()
+            .filter_map(|(s, _)| Some((s.agent_handle.clone()?, s.provider_id, s.model_id.clone())))
+            .collect();
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+            &worktrees,
+        );
+        let multi_id = multi.id;
         self.write(WriteOp::TouchWorkspace(workspace_id));
         if let Err(e) = self.writer.send(WriteOp::InsertMultiSessionWithHistory {
             multi: multi.clone(),
@@ -2715,8 +3659,10 @@ impl SessionManager {
             }
         };
 
-        let member0_label = handles
+        let member0_label = member_pairs
             .first()
+            .and_then(|(s, _)| s.agent_handle.clone())
+            .or_else(|| roster.first().map(|(handle, _, _)| handle.clone()))
             .filter(|h| !h.is_empty())
             .map(|h| format!("@{h}"))
             .unwrap_or_else(|| "assistant".into());
@@ -2727,15 +3673,22 @@ impl SessionManager {
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
 
-        for ((session, msgs), (_, provider)) in member_pairs.iter().zip(resolved) {
+        for ((session, msgs), provider) in member_pairs.iter().zip(providers) {
             let handoff = (!history.is_empty()).then(|| history.clone());
             self.member_to_team.insert(session.id, multi_id);
-            self.settle(session.id, workspace_id, &cwd, saved_team.clone());
+            self.settle(
+                session.id,
+                workspace_id,
+                &cwd,
+                session.worktree_path.as_deref(),
+                saved_team.clone(),
+            );
             self.dormant.insert(
                 session.id,
                 Dormant {
                     session: session.clone(),
-                    cwd: cwd.clone(),
+                    cwd: session.worktree_path.clone().unwrap_or_else(|| cwd.clone()),
+                    main_cwd: cwd.clone(),
                     provider,
                     next_seq: msgs.len() as i64 + 1,
                     handoff,
@@ -2757,7 +3710,9 @@ impl SessionManager {
                 next_team_seq: team_messages.len() as i64 + 1,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
+                inline_instructions,
             },
         );
         let member_ids: Vec<SessionId> = member_pairs.iter().map(|(s, _)| s.id).collect();
@@ -2776,12 +3731,13 @@ impl SessionManager {
         self.push_memory_snapshot(Place {
             workspace_id,
             cwd,
+            worktree: None,
             team: saved_team,
         });
     }
 
     async fn open_multi(&mut self, multi_id: MultiSessionId) {
-        if self.teams.contains_key(&multi_id) {
+        if self.teams.contains_key(&multi_id) || self.is_opening(multi_id) {
             return;
         }
         let fail = |this: &Self, message: String| {
@@ -2832,6 +3788,74 @@ impl SessionManager {
             Ok(seq) => seq + 1,
             Err(e) => return fail(self, format!("Could not open the multi-session: {e}")),
         };
+        let saved_team = self
+            .resolve_team(loaded.multi.team_id)
+            .await
+            .map(|(team, _, _, _)| team);
+        // Each missing worktree with its working folder and own root, or `None` when it is not
+        // this app's to create.
+        let missing: Vec<(SessionId, PathBuf, Option<PathBuf>)> = loaded
+            .members
+            .iter()
+            .filter_map(|(session, _)| {
+                let working = session.worktree_path.as_ref()?;
+                let root = worktree_root(self.worktrees_dir.as_deref(), working);
+                let there = root.as_ref().unwrap_or(working).exists();
+                (!there).then(|| (session.id, working.clone(), root))
+            })
+            .collect();
+        let prep = OpenMultiPrep {
+            multi_id,
+            loaded,
+            cwd,
+            next_team_seq,
+            saved_team,
+        };
+        if !missing.is_empty() {
+            let main = prep.cwd.clone();
+            self.spawn_worktree_job(PendingWorktree::OpenMulti(prep), async move {
+                let mut results = HashMap::new();
+                for (sid, working, root) in missing {
+                    let result = match root {
+                        Some(root) => crate::worktree::ensure_root(&main, &root, &working)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(
+                            "its folder is missing and is not in Xade Code's data folder"
+                                .to_string(),
+                        ),
+                    };
+                    results.insert(sid, result);
+                }
+                WorktreeJobResult::Reopened(results)
+            });
+            return;
+        }
+        self.finish_open_multi(prep, HashMap::new()).await;
+    }
+
+    async fn finish_open_multi(
+        &mut self,
+        prep: OpenMultiPrep,
+        worktree_results: HashMap<SessionId, Result<PathBuf, String>>,
+    ) {
+        let OpenMultiPrep {
+            multi_id,
+            mut loaded,
+            cwd,
+            next_team_seq,
+            saved_team,
+        } = prep;
+        let mut failed: HashMap<SessionId, String> = HashMap::new();
+        for (session, _) in &mut loaded.members {
+            match worktree_results.get(&session.id) {
+                Some(Ok(path)) => session.worktree_path = Some(path.clone()),
+                Some(Err(e)) => {
+                    failed.insert(session.id, e.clone());
+                }
+                None => {}
+            }
+        }
         let roster: Vec<(String, ProviderId, String)> = loaded
             .members
             .iter()
@@ -2843,85 +3867,70 @@ impl SessionManager {
                 )
             })
             .collect();
+        let worktrees = session_worktrees(
+            loaded
+                .members
+                .iter()
+                .filter(|(s, _)| !failed.contains_key(&s.id))
+                .map(|(s, _)| s),
+        );
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
-
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &loaded.multi.roles,
+            loaded.multi.style,
+            &worktrees,
+        );
         let generation = self.next_team_gen;
         self.next_team_gen += 1;
-        let saved_team = self.resolve_team(loaded.multi.team_id).await;
 
         // Seeded history from a promoted single session lives on member 0 with timestamps
         // `<= multi.created_at`; any other member that still has no `provider_session_id`
         // receives that pre-promotion history ahead of its own transcript on its next turn.
-        let seeded_msgs: Vec<Message> = loaded
-            .members
-            .first()
-            .map(|(_, msgs)| {
-                msgs.iter()
-                    .filter(|m| m.created_at <= loaded.multi.created_at)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let member0_label = loaded
-            .members
-            .first()
-            .and_then(|(s, _)| s.agent_handle.as_deref())
-            .filter(|h| !h.is_empty())
-            .map(|h| format!("@{h}"))
-            .unwrap_or_else(|| "assistant".into());
-
         let mut team_members = Vec::with_capacity(loaded.members.len());
         let mut status_events = Vec::with_capacity(loaded.members.len());
         for (idx, (session, msgs)) in loaded.members.iter().enumerate() {
             let handle = session.agent_handle.clone().unwrap_or_default();
             let next_seq = msgs.last().map_or(1, |m| m.seq + 1);
-            let handoff = if session.provider_session_id.is_none() {
-                let own_label = if handle.is_empty() {
-                    "assistant".to_string()
-                } else {
-                    format!("@{handle}")
-                };
-                let history = if idx == 0 {
-                    transcript_sections(&[(msgs.as_slice(), &own_label)])
-                } else {
-                    transcript_sections(&[
-                        (seeded_msgs.as_slice(), &member0_label),
-                        (msgs.as_slice(), &own_label),
-                    ])
-                };
-                (!history.is_empty()).then_some(history)
-            } else {
-                None
-            };
+            let handoff = member_handoff(&loaded.members, idx, loaded.multi.created_at);
             self.member_to_team.insert(session.id, multi_id);
             self.settle(
                 session.id,
                 loaded.multi.workspace_id,
                 &cwd,
+                session.worktree_path.as_deref(),
                 saved_team.clone(),
             );
-            let status = match self.provider(session.provider_id) {
-                Some(provider) => {
-                    self.dormant.insert(
-                        session.id,
-                        Dormant {
-                            session: session.clone(),
-                            cwd: cwd.clone(),
-                            provider,
-                            next_seq,
-                            handoff,
-                            restart_history: None,
-                            unstored: false,
-                            team_rules: Some(team_rules.clone()),
-                            team: Some((self.team_tx.clone(), generation)),
-                            computer_use: None,
-                            guest_reviews: Vec::new(),
-                        },
-                    );
-                    SessionStatus::Idle
+            let status = if let Some(reason) = failed.get(&session.id) {
+                SessionStatus::Error(format!(
+                    "Could not recreate the Builder's worktree: {reason}"
+                ))
+            } else {
+                match self.provider(session.provider_id) {
+                    Some(provider) => {
+                        self.dormant.insert(
+                            session.id,
+                            Dormant {
+                                session: session.clone(),
+                                cwd: session.worktree_path.clone().unwrap_or_else(|| cwd.clone()),
+                                main_cwd: cwd.clone(),
+                                provider,
+                                next_seq,
+                                handoff,
+                                restart_history: None,
+                                unstored: false,
+                                team_rules: Some(team_rules.clone()),
+                                team: Some((self.team_tx.clone(), generation)),
+                                computer_use: None,
+                                guest_reviews: Vec::new(),
+                            },
+                        );
+                        SessionStatus::Idle
+                    }
+                    None => SessionStatus::Error("unknown provider".into()),
                 }
-                None => SessionStatus::Error("unknown provider".into()),
             };
             status_events.push((session.id, status.clone()));
             let last_active = msgs.last().map(|m| m.created_at);
@@ -2933,6 +3942,7 @@ impl SessionManager {
         self.push_memory_snapshot(Place {
             workspace_id: loaded.multi.workspace_id,
             cwd,
+            worktree: None,
             team: saved_team,
         });
         self.teams.insert(
@@ -2944,7 +3954,9 @@ impl SessionManager {
                 next_team_seq,
                 consecutive_hops: 0,
                 broadcasts_paused: false,
+                lead_noticed: false,
                 last_pending_ids: None,
+                inline_instructions: loaded.multi.inline_instructions.clone(),
             },
         );
         self.emit(
@@ -2958,6 +3970,578 @@ impl SessionManager {
         for (sid, status) in status_events {
             self.emit(Some(sid), AppEventKind::Status(status));
         }
+    }
+
+    /// The created worktrees, or none after telling the user why the Builders share a folder.
+    fn created_worktrees(&self, result: WorktreeJobResult) -> HashMap<SessionId, PathBuf> {
+        match result {
+            WorktreeJobResult::Created(paths) => paths,
+            WorktreeJobResult::Failed(reason) => {
+                self.emit(
+                    None,
+                    AppEventKind::Error(format!(
+                        "Builder worktrees were not created, so Builders share the main folder: {reason}"
+                    )),
+                );
+                HashMap::new()
+            }
+            WorktreeJobResult::Reopened(_)
+            | WorktreeJobResult::Ensured(_)
+            | WorktreeJobResult::Removed { .. }
+            | WorktreeJobResult::Cleaned { .. } => HashMap::new(),
+        }
+    }
+
+    /// Whether this chat waits for its worktrees before it opens.
+    fn is_opening(&self, multi_id: MultiSessionId) -> bool {
+        self.pending_worktrees.values().any(
+            |pending| matches!(pending, PendingWorktree::OpenMulti(prep) if prep.multi_id == multi_id),
+        )
+    }
+
+    async fn on_worktree_done(&mut self, done: WorktreeDone) {
+        let Some(pending) = self.pending_worktrees.remove(&done.job) else {
+            return;
+        };
+        match pending {
+            PendingWorktree::CreateMulti(prep) => {
+                let paths = self.created_worktrees(done.result);
+                self.finish_create_multi(prep, paths).await;
+            }
+            PendingWorktree::PromoteMulti(prep) => {
+                let paths = self.created_worktrees(done.result);
+                self.finish_promote_to_multi(prep, paths).await;
+            }
+            PendingWorktree::OpenMulti(prep) => {
+                let results = match done.result {
+                    WorktreeJobResult::Reopened(results) => results,
+                    WorktreeJobResult::Failed(reason) => prep
+                        .loaded
+                        .members
+                        .iter()
+                        .filter_map(|(s, _)| {
+                            s.worktree_path
+                                .as_ref()
+                                .map(|_| (s.id, Err(reason.clone())))
+                        })
+                        .collect(),
+                    WorktreeJobResult::Created(_)
+                    | WorktreeJobResult::Ensured(_)
+                    | WorktreeJobResult::Removed { .. }
+                    | WorktreeJobResult::Cleaned { .. } => HashMap::new(),
+                };
+                self.finish_open_multi(prep, results).await;
+            }
+            PendingWorktree::Wake { id, dormant } => {
+                let result = match done.result {
+                    WorktreeJobResult::Ensured(result) => result,
+                    WorktreeJobResult::Failed(reason) => Err(reason),
+                    _ => Err("worktree recreation returned no result".into()),
+                };
+                match result {
+                    Ok(()) => {
+                        let Some(cmds) = self.pending_wake_cmds.remove(&id) else {
+                            return;
+                        };
+                        self.dormant.insert(id, *dormant);
+                        for cmd in cmds {
+                            self.forward(id, cmd).await;
+                        }
+                    }
+                    Err(reason) => {
+                        self.pending_wake_cmds.remove(&id);
+                        let err = SessionStatus::Error(format!(
+                            "Could not recreate the Builder's worktree: {reason}"
+                        ));
+                        if let Some(&multi_id) = self.member_to_team.get(&id) {
+                            if let Some(team) = self.teams.get_mut(&multi_id) {
+                                if let Some(member) = team.member_mut(id) {
+                                    member.status = err.clone();
+                                }
+                            }
+                        }
+                        self.emit(Some(id), AppEventKind::Status(err));
+                    }
+                }
+            }
+            PendingWorktree::Remove { session_id } => {
+                let WorktreeJobResult::Removed {
+                    session_id: done_id,
+                    path,
+                    removed,
+                    reason,
+                    busy,
+                    released,
+                } = done.result
+                else {
+                    return;
+                };
+                self.pending_removals.remove(&session_id);
+                let cmds = self
+                    .pending_wake_cmds
+                    .remove(&session_id)
+                    .unwrap_or_default();
+                let open = self.member_to_team.contains_key(&session_id);
+                if !busy {
+                    if released {
+                        self.live.remove(&session_id);
+                        if open {
+                            self.ensure_dormant_after_release(session_id).await;
+                        }
+                    }
+                    if open {
+                        if let Some(&multi_id) = self.member_to_team.get(&session_id) {
+                            if let Some(member) = self
+                                .teams
+                                .get_mut(&multi_id)
+                                .and_then(|t| t.member_mut(session_id))
+                            {
+                                member.status = SessionStatus::Idle;
+                                member.background = 0;
+                                member.suppress_broadcasts = false;
+                            }
+                        }
+                    }
+                }
+                self.emit(
+                    Some(done_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id: done_id,
+                        path,
+                        kept: if removed {
+                            None
+                        } else {
+                            Some(reason.unwrap_or_else(|| "in use".to_string()))
+                        },
+                    },
+                );
+                for cmd in cmds {
+                    self.forward(done_id, cmd).await;
+                }
+            }
+            PendingWorktree::Clean { pending_open } => {
+                let WorktreeJobResult::Cleaned {
+                    removed,
+                    kept,
+                    finished,
+                } = done.result
+                else {
+                    return;
+                };
+                for sid in pending_open {
+                    self.pending_removals.remove(&sid);
+                    let cmds = self.pending_wake_cmds.remove(&sid).unwrap_or_default();
+                    let fin = finished.iter().find(|f| f.session_id == sid);
+                    if let Some(fin) = fin {
+                        if !fin.busy {
+                            if fin.released {
+                                self.live.remove(&sid);
+                                self.ensure_dormant_after_release(sid).await;
+                            }
+                            if let Some(&multi_id) = self.member_to_team.get(&sid) {
+                                if let Some(member) = self
+                                    .teams
+                                    .get_mut(&multi_id)
+                                    .and_then(|t| t.member_mut(sid))
+                                {
+                                    member.status = SessionStatus::Idle;
+                                    member.background = 0;
+                                    member.suppress_broadcasts = false;
+                                }
+                            }
+                        }
+                    } else if let Some(&multi_id) = self.member_to_team.get(&sid) {
+                        if let Some(member) = self
+                            .teams
+                            .get_mut(&multi_id)
+                            .and_then(|t| t.member_mut(sid))
+                        {
+                            member.status = SessionStatus::Idle;
+                        }
+                    }
+                    for cmd in cmds {
+                        self.forward(sid, cmd).await;
+                    }
+                }
+                self.emit(None, AppEventKind::WorktreesCleaned { removed, kept });
+            }
+        }
+    }
+
+    /// Rebuilds a dormant entry for an open team member after its live actor was stopped, so it
+    /// wakes on the next message (and recreates its removed worktree).
+    async fn ensure_dormant_after_release(&mut self, session_id: SessionId) {
+        if self.dormant.contains_key(&session_id) {
+            return;
+        }
+        let Some(&multi_id) = self.member_to_team.get(&session_id) else {
+            return;
+        };
+        let Some(place) = self.places.get(&session_id).cloned() else {
+            return;
+        };
+        flush(&self.writer).await;
+        let (session, messages) = match self.reader.load_session(session_id).await {
+            Ok(x) => x,
+            Err(_) => return,
+        };
+        let Some(provider) = self.provider(session.provider_id) else {
+            return;
+        };
+        let Some((generation, roster, roles, style)) = self.teams.get(&multi_id).map(|team| {
+            (
+                team.generation,
+                team.members
+                    .iter()
+                    .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                    .collect::<Vec<_>>(),
+                team.multi.roles.clone(),
+                team.multi.style,
+            )
+        }) else {
+            return;
+        };
+        let worktrees: Vec<(String, String)> = self
+            .teams
+            .get(&multi_id)
+            .map(|team| {
+                team.members
+                    .iter()
+                    .filter_map(|member| {
+                        let place = self.places.get(&member.session_id)?;
+                        let path = place.worktree.as_ref()?;
+                        Some((member.handle.clone(), path.display().to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let scratchpad = Self::team_scratchpad(multi_id);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+            &worktrees,
+        );
+        let next_seq = messages.last().map_or(1, |m| m.seq + 1);
+        let cwd = place.work_dir().to_path_buf();
+        let main_cwd = place.cwd.clone();
+        self.dormant.insert(
+            session_id,
+            Dormant {
+                session: session.clone(),
+                cwd,
+                main_cwd,
+                provider,
+                next_seq,
+                handoff: None,
+                restart_history: None,
+                unstored: false,
+                team_rules: Some(team_rules),
+                computer_use: None,
+                team: Some((self.team_tx.clone(), generation)),
+                guest_reviews: Vec::new(),
+            },
+        );
+        if let Some(member) = self
+            .teams
+            .get_mut(&multi_id)
+            .and_then(|t| t.member_mut(session_id))
+        {
+            member.provider_session_id = session.provider_session_id;
+            member.context_tokens_used = session.usage.context_tokens_used;
+            member.context_window_max = session.usage.context_window_max;
+            member.background = 0;
+            member.suppress_broadcasts = false;
+            member.status = SessionStatus::Idle;
+        }
+    }
+
+    /// Lands the Builder's worktree for the user's button, off the manager loop.
+    fn land_worktree(&mut self, session_id: SessionId) {
+        let fail = |this: &Self, msg: String| {
+            this.emit(Some(session_id), AppEventKind::Error(msg));
+        };
+        let Some(&multi_id) = self.member_to_team.get(&session_id) else {
+            return fail(self, "This Builder is not open.".into());
+        };
+        let Some((handle, busy)) = self
+            .teams
+            .get(&multi_id)
+            .and_then(|t| t.member(session_id))
+            .map(|m| (m.handle.clone(), m.busy()))
+        else {
+            return fail(self, "This Builder is not open.".into());
+        };
+        let Some(place) = self.places.get(&session_id).cloned() else {
+            return fail(self, "This Builder is not open.".into());
+        };
+        let Some(working) = place.worktree.clone() else {
+            return fail(self, land_no_worktree_text(&handle));
+        };
+        let Some(root) = worktree_root(self.worktrees_dir.as_deref(), &working) else {
+            return fail(
+                self,
+                format!("@{handle}'s worktree folder is not in Xade Code's data folder."),
+            );
+        };
+        if busy || self.pending_removals.contains(&session_id) {
+            return fail(self, land_busy_text(&handle));
+        }
+        if is_landing(&self.landings, session_id) {
+            return fail(self, format!("@{handle} is already being landed."));
+        }
+        let hold = LandingHold::new(&self.landings, session_id, self.team_tx.clone());
+        let main_cwd = place.cwd;
+        let writer = self.writer.clone();
+        let events = self.events.clone();
+        let task = tokio::spawn(async move {
+            let _hold = hold;
+            let landed = |files| async {
+                let at = OffsetDateTime::now_utc();
+                let _ = writer.send(WriteOp::SetWorktreeLandedAt {
+                    session_id,
+                    at: Some(at),
+                });
+                crate::flush(&writer).await;
+                let _ = events.send(AppEvent {
+                    session_id: Some(session_id),
+                    kind: AppEventKind::WorktreeLanded {
+                        session_id,
+                        at,
+                        files,
+                    },
+                });
+            };
+            let result = crate::worktree::land(&main_cwd, &root).await;
+            match result {
+                Ok(crate::worktree::Land::Landed { files }) => landed(files).await,
+                // Everything is in the main folder already, so the card stops asking to land.
+                Ok(crate::worktree::Land::Nothing) => landed(Vec::new()).await,
+                Ok(crate::worktree::Land::Conflict { files }) => {
+                    let _ = events.send(AppEvent {
+                        session_id: Some(session_id),
+                        kind: AppEventKind::Error(land_conflict_text(&handle, &files)),
+                    });
+                }
+                Ok(crate::worktree::Land::MainChanged) => {
+                    let _ = events.send(AppEvent {
+                        session_id: Some(session_id),
+                        kind: AppEventKind::Error(
+                            "The main folder changed while landing. Land again.".to_string(),
+                        ),
+                    });
+                }
+                Err(e) => {
+                    let _ = events.send(AppEvent {
+                        session_id: Some(session_id),
+                        kind: AppEventKind::Error(land_error_text(&handle, &e.to_string())),
+                    });
+                }
+            }
+        });
+        self.tasks.retain(|t| !t.is_finished());
+        self.tasks.push(tokio::spawn(supervise(
+            task,
+            "A worktree landing",
+            Some(session_id),
+            self.events.clone(),
+            None,
+        )));
+    }
+
+    /// Removes a Builder's worktree folder for the user's button, off the manager loop.
+    async fn remove_worktree(&mut self, session_id: SessionId) {
+        let open_member = self
+            .member_to_team
+            .get(&session_id)
+            .copied()
+            .and_then(|mid| {
+                self.teams
+                    .get(&mid)
+                    .and_then(|t| t.member(session_id).map(TeamMember::busy))
+            });
+        let (working, main_cwd, open, orphan) = if let Some(busy) = open_member {
+            let Some(place) = self.places.get(&session_id).cloned() else {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: PathBuf::new(),
+                        kept: Some("in use".to_string()),
+                    },
+                );
+                return;
+            };
+            let Some(working) = place.worktree.clone() else {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: PathBuf::new(),
+                        kept: Some("no worktree".to_string()),
+                    },
+                );
+                return;
+            };
+            let busy = busy
+                || is_landing(&self.landings, session_id)
+                || self.pending_removals.contains(&session_id);
+            if busy {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: working,
+                        kept: Some("in use".to_string()),
+                    },
+                );
+                return;
+            }
+            (working, place.cwd, true, false)
+        } else {
+            let Ok((session, _)) = self.reader.load_session(session_id).await else {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: PathBuf::new(),
+                        kept: Some("session not found".to_string()),
+                    },
+                );
+                return;
+            };
+            let Some(working) = session.worktree_path.clone() else {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: PathBuf::new(),
+                        kept: Some("no worktree".to_string()),
+                    },
+                );
+                return;
+            };
+            if is_landing(&self.landings, session_id) || self.pending_removals.contains(&session_id)
+            {
+                self.emit(
+                    Some(session_id),
+                    AppEventKind::WorktreeRemoved {
+                        session_id,
+                        path: working,
+                        kept: Some("in use".to_string()),
+                    },
+                );
+                return;
+            }
+            let main_cwd = self
+                .reader
+                .list_workspaces()
+                .await
+                .ok()
+                .and_then(|ws| {
+                    ws.into_iter()
+                        .find(|w| w.id == session.workspace_id)
+                        .map(|w| w.root_path)
+                })
+                .unwrap_or_default();
+            let orphan = main_cwd.as_os_str().is_empty();
+            (working, main_cwd, false, orphan)
+        };
+        let Some(root) = worktree_root(self.worktrees_dir.as_deref(), &working) else {
+            self.emit(
+                Some(session_id),
+                AppEventKind::WorktreeRemoved {
+                    session_id,
+                    path: working,
+                    kept: Some("the Builder's folder is not in Xade Code's data folder".into()),
+                },
+            );
+            return;
+        };
+        self.pending_removals.insert(session_id);
+        let tx = if open {
+            self.live.get(&session_id).map(|a| a.tx.clone())
+        } else {
+            None
+        };
+        let task = async move {
+            let (busy, released) = stop_actor(tx).await;
+            let (removed, reason) = if busy {
+                (false, Some("in use".to_string()))
+            } else if orphan {
+                remove_orphan_outcome(&root).await
+            } else {
+                remove_worktree_outcome(&main_cwd, &root).await
+            };
+            WorktreeJobResult::Removed {
+                session_id,
+                path: working,
+                removed,
+                reason,
+                busy,
+                released,
+            }
+        };
+        self.spawn_worktree_job(PendingWorktree::Remove { session_id }, task);
+    }
+
+    /// Cleans worktree folders under `<data dir>/worktrees`, off the manager loop.
+    async fn clean_worktrees(&mut self) {
+        let Some(base) = self.worktrees_dir.clone() else {
+            self.emit(
+                None,
+                AppEventKind::WorktreesCleaned {
+                    removed: 0,
+                    kept: Vec::new(),
+                },
+            );
+            return;
+        };
+        let mut open = Vec::new();
+        for team in self.teams.values() {
+            for m in &team.members {
+                let Some(place) = self.places.get(&m.session_id) else {
+                    continue;
+                };
+                let Some(working) = place.worktree.clone() else {
+                    continue;
+                };
+                let Some(root) = worktree_root(self.worktrees_dir.as_deref(), &working) else {
+                    continue;
+                };
+                let busy = m.busy()
+                    || is_landing(&self.landings, m.session_id)
+                    || self.pending_removals.contains(&m.session_id);
+                let tx = if busy {
+                    None
+                } else {
+                    self.live.get(&m.session_id).map(|a| a.tx.clone())
+                };
+                open.push(OpenCleanSession {
+                    session_id: m.session_id,
+                    working,
+                    root,
+                    main_cwd: place.cwd.clone(),
+                    busy: busy.then(|| "in use".to_string()),
+                    tx,
+                });
+            }
+        }
+        let pending_open: Vec<SessionId> = open
+            .iter()
+            .filter(|o| o.busy.is_none())
+            .map(|o| o.session_id)
+            .collect();
+        for sid in &pending_open {
+            self.pending_removals.insert(*sid);
+        }
+        let reader = self.reader.clone();
+        self.spawn_worktree_job(
+            PendingWorktree::Clean { pending_open },
+            scan_clean_worktrees(base, reader, open),
+        );
     }
 
     async fn send_multi(
@@ -3028,6 +4612,7 @@ impl SessionManager {
 
             // Fresh user input resets the agent-to-agent hop counter.
             team.consecutive_hops = 0;
+            team.lead_noticed = false;
             let unpaused = std::mem::replace(&mut team.broadcasts_paused, false);
 
             let targets: Vec<SessionId> = team
@@ -3063,6 +4648,26 @@ impl SessionManager {
                     hops: 0,
                 },
             );
+        }
+
+        // A user message to a Lead in Error gets it going again; queued broadcasts wait for its
+        // next turn end rather than waking it themselves. Other failed members stay as today.
+        for sid in &targets {
+            let lead_errored = self
+                .teams
+                .get(&multi_id)
+                .and_then(|team| {
+                    let member = team.member(*sid)?;
+                    let is_lead = team
+                        .multi
+                        .leader()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&member.handle));
+                    (is_lead && matches!(member.status, SessionStatus::Error(_))).then_some(())
+                })
+                .is_some();
+            if lead_errored {
+                self.revive_error_member(multi_id, *sid).await;
+            }
         }
 
         enum Action {
@@ -3146,6 +4751,11 @@ impl SessionManager {
                     dispatch_seq,
                     epoch,
                 }) => {
+                    let snapshot = if self.has_worktree(*sid) {
+                        wave_snapshot()
+                    } else {
+                        wave.clone()
+                    };
                     self.forward(
                         *sid,
                         ActorCmd::SendTeamUser {
@@ -3155,7 +4765,7 @@ impl SessionManager {
                             context: context.clone(),
                             dispatch_seq,
                             epoch,
-                            snapshot: wave.clone(),
+                            snapshot,
                         },
                     )
                     .await;
@@ -3230,10 +4840,14 @@ impl SessionManager {
         let mut idle_wakes: Vec<(SessionId, VecDeque<PendingBroadcast>)> = Vec::new();
         let mut steered_any = false;
         let status_summary: String;
+        let lead: Option<String>;
+        let open: bool;
         {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            lead = team.multi.leader().map(str::to_string);
+            open = team.multi.open_discussion();
             // A broadcast still held by its sender becomes queued on every live target first.
             let held_loc = team.members.iter().enumerate().find_map(|(i, m)| {
                 m.held
@@ -3246,9 +4860,13 @@ impl SessionManager {
                 let sender_sid = team.members[si].session_id;
                 let mut targets = Vec::new();
                 for (i, m) in team.members.iter().enumerate() {
-                    if m.session_id == sender_sid
-                        || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
-                    {
+                    if m.session_id == sender_sid || matches!(m.status, SessionStatus::Closed) {
+                        continue;
+                    }
+                    let is_lead = lead
+                        .as_deref()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle));
+                    if matches!(m.status, SessionStatus::Error(_)) && !is_lead {
                         continue;
                     }
                     if !item.targets.is_empty() && !item.targets.contains(&m.handle) {
@@ -3258,6 +4876,9 @@ impl SessionManager {
                         return;
                     }
                     targets.push(i);
+                }
+                if targets.is_empty() {
+                    return;
                 }
                 team.members[si].held.remove(hi);
                 for i in targets {
@@ -3341,6 +4962,8 @@ impl SessionManager {
                             snapshot: wave_snapshot(),
                             steer: true,
                             steer_enabled: team_steer,
+                            lead: lead.clone(),
+                            open,
                         },
                     )
                     .await;
@@ -3452,30 +5075,58 @@ impl SessionManager {
                 .await;
             return;
         };
-        let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
+        let Some(place) = self.places.get(&session_id).cloned() else {
             self.mark_refresh_failed(multi_id, session_id);
             self.dispatch_pending(multi_id, session_id, refresh.pending)
                 .await;
             return;
         };
+        let cwd = place.work_dir().to_path_buf();
+        let main_cwd = place.cwd.clone();
         // Hide the old conversation from imports from the swap until its delete (in memory only:
         // no marker yet, so a quit before the new Started still resumes the old row safely).
         self.throwaways
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(refresh.old_provider_session_id.clone());
-        let roster: Vec<(String, ProviderId, String)> = self
+        type Roster = Vec<(String, ProviderId, String)>;
+        let (roster, roles, style): (Roster, Vec<MemberRole>, Option<TeamStyle>) = self
             .teams
             .get(&multi_id)
             .map(|t| {
-                t.members
+                (
+                    t.members
+                        .iter()
+                        .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                        .collect(),
+                    t.multi.roles.clone(),
+                    t.multi.style,
+                )
+            })
+            .unwrap_or_default();
+        let worktrees: Vec<(String, String)> = self
+            .teams
+            .get(&multi_id)
+            .map(|team| {
+                team.members
                     .iter()
-                    .map(|m| (m.handle.clone(), m.provider_id, m.model_id.clone()))
+                    .filter_map(|member| {
+                        let place = self.places.get(&member.session_id)?;
+                        let path = place.worktree.as_ref()?;
+                        Some((member.handle.clone(), path.display().to_string()))
+                    })
                     .collect()
             })
             .unwrap_or_default();
         let scratchpad = Self::team_scratchpad(multi_id);
-        let team_rules = team_preamble(&roster, scratchpad.as_deref(), self.team_steer);
+        let team_rules = team_preamble(
+            &roster,
+            scratchpad.as_deref(),
+            self.team_steer,
+            &roles,
+            style,
+            &worktrees,
+        );
         let next_seq = messages.last().map_or(1, |m| m.seq + 1);
         session.provider_session_id = None;
         session.checks_announced = true;
@@ -3493,6 +5144,7 @@ impl SessionManager {
             Dormant {
                 session,
                 cwd,
+                main_cwd,
                 provider,
                 next_seq,
                 handoff: Some(handoff::mention(&snapshot)),
@@ -3692,52 +5344,98 @@ impl SessionManager {
                 if let Some((provider_id, psid)) = stale {
                     self.delete_stale_session(session_id, provider_id, psid);
                 }
+                let Some((sender_handle, sender_provider, sender_is_lead, land_names)) = self
+                    .teams
+                    .get(&multi_id)
+                    .filter(|t| t.generation == generation)
+                    .and_then(|team| {
+                        let lead = team.multi.leader().map(str::to_string);
+                        team.member(session_id)
+                            .filter(|m| !m.suppress_broadcasts)
+                            .map(|m| {
+                                let is_lead = lead
+                                    .as_deref()
+                                    .is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle));
+                                let names: Vec<String> = if is_lead {
+                                    extract_land_tags(&text).into_iter().flatten().collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                (m.handle.clone(), m.provider_id, is_lead, names)
+                            })
+                    })
+                else {
+                    return;
+                };
+                if sender_is_lead && !land_names.is_empty() {
+                    if let Some(team) = self
+                        .teams
+                        .get_mut(&multi_id)
+                        .filter(|t| t.generation == generation)
+                    {
+                        if let Some(member) = team.member_mut(session_id) {
+                            member.pending_lands.extend(land_names);
+                        }
+                    }
+                }
                 let broadcasts = extract_broadcasts(&text);
                 if broadcasts.is_empty() {
                     return;
                 }
-                let Some((sender_handle, sender_provider)) = self
-                    .teams
-                    .get(&multi_id)
-                    .filter(|t| t.generation == generation)
-                    .and_then(|t| t.member(session_id))
-                    .filter(|m| !m.suppress_broadcasts)
-                    .map(|m| (m.handle.clone(), m.provider_id))
-                else {
-                    return;
-                };
 
                 for b in broadcasts {
-                    let resolution = {
+                    let route = {
                         let Some(team) = self.teams.get(&multi_id) else {
                             return;
                         };
                         if team.generation != generation {
                             return;
                         }
-                        let resolution =
-                            resolve_targets(&b.targets, &team.handles(), &sender_handle);
-                        if matches!(resolution, TargetResolution::All) && !b.targets.is_empty() {
-                            tracing::warn!(
-                                sender = %sender_handle,
-                                "directed broadcast has no valid target; sending to the whole team"
-                            );
+                        let handles = team.handles();
+                        let lead = team.multi.leader();
+                        let open = team.multi.open_discussion();
+                        let route =
+                            route_broadcast(&b.targets, &handles, &sender_handle, lead, open);
+                        if let Route::Team(TargetResolution::All) = &route {
+                            if !b.targets.is_empty() {
+                                tracing::warn!(
+                                    sender = %sender_handle,
+                                    "directed broadcast has no valid target; sending to the whole team"
+                                );
+                            }
                         }
-                        resolution
+                        route
                     };
-                    let targets = match &resolution {
-                        TargetResolution::All => Vec::new(),
-                        TargetResolution::Only(handles) => handles.clone(),
-                        // Nobody: keep the message in the Team feed addressed to the sender.
-                        TargetResolution::Nobody => vec![sender_handle.clone()],
+                    let (targets, requested, steerable_targets) = match &route {
+                        Route::Team(resolution) => {
+                            let targets = match resolution {
+                                TargetResolution::All => Vec::new(),
+                                TargetResolution::Only(handles) => handles.clone(),
+                                // Nobody: keep the message in the Team feed addressed to the sender.
+                                TargetResolution::Nobody => vec![sender_handle.clone()],
+                            };
+                            let steerable = matches!(resolution, TargetResolution::Only(_))
+                                .then(|| targets.clone());
+                            (targets, Vec::new(), steerable)
+                        }
+                        Route::To { targets, requested } => (
+                            targets.clone(),
+                            requested.clone(),
+                            requested.is_empty().then(|| targets.clone()),
+                        ),
+                        Route::Undelivered => (vec![sender_handle.clone()], Vec::new(), None),
                     };
                     let team_message_id = Uuid::new_v4();
                     let pending = PendingBroadcast {
                         team_message_id,
                         sender_handle: sender_handle.clone(),
                         targets,
+                        requested,
                         content: b.content.clone(),
                         digest: None,
+                        notice: false,
+                        land: Vec::new(),
+                        land_allowed: true,
                     };
                     let team_steer = self.team_steer;
                     let (tm, can_steer, steered_ids, steered_forwards) = {
@@ -3747,38 +5445,43 @@ impl SessionManager {
                         if team.generation != generation {
                             return;
                         }
+                        let lead_handle = team.multi.leader().map(str::to_string);
+                        let sender_is_lead = lead_handle
+                            .as_deref()
+                            .is_some_and(|lead| lead.eq_ignore_ascii_case(&sender_handle));
+                        if sender_is_lead && matches!(route, Route::To { .. }) {
+                            team.lead_noticed = false;
+                        }
                         let sender_turn_steers =
                             team.member(session_id).map(|m| m.turn_steers).unwrap_or(0);
-                        let named_ok = match &resolution {
-                            TargetResolution::Only(handles) => handles.iter().all(|h| {
+                        let named_ok = steerable_targets.as_ref().is_some_and(|targets| {
+                            targets.iter().all(|h| {
                                 team.members
                                     .iter()
                                     .find(|m| m.handle == *h)
                                     .is_some_and(|m| !m.suppress_broadcasts)
-                            }),
-                            _ => false,
-                        };
+                            })
+                        });
                         let can_steer = team_steer
                             && b.steer
                             && !team.broadcasts_paused
                             && sender_turn_steers < MAX_TURN_STEERS
                             && named_ok;
                         let steered_ids: Vec<SessionId> = if can_steer {
-                            match &resolution {
-                                TargetResolution::Only(handles) => team
-                                    .members
-                                    .iter()
-                                    .filter(|m| {
-                                        m.status == SessionStatus::Streaming
-                                            && handles.contains(&m.handle)
-                                    })
-                                    .map(|m| m.session_id)
-                                    .collect(),
-                                _ => Vec::new(),
-                            }
+                            team.members
+                                .iter()
+                                .filter(|m| {
+                                    m.status == SessionStatus::Streaming
+                                        && steerable_targets
+                                            .as_ref()
+                                            .is_some_and(|targets| targets.contains(&m.handle))
+                                })
+                                .map(|m| m.session_id)
+                                .collect()
                         } else {
                             Vec::new()
                         };
+                        let open = team.multi.open_discussion();
                         let delivery = (!steered_ids.is_empty()).then_some(Delivery::Steered);
                         let tm = TeamMessage {
                             id: team_message_id,
@@ -3789,6 +5492,7 @@ impl SessionManager {
                                 sender_provider,
                                 targets: pending.targets.clone(),
                                 delivery,
+                                requested: pending.requested.clone(),
                             },
                             content_text: pending.content.clone(),
                             created_at: OffsetDateTime::now_utc().max(source_created_at),
@@ -3813,6 +5517,8 @@ impl SessionManager {
                                             snapshot: wave_snapshot(),
                                             steer: true,
                                             steer_enabled: team_steer,
+                                            lead: lead_handle.clone(),
+                                            open,
                                         },
                                     ));
                                 }
@@ -3858,7 +5564,12 @@ impl SessionManager {
                         if epoch < member.interrupt_epoch {
                             return;
                         }
-                        for item in batch.into_iter().rev() {
+                        for mut item in batch.into_iter().rev() {
+                            for request in &mut item.land {
+                                if let LandRequest::Land { hold, .. } = request {
+                                    *hold = None;
+                                }
+                            }
                             member.queued_broadcasts.push_front(item);
                         }
                     }
@@ -3902,22 +5613,247 @@ impl SessionManager {
                     }
                 }
             }
+            MemberSignal::LandAnswered {
+                multi_id,
+                generation,
+                waking,
+            } => {
+                if let Some(team) = self
+                    .teams
+                    .get_mut(&multi_id)
+                    .filter(|t| t.generation == generation)
+                {
+                    team.lead_noticed = !waking;
+                }
+            }
+            MemberSignal::LandingReleased { session_id } => {
+                if self.pending_removals.contains(&session_id)
+                    || is_landing(&self.landings, session_id)
+                {
+                    return;
+                }
+                for cmd in self
+                    .pending_wake_cmds
+                    .remove(&session_id)
+                    .unwrap_or_default()
+                {
+                    self.forward(session_id, cmd).await;
+                }
+            }
         }
     }
 
     /// Moves a finished member's held broadcasts to their recipients, counts one hop for the
     /// flush, and drains any idle recipients.
     async fn release_held(&mut self, multi_id: MultiSessionId, sender: SessionId) {
-        let held = {
+        let (held, pending_lands, sender_handle, is_lead, sender_idle, had_undelivered) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
             let Some(sender_member) = team.member_mut(sender) else {
                 return;
             };
-            std::mem::take(&mut sender_member.held)
+            let held = std::mem::take(&mut sender_member.held);
+            let pending_lands = std::mem::take(&mut sender_member.pending_lands);
+            let sender_handle = sender_member.handle.clone();
+            let is_lead = lead
+                .as_deref()
+                .is_some_and(|lead| lead.eq_ignore_ascii_case(&sender_handle));
+            let sender_idle = sender_member.status == SessionStatus::Idle;
+            let had_undelivered = is_lead
+                && held.iter().any(|b| {
+                    !b.notice
+                        && b.targets.len() == 1
+                        && b.targets[0].eq_ignore_ascii_case(&sender_handle)
+                });
+            (
+                held,
+                pending_lands,
+                sender_handle,
+                is_lead,
+                sender_idle,
+                had_undelivered,
+            )
         };
         self.deliver_broadcasts(multi_id, sender, held, &[]).await;
+        if is_lead && sender_idle && !pending_lands.is_empty() {
+            self.queue_land_note(multi_id, sender, pending_lands);
+        }
+        if !(is_lead && sender_idle && had_undelivered) {
+            return;
+        }
+        let Some(team) = self.teams.get_mut(&multi_id) else {
+            return;
+        };
+        if team.lead_noticed {
+            return;
+        }
+        let others: Vec<&str> = team
+            .members
+            .iter()
+            .filter(|m| m.session_id != sender)
+            .map(|m| m.handle.as_str())
+            .collect();
+        let text = if others.is_empty() {
+            "Your message was not delivered: this team has no other members.".to_string()
+        } else {
+            let names = others
+                .iter()
+                .map(|h| format!("@{h}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Your message was not delivered: it named no teammate. Send it again with <broadcast to=\"@handle\">...</broadcast>. Teammates: {names}."
+            )
+        };
+        let Some(lead_member) = team.member_mut(sender) else {
+            return;
+        };
+        lead_member.queued_broadcasts.push_front(PendingBroadcast {
+            team_message_id: Uuid::new_v4(),
+            sender_handle: sender_handle.clone(),
+            targets: vec![sender_handle],
+            requested: Vec::new(),
+            content: text,
+            digest: None,
+            notice: true,
+            land: Vec::new(),
+            land_allowed: true,
+        });
+        team.lead_noticed = true;
+    }
+
+    /// Queues one notice to the Lead for the `<land>` tags it wrote, with the Builders resolved
+    /// now so the note's turn can land them after its snapshot. Counts no hop.
+    fn queue_land_note(
+        &mut self,
+        multi_id: MultiSessionId,
+        lead_session: SessionId,
+        names: Vec<String>,
+    ) {
+        let Some(team) = self.teams.get(&multi_id) else {
+            return;
+        };
+        let handles = team.handles();
+        let lead_handle = team
+            .member(lead_session)
+            .map(|m| m.handle.clone())
+            .unwrap_or_default();
+        let mut requests = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for raw in names {
+            let name = raw.trim().trim_start_matches(['@', '#']).to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let resolved =
+                match resolve_targets(std::slice::from_ref(&name), &handles, &lead_handle) {
+                    TargetResolution::Only(list) => list.into_iter().next(),
+                    _ => None,
+                };
+            let key = resolved.as_deref().unwrap_or(&name).to_ascii_lowercase();
+            if seen.iter().any(|s| s == &key) {
+                continue;
+            }
+            seen.push(key);
+            let Some(handle) = resolved else {
+                requests.push(LandRequest::NoWorktree { name });
+                continue;
+            };
+            let Some(member) = team
+                .members
+                .iter()
+                .find(|m| m.handle.eq_ignore_ascii_case(&handle))
+            else {
+                requests.push(LandRequest::NoWorktree { name: handle });
+                continue;
+            };
+            let is_builder = team.multi.roles.iter().any(|r| {
+                r.handle.eq_ignore_ascii_case(&handle) && r.role.eq_ignore_ascii_case("Builder")
+            });
+            let root = self
+                .places
+                .get(&member.session_id)
+                .and_then(|p| p.worktree.as_deref())
+                .and_then(|w| worktree_root(self.worktrees_dir.as_deref(), w));
+            let Some(root) = root else {
+                requests.push(LandRequest::NoWorktree { name: handle });
+                continue;
+            };
+            if !is_builder {
+                requests.push(LandRequest::NoWorktree { name: handle });
+                continue;
+            }
+            let busy = member.busy()
+                || is_landing(&self.landings, member.session_id)
+                || self.pending_removals.contains(&member.session_id);
+            if busy {
+                requests.push(LandRequest::Busy { handle });
+                continue;
+            }
+            requests.push(LandRequest::Land {
+                session_id: member.session_id,
+                handle,
+                root,
+                hold: None,
+            });
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let land_allowed = self.teams.get(&multi_id).is_some_and(|t| !t.lead_noticed);
+        let content = "Landing Builder work".to_string();
+        let note = PendingBroadcast {
+            team_message_id: Uuid::new_v4(),
+            sender_handle: lead_handle.clone(),
+            targets: vec![lead_handle],
+            requested: Vec::new(),
+            content,
+            digest: None,
+            notice: true,
+            land: requests,
+            land_allowed,
+        };
+        if let Some(team) = self.teams.get_mut(&multi_id) {
+            if let Some(member) = team.member_mut(lead_session) {
+                member.queued_broadcasts.push_back(note);
+            }
+        }
+    }
+
+    /// Holds each Builder a land note names, just before the note goes out. One that started
+    /// working while the note waited is answered as busy instead.
+    fn hold_builders(&self, multi_id: MultiSessionId, batch: &mut [PendingBroadcast]) {
+        for request in batch.iter_mut().flat_map(|b| &mut b.land) {
+            let LandRequest::Land {
+                session_id,
+                handle,
+                hold,
+                ..
+            } = request
+            else {
+                continue;
+            };
+            let busy = self
+                .teams
+                .get(&multi_id)
+                .and_then(|t| t.member(*session_id))
+                .is_none_or(TeamMember::busy)
+                || is_landing(&self.landings, *session_id)
+                || self.pending_removals.contains(session_id);
+            if busy {
+                *request = LandRequest::Busy {
+                    handle: std::mem::take(handle),
+                };
+            } else {
+                *hold = Some(LandingHold::new(
+                    &self.landings,
+                    *session_id,
+                    self.team_tx.clone(),
+                ));
+            }
+        }
     }
 
     /// Queues broadcasts to every matching recipient except `sender` and `skip`, counts one hop
@@ -3937,10 +5873,18 @@ impl SessionManager {
         let mut hit_cap = None;
         let max_hops = self.max_broadcast_hops;
         if let Some(team) = self.teams.get_mut(&multi_id) {
+            let lead = team.multi.leader().map(str::to_string);
             for m in &mut team.members {
-                if m.session_id == sender
-                    || skip.contains(&m.session_id)
-                    || matches!(m.status, SessionStatus::Error(_) | SessionStatus::Closed)
+                if m.session_id == sender || skip.contains(&m.session_id) {
+                    continue;
+                }
+                if matches!(m.status, SessionStatus::Closed) {
+                    continue;
+                }
+                if matches!(m.status, SessionStatus::Error(_))
+                    && !lead
+                        .as_deref()
+                        .is_some_and(|lead| lead.eq_ignore_ascii_case(&m.handle))
                 {
                     continue;
                 }
@@ -4018,10 +5962,12 @@ impl SessionManager {
         let dir_ready = self.forks_dir.is_some();
         let now = OffsetDateTime::now_utc();
         let team_steer = self.team_steer;
-        let (planned, status_summary) = {
+        let (planned, status_summary, lead, open) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
+            let open = team.multi.open_discussion();
             let paused = team.broadcasts_paused;
             let mut planned = Vec::new();
             for &sid in session_ids {
@@ -4083,7 +6029,7 @@ impl SessionManager {
                     }
                 }
             }
-            (planned, team.status_summary())
+            (planned, team.status_summary(), lead, open)
         };
         let wave = wave_snapshot();
         for item in planned {
@@ -4094,6 +6040,11 @@ impl SessionManager {
                     dispatch_seq,
                     epoch,
                 } => {
+                    let snapshot = if self.has_worktree(sid) {
+                        wave_snapshot()
+                    } else {
+                        wave.clone()
+                    };
                     self.forward(
                         sid,
                         ActorCmd::SendTeamUser {
@@ -4103,17 +6054,24 @@ impl SessionManager {
                             context: msg.context,
                             dispatch_seq,
                             epoch,
-                            snapshot: wave.clone(),
+                            snapshot,
                         },
                     )
                     .await;
                 }
                 Next::Broadcast {
                     sid,
-                    batch,
+                    mut batch,
                     dispatch_seq,
                     epoch,
                 } => {
+                    self.hold_builders(multi_id, &mut batch);
+                    let land_note = batch.iter().any(|b| !b.land.is_empty());
+                    let snapshot = if self.has_worktree(sid) || land_note {
+                        wave_snapshot()
+                    } else {
+                        wave.clone()
+                    };
                     self.forward(
                         sid,
                         ActorCmd::SendBroadcast {
@@ -4121,9 +6079,11 @@ impl SessionManager {
                             status_summary: status_summary.clone(),
                             dispatch_seq,
                             epoch,
-                            snapshot: wave.clone(),
+                            snapshot,
                             steer: false,
                             steer_enabled: team_steer,
+                            lead: lead.clone(),
+                            open,
                         },
                     )
                     .await;
@@ -4155,7 +6115,7 @@ impl SessionManager {
             self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
-        let Some(cwd) = self.places.get(&session_id).map(|p| p.cwd.clone()) else {
+        let Some(cwd) = self.work_dir_for(session_id) else {
             self.dispatch_pending(multi_id, session_id, pending).await;
             return;
         };
@@ -4221,10 +6181,12 @@ impl SessionManager {
         session_id: SessionId,
         pending: PendingDispatch,
     ) {
-        let status_summary = {
+        let (status_summary, lead, open) = {
             let Some(team) = self.teams.get_mut(&multi_id) else {
                 return;
             };
+            let lead = team.multi.leader().map(str::to_string);
+            let open = team.multi.open_discussion();
             let Some(member) = team.member_mut(session_id) else {
                 return;
             };
@@ -4236,7 +6198,7 @@ impl SessionManager {
             }
             member.status = SessionStatus::Streaming;
             member.suppress_broadcasts = false;
-            team.status_summary()
+            (team.status_summary(), lead, open)
         };
         match pending {
             PendingDispatch::User {
@@ -4262,10 +6224,11 @@ impl SessionManager {
                 .await;
             }
             PendingDispatch::Broadcast {
-                batch,
+                mut batch,
                 dispatch_seq,
                 epoch,
             } => {
+                self.hold_builders(multi_id, &mut batch);
                 let steer_enabled = self.team_steer;
                 self.forward(
                     session_id,
@@ -4277,6 +6240,8 @@ impl SessionManager {
                         snapshot: wave_snapshot(),
                         steer: false,
                         steer_enabled,
+                        lead,
+                        open,
                     },
                 )
                 .await;
@@ -4298,6 +6263,7 @@ impl SessionManager {
             m.queued_user.clear();
             m.queued_broadcasts.clear();
             m.held.clear();
+            m.pending_lands.clear();
             m.interrupt_epoch += 1;
             if let Some(refresh) = m.refresh.take() {
                 let _ = refresh.cancel.send(true);
@@ -4383,6 +6349,14 @@ impl SessionManager {
     }
 
     fn close_multi(&mut self, multi_id: MultiSessionId) {
+        // Closed while it waited for its worktrees: nothing opens or wakes once they are ready.
+        self.pending_worktrees.retain(|_, pending| match pending {
+            PendingWorktree::OpenMulti(prep) => prep.multi_id != multi_id,
+            PendingWorktree::Wake { dormant, .. } => {
+                dormant.session.multi_session_id != Some(multi_id)
+            }
+            _ => true,
+        });
         let Some(team) = self.teams.remove(&multi_id) else {
             return;
         };
@@ -4391,6 +6365,7 @@ impl SessionManager {
                 let _ = refresh.cancel.send(true);
             }
             self.member_to_team.remove(&m.session_id);
+            self.pending_wake_cmds.remove(&m.session_id);
             if self.dormant.remove(&m.session_id).is_some() {
                 self.emit(
                     Some(m.session_id),
@@ -4414,6 +6389,13 @@ impl SessionManager {
             Ok(x) => x,
             Err(e) => return fail(self, format!("Could not delete the multi-session: {e}")),
         };
+        if self.is_opening(multi_id) {
+            return fail(
+                self,
+                "Could not delete the multi-session: it is still opening. Try again in a moment."
+                    .into(),
+            );
+        }
         let member_ids: Vec<SessionId> = loaded.members.iter().map(|(s, _)| s.id).collect();
         // Close the open team cleanly first so UI & manager maps stay consistent even if a
         // subsequent transcript delete fails.
@@ -4489,6 +6471,45 @@ impl SessionManager {
                 members: member_ids,
             },
         );
+        let worktrees: Vec<PathBuf> = members
+            .iter()
+            .filter_map(|(session, _)| {
+                worktree_root(
+                    self.worktrees_dir.as_deref(),
+                    session.worktree_path.as_ref()?,
+                )
+            })
+            .collect();
+        if worktrees.is_empty() {
+            return;
+        }
+        let main_cwd = self.reader.list_workspaces().await.ok().and_then(|ws| {
+            ws.into_iter()
+                .find(|w| w.id == loaded.multi.workspace_id)
+                .map(|w| w.root_path)
+        });
+        let Some(main) = main_cwd else {
+            return;
+        };
+        let events = self.events.clone();
+        let task = tokio::spawn(async move {
+            for root in worktrees {
+                if let Some(message) = remove_deleted_worktree(&main, &root).await {
+                    let _ = events.send(AppEvent {
+                        session_id: None,
+                        kind: AppEventKind::Error(message),
+                    });
+                }
+            }
+        });
+        self.tasks.retain(|t| !t.is_finished());
+        self.tasks.push(tokio::spawn(supervise(
+            task,
+            "A worktree",
+            None,
+            self.events.clone(),
+            None,
+        )));
     }
 }
 
@@ -4648,6 +6669,8 @@ fn imported_rows(
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     (session, messages, imp.cwd)
 }
@@ -4655,6 +6678,64 @@ fn imported_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worktree_root_is_only_ever_inside_our_own_folder() {
+        let dir = Path::new("/data/worktrees");
+        let root = |path: &str| worktree_root(Some(dir), Path::new(path));
+        let own = Some(PathBuf::from("/data/worktrees/a1b2c3d4/builder-1"));
+        assert_eq!(root("/data/worktrees/a1b2c3d4/builder-1"), own);
+        assert_eq!(root("/data/worktrees/a1b2c3d4/builder-1/apps/web"), own);
+        for other in [
+            "/data/worktrees",
+            "/data/worktrees/a1b2c3d4",
+            "/data/worktrees/../secrets/x",
+            "/data/worktrees/a1b2c3d4/builder-1/../../..",
+            "/elsewhere/worktrees/a1b2c3d4/builder-1",
+        ] {
+            assert_eq!(root(other), None, "{other}");
+        }
+        assert_eq!(worktree_root(None, Path::new("/data/worktrees/a/b")), None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_workspace_subfolder_is_created_without_recreating_the_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        std::fs::create_dir_all(main.join("apps/web")).unwrap();
+        std::fs::write(main.join("README.md"), "hi\n").unwrap();
+        std::fs::write(main.join("apps/web/index.html"), "web\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        let root = tmp.path().join("worktrees/chat/builder-1");
+        crate::worktree::create(&main, &root).await.unwrap();
+        let working = root.join("apps/web");
+        assert!(working.is_dir());
+        std::fs::remove_dir_all(&working).unwrap();
+        // The worktree root still exists, so only the workspace subfolder is recreated.
+        ensure_worktree(&main, &working, Some(&root)).await.unwrap();
+        assert!(working.is_dir());
+        assert!(root.join(".git").exists());
+    }
 
     #[tokio::test]
     async fn a_panicking_task_becomes_error_events() {
@@ -4698,6 +6779,7 @@ mod tests {
             refresh: None,
             refresh_failed: false,
             stale_provider_session: None,
+            pending_lands: Vec::new(),
         }
     }
 

@@ -36,11 +36,22 @@ fn painted_members(
     member_vms: Vec<SessionVm>,
     team: Vec<(TeamMessageKind, &str)>,
 ) -> Vec<(String, egui::Rect)> {
+    painted_roles(tab, member_vms, team, Vec::new())
+}
+
+/// Like [`painted_members`], in a chat with these `roles`.
+fn painted_roles(
+    tab: MultiTab,
+    member_vms: Vec<SessionVm>,
+    team: Vec<(TeamMessageKind, &str)>,
+    roles: Vec<xade_core::MemberRole>,
+) -> Vec<(String, egui::Rect)> {
     let ctx = egui::Context::default();
     crate::settings::theme::apply(&ctx);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -67,6 +78,10 @@ fn painted_members(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles,
+        style: None,
+
+        inline_instructions: None,
     };
     let team_messages = team
         .into_iter()
@@ -144,6 +159,54 @@ fn the_team_tab_pills_are_right_aligned_inside_the_pane() {
 }
 
 #[test]
+fn the_leads_tab_comes_right_after_team_without_a_star() {
+    let row = |roles: &[(&str, &str)]| -> Vec<String> {
+        let vms = ["opus-1", "neon-1", "flash-1"]
+            .into_iter()
+            .map(|handle| {
+                let mut vm = crate::chat::composer::test_support::vm(String::new());
+                vm.session.id = SessionId::new();
+                vm.session.agent_handle = Some(handle.into());
+                vm
+            })
+            .collect();
+        let roles = roles
+            .iter()
+            .map(|(handle, role)| xade_core::MemberRole {
+                handle: handle.to_string(),
+                role: role.to_string(),
+            })
+            .collect();
+        let texts = painted_roles(MultiTab::Team, vms, Vec::new(), roles);
+        let team = texts
+            .iter()
+            .filter(|(t, _)| t == "Team")
+            .map(|(_, r)| *r)
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap();
+        let mut tabs: Vec<_> = texts
+            .into_iter()
+            .filter(|(t, r)| {
+                (r.center().y - team.center().y).abs() < 8.0
+                    && (t == "Team" || t == icons::STAR || t.ends_with("-1"))
+            })
+            .collect();
+        tabs.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        assert!(tabs.iter().all(|(_, r)| r.max.x <= 700.0), "{tabs:?}");
+        tabs.into_iter().map(|(t, _)| t).collect()
+    };
+    assert_eq!(
+        row(&[("neon-1", "Lead"), ("opus-1", "Reviewer")]),
+        ["Team", "neon-1", "opus-1", "flash-1"]
+    );
+    // Without a Lead the row is as it always was.
+    assert_eq!(
+        row(&[("neon-1", "Builder")]),
+        ["Team", "opus-1", "neon-1", "flash-1"]
+    );
+}
+
+#[test]
 fn member_tab_shows_usage_and_team_tab_warns_about_expired_member_cache() {
     let member = || {
         let mut m = crate::chat::composer::test_support::vm(String::new());
@@ -185,6 +248,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -217,6 +281,10 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let team_msg = |seq: i64, kind: TeamMessageKind, text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -342,6 +410,7 @@ fn team_feed_autoscrolls_after_send_for_all_and_individual_targets() {
             sender_provider: ProviderId::Claude,
             targets: vec![],
             delivery: None,
+            requested: Vec::new(),
         },
         "zzbroadcast_ignore",
     ));
@@ -409,6 +478,10 @@ fn the_team_feed_is_rebuilt_only_when_a_message_arrives() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let team_msg = |text: &str| TeamMessage {
         id: uuid::Uuid::new_v4(),
@@ -466,6 +539,10 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             updated_at: time::OffsetDateTime::now_utc(),
             team_id: None,
             archived: false,
+            roles: Vec::new(),
+            style: None,
+
+            inline_instructions: None,
         },
         "/tmp".into(),
         Vec::new(),
@@ -477,6 +554,7 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
         effort: Effort::Default,
         name: name.into(),
         lead,
+        role: String::new(),
     };
     let handles = vec!["boss".to_string(), "opus-1".to_string()];
     vm.saved_roster = vec![
@@ -496,6 +574,10 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
             updated_at: time::OffsetDateTime::now_utc(),
             team_id: None,
             archived: false,
+            roles: Vec::new(),
+            style: None,
+
+            inline_instructions: None,
         },
         "/tmp".into(),
         Vec::new(),
@@ -506,6 +588,162 @@ fn the_sticky_target_starts_at_the_saved_leads_handle() {
     assert_eq!(vm.sticky_to, None);
 }
 
+#[test]
+fn the_sticky_target_prefers_a_live_chat_lead_and_falls_back_to_the_star() {
+    let multi = |roles: Vec<xade_core::MemberRole>| MultiSession {
+        id: xade_core::MultiSessionId::new(),
+        workspace_id: xade_core::WorkspaceId::new(),
+        title: "t".into(),
+        preview_snippet: String::new(),
+        created_at: time::OffsetDateTime::now_utc(),
+        updated_at: time::OffsetDateTime::now_utc(),
+        team_id: None,
+        archived: false,
+        roles,
+        style: None,
+
+        inline_instructions: None,
+    };
+    let handles = vec!["boss".to_string(), "opus-1".to_string()];
+    let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
+        provider_id: ProviderId::Claude,
+        model_id: model.into(),
+        effort: Effort::Default,
+        name: name.into(),
+        lead,
+        role: String::new(),
+    };
+    let star = vec![
+        member("claude-sonnet-4-6", "boss", true),
+        member("claude-opus-4-6", "", false),
+    ];
+
+    // Chat Lead wins over the saved star when live.
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "opus-1".into(),
+            role: "Lead".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.saved_roster = star.clone();
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to.as_deref(), Some("opus-1"));
+
+    // Lead role not live falls back to the live saved star, and with neither stays All.
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "gone".into(),
+            role: "Lead".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.saved_roster = star;
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to.as_deref(), Some("boss"));
+
+    let mut vm = MultiSessionVm::new(
+        multi(vec![xade_core::MemberRole {
+            handle: "opus-1".into(),
+            role: "Builder".into(),
+        }]),
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    vm.init_sticky_target(&handles);
+    assert_eq!(vm.sticky_to, None);
+}
+
+#[test]
+fn feed_carries_requested_and_marks_a_lead_message_delivered_to_nobody() {
+    let now = time::OffsetDateTime::now_utc();
+    let mut vm = MultiSessionVm::new(
+        MultiSession {
+            id: xade_core::MultiSessionId::new(),
+            workspace_id: xade_core::WorkspaceId::new(),
+            title: "t".into(),
+            preview_snippet: String::new(),
+            created_at: now,
+            updated_at: now,
+            team_id: None,
+            archived: false,
+            roles: vec![xade_core::MemberRole {
+                handle: "lead".into(),
+                role: "Lead".into(),
+            }],
+            style: None,
+
+            inline_instructions: None,
+        },
+        "/tmp".into(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let msg = |seq, kind| TeamMessage {
+        id: uuid::Uuid::new_v4(),
+        multi_session_id: vm.multi.id,
+        seq,
+        kind,
+        content_text: "text".into(),
+        created_at: now,
+    };
+    vm.team_messages = vec![
+        msg(
+            1,
+            TeamMessageKind::Broadcast {
+                sender_handle: "flash".into(),
+                sender_provider: ProviderId::Claude,
+                targets: vec!["lead".into()],
+                delivery: None,
+                requested: vec!["peer".into()],
+            },
+        ),
+        msg(
+            2,
+            TeamMessageKind::Broadcast {
+                sender_handle: "lead".into(),
+                sender_provider: ProviderId::Claude,
+                targets: vec!["lead".into()],
+                delivery: None,
+                requested: Vec::new(),
+            },
+        ),
+    ];
+    let members = HashMap::new();
+    let feed = collect_combined_feed(&vm, &members);
+    assert!(matches!(
+        &feed[0].kind,
+        CombinedKind::Broadcast {
+            requested,
+            undelivered,
+            ..
+        } if requested == &["peer".to_string()] && !undelivered
+    ));
+    assert!(matches!(
+        &feed[1].kind,
+        CombinedKind::Broadcast {
+            undelivered: true,
+            ..
+        }
+    ));
+
+    // A chat without a Lead keeps today's label for the same row.
+    vm.multi.roles.clear();
+    let feed = collect_combined_feed(&vm, &members);
+    assert!(matches!(
+        &feed[1].kind,
+        CombinedKind::Broadcast {
+            undelivered: false,
+            ..
+        }
+    ));
+}
+
 /// Frame cost of a Team feed of 3 members × 150 messages with broadcasts; see `crate::bench`.
 #[test]
 #[ignore = "measurement, run on --release"]
@@ -514,6 +752,7 @@ fn bench_team_feed_3_members_150_messages() {
     let media = Default::default();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -575,6 +814,10 @@ fn bench_team_feed_3_members_150_messages() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let team: Vec<_> = (0..50)
         .map(|i| TeamMessage {
@@ -675,6 +918,7 @@ fn the_team_feed_marks_steered_broadcasts() {
         sender_provider: ProviderId::Claude,
         targets: vec!["sonnet-1".into()],
         delivery,
+        requested: Vec::new(),
     };
     let mut member = crate::chat::composer::test_support::vm(String::new());
     member.session.agent_handle = Some("opus-1".into());
@@ -714,6 +958,7 @@ fn team_broadcast_message(delivery: Option<xade_core::Delivery>) -> TeamMessageK
         sender_provider: ProviderId::Claude,
         targets: vec![],
         delivery,
+        requested: Vec::new(),
     }
 }
 
@@ -735,6 +980,10 @@ fn pill_harness(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let team_messages: Vec<TeamMessage> = messages
         .into_iter()
@@ -773,6 +1022,7 @@ fn pill_harness(
                 );
                 let env = Env {
                     presnap: None,
+                    member_checks: None,
                     workspace_last_edit: None,
                     app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     checks_loading: false,
@@ -947,6 +1197,10 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         updated_at: now,
         team_id: Some(xade_core::TeamId::new()),
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), vec![sid], Vec::new());
     vm.saved_team = Some(TeamRef {
@@ -954,7 +1208,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
         name: "Crew".into(),
     });
     let members = HashMap::from([(sid, member)]);
-    vm.saved_roster = teams::live_roster(&vm.member_ids, &members, None);
+    vm.saved_roster = teams::live_roster(&vm.member_ids, &members, None, &vm.multi.roles, false);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let state = TeamHeader {
         vm,
@@ -969,6 +1223,7 @@ fn team_header() -> egui_kittest::Harness<'static, TeamHeader> {
             |ui, w: &mut TeamHeader| {
                 let env = Env {
                     presnap: None,
+                    member_checks: None,
                     workspace_last_edit: None,
                     app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     checks_loading: false,
@@ -1005,6 +1260,8 @@ fn saving_a_session_to_its_team_is_off_until_something_changed() {
             .is_disabled()
     };
     // The roster is the team's, even though the member has no chosen name.
+    assert!(h.state().vm.saved_roster[0].name.is_empty());
+    assert!(!h.state().vm.saved_bare_handles);
     assert!(disabled(&h));
 
     let sid = h.state().vm.member_ids[0];
@@ -1018,7 +1275,30 @@ fn saving_a_session_to_its_team_is_off_until_something_changed() {
         panic!("the team was not saved");
     };
     assert_eq!(team.members[0].effort, Effort::High);
+    assert!(!team.bare_handles, "an older team must stay on -1 handles");
     assert!(h.state().vm.save_sent.is_some());
+}
+
+#[test]
+fn saving_changes_to_the_team_keeps_its_style() {
+    use egui_kittest::kittest::Queryable;
+    let tw = &crate::i18n::EN.windows;
+    let mut h = team_header();
+    h.state_mut().vm.saved_style = Some(xade_core::TeamStyle::PlanTogetherFirst);
+    h.state_mut().vm.saved_builders_use_worktrees = true;
+    let sid = h.state().vm.member_ids[0];
+    h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
+    h.get_by_label(&icons::with(icons::MULTI, "Crew")).click();
+    h.run();
+    h.get_by_label(tw.multi_save_to_team).click();
+    h.run();
+    let Ok(ManagerCmd::SaveTeam(team)) = h.state_mut().rx.try_recv() else {
+        panic!("the team was not saved");
+    };
+    assert_eq!(team.style, Some(xade_core::TeamStyle::PlanTogetherFirst));
+    assert!(team.builders_use_worktrees);
+    assert!(!team.bare_handles);
+    assert_eq!(team.members[0].effort, Effort::High);
 }
 
 #[test]
@@ -1031,14 +1311,20 @@ fn the_header_says_the_team_was_saved_for_a_few_seconds() {
     // Another roster than the one asked for confirms nothing.
     let sid = h.state().vm.member_ids[0];
     h.state_mut().members.get_mut(&sid).unwrap().session.effort = Effort::High;
-    let asked = teams::live_roster(&[sid], &h.state().members, None);
+    let asked = teams::live_roster(
+        &[sid],
+        &h.state().members,
+        None,
+        &h.state().vm.multi.roles,
+        false,
+    );
     h.state_mut().vm.save_sent = Some(asked.clone());
     let unchanged = h.state().vm.saved_roster.clone();
-    h.state_mut().vm.confirm_team_saved(&unchanged);
+    h.state_mut().vm.confirm_team_saved(&unchanged, false);
     h.run();
     assert!(h.query_by_label(tw.multi_team_saved).is_none());
 
-    h.state_mut().vm.confirm_team_saved(&asked);
+    h.state_mut().vm.confirm_team_saved(&asked, false);
     h.run();
     assert!(h.query_by_label(tw.multi_team_saved).is_some());
 
@@ -1131,6 +1417,10 @@ fn team_cache_warning_lists_only_expired_idle_members() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([
@@ -1172,6 +1462,10 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let vm = MultiSessionVm::new(multi, "/tmp".into(), ids.clone(), Vec::new());
     let members = HashMap::from([(opus.session.id, opus), (sonnet.session.id, sonnet)]);
@@ -1190,6 +1484,7 @@ fn the_team_checks_switch_toggles_every_member_and_sends_the_command() {
                 let media = Default::default();
                 let env = Env {
                     presnap: None,
+                    member_checks: None,
                     workspace_last_edit: None,
                     app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     checks_loading: false,
@@ -1268,6 +1563,10 @@ fn team_case_harness_members(
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let member_ids: Vec<SessionId> = member_vms.iter().map(|m| m.session.id).collect();
     let mut vm = MultiSessionVm::new(multi, "/tmp".into(), member_ids, Vec::new());
@@ -1292,6 +1591,7 @@ fn team_case_harness_members(
             move |ui, w: &mut TeamCaseState| {
                 let env = Env {
                     presnap: None,
+                    member_checks: None,
                     workspace_last_edit: w.workspace_last_edit,
                     app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                     checks_loading: false,
@@ -1929,5 +2229,79 @@ fn clicking_a_check_row_opens_its_output_in_the_team_feed() {
             "output.txt".to_string(),
             format!("$ cargo test\n\n{output}")
         )]
+    );
+}
+
+#[test]
+fn builder_cards_show_their_worktree_line_land_button_and_landed_trash() {
+    use egui_kittest::kittest::Queryable;
+    let builder = |landed_at, error: Option<&str>, exists: bool| {
+        let mut m = failed_checks_member("builder-1");
+        m.session.worktree_path = Some(PathBuf::from("/tmp"));
+        m.worktree_exists = exists;
+        m.session.worktree_landed_at = landed_at;
+        m.worktree_error = error.map(str::to_string);
+        m
+    };
+    let has = |texts: &[(String, egui::Rect)], needle: &str| {
+        texts.iter().any(|(t, _)| t.contains(needle))
+    };
+    let exact =
+        |texts: &[(String, egui::Rect)], needle: &str| texts.iter().any(|(t, _)| t == needle);
+    let end = time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(10);
+
+    let unlanded = painted(MultiTab::Team, builder(None, None, true));
+    assert!(has(
+        &unlanded,
+        "In @builder-1's worktree \u{00b7} not in the main folder yet"
+    ));
+    assert!(exact(&unlanded, crate::i18n::EN.chat.worktree_land_button));
+
+    let landed = painted(
+        MultiTab::Team,
+        builder(Some(end + time::Duration::seconds(1)), None, true),
+    );
+    assert!(has(&landed, crate::i18n::EN.chat.worktree_landed));
+    assert!(!exact(&landed, crate::i18n::EN.chat.worktree_land_button));
+
+    let with_error = painted(
+        MultiTab::Team,
+        builder(None, Some("conflicts in a.rs"), true),
+    );
+    assert!(has(&with_error, "conflicts in a.rs"));
+
+    // The latest landed card offers the trash button; clicking it asks to remove the worktree.
+    let mut h = team_case_harness(
+        builder(Some(end + time::Duration::seconds(1)), None, true),
+        None,
+    );
+    h.get_by_label(crate::i18n::EN.chat.worktree_remove_label)
+        .click();
+    h.run_steps(2);
+    let mut removed = Vec::new();
+    while let Ok(cmd) = h.state_mut()._rx.try_recv() {
+        if let ManagerCmd::RemoveWorktree { session_id } = cmd {
+            removed.push(session_id);
+        }
+    }
+    assert_eq!(
+        removed,
+        [h.state().members.values().next().unwrap().session.id]
+    );
+
+    // The unlanded latest card offers Land instead; clicking it asks to land.
+    let mut h = team_case_harness(builder(None, None, true), None);
+    h.get_by_label(crate::i18n::EN.chat.worktree_land_button)
+        .click();
+    h.run_steps(2);
+    let mut landed_cmds = Vec::new();
+    while let Ok(cmd) = h.state_mut()._rx.try_recv() {
+        if let ManagerCmd::LandWorktree { session_id } = cmd {
+            landed_cmds.push(session_id);
+        }
+    }
+    assert_eq!(
+        landed_cmds,
+        [h.state().members.values().next().unwrap().session.id]
     );
 }

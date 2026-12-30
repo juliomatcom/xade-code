@@ -7,6 +7,7 @@ pub(super) fn team_place(team: &SavedTeam) -> Place {
     Place {
         workspace_id: WorkspaceId(uuid::Uuid::nil()),
         cwd: PathBuf::new(),
+        worktree: None,
         team: Some(TeamRef {
             id: team.id,
             name: team.name.clone(),
@@ -73,6 +74,199 @@ fn lead_toggle(ui: &mut egui::Ui, on: bool, label: &str, tip: &str) -> egui::Res
     resp
 }
 
+/// The role menu of a roster row: no role, the built-ins in the UI language, and a free-text
+/// role. Built-ins are stored in English. Typing is kept aside until it is finished (Enter, or
+/// leaving the field or the menu), so "Lead architect" is never taken for "Lead" on the way.
+pub(crate) fn role_combo(
+    ui: &mut egui::Ui,
+    row: usize,
+    handle: &str,
+    current: &str,
+    choice: &mut Option<(usize, String)>,
+) {
+    let t = &crate::i18n::t().agents;
+    let typing = egui::Id::unique(("team_member_role_typing", row));
+    modal::cell(ui, modal::COL_ROLE, |ui| {
+        let combo = egui::ComboBox::from_id_salt(("team_member_role", row))
+            .selected_text(role_display(current, t))
+            .width(modal::COL_ROLE)
+            .height(280.0)
+            .icon(modal::combo_chevron)
+            .truncate()
+            // The text field takes clicks too, so only a pick closes the menu.
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
+                let options = std::iter::once(("", t.teams_role_none))
+                    .chain(builtin_role_labels(t))
+                    .map(|(role, label)| (role, label, current.eq_ignore_ascii_case(role)));
+                let mut custom = !current.is_empty();
+                for (role, label, picked) in options {
+                    custom &= !picked;
+                    if ui.selectable_label(picked, label).clicked() {
+                        ui.data_mut(|d| d.remove::<String>(typing));
+                        *choice = Some((row, role.to_string()));
+                        ui.close();
+                        return;
+                    }
+                }
+                let mut text = ui
+                    .data(|d| d.get_temp::<String>(typing))
+                    .unwrap_or_else(|| {
+                        if custom {
+                            current.into()
+                        } else {
+                            String::new()
+                        }
+                    });
+                let field = named(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text(t.teams_role_other)
+                            .char_limit(xade_core::MAX_ROLE_LEN)
+                            .desired_width(modal::COL_ROLE - 8.0),
+                    ),
+                    t.teams_role_other,
+                );
+                if field.changed() {
+                    ui.data_mut(|d| d.insert_temp(typing, text));
+                }
+                if field.lost_focus() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.close();
+                    }
+                    finish_typed_role(ui, typing, row, choice);
+                }
+            });
+        if combo.inner.is_none() {
+            finish_typed_role(ui, typing, row, choice);
+        }
+        let label = (t.teams_role_field)(handle);
+        combo
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    });
+}
+
+/// Takes what was typed as row `row`'s role, if anything was.
+fn finish_typed_role(
+    ui: &egui::Ui,
+    typing: egui::Id,
+    row: usize,
+    choice: &mut Option<(usize, String)>,
+) {
+    if let Some(text) = ui.data_mut(|d| d.remove_temp::<String>(typing)) {
+        *choice = Some((row, role_from_input(&text, &crate::i18n::t().agents)));
+    }
+}
+
+/// A duplicate button, painted inside `COL_DUPLICATE x ROW_HEIGHT`. Quiet at rest; outlined
+/// under the pointer and ringed for keyboard focus.
+fn duplicate_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(
+        egui::vec2(modal::COL_DUPLICATE, modal::ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&resp);
+        let shown = resp.hovered() || resp.is_pointer_button_down_on() || resp.has_focus();
+        if shown {
+            let (fill, stroke) = if resp.has_focus() {
+                (theme::bg_raised(), egui::Stroke::new(1.0, theme::accent()))
+            } else {
+                (
+                    theme::bg_raised(),
+                    egui::Stroke::new(1.0, theme::border_strong()),
+                )
+            };
+            ui.painter().rect(
+                rect,
+                theme::BUTTON_RADIUS,
+                fill,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if shown {
+            visuals.text_color()
+        } else {
+            theme::text_muted()
+        };
+        let galley = ui.painter().layout_no_wrap(
+            icons::COPY.into(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            color,
+        );
+        let pos = rect.center() - galley.mesh_bounds.center().to_vec2();
+        ui.painter().galley(pos, galley, color);
+    }
+    resp
+}
+
+/// A clean underline tab: muted text until active, accent line under the active label.
+fn underline_tab(ui: &mut egui::Ui, label: &str, active: bool, enabled: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), theme::text());
+    let pad_x = 4.0;
+    let pad_y = 4.0;
+    let size = egui::vec2(
+        galley.size().x + pad_x * 2.0,
+        galley.size().y + pad_y * 2.0 + 2.0,
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(size, sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label));
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let color = if !enabled {
+            theme::text_muted().gamma_multiply(0.5)
+        } else if active || resp.hovered() || resp.has_focus() {
+            theme::text()
+        } else {
+            theme::text_muted()
+        };
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+        let pos = egui::pos2(
+            rect.left() + pad_x,
+            rect.center().y - galley.size().y / 2.0 - 1.0,
+        );
+        ui.painter().galley(pos, galley, color);
+        if active {
+            let line = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 2.0),
+                egui::pos2(rect.right(), rect.bottom()),
+            );
+            let line_color = if enabled {
+                theme::accent()
+            } else {
+                theme::text_muted()
+            };
+            ui.painter()
+                .rect_filled(line, egui::CornerRadius::same(1), line_color);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                theme::BUTTON_RADIUS,
+                egui::Stroke::new(1.0, theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    resp
+}
+
 /// Draws the dialog while it is open.
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut modal) = app.teams_modal.take() else {
@@ -116,8 +310,13 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 ui.label(RichText::new(t.teams_unsaved).color(theme::warn()));
             } else {
-                let button =
-                    controls::primary_button(icons::with(icons::NEW_SESSION, t.teams_start));
+                let dirty = modal.dirty(&app.saved_teams);
+                let start_label = icons::with(icons::NEW_SESSION, t.teams_start);
+                let start_button = if dirty {
+                    egui::Button::new(start_label)
+                } else {
+                    controls::primary_button(start_label)
+                };
                 let team = modal.saved(&app.saved_teams);
                 let providers = app.selectable_providers();
                 let can_start = team.is_some_and(|team| {
@@ -137,13 +336,27 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     t.teams_save_first
                 };
                 let mut start = ui
-                    .add_enabled(can_start, button)
+                    .add_enabled(can_start, start_button)
                     .on_disabled_hover_text(off);
                 if let Some(workspace) = workspace {
                     start = start.on_hover_text((t.teams_start_tip)(&workspace));
                 }
                 if start.clicked() {
                     actions.push(Action::Go(Leave::Start));
+                }
+                let save_button = if dirty {
+                    controls::primary_button(t.teams_save)
+                } else {
+                    egui::Button::new(t.teams_save)
+                };
+                if ui
+                    .add_enabled(modal.save_enabled(&app.saved_teams), save_button)
+                    .clicked()
+                {
+                    actions.push(match modal.tab() {
+                        Tab::Memory => Action::SaveMemory { overwrite: false },
+                        _ => Action::Save { overwrite: false },
+                    });
                 }
             }
         });
@@ -242,7 +455,7 @@ pub(super) fn list(
                 let picked = modal.selected == Some(team.id);
                 let label = if picked { &modal.name } else { &team.name };
                 ui.push_id(team.id, |ui| {
-                    if team_row(ui, label, &teams::handle_list(&team.members), picked).clicked()
+                    if team_row(ui, label, &teams::team_handle_list(team), picked).clicked()
                         && !picked
                     {
                         actions.push(Action::Go(Leave::Select(team.id)));
@@ -255,6 +468,9 @@ pub(super) fn list(
             }
         });
     ui.horizontal(|ui| {
+        // Long translations must not widen the list and push the detail out.
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding.x = 5.0;
         if ui.button(icons::with(icons::PLUS, t.teams_new)).clicked() {
             actions.push(Action::Go(Leave::New));
         }
@@ -284,7 +500,7 @@ pub(super) fn detail(
 ) {
     let t = &crate::i18n::t().agents;
     if modal.form.is_none() {
-        ui.label(muted(t.teams_intro));
+        super::templates::page(ui, actions);
         return;
     }
     let saved = modal.selected.is_some();
@@ -319,8 +535,9 @@ pub(super) fn detail(
             );
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
         for (tab, label) in [
             (Tab::Members, t.teams_tab_members),
             (Tab::Instructions, t.teams_tab_instructions),
@@ -328,8 +545,7 @@ pub(super) fn detail(
         ] {
             // A new team's instructions are saved with it; its memory waits for the team.
             let enabled = saved || tab != Tab::Memory;
-            let button = egui::Button::selectable(modal.tab() == tab, label);
-            if ui.add_enabled(enabled, button).clicked() {
+            if underline_tab(ui, label, modal.tab() == tab, enabled).clicked() {
                 modal.tab = Some(tab);
             }
         }
@@ -346,11 +562,16 @@ pub(super) fn members(
     app: &App,
     ui: &mut egui::Ui,
     modal: &mut TeamsModal,
-    actions: &mut Vec<Action>,
+    _actions: &mut Vec<Action>,
 ) {
     let t = &crate::i18n::t().agents;
-    let can_save = modal.can_save(&app.saved_teams);
-    let Some(form) = modal.form.as_mut() else {
+    let TeamsModal {
+        form,
+        instructions,
+        worktree_choice,
+        ..
+    } = modal;
+    let Some(form) = form.as_mut() else {
         return;
     };
     let providers = app.selectable_providers();
@@ -359,27 +580,26 @@ pub(super) fn members(
             .members
             .iter()
             .any(|m| !providers.contains(&m.provider_id));
-    let columns = Columns::new(show_provider, MODEL_WIDTH);
-    let handles = crate::agents::teams::member_handles(&form.members);
-    let can_remove = form.members.len() > 1;
-    let mut remove = None;
-    let mut lead_click = None;
-    let titles = modal::roster_header(ui, columns);
-    // The note under the rows may wrap; its lines come out of the rows' room, not the dialog's.
-    let note = egui::WidgetText::from(muted(t.teams_handles_note))
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Wrap),
-            ui.available_width(),
-            egui::TextStyle::Body,
-        )
-        .size()
-        .y;
+    let handles = crate::agents::teams::team_handles(form);
+    let columns = Columns {
+        provider: show_provider,
+        role: true,
+        model: MODEL_WIDTH,
+    };
+    let available = ui.available_height();
     egui::ScrollArea::vertical()
         .id_salt("team_members")
-        .max_height(BODY_HEIGHT - 166.0 - titles - note)
+        .max_height(available)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_width((ui.available_width() - modal::SCROLL_GUTTER).max(0.0));
+            modal::roster_header(ui, columns);
+            let can_remove = form.members.len() > 1;
+            let has_lead = has_lead_role(&form.members);
+            let mut remove = None;
+            let mut duplicate = None;
+            let mut lead_click = None;
+            let mut role_choice = None;
             for (i, member) in form.members.iter_mut().enumerate() {
                 let usable = modal::usable(app, &providers, member.provider_id, &member.model_id);
                 let handle = handles.get(i).map_or("agent", String::as_str);
@@ -387,16 +607,24 @@ pub(super) fn members(
                     modal::cell(ui, modal::COL_HANDLE, |ui| {
                         modal::handle_field(ui, &mut member.name, handle);
                     });
+                    role_combo(ui, i, handle, &member.role, &mut role_choice);
                     let fields = MemberFields {
                         provider_id: &mut member.provider_id,
                         model_id: &mut member.model_id,
                         effort: &mut member.effort,
                     };
                     modal::member_fields(app, ui, i, &providers, columns, fields);
-                    let lead_label = (t.teams_member_lead)(handle);
-                    if lead_toggle(ui, member.lead, &lead_label, t.teams_member_lead_tip).clicked()
-                    {
-                        lead_click = Some(i);
+                    if !has_lead {
+                        let lead_label = (t.teams_member_lead)(handle);
+                        if lead_toggle(ui, member.lead, &lead_label, t.teams_member_lead_tip)
+                            .clicked()
+                        {
+                            lead_click = Some(i);
+                        }
+                    }
+                    let duplicate_label = (t.teams_duplicate)(handle);
+                    if duplicate_button(ui, &duplicate_label).clicked() {
+                        duplicate = Some(i);
                     }
                     if modal::remove_button(ui, can_remove).clicked() {
                         remove = Some(i);
@@ -411,49 +639,64 @@ pub(super) fn members(
                 }
                 ui.add_space(4.0);
             }
-        });
-    if let Some(i) = lead_click {
-        let turning_on = !form.members[i].lead;
-        for (j, member) in form.members.iter_mut().enumerate() {
-            member.lead = turning_on && j == i;
-        }
-    }
-    if let Some(i) = remove {
-        form.members.remove(i);
-        // Its instructions go with it; the others stay with their members.
-        if let Some(doc) = modal.instructions.as_mut() {
-            doc.remove_row(i);
-        }
-    }
-    ui.horizontal(|ui| {
-        if ui
-            .button(icons::with(icons::PLUS, t.teams_add_model))
-            .clicked()
-        {
-            if let Some(provider) = form
-                .members
-                .last()
-                .map(|m| m.provider_id)
-                .or_else(|| providers.first().copied())
-            {
-                form.members.push(SavedTeamMember {
-                    provider_id: provider,
-                    model_id: modal::default_spec(app, provider).model_id,
-                    effort: Effort::Default,
-                    name: String::new(),
-                    lead: false,
-                });
+            let after_handles = crate::agents::teams::team_handles(form);
+            if after_handles != handles {
+                if let Some(doc) = instructions.as_mut() {
+                    workflow::rename_handles(&mut doc.common, &handles, &after_handles);
+                    for block in &mut doc.blocks {
+                        workflow::rename_handles(block, &handles, &after_handles);
+                    }
+                }
             }
-        }
-        if ui
-            .add_enabled(can_save, controls::primary_button(t.teams_save))
-            .clicked()
-        {
-            actions.push(Action::Save { overwrite: false });
-        }
-    });
-    ui.add_space(4.0);
-    ui.label(muted(t.teams_handles_note));
+            if let Some(i) = lead_click {
+                let turning_on = !form.members[i].lead;
+                for (j, member) in form.members.iter_mut().enumerate() {
+                    member.lead = turning_on && j == i;
+                }
+            }
+            if let Some((row, role)) = role_choice {
+                apply_role_choice(form, *worktree_choice, row, role);
+            }
+            if let Some(i) = duplicate {
+                duplicate_row(form, instructions.as_mut(), i);
+                sync_worktree_flag(form, *worktree_choice);
+            }
+            if let Some(i) = remove {
+                form.members.remove(i);
+                // Its instructions go with it; the others stay with their members.
+                if let Some(doc) = instructions.as_mut() {
+                    doc.remove_row(i);
+                }
+                sync_worktree_flag(form, *worktree_choice);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(icons::with(icons::PLUS, t.teams_add_model))
+                    .clicked()
+                {
+                    if let Some(provider) = form
+                        .members
+                        .last()
+                        .map(|m| m.provider_id)
+                        .or_else(|| providers.first().copied())
+                    {
+                        form.members.push(SavedTeamMember {
+                            provider_id: provider,
+                            model_id: modal::default_spec(app, provider).model_id,
+                            effort: Effort::Default,
+                            name: String::new(),
+                            lead: false,
+                            role: String::new(),
+                        });
+                        sync_worktree_flag(form, *worktree_choice);
+                    }
+                }
+            });
+            if has_any_role(&form.members) || form.style.is_some() {
+                ui.add_space(8.0);
+                workflow::show(ui, form, worktree_choice);
+            }
+        });
 }
 
 pub(super) fn show_detail_error(ui: &mut egui::Ui, message: &str, actions: &mut Vec<Action>) {
@@ -472,13 +715,12 @@ fn part_chip(ui: &mut egui::Ui, shown: bool, label: RichText) -> egui::Response 
 }
 
 pub(super) fn instructions(
-    app: &App,
+    _app: &App,
     ui: &mut egui::Ui,
     modal: &mut TeamsModal,
     actions: &mut Vec<Action>,
 ) {
     let t = &crate::i18n::t().agents;
-    let can_save = modal.can_save(&app.saved_teams);
     let handles = modal.handles();
     let dirty = modal.instructions_dirty();
     // A new team's file exists once it is saved.
@@ -511,6 +753,7 @@ pub(super) fn instructions(
             }
         });
     }
+    let preview = modal.instructions_preview;
     // Everyone's part, then one block per member; a block whose handle no member has is kept but
     // sent to nobody.
     ui.horizontal_wrapped(|ui| {
@@ -533,6 +776,22 @@ pub(super) fn instructions(
             }
         }
     });
+    let unknown = unknown_in_instructions(i, &handles);
+    if !unknown.is_empty() {
+        let list = unknown
+            .iter()
+            .map(|(handle, close)| (t.teams_unknown_handle)(handle, close.as_deref()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.add(
+            egui::Label::new(
+                RichText::new((t.teams_unknown_handles)(&list))
+                    .small()
+                    .color(theme::warn()),
+            )
+            .wrap(),
+        );
+    }
     ui.add_space(8.0);
     let hint = match i.part {
         Part::Member(row) => {
@@ -541,6 +800,28 @@ pub(super) fn instructions(
         Part::Orphan(_) => t.teams_instructions_orphan.to_string(),
         Part::Everyone => t.teams_instructions_hint.to_string(),
     };
+    let preview_body = preview.then(|| {
+        modal
+            .form
+            .as_ref()
+            .map(|form| preview_text(form, i, &handles, i.part))
+            .unwrap_or_default()
+    });
+    let has_template_rules = modal
+        .form
+        .as_ref()
+        .is_some_and(|form| has_any_role(&form.members) || form.style.is_some());
+    if has_template_rules {
+        ui.add(
+            egui::Label::new(
+                RichText::new(t.teams_instructions_override_note)
+                    .small()
+                    .color(theme::warn()),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+    }
     // The chips may wrap; their lines come out of the editor's room, not the dialog's.
     let above = ui.cursor().top() - top;
     egui::ScrollArea::vertical()
@@ -548,24 +829,27 @@ pub(super) fn instructions(
         .max_height(BODY_HEIGHT - 150.0 - above)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            named(
+            if let Some(text) = &preview_body {
                 ui.add(
-                    egui::TextEdit::multiline(i.shown())
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(16)
-                        .hint_text(hint),
-                ),
-                t.teams_instructions_field,
-            );
+                    egui::Label::new(RichText::new(text).monospace())
+                        .selectable(true)
+                        .wrap(),
+                );
+            } else {
+                named(
+                    ui.add(
+                        egui::TextEdit::multiline(i.shown())
+                            .id(ui.make_persistent_id("team_instructions_editor"))
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16)
+                            .hint_text(hint),
+                    ),
+                    t.teams_instructions_field,
+                );
+            }
         });
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(can_save, controls::primary_button(t.teams_save))
-            .clicked()
-        {
-            actions.push(Action::Save { overwrite: false });
-        }
         let open = egui::Button::new(icons::with(icons::EXTERNAL_LINK, t.teams_open_editor));
         if ui
             .add_enabled(on_disk && !dirty, open)
@@ -574,7 +858,16 @@ pub(super) fn instructions(
         {
             actions.push(Action::Go(Leave::Editor(Doc::Instructions)));
         }
-        ui.label(muted(t.teams_instructions_note));
+        // Apart from the chips above, which pick whose part is shown.
+        let toggle = icons::with(icons::CHANGES_REVIEW, t.teams_preview_toggle);
+        if part_chip(ui, preview, RichText::new(toggle)).clicked() {
+            modal.instructions_preview = !preview;
+        }
+        ui.label(muted(if preview {
+            t.teams_preview_note
+        } else {
+            t.teams_instructions_note
+        }));
     });
 }
 
@@ -638,13 +931,6 @@ pub(super) fn memory(ui: &mut egui::Ui, modal: &mut TeamsModal, actions: &mut Ve
         });
     let dirty = doc.dirty();
     ui.horizontal(|ui| {
-        let can_save = dirty && doc.saving.is_none() && !doc.conflict;
-        if ui
-            .add_enabled(can_save, controls::primary_button(t.teams_save))
-            .clicked()
-        {
-            actions.push(Action::SaveMemory { overwrite: false });
-        }
         let open = egui::Button::new(icons::with(icons::EXTERNAL_LINK, t.teams_open_editor));
         if ui
             .add_enabled(!dirty, open)

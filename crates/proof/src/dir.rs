@@ -529,11 +529,11 @@ impl Scope {
     }
 
     fn session_is_worktree(&self) -> bool {
-        is_linked_worktree_git(&self.session_cwd)
+        linked_worktree_at_or_above(&self.session_cwd)
             || self
                 .canonical_cwd
                 .as_deref()
-                .is_some_and(is_linked_worktree_git)
+                .is_some_and(linked_worktree_at_or_above)
     }
 
     /// Whether `dir` is outside the session, a nested worktree, or (when the session itself
@@ -577,6 +577,18 @@ fn is_linked_worktree_git(dir: &Path) -> bool {
         .lines()
         .filter_map(|line| line.strip_prefix("gitdir:"))
         .any(|target| target.replace('\\', "/").contains("/worktrees/"))
+}
+
+/// Whether `dir` or an ancestor up to its repo root is a linked worktree (a subfolder of one).
+fn linked_worktree_at_or_above(dir: &Path) -> bool {
+    let mut current = Some(dir);
+    while let Some(dir) = current {
+        if std::fs::metadata(dir.join(".git")).is_ok() {
+            return is_linked_worktree_git(dir);
+        }
+        current = dir.parent();
+    }
+    false
 }
 
 /// Whether `dir` is foreign relative to `session_cwd`.
@@ -1115,6 +1127,13 @@ mod tests {
         assert!(!scope.is_foreign(&CheckDir::Known(session.clone())));
         assert!(scope.is_foreign(&CheckDir::Known(root.join("repo"))));
         assert!(scope.is_foreign(&CheckDir::Known(PathBuf::from("/elsewhere"))));
+
+        // A subfolder of the worktree is still the worktree, so the main checkout is foreign.
+        let sub = session.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_scope = Scope::new(&sub, None);
+        assert!(!sub_scope.is_foreign(&CheckDir::Known(sub.clone())));
+        assert!(sub_scope.is_foreign(&CheckDir::Known(root.join("repo"))));
 
         let normal = root.join("plain");
         std::fs::create_dir_all(&normal).unwrap();

@@ -13,7 +13,8 @@ use xade_core::team::{
     team_dir_name, team_id_suffix, team_memory_filename, team_memory_suffix, TEAM_MEMORY_PREFIX,
 };
 use xade_core::{
-    sanitize_handle, validate_team, SavedTeam, SavedTeamMember, TeamId, TeamValidationError,
+    clean_role, sanitize_handle, validate_team, SavedTeam, SavedTeamMember, TeamId,
+    TeamValidationError, LEAD_ROLE,
 };
 
 use crate::fsutil;
@@ -220,6 +221,9 @@ impl TeamStore {
             id: TeamId::new(),
             name: format!("{} copy", original.name),
             members: members_override.unwrap_or(original.members),
+            style: original.style,
+            builders_use_worktrees: original.builders_use_worktrees,
+            bare_handles: original.bare_handles,
         };
         validate_team(&team)?;
         let folder = self.teams_dir.join(team_dir_name(&team.name, team.id));
@@ -334,8 +338,17 @@ impl TeamStore {
 fn cleaned(team: &SavedTeam) -> Result<SavedTeam, TeamStoreError> {
     let mut team = team.clone();
     team.name = team.name.trim().to_string();
+    let mut lead_seen = false;
     for member in &mut team.members {
         member.name = sanitize_handle(&member.name).unwrap_or_default();
+        member.role = clean_role(&member.role);
+        if member.role.eq_ignore_ascii_case(LEAD_ROLE) {
+            if lead_seen {
+                member.role.clear();
+            } else {
+                lead_seen = true;
+            }
+        }
     }
     validate_team(&team)?;
     Ok(team)
@@ -381,7 +394,11 @@ mod tests {
                 effort: Effort::High,
                 name: String::new(),
                 lead: false,
+                role: String::new(),
             }],
+            style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         }
     }
 
@@ -389,6 +406,7 @@ mod tests {
         Place {
             workspace_id: WorkspaceId::new(),
             cwd: cwd.to_path_buf(),
+            worktree: None,
             team: Some(TeamRef {
                 id: team.id,
                 name: team.name.clone(),
@@ -457,11 +475,36 @@ mod tests {
     }
 
     #[test]
+    fn member_roles_are_cleaned_and_only_the_first_lead_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TeamStore::new(root.path());
+        let mut t = team("Crew");
+        let base = t.members[0].clone();
+        let with_role = |role: &str| SavedTeamMember {
+            role: role.into(),
+            ..base.clone()
+        };
+        t.members = vec![
+            with_role("  lead "),
+            with_role("LEAD"),
+            with_role("builder"),
+            with_role("[Done]\nnow"),
+        ];
+        let saved = store.save(&t).unwrap();
+        let roles: Vec<&str> = saved.members.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "", "Builder", "Done now"]);
+        assert_eq!(store.get(t.id).unwrap(), Some(saved));
+    }
+
+    #[test]
     fn a_copy_takes_instructions_and_memory_and_a_delete_removes_them() {
         let root = tempfile::tempdir().unwrap();
         let store = TeamStore::new(root.path());
         let memory = MemoryStore::new(root.path().join("memory"));
-        let source = store.save(&team("QA")).unwrap();
+        let mut source_team = team("QA");
+        source_team.style = Some(xade_core::TeamStyle::PlanTogetherFirst);
+        source_team.builders_use_worktrees = true;
+        let source = store.save(&source_team).unwrap();
         store
             .write_instructions(source.id, "@opus-1 leads", None)
             .unwrap();
@@ -471,6 +514,8 @@ mod tests {
         assert_ne!(copy.id, source.id);
         assert_eq!(copy.name, "QA copy");
         assert_eq!(copy.members, source.members);
+        assert_eq!(copy.style, source.style);
+        assert_eq!(copy.builders_use_worktrees, source.builders_use_worktrees);
         assert_eq!(store.read_instructions(copy.id).unwrap().0, "@opus-1 leads");
         let entries = |team: &SavedTeam| {
             memory

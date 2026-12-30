@@ -68,9 +68,16 @@ pub fn show(
         .map(ShaderOwner::Multi)
         .unwrap_or(ShaderOwner::Session(session_id));
     let my_handle = vm.session.agent_handle.clone().unwrap_or_default();
+    let is_worktree = vm.session.worktree_path.is_some();
+    let worktree_landed_at = vm.session.worktree_landed_at;
+    let worktree_exists = vm.worktree_exists;
+    let worktree_landing = vm.worktree_landing;
+    let worktree_removing = vm.worktree_removing;
+    let worktree_error = vm.worktree_error.clone();
     let place = Place {
         workspace_id: vm.session.workspace_id,
-        cwd: vm.cwd.clone(),
+        cwd: vm.main_cwd.clone(),
+        worktree: vm.session.worktree_path.clone(),
         team: multi_id.and_then(|id| SharedMemory::active(ui.ctx())?.lock().team_of(id)),
     };
     let mut review = None;
@@ -99,6 +106,7 @@ pub fn show(
         changes,
         result_cards,
         turn_files,
+        turn_checks,
         background_checks,
         running_checks,
         local_check,
@@ -151,9 +159,11 @@ pub fn show(
             changes,
             result_cards,
             turn_files,
+            turn_checks,
             running: background_checks,
         },
     );
+    let latest_card_end = plans.latest_card_end();
     // A team's member is always the same provider, whoever wrote the history it started with.
     let provider_changes = match multi_id {
         Some(_) => Vec::new(),
@@ -407,11 +417,22 @@ pub fn show(
                                 checks_loading,
                                 workspace_last_edit,
                                 app_started_at,
+                                worktree: is_worktree.then(|| WorktreeCard {
+                                    handle: &my_handle,
+                                    landed_at: worktree_landed_at,
+                                    exists: worktree_exists,
+                                    latest: latest_card_end == Some(plan.end),
+                                    idle: *status == SessionStatus::Idle,
+                                    landing: worktree_landing,
+                                    removing: worktree_removing,
+                                    error: worktree_error.as_deref(),
+                                }),
                             };
                             let caches = TurnCaches {
                                 changes,
                                 result_cards,
                                 turn_files,
+                                turn_checks,
                                 running: background_checks,
                             };
                             if let Some(click) = turn.show(ui, &mut rows, media, caches) {

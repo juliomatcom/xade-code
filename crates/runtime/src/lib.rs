@@ -16,6 +16,7 @@ mod team;
 mod throwaway;
 mod transcript;
 pub mod turn_files;
+pub mod worktree;
 pub mod write_ledger;
 
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use tokio::sync::oneshot;
 use xade_core::{
     Delivery, Effort, McpSpec, MemoryOp, MemoryScope, Message, MultiMemberSpec, MultiSession,
     MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam, SavedTeamMember, ScheduleId,
-    ScheduledTask, Session, SessionId, SessionStatus, TeamId, TeamMessage, WorkspaceId,
+    ScheduledTask, Session, SessionId, SessionStatus, TeamId, TeamMessage, TeamSetup, WorkspaceId,
 };
 use xade_store::WriterHandle;
 
@@ -44,6 +45,7 @@ pub use schedule::{next_after, within_grace, ScheduleStore, ScheduleStoreError, 
 pub use team::{TeamStore, TeamStoreError};
 pub use throwaway::ExtractOutput;
 pub use transcript::transcript;
+pub use worktree::{Land, LandedFile, WorktreeError};
 
 /// Which uncommitted changes a diff review looks at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +169,19 @@ pub enum ManagerCmd {
         /// beside the hand-off files and added after the `@` line of the first send. Empty: none.
         resume_prompt: String,
     },
+    /// Lands a Builder's worktree into the main folder (the user's button), uncommitted. Replies
+    /// `WorktreeLanded` or an error text. Single Builder sessions only, while idle; off the loop.
+    LandWorktree {
+        session_id: SessionId,
+    },
+    /// Stops a Builder's idle CLI, leaves it dormant, and removes its worktree folder. Answers
+    /// `WorktreeRemoved`. Off the manager loop.
+    RemoveWorktree {
+        session_id: SessionId,
+    },
+    /// Removes clean worktree folders under `<data dir>/worktrees`. Answers `WorktreesCleaned`.
+    /// Off the manager loop.
+    CleanWorktrees,
     /// `provider` reads the session's uncommitted changes (and its latest prompts) in a throwaway
     /// turn, and its answer is posted into the session as an assistant message tagged
     /// `DIFF_REVIEW_TOOL`. Replies `DiffReviewStarted`, then exactly one `DiffReviewReady` or
@@ -287,6 +302,8 @@ pub enum ManagerCmd {
         members: Vec<MultiMemberSpec>,
         /// The saved team it starts from.
         team_id: Option<TeamId>,
+        /// Explicit style and worktree choice; when set, wins over the saved team's values.
+        setup: Option<TeamSetup>,
     },
     /// Creates a multi-session seeded with `source_session_id`'s prior user/assistant conversation
     /// (omitting tool calls), leaving the original session intact in the store.
@@ -298,6 +315,8 @@ pub enum ManagerCmd {
         members: Vec<MultiMemberSpec>,
         /// The saved team it starts from.
         team_id: Option<TeamId>,
+        /// Explicit style and worktree choice; when set, wins over the saved team's values.
+        setup: Option<TeamSetup>,
     },
     /// Opens a stored multi-session; members open dormant until addressed or broadcast to.
     OpenMulti {
@@ -395,6 +414,23 @@ pub enum AppEventKind {
     Ttft(TtftEvent),
     /// What a team member's finished turn changed in the working tree.
     TurnFiles(crate::turn_files::TurnChanges),
+    /// A Builder's worktree landed into the main folder uncommitted; `files` are its changed files.
+    WorktreeLanded {
+        session_id: SessionId,
+        at: time::OffsetDateTime,
+        files: Vec<LandedFile>,
+    },
+    /// Reply to `RemoveWorktree`: `kept` is `None` when the folder was removed, else why it stayed.
+    WorktreeRemoved {
+        session_id: SessionId,
+        path: PathBuf,
+        kept: Option<String>,
+    },
+    /// Reply to `CleanWorktrees`: how many folders were removed and the folders kept with why.
+    WorktreesCleaned {
+        removed: usize,
+        kept: Vec<(PathBuf, String)>,
+    },
     /// A team member turn's starting snapshot, so the window can record it if the app quits
     /// mid-turn.
     TurnBase(Arc<crate::turn_files::Snapshot>),

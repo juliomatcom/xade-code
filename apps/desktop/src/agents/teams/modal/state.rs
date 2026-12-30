@@ -4,10 +4,10 @@ use super::*;
 
 pub(super) const LIST_WIDTH: f32 = 240.0;
 
-pub(super) const DETAIL_WIDTH: f32 = 640.0;
+pub(super) const DETAIL_WIDTH: f32 = 840.0;
 
 /// The dialog keeps one size whatever it shows.
-pub(super) const BODY_HEIGHT: f32 = 460.0;
+pub(super) const BODY_HEIGHT: f32 = 520.0;
 
 pub(super) const MODEL_WIDTH: f32 = 190.0;
 
@@ -169,6 +169,312 @@ impl InstructionsDoc {
     }
 }
 
+/// The built-in roles paired with their labels in the active UI language.
+pub(crate) fn builtin_role_labels(
+    t: &crate::i18n::agents::Strings,
+) -> [(&'static str, &'static str); 5] {
+    [
+        (BUILT_IN_ROLES[0], t.teams_role_lead),
+        (BUILT_IN_ROLES[1], t.teams_role_planner),
+        (BUILT_IN_ROLES[2], t.teams_role_builder),
+        (BUILT_IN_ROLES[3], t.teams_role_reviewer),
+        (BUILT_IN_ROLES[4], t.teams_role_researcher),
+    ]
+}
+
+/// The text a role menu shows for a stored role.
+pub(crate) fn role_display(role: &str, t: &crate::i18n::agents::Strings) -> String {
+    let role = role.trim();
+    if role.is_empty() {
+        return t.teams_role_none.to_string();
+    }
+    builtin_role_labels(t)
+        .into_iter()
+        .find(|(canonical, _)| role.eq_ignore_ascii_case(canonical))
+        .map_or_else(|| role.to_string(), |(_, label)| label.to_string())
+}
+
+/// A typed role as it should be stored: a built-in in English or the UI language becomes its
+/// canonical English name, anything else is cleaned.
+pub(super) fn role_from_input(raw: &str, t: &crate::i18n::agents::Strings) -> String {
+    let trimmed = raw.trim();
+    if let Some((canonical, _)) = builtin_role_labels(t)
+        .into_iter()
+        .find(|(canonical, label)| {
+            trimmed.eq_ignore_ascii_case(canonical) || trimmed.eq_ignore_ascii_case(label)
+        })
+    {
+        return canonical.to_string();
+    }
+    clean_role(raw)
+}
+
+pub(super) fn has_lead_role(members: &[SavedTeamMember]) -> bool {
+    members
+        .iter()
+        .any(|member| member.role.eq_ignore_ascii_case(LEAD_ROLE))
+}
+
+pub(crate) fn has_any_role(members: &[SavedTeamMember]) -> bool {
+    members.iter().any(|member| !member.role.trim().is_empty())
+}
+
+pub(super) fn style_needs_lead(style: TeamStyle) -> bool {
+    matches!(style, TeamStyle::LeadDirects | TeamStyle::PlanTogetherFirst)
+}
+
+pub(crate) fn style_name(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
+    match style {
+        TeamStyle::LeadDirects => t.teams_style_lead_directs,
+        TeamStyle::PlanTogetherFirst => t.teams_style_plan_first,
+        TeamStyle::OpenDiscussion => t.teams_style_open_discussion,
+    }
+}
+
+pub(super) fn style_meaning(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
+    match style {
+        TeamStyle::LeadDirects => t.teams_style_lead_directs_hint,
+        TeamStyle::PlanTogetherFirst => t.teams_style_plan_first_hint,
+        TeamStyle::OpenDiscussion => t.teams_style_open_discussion_hint,
+    }
+}
+
+/// The style a team form would get as a new chat: resolved, or the raw choice when a style still
+/// waits for a Lead.
+pub(crate) fn form_style(form: &SavedTeam) -> Option<TeamStyle> {
+    let has_lead = has_lead_role(&form.members);
+    resolve_style(form.style, has_lead).or(form.style)
+}
+
+/// The muted line under the style picker: the saved style needing a Lead, the no-Lead hint, or
+/// the picked style's meaning.
+pub(crate) fn style_strip_line(
+    form: &SavedTeam,
+    t: &crate::i18n::agents::Strings,
+) -> Option<&'static str> {
+    let has_lead = has_lead_role(&form.members);
+    if form.style.is_some_and(style_needs_lead) && !has_lead {
+        return Some(t.teams_style_needs_lead);
+    }
+    match form_style(form) {
+        None if !has_lead => Some(t.teams_no_lead_hint),
+        Some(style) => Some(style_meaning(style, t)),
+        None => None,
+    }
+}
+
+/// Picks `style`; clicking the already-picked style keeps it.
+pub(crate) fn choose_style(form: &mut SavedTeam, style: TeamStyle) {
+    form.style = Some(style);
+}
+
+/// How many members have the Builder role.
+pub(crate) fn builder_count(members: &[SavedTeamMember]) -> usize {
+    members
+        .iter()
+        .filter(|m| m.role.trim().eq_ignore_ascii_case("Builder"))
+        .count()
+}
+
+/// The Builder-worktree flag after a roster edit. The automatic value is "two or more
+/// Builders"; an explicit user choice stays instead.
+pub(crate) fn next_worktree_flag(choice: Option<bool>, builders: usize) -> bool {
+    choice.unwrap_or(builders >= 2)
+}
+
+/// The user's explicit worktree choice a loaded team carries: its value when it differs from
+/// the automatic rule, otherwise the automatic rule still applies.
+pub(crate) fn loaded_worktree_choice(form: &SavedTeam) -> Option<bool> {
+    let auto = builder_count(&form.members) >= 2;
+    (form.builders_use_worktrees != auto).then_some(form.builders_use_worktrees)
+}
+
+/// Brings `form.builders_use_worktrees` in line with a roster edit.
+pub(crate) fn sync_worktree_flag(form: &mut SavedTeam, choice: Option<bool>) {
+    form.builders_use_worktrees = next_worktree_flag(choice, builder_count(&form.members));
+}
+
+/// Changes one row's role; choosing Lead clears every other row's Lead.
+pub(crate) fn apply_role_choice(
+    form: &mut SavedTeam,
+    choice: Option<bool>,
+    row: usize,
+    role: String,
+) {
+    if row >= form.members.len() {
+        return;
+    }
+    if role.eq_ignore_ascii_case(LEAD_ROLE) {
+        for (i, member) in form.members.iter_mut().enumerate() {
+            if i != row && member.role.eq_ignore_ascii_case(LEAD_ROLE) {
+                member.role.clear();
+            }
+        }
+        form.members[row].role = LEAD_ROLE.to_string();
+    } else {
+        form.members[row].role = role;
+    }
+    sync_worktree_flag(form, choice);
+}
+
+/// The name a duplicated member gets: blank stays blank; otherwise a trailing `-N` is replaced
+/// by the first free `-2`, `-3`, ... against the current handles, within 24 characters.
+pub(super) fn duplicate_name(name: &str, handles: &[String]) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return String::new();
+    }
+    let base = name
+        .rsplit_once('-')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+        .map_or(name, |(base, _)| base);
+    for n in 2u32.. {
+        let suffix = format!("-{n}");
+        let keep = 24usize.saturating_sub(suffix.len());
+        let cut: String = base.chars().take(keep).collect();
+        let cut = cut.trim_end_matches('-');
+        let candidate = format!("{cut}{suffix}");
+        if !handles.iter().any(|h| h.eq_ignore_ascii_case(&candidate)) {
+            return candidate;
+        }
+    }
+    unreachable!("a free duplicate handle always exists")
+}
+
+/// Appends a copy of row `row`: same model, effort, role (blank for Lead) and instructions block.
+pub(super) fn duplicate_row(
+    form: &mut SavedTeam,
+    instructions: Option<&mut InstructionsDoc>,
+    row: usize,
+) {
+    let Some(source) = form.members.get(row).cloned() else {
+        return;
+    };
+    let handles = teams::team_handles(form);
+    let name = duplicate_name(&source.name, &handles);
+    let role = if source.role.eq_ignore_ascii_case(LEAD_ROLE) {
+        String::new()
+    } else {
+        source.role
+    };
+    form.members.push(SavedTeamMember {
+        provider_id: source.provider_id,
+        model_id: source.model_id,
+        effort: source.effort,
+        name,
+        lead: false,
+        role,
+    });
+    if let Some(doc) = instructions {
+        while doc.blocks.len() < form.members.len() - 1 {
+            doc.blocks.push(String::new());
+        }
+        let block = doc.blocks.get(row).cloned().unwrap_or_default();
+        doc.blocks.push(block);
+    }
+}
+
+/// Roles as a new chat gets them: cleaned, omitting blanks, keeping only the first Lead.
+pub(super) fn cleaned_form_roles(
+    members: &[SavedTeamMember],
+    handles: &[String],
+) -> Vec<MemberRole> {
+    role_snapshot(handles.iter().zip(members.iter().map(|m| m.role.as_str())))
+}
+
+/// The read-only preview of what the team is told for `part`, built from the unsaved form with
+/// the core formatting functions.
+pub(super) fn preview_text(
+    form: &SavedTeam,
+    doc: &InstructionsDoc,
+    handles: &[String],
+    part: Part,
+) -> String {
+    let t = &crate::i18n::t().agents;
+    if matches!(part, Part::Orphan(_)) {
+        return t.teams_instructions_orphan.to_string();
+    }
+    let roles = cleaned_form_roles(&form.members, handles);
+    let has_lead = roles
+        .iter()
+        .any(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE));
+    let style = resolve_style(form.style, has_lead);
+    let lead_handle = roles
+        .iter()
+        .find(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE))
+        .map(|role| role.handle.as_str());
+    let worktrees: Vec<(String, String)> =
+        if form.builders_use_worktrees && builder_count(&form.members) >= 1 {
+            handles
+                .iter()
+                .zip(form.members.iter())
+                .filter(|(_, member)| member.role.trim().eq_ignore_ascii_case("Builder"))
+                .map(|(handle, _)| (handle.clone(), xade_core::WORKTREE_PREVIEW_PATH.to_string()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(lead) = lead_handle {
+        parts.push(lead_rule(lead, style == Some(TeamStyle::OpenDiscussion)));
+    }
+    if let Some(rule) = xade_core::worktree_rule(&worktrees, lead_handle) {
+        parts.push(rule);
+    }
+    if let Some(block) =
+        xade_core::format_team_roles_with_worktrees(&roles, style, !worktrees.is_empty())
+    {
+        parts.push(block);
+    }
+    let raw = doc.text(handles);
+    let handle = match part {
+        Part::Member(row) => handles.get(row).map(String::as_str),
+        _ => None,
+    };
+    let (common, own) = format_team_instructions(&raw, handle);
+    if let Some(common) = common {
+        parts.push(common);
+    }
+    if let Some(handle) = handle {
+        let builder = matches!(part, Part::Member(row) if form.members.get(row)
+            .is_some_and(|m| m.role.trim().eq_ignore_ascii_case("Builder")));
+        if form.builders_use_worktrees && builder {
+            parts.push(xade_core::worktree_member_identity(
+                handle,
+                xade_core::WORKTREE_PREVIEW_PATH,
+            ));
+        }
+    }
+    if let Some(own) = own {
+        parts.push(own);
+    }
+    if parts.is_empty() {
+        t.teams_preview_empty.to_string()
+    } else {
+        parts.join("\n\n")
+    }
+}
+
+/// Handles mentioned in the common part and member blocks (not orphans) that are not in the team.
+pub(super) fn unknown_in_instructions(
+    doc: &InstructionsDoc,
+    handles: &[String],
+) -> Vec<(String, Option<String>)> {
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    // Part by part: a code block left open in one does not hide the next.
+    for text in std::iter::once(&doc.common).chain(&doc.blocks) {
+        for unknown in unknown_handles(text, handles) {
+            if !found
+                .iter()
+                .any(|(seen, _)| seen.eq_ignore_ascii_case(&unknown.0))
+            {
+                found.push(unknown);
+            }
+        }
+    }
+    found
+}
+
 /// A team file "Open in editor" opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Doc {
@@ -205,6 +511,7 @@ pub(super) enum Action {
         overwrite: bool,
     },
     Reload,
+    Template(Template),
 }
 
 #[derive(Default)]
@@ -217,12 +524,15 @@ pub struct TeamsModal {
     pub(super) name: String,
     pub(super) tab: Option<Tab>,
     pub(super) instructions: Option<InstructionsDoc>,
+    pub(super) instructions_preview: bool,
     pub(super) memory: Option<MarkdownDoc>,
     /// Set when `ReadTeamDetail` fails so the tabs show a Retry instead of spinning forever.
     pub(super) detail_error: Option<String>,
     pub(super) leaving: Option<Leave>,
     /// Copy was clicked: the copy gets selected when it arrives.
     pub(super) awaiting_copy: bool,
+    /// The user's explicit worktree checkbox choice, if they made one.
+    pub(super) worktree_choice: Option<bool>,
 }
 
 impl TeamsModal {
@@ -235,10 +545,14 @@ impl TeamsModal {
         teams.iter().find(|t| t.id == id)
     }
 
-    /// Whether the roster differs from the saved one; a new team always does.
-    pub(super) fn members_dirty(&self, teams: &[SavedTeam]) -> bool {
+    /// Whether the roster or style differs from the saved one; a new team always does.
+    pub(super) fn team_dirty(&self, teams: &[SavedTeam]) -> bool {
         match (&self.form, self.saved(teams)) {
-            (Some(form), Some(saved)) => form.members != saved.members,
+            (Some(form), Some(saved)) => {
+                form.members != saved.members
+                    || form.style != saved.style
+                    || form.builders_use_worktrees != saved.builders_use_worktrees
+            }
             (Some(_), None) => self.selected.is_none(),
             (None, _) => false,
         }
@@ -248,7 +562,7 @@ impl TeamsModal {
     pub(super) fn handles(&self) -> Vec<String> {
         self.form
             .as_ref()
-            .map(|f| teams::member_handles(&f.members))
+            .map(teams::team_handles)
             .unwrap_or_default()
     }
 
@@ -261,7 +575,7 @@ impl TeamsModal {
 
     pub(super) fn dirty(&self, teams: &[SavedTeam]) -> bool {
         let memory = self.memory.as_ref().is_some_and(MarkdownDoc::dirty);
-        self.instructions_dirty() || memory || self.members_dirty(teams)
+        self.instructions_dirty() || memory || self.team_dirty(teams)
     }
 
     /// Whether Save has something to write now: a valid roster, and instructions that wait for
@@ -275,7 +589,18 @@ impl TeamsModal {
         }
         match &self.instructions {
             Some(doc) if self.instructions_dirty() => doc.saving.is_none() && !doc.conflict,
-            _ => self.members_dirty(teams),
+            _ => self.team_dirty(teams),
+        }
+    }
+
+    /// Whether the footer Save button can save the active tab now.
+    pub(super) fn save_enabled(&self, teams: &[SavedTeam]) -> bool {
+        match self.tab() {
+            Tab::Memory => self
+                .memory
+                .as_ref()
+                .is_some_and(|doc| doc.dirty() && doc.saving.is_none() && !doc.conflict),
+            Tab::Members | Tab::Instructions => self.can_save(teams),
         }
     }
 
@@ -290,6 +615,7 @@ impl TeamsModal {
         self.selected = Some(team.id);
         self.name.clone_from(&team.name);
         self.form = Some(team.clone());
+        self.worktree_choice = loaded_worktree_choice(team);
         self.clear_detail();
         cmd(ManagerCmd::ReadTeamDetail(team.id));
     }
@@ -376,9 +702,16 @@ impl TeamsModal {
             self.select(saved, cmd);
             return;
         }
-        // An untouched roster or name follows what was saved elsewhere.
+        // An untouched roster, style or name follows what was saved elsewhere.
         if before.is_none_or(|b| b.members == form.members) {
             form.members.clone_from(&saved.members);
+        }
+        if before.is_none_or(|b| b.style == form.style) {
+            form.style = saved.style;
+        }
+        if before.is_none_or(|b| b.builders_use_worktrees == form.builders_use_worktrees) {
+            form.builders_use_worktrees = saved.builders_use_worktrees;
+            self.worktree_choice = loaded_worktree_choice(form);
         }
         if before.is_none_or(|b| b.name == self.name) {
             self.name.clone_from(&saved.name);
@@ -528,7 +861,7 @@ impl App {
                 let instructions = modal.instructions_dirty() || overwrite;
                 // A new team has no file yet to have changed.
                 let new = modal.selected.is_none();
-                let roster = modal.members_dirty(&self.saved_teams);
+                let changed = modal.team_dirty(&self.saved_teams);
                 let handles = modal.handles();
                 let Some(form) = modal.form.clone().filter(|f| validate_team(f).is_ok()) else {
                     return true;
@@ -546,7 +879,7 @@ impl App {
                             });
                         }
                     }
-                    _ if roster => send(ManagerCmd::SaveTeam(form)),
+                    _ if changed => send(ManagerCmd::SaveTeam(form)),
                     _ => {}
                 }
             }
@@ -567,6 +900,41 @@ impl App {
                 if let Some(team) = team {
                     modal.select(team, &send);
                 }
+            }
+            Action::Template(template) => {
+                let providers = self.selectable_providers();
+                if providers.is_empty() {
+                    self.warn(crate::i18n::t().agents.teams_no_provider);
+                    return true;
+                }
+                let choices: Vec<(xade_core::ProviderId, String)> = providers
+                    .iter()
+                    .map(|&p| (p, modal::default_spec(self, p).model_id))
+                    .collect();
+                let has_model = choices.iter().any(|(_, model)| !model.trim().is_empty());
+                let choices: Vec<_> = if has_model {
+                    choices
+                        .into_iter()
+                        .filter(|(_, model)| !model.trim().is_empty())
+                        .collect()
+                } else {
+                    choices
+                };
+                let t = &crate::i18n::t().agents;
+                let name = if template == Template::Blank {
+                    ""
+                } else {
+                    template.name(t)
+                };
+                let form = templates::draft(template, name, &choices);
+                modal.selected = None;
+                modal.clear_detail();
+                modal.name.clear();
+                modal.tab = Some(Tab::Members);
+                let handles = teams::team_handles(&form);
+                modal.instructions = Some(InstructionsDoc::from_loaded("", 0, &handles));
+                modal.worktree_choice = loaded_worktree_choice(&form);
+                modal.form = Some(form);
             }
         }
         true
@@ -604,34 +972,11 @@ impl App {
                 }
             }
             Leave::New => {
-                let providers = self.selectable_providers();
-                let Some(&first) = providers.first() else {
-                    self.warn(crate::i18n::t().agents.teams_no_provider);
-                    return true;
-                };
-                let second = providers.get(1).copied().unwrap_or(first);
-                let members = [first, second]
-                    .map(|p| SavedTeamMember {
-                        provider_id: p,
-                        model_id: modal::default_spec(self, p).model_id,
-                        effort: Effort::Default,
-                        name: String::new(),
-                        lead: false,
-                    })
-                    .to_vec();
                 modal.selected = None;
-                modal.clear_detail();
+                modal.form = None;
                 modal.name.clear();
-                modal.tab = Some(Tab::Members);
-                let form = SavedTeam {
-                    id: TeamId::new(),
-                    name: String::new(),
-                    members,
-                };
-                // Its instructions can be written before the first save, which writes them too.
-                let handles = teams::member_handles(&form.members);
-                modal.instructions = Some(InstructionsDoc::from_loaded("", 0, &handles));
-                modal.form = Some(form);
+                modal.worktree_choice = None;
+                modal.clear_detail();
             }
         }
         true

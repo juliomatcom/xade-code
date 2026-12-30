@@ -679,6 +679,8 @@ pub struct Strings {
     pub mm_unavailable: &'static str,
     /// Button adding a member.
     pub mm_add_model: &'static str,
+    /// Heading above the starter-template buttons.
+    pub mm_templates: &'static str,
     /// Label of the save-as-team field.
     pub mm_save_as_team: &'static str,
     /// Hint of the save-as-team field.
@@ -689,6 +691,8 @@ pub struct Strings {
     pub mm_update_team_tip: &'static str,
     /// Button starting the multi-session.
     pub mm_start: &'static str,
+    /// Loading overlay after Start while Builder worktrees are prepared.
+    pub mm_preparing_worktrees: &'static str,
     /// Banner: broadcasts paused after some hops (without the warning icon).
     pub multi_paused: fn(u32) -> String,
     /// Button resuming paused broadcasts.
@@ -749,6 +753,10 @@ pub struct Strings {
     pub multi_to_team: fn(&str) -> String,
     /// Feed label of a member's broadcast to specific teammates (sender, `@a, @b`).
     pub multi_to_members: fn(&str, &str) -> String,
+    /// Feed label of a rerouted broadcast (sender, received targets, requested teammates).
+    pub multi_rerouted: fn(&str, &str, &str) -> String,
+    /// Feed label of a Lead message delivered to nobody.
+    pub multi_not_delivered: fn(&str) -> String,
     /// Badge of a broadcast between models.
     pub multi_model_to_model: &'static str,
     /// Composer hint while targeting all models and a member is busy.
@@ -1347,18 +1355,20 @@ pub const EN: Strings = Strings {
     mm_title_hint: "Optional (derived from first message if empty)",
     mm_members: "Team members",
     mm_col_handle: "Handle",
-    mm_handle_tip: "Rename this member: its handle, for @handle: messages and broadcasts. Blank keeps the generated one.",
+    mm_handle_tip: "Rename this member: its handle, for @handle: messages and broadcasts. Blank keeps the generated one. Auto mode is chosen per session and is not saved.",
     mm_col_provider: "Provider",
     mm_col_model: "Model",
     mm_col_thinking: "Thinking",
     mm_col_auto: "Auto",
     mm_unavailable: "Not available here: pick another provider or model.",
     mm_add_model: "Add model",
+    mm_templates: "Starter templates",
     mm_save_as_team: "Save as team:",
     mm_save_as_hint: "Name (blank keeps it a one-off)",
     mm_update_team: "Update team",
     mm_update_team_tip: "Save these members to the team; Start alone does not",
     mm_start: "Start Multi-Session",
+    mm_preparing_worktrees: "Preparing worktrees…",
     multi_paused: |hops| format!("Broadcast auto-delivery paused after {hops} consecutive hops."),
     multi_resume: "Resume broadcasts",
     multi_cache_expired: |handles| {
@@ -1391,6 +1401,12 @@ pub const EN: Strings = Strings {
     multi_to_handle: |handle| format!("To: @{handle}"),
     multi_to_team: |handle| format!("@{handle} \u{2192} Team"),
     multi_to_members: |sender, targets| format!("@{sender} \u{2192} {targets}"),
+    multi_rerouted: |sender, targets, requested| {
+        format!("@{sender} \u{2192} {targets} (for {requested})")
+    },
+    multi_not_delivered: |sender| {
+        format!("@{sender} \u{b7} not delivered, no teammate named")
+    },
     multi_model_to_model: "Model-to-model",
     multi_hint_busy: |keys| format!("Message all models or @handle: ({keys})"),
     multi_hint_busy_to: |handle, keys| format!("Message @{handle} ({keys})"),

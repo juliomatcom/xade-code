@@ -15,6 +15,7 @@ pub use dir::{
     command_dir, edit_paths, is_edit_tool, is_foreign_dir, payload_paths, tool_check_dir,
     unresolved_cd_text, CheckDir, CheckState,
 };
+pub use observe::checked_xade_paths;
 pub use resolve::{order_rows, reported_rows, tone, CheckRow, CheckStatus, CheckTone};
 pub use shell::{
     call_command, check_command, is_env_assignment, is_shell_tool, shell_command, starts_with_ci,
@@ -28,11 +29,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
-use xade_core::{LocalCheckRun, Message, ProviderId, Role};
+use xade_core::{LocalCheckRun, Message, ProviderId, Role, TurnCheckRun};
 
 use crate::dir::{EditEvent, Scope};
-use crate::observe::{observed_local_checks, observed_shell_checks};
+use crate::observe::{observe_turn_check, observed_local_checks, observed_shell_checks};
 use crate::resolve::{has_background_row, resolve_checks};
+use crate::shell::normalize_command;
 
 #[cfg(test)]
 thread_local! {
@@ -74,10 +76,11 @@ pub fn evaluate(
         .filter(|m| m.role == Role::Assistant)
         .rev()
         .find_map(|m| xade_core::checks::last_block(&m.content_text));
-    evaluate_block(turn, provider, running, block, session_cwd, state)
+    evaluate_block(turn, provider, running, block, session_cwd, state, None)
 }
 
-/// Same, for a caller that already parsed the reply.
+/// Same, for a caller that already parsed the reply and has the turn's automatic check run.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_block(
     turn: &[Message],
     provider: ProviderId,
@@ -85,6 +88,7 @@ pub fn evaluate_block(
     block: Option<ChecksBlock>,
     session_cwd: &Path,
     state: &mut CheckState,
+    turn_check: Option<&TurnCheckRun>,
 ) -> ChecksSummary {
     let home = xade_core::proc::home_dir();
     let scope = Scope::new(session_cwd, home.as_deref());
@@ -102,6 +106,9 @@ pub fn evaluate_block(
     let mut checks = resolve_checks(report, &observed, &scope);
     let edits = edit_events(turn, &scope);
     finish_rows(&mut checks, state, &scope, &edits);
+    if let Some(run) = turn_check {
+        apply_turn_check(&mut checks, run, &scope);
+    }
     let saw_failure = checks.iter().any(|row| row.status == CheckStatus::Failed);
     ChecksSummary {
         checks,
@@ -112,6 +119,42 @@ pub fn evaluate_block(
         reported,
         saw_failure,
     }
+}
+
+fn apply_turn_check(checks: &mut Vec<CheckRow>, run: &TurnCheckRun, scope: &Scope) {
+    let obs = observe_turn_check(run, scope);
+    let mut rows = resolve_checks(None, std::slice::from_ref(&obs), scope);
+    let Some(mut new_row) = rows.pop() else {
+        return;
+    };
+    if new_row.started_at.is_none() {
+        new_row.started_at = Some(obs.started_at);
+        new_row.ended_at = obs.ended_at;
+    }
+    if let Some(existing) = checks
+        .iter_mut()
+        .find(|row| row.detail_is_command && normalize_command(&row.detail) == obs.normalized_cmd)
+    {
+        let name = std::mem::take(&mut existing.name);
+        let description = std::mem::take(&mut existing.description);
+        let detail = std::mem::take(&mut existing.detail);
+        let detail_is_command = existing.detail_is_command;
+        let was_failing = existing.was_failing;
+        let previous_status = existing.status;
+        new_row.name = name;
+        new_row.description = description;
+        new_row.detail = detail;
+        new_row.detail_is_command = detail_is_command;
+        new_row.was_failing = match new_row.status {
+            CheckStatus::Passed if previous_status == CheckStatus::Failed => true,
+            CheckStatus::Failed => false,
+            _ => was_failing || new_row.was_failing,
+        };
+        *existing = new_row;
+    } else {
+        checks.push(new_row);
+    }
+    order_rows(checks);
 }
 
 /// Successful edit-tool file paths in `messages`, with their call times.

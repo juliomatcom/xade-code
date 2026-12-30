@@ -20,9 +20,9 @@
     },
     "teams": {
       "title": "Zespoły | Xade Code",
-      "description": "Twórz wielokrotnego użytku zespoły modeli Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot w jednym oknie, z plikiem instructions.md i pamięcią zespołu.",
-      "ogTitle": "Zespoły: wielokrotnego użytku zespoły modeli w jednym oknie",
-      "ogDescription": "Zapisz zespół modeli w Xade Code wraz z jego członkami, instructions.md i własną pamięcią zespołu, a potem uruchom go w jednym oknie."
+      "description": "Zapytaj Lidera: zespół agentów AI do kodowania buduje równolegle, każdy Budowniczy we własnym git worktree, z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot.",
+      "ogTitle": "Zespoły: zapytaj Lidera, zespół zrobi resztę",
+      "ogDescription": "Zapytaj Lidera: zespół agentów AI do kodowania buduje równolegle, każdy Budowniczy we własnym git worktree, z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot."
     },
     "localAi": {
       "title": "Lokalne AI | Xade Code",
@@ -349,11 +349,11 @@
         },
         "t3": {
           "q": "Jak Xade Code wypada na tle T3 Code (t3.codes)?",
-          "a": "Xade Code łączy w jednym czacie i jednym folderze zespół modeli z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot. To natywna aplikacja w Rust, bez Electron i bez środowiska Node, a jej pobieranie na macOS ma {{xade}} MB wobec {{t3}} MB w T3 Code, czyli {{times}}x mniej."
+          "a": "Xade Code łączy w jednym czacie i jednym projekcie zespół modeli z Claude Code, Codex, Antigravity, OpenCode, Grok i GitHub Copilot. To natywna aplikacja w Rust, bez Electron i bez środowiska Node, a jej pobieranie na macOS ma {{xade}} MB wobec {{t3}} MB w T3 Code, czyli {{times}}x mniej."
         },
         "multiVsT3": {
           "q": "Czym różni się Multi-Session od T3 Code?",
-          "a": "W T3 Code każdy agent pracuje we własnym wątku. Multi-Session w Xade Code to wspólny pokój, w którym rozmawiasz z kilkoma równorzędnymi modelami w jednym czacie, wszystkimi naraz, bez pośredniczącego agenta-strażnika."
+          "a": "W T3 Code każdy agent pracuje we własnym wątku. Multi-Session w Xade Code to wspólny pokój, w którym kilka modeli pracuje razem w jednym czacie. Nadaj jednemu rolę Lidera, aby rozdawał pracę, albo wybierz szablon Pusty, aby rozmawiać ze wszystkimi naraz."
         },
         "agents": {
           "q": "Jakich agentów kodujących AI obsługuje Xade Code?",
@@ -369,11 +369,11 @@
         },
         "handoff": {
           "q": "Czy potrzebuję pliku handoff.md, aby przekazywać pracę między agentami?",
-          "a": "Nie. W Multi-Session agenci dzielą jedno okno i jeden folder, a plany i wyniki przekazują sobie przez rozgłoszenia, więc nie piszesz pliku markdown ani nie przenosisz go do kolejnego agenta."
+          "a": "Nie. W Multi-Session agenci dzielą jedno okno i jeden projekt, a plany i wyniki przekazują sobie przez rozgłoszenia, więc nie piszesz pliku markdown ani nie przenosisz go do kolejnego agenta. Budowniczowie pracujący we własnych kopiach mają swoją pracę połączoną z Twoim folderem."
         },
         "multi": {
           "q": "Czym jest Multi-Session?",
-          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących w tym samym folderze. Piszesz do wszystkich albo do jednego, wskazując go przez @uchwyt, a oni przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
+          "a": "Multi-Session to zespół modeli w jednym oknie, pracujących nad tym samym projektem. Dzielą jeden folder albo Budowniczowie pracują we własnych kopiach git worktree. Nowy czat zaczyna się od Lidera i Budowniczego, więc Twoja wiadomość trafia do Lidera; innego członka wskaż jego @uchwytem albo wybierz Wszystkie. Modele przekazują sobie plany i wyniki przez rozgłoszenia. Członków wybiera się przy uruchomieniu, a Auto jest włączone dla każdego, dopóki go nie wyłączysz."
         },
         "broadcasts": {
           "q": "Czy modele w Multi-Session widzą wszystko, co pisze każdy z nich?",
@@ -523,41 +523,18 @@
   },
   "multi": {
     "eyebrow": "Zespoły i wspólna pamięć",
-    "title": "<accent>Zespół modeli</accent> gotowy w każdym repozytorium",
-    "intro": "Ustaw kilka modeli do tego samego zadania w tym samym folderze — i zapisz skład, plik instructions.md oraz wspólną pamięć, aby kolejna sesja startowała od razu gotowa.",
-    "carouselLabel": "Jak działają zespoły agentów",
-    "previous": "Poprzednia karta",
-    "next": "Następna karta",
-    "chooseStep": "Wybierz krok",
-    "stepLabel": "Krok {{n}}: {{title}}",
     "openWith": "Otwórz przyciskiem zespołu lub Cmd+Shift+N.",
     "teamsLink": "Zespoły →",
     "memoryLink": "Wspólna pamięć →",
     "guideLink": "Przewodnik po zespołach",
-    "art": {
-      "teamName": "Zespół: Core Trio",
-      "teamFiles": "instructions.md · pamięć zespołu",
-      "level": "Wysoki",
-      "prompt": "zaplanuj przepływ płatności",
-      "send": "Wyślij",
-      "broadcast": "rozgłoszenie",
-      "msgApi": "Kontrakt API jest gotowy: POST /checkout",
-      "msgForm": "Przyjęte. Buduję formularz na jego podstawie.",
-      "msgTests": "12 testów przeszło względem kontraktu.",
-      "feed": "Kanał zespołu",
-      "stopAll": "Zatrzymaj wszystkie",
-      "statusReview": "przegląd diffa",
-      "statusEdit": "edycja 3 plików",
-      "statusDone": "gotowe"
-    },
     "steps": {
       "pick": {
         "title": "Wybierz lub zapisz zespół",
-        "text": "Łącz modele i dostawców albo wybierz zapisany zespół, który już zbudowałeś. Każdy członek zachowuje swój uchwyt i poziom myślenia, a także Twój plik instructions.md i pamięć zespołu."
+        "text": "Łącz modele i dostawców albo wybierz zapisany zespół, który już zbudowałeś. Każdy członek zachowuje swój uchwyt, rolę i poziom myślenia, a także Twój plik instructions.md i pamięć zespołu."
       },
       "talk": {
-        "title": "Rozmawiaj ze wszystkimi lub z jednym",
-        "text": "Wiadomość trafia do wszystkich. Zacznij od @uchwyt:, aby zlecić zadanie tylko jednemu, np. liderowi, który planuje i przekazuje pracę dalej."
+        "title": "Rozmawiaj z Liderem lub z kimkolwiek",
+        "text": "Nowy czat zaczyna się od Lidera i Budowniczego, a Twoja wiadomość trafia do Lidera. Zacznij od @uchwyt:, aby zwrócić się do innego członka, albo wybierz Wszystkie, aby dotrzeć do każdego."
       },
       "share": {
         "title": "Rozmawiają ze sobą",
@@ -689,175 +666,119 @@
   "teams": {
     "hero": {
       "eyebrow": "Zespoły",
-      "heading": "Zapisz",
-      "headingAccent": "zespół modeli",
-      "intro": "Zapisany zespół przechowuje swoich członków, ich poziomy myślenia, napisany przez Ciebie plik instructions.md oraz własną pamięć zespołu. Wybierz zespół, a ten sam skład uruchomi się w jednym oknie i jednym folderze, z tymi samymi instrukcjami i pamięcią.",
+      "heading": "Zapytaj Lidera.",
+      "headingAccent": "Resztę zrobi zespół.",
+      "intro": "Budowniczowie kodują równolegle, każdy we własnym git worktree. Efekt trafia do Twojego folderu, bez commita.",
       "cta": "Utwórz zespół",
-      "github": "Zobacz na GitHub"
+      "github": "Zobacz na GitHubie"
     },
-    "figure": {
-      "label": "Jak działają Zespoły",
-      "todayTitle": "Jak większość ludzi pracuje dziś",
-      "today": {
-        "window": {
-          "title": "Jedno okno na model",
-          "text": "Uwięzieni w odizolowanych wtyczkach VS Code lub kartach terminala, kopiując przekazania między nimi."
+    "flow": {
+      "label": "Animacja: Lider przyjmuje Twoje zadanie, trzech Budowniczych rozgałęzia się do własnych git worktree i buduje równolegle, Lider wprowadza ich pracę do Twojego folderu, a Recenzent ją czyta.",
+      "prompt": "dodaj płatność Apple Pay",
+      "folder": "Twój folder",
+      "lead": "Lider",
+      "reviewer": "Recenzent",
+      "worktree": "własny worktree",
+      "checks": "{{n}} sprawdzeń",
+      "landed": "wprowadzone, bez commita",
+      "reviewed": "sprawdzone",
+      "pause": "Wstrzymaj animację",
+      "play": "Odtwórz animację",
+      "caption": {
+        "plan": "Pytasz Lidera",
+        "branch": "Budowniczowie idą do własnych worktree",
+        "build": "Budują równolegle i uruchamiają sprawdzenia",
+        "land": "Lider wprowadza to do Twojego folderu",
+        "review": "Recenzent to czyta, Ty robisz commit"
+      }
+    },
+    "lineups": {
+      "title": "Wybierz skład",
+      "duo": {
+        "name": "Lider + Budowniczy",
+        "text": "Planuje i dowozi."
+      },
+      "trio": {
+        "name": "Lider + Recenzent + Budowniczy",
+        "text": "Druga para oczu."
+      },
+      "parallel": {
+        "name": "Równolegli budowniczowie",
+        "text": "Duże zadanie, podzielone."
+      },
+      "brainstorm": {
+        "name": "Burza mózgów",
+        "text": "Wiele głów, jedno pytanie."
+      }
+    },
+    "why": {
+      "title": "Zespół agentów do kodowania w Twoim repo",
+      "intro": "Uruchamiaj Claude Code, Codex i inne razem w jednym oknie, planując, budując i recenzując ten sam projekt.",
+      "items": {
+        "worktrees": {
+          "title": "Git worktrees, obsługiwane za Ciebie",
+          "text": "Każdy Budowniczy koduje we własnym git worktree, więc równoległe agenty nigdy nie nadpisują swojej pracy. Włącza się samo przy dwóch lub więcej Budowniczych."
+        },
+        "landing": {
+          "title": "Twoja historia zostaje Twoja",
+          "text": "Lider wprowadza gotową pracę, albo klikasz Połącz. Zmiany trafiają bez commita, Twoje commity i gałęzie nigdy nie są ruszane, a konflikt wraca do Budowniczego."
+        },
+        "proof": {
+          "title": "Dowody, nie obietnice",
+          "text": "Każda zakończona tura pokazuje, które sprawdzenia przeszły, a które nie, oraz które pliki się zmieniły, z jedną kartą na członka zespołu."
+        },
+        "models": {
+          "title": "Dowolny model na każdym miejscu",
+          "text": "Łącz Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot i modele lokalne. Każdy z nich może być Liderem."
         },
         "roles": {
-          "title": "Brak trwałych ról",
-          "text": "Za każdym zadaniem ponownie wybierasz modele i tłumaczysz, kto planuje, kto buduje, a kto recenzuje."
+          "title": "Role i style pracy",
+          "text": "Lider, Planista, Budowniczy, Recenzent, Badacz lub własna rola. Niech Lider kieruje, najpierw ustalcie wspólny plan albo otwórz dyskusję."
         },
-        "amnesia": {
-          "title": "Amnezja w każdej sesji",
-          "text": "Powtarzanie tych samych poleceń testowych, zasad błędów i konwencji od zera."
-        }
-      },
-      "teamTitle": "Z Zespołem Xade Code",
-      "layers": {
-        "instructions": {
-          "title": "Twój instructions.md",
-          "text": "Idzie na początku tury 1 — kto prowadzi, kto buduje, kto recenzuje."
-        },
-        "roster": {
-          "title": "Skład i uchwyty",
-          "text": "Te same modele, poziomy myślenia i reguły <broadcast> w jednym oknie."
-        },
-        "memory": {
-          "title": "Wspólna pamięć",
-          "text": "Pamięć globalna, obszaru roboczego i zespołu wczytywana automatycznie."
-        },
-        "prompt": {
-          "title": "Twój prompt",
-          "text": "Zacznij pracować od razu, zamiast powtarzać konfigurację."
-        }
-      },
-      "caption": "Wysyłane raz na początku każdej nowej sesji zespołu · pozostaje w pamięci podręcznej promptów · tryb Auto pozostaje per sesja."
-    },
-    "manageTitle": "Zarządzanie zespołem",
-    "manage": {
-      "save": {
-        "what": "Zapisz",
-        "how": "Wybierz Nowy w oknie Zespołów, wpisz nazwę i wybierz Zapisz. Jednorazową sesję można zapisać z jej nagłówka."
-      },
-      "reuse": {
-        "what": "Użyj ponownie",
-        "how": "Wybierz zespół na liście Zespół w oknie Nowe Multi-Session. Jego członkowie wypełnią wiersze, a przed startem możesz ich zmienić."
-      },
-      "update": {
-        "what": "Aktualizuj",
-        "how": "Zapisz zmiany sesji w zespole w menu nagłówka sesji uruchomionej z zespołu zapisuje członków tej sesji i ich poziomy myślenia w zespole."
-      },
-      "copy": {
-        "what": "Kopiuj",
-        "how": "Kopiuj w oknie Zespołów tworzy drugi zespół z wybranego. Kopiuj jako nowy zespół w menu nagłówka sesji tworzy zespół z jej składu."
-      },
-      "delete": {
-        "what": "Usuń",
-        "how": "Usuwa zespół, jego instructions.md i jego pamięć zespołu. Dawne czaty pozostają i otwierają się jako jednorazowe sesje."
-      }
-    },
-    "steps": {
-      "save": {
-        "title": "Zapisz na trzy sposoby",
-        "text": "W oknie Nowe Multi-Session wybierz Nowy (jednorazowy) i wpisz nazwę w polu Zapisz jako zespół. Z działającej lub wznowionej jednorazowej sesji użyj Zapisz zespół w jej nagłówku. Możesz też utworzyć zespół w oknie Zespołów."
-      },
-      "start": {
-        "title": "Uruchom z zespołu",
-        "text": "W oknie Nowe Multi-Session wybierz zespół na liście Zespół. Jego członkowie wypełnią wiersze, a przed startem nadal możesz ich zmienić. Start z edycjami zachowuje powiązanie, ale nie zmienia zapisanego zespołu."
-      },
-      "handles": {
-        "title": "Uchwyty od modeli",
-        "text": "Każdy członek dostaje uchwyt od swojego modelu i miejsca w zapisanej kolejności, np. @opus-1 lub @sonnet-1. Instrukcje mogą się do nich odwoływać, np.: @opus-1 prowadzi."
-      },
-      "instructions": {
-        "title": "Instrukcje, które napiszesz",
-        "text": "instructions.md jest wysyłany raz, na początku pierwszego promptu każdego członka w nowej sesji zespołu. Zmiany dotyczą sesji zespołów uruchomionych później. Działające i wznowione sesje nic nowego nie otrzymują, co zachowuje pamięć podręczną promptów dostawców."
-      },
-      "memory": {
-        "title": "Własna pamięć zespołu",
-        "text": "Pamięć zespołu jest częścią Wspólnej pamięci i jest współdzielona przez ten zespół w każdym obszarze roboczym. Model może tylko zaproponować zmianę, którą zapisujesz lub odrzucasz jednym kliknięciem. Wpisane ręcznie /remember -t i /forget -t działają od razu."
-      },
-      "copy": {
-        "title": "Aktualizuj lub kopiuj",
-        "text": "Zapisz zmiany sesji w zespole zapisuje członków i poziomy myślenia tej sesji w zespole. Kopiuj jako nowy zespół tworzy drugi zespół ze składu tej sesji, z instrukcjami i pamięcią zespołu, a sesja pozostaje powiązana z oryginałem."
-      },
-      "direct": {
-        "title": "Rozmowa z jednym członkiem zespołu",
-        "text": "Poza informowaniem całego zespołu członek może napisać <broadcast to=\"@sonnet-1\">, aby dotrzeć do jednego członka lub kilku (@sonnet-1, @neon-1). Tylko oni to otrzymują, a kanał zespołu pokazuje, kto komu to wysłał. Uchwyty zapisujemy z @; # służy do plików."
-      },
-      "hops": {
-        "title": "Opcjonalny limit dla niekontrolowanych czatów",
-        "text": "Rundy broadcastu nie mają domyślnego limitu. Ustaw max_broadcast_hops w settings.json, aby wstrzymać dostarczanie po tylu rundach z rzędu bez wiadomości od Ciebie."
-      }
-    },
-    "table": {
-      "title": "Co zachowuje zapisany zespół",
-      "item": "Pozycja",
-      "saved": "Zapisane z zespołem?",
-      "notes": "Uwagi",
-      "yes": "Tak",
-      "no": "Nie",
-      "rows": {
-        "members": {
-          "item": "Członkowie i kolejność",
-          "note": "Dostawca i model każdego członka, w zapisanej kolejności. Członek, którego dostawca lub model jest niedostępny, zostaje zachowany i oznaczony, a Start pozostaje wyłączony do czasu jego zastąpienia."
-        },
-        "thinking": {
-          "item": "Poziom myślenia",
-          "note": "Zachowywany dla każdego członka. Zapisz zmiany sesji w zespole zapisuje poziomy używane teraz w tej sesji."
-        },
-        "instructions": {
-          "item": "instructions.md",
-          "note": "Napisany przez Ciebie i wysłany raz, w pierwszym prompcie nowej sesji zespołu. Bez limitu rozmiaru. Żaden tag ani polecenie Xade Code nie pozwala modelowi go zmienić."
-        },
-        "memory": {
-          "item": "Pamięć zespołu",
-          "note": "Część Wspólnej pamięci, do 4 KB, współdzielona przez zespół w każdym obszarze roboczym."
-        },
-        "auto": {
-          "item": "Tryb Auto",
-          "note": "Auto nadaje uprawnienie do jednego repozytorium. Nowi członkowie startują z włączonym Auto, a zmienić to możesz w oknie Multi przed startem."
-        },
-        "chats": {
-          "item": "Czaty",
-          "note": "Dawne czaty pozostają w Xade Code i otwierają się jako jednorazowe sesje."
+        "talk": {
+          "title": "Rozmawiają, Ty sterujesz",
+          "text": "Członkowie zespołu przekazują sobie plany, kontrakty i wyniki testów. Pisz do całego zespołu albo do jednego @uchwytu, nawet gdy pracują."
         }
       }
-    },
-    "memoryLink": {
-      "eyebrow": "Wspólna pamięć",
-      "title": "Pamięć zespołu jest częścią Wspólnej pamięci",
-      "body": "Każdy zapisany zespół ma własną pamięć, przechowywaną w tym samym zwykłym formacie Markdown co pozostałe pliki pamięci. Wspólna pamięć wyjaśnia pliki, limity rozmiaru i sposób zapisywania zmian.",
-      "link": "Zobacz, jak działa Wspólna pamięć",
-      "guide": "Przeczytaj przewodnik po Zespołach",
-      "global": "Każdy obszar roboczy",
-      "workspace": "Bieżące repo",
-      "team": "Ten zespół, w każdym repo"
     },
     "faq": {
-      "title": "Częste pytania",
+      "title": "Pytania",
       "items": {
-        "tokens": {
-          "q": "Czy zapisane zespoły kosztują dodatkowe tokeny?",
-          "a": "Instrukcje i pamięć zespołu trafiają przed pierwszy prompt każdego członka w nowej sesji zespołu. Działające i wznowione sesje nie dostają nic nowego, więc pamięć podręczna promptów dostawców pozostaje nienaruszona. Polecenia nie zużywają tokenów."
+        "together": {
+          "q": "Czy mogę uruchomić Claude Code i Codex równocześnie w tym samym projekcie?",
+          "a": "Tak. Zespół Xade Code umieszcza Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot i modele lokalne w jednym oknie, w jednym projekcie, w wybranych przez Ciebie rolach."
         },
-        "edit": {
-          "q": "Co, jeśli edytuję instrukcje, gdy zespół działa?",
-          "a": "Zmiana zostaje zapisana w instructions.md i dotyczy sesji zespołów uruchomionych później. Działające i wznowione sesje nic nowego nie dostają. Jeśli plik zmienił się na dysku, gdy okno Zespołów ma go otwartego, wybierz Wczytaj lub Nadpisz."
+        "overwrite": {
+          "q": "Jak zapobiegasz nadpisywaniu swojej pracy przez agentów AI?",
+          "a": "Każdy Budowniczy ma własny git worktree, osobną kopię Twojego projektu. Jego praca trafia do Twojego folderu dopiero wtedy, gdy Lider ją wprowadzi albo klikniesz Połącz."
         },
-        "change": {
-          "q": "Czy model może zmienić instrukcje?",
-          "a": "Nie. Xade Code nie ma tagu ani polecenia, które pozwala modelowi zmienić instructions.md. Wbudowane narzędzia plików CLI mogłyby go jednak edytować, jeśli na to pozwolisz."
+        "commit": {
+          "q": "Czy Xade Code robi commity lub zmienia moje gałęzie?",
+          "a": "Połączenie nigdy nie robi commita i nie zmienia HEAD, indeksu ani gałęzi. Zmiany trafiają bez commita, abyś sam mógł je przejrzeć i zatwierdzić."
         },
-        "unavailable": {
-          "q": "Co, jeśli model z zapisanego zespołu nie jest już dostępny?",
-          "a": "Członek zostaje zachowany w zapisanej postaci i oznaczony, a Start pozostaje wyłączony, dopóki go nie zastąpisz. Nic nie zostaje zmienione za Ciebie."
+        "nogit": {
+          "q": "Co, jeśli mój projekt nie jest repozytorium git?",
+          "a": "Xade Code Cię o tym poinformuje, a Budowniczowie współdzielą główny folder."
         },
-        "delete": {
-          "q": "Czy usunięcie zespołu usuwa jego czaty?",
-          "a": "Nie. Usunięcie zespołu usuwa zespół, jego instructions.md i jego pamięć zespołu. Dawne czaty pozostają i otwierają się jako jednorazowe sesje."
+        "ignored": {
+          "q": "Czy .env i node_modules są kopiowane do worktree?",
+          "a": "Nie. Ignorowane pliki nie są kopiowane, więc Budowniczy instaluje lub buduje to, czego potrzebuje, we własnej kopii."
+        },
+        "account": {
+          "q": "Czy potrzebuję kluczy API lub nowego konta?",
+          "a": "Nie. Xade Code jest darmowy i uruchamia oficjalne CLI, które już masz zainstalowane i zalogowane, z Twoimi własnymi subskrypcjami. Nie ma konta Xade Code ani telemetrii."
+        },
+        "quota": {
+          "q": "Czy zespół zużywa więcej mojego limitu?",
+          "a": "Tak. Każdy członek to osobna sesja u swojego dostawcy, więc zespół zużywa limit szybciej niż pojedynczy agent."
         }
       }
+    },
+    "yours": {
+      "title": "Zapisz raz. Używaj w każdym repo.",
+      "text": "Twój zespół zachowuje swoje modele, role, instrukcje i pamięć.",
+      "guide": "Przewodnik po zespołach",
+      "memory": "Shared Memory"
     }
   },
   "memory": {
@@ -1025,9 +946,10 @@
     },
     "teams": {
       "hero": "Zespoły",
-      "keeps": "Zapisane zespoły",
-      "memory": "Shared Memory",
-      "questions": "FAQ"
+      "lineups": "Składy",
+      "why": "Dlaczego zespoły",
+      "questions": "FAQ",
+      "yours": "Twój zespół"
     },
     "memory": {
       "hero": "Shared Memory",

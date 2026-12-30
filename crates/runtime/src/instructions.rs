@@ -1,8 +1,9 @@
 //! The one place that assembles the top instructions a model must follow for the whole session.
 //! Blocks run from stable to changing so provider prompt caches reuse the prefix.
 
-use xade_core::format_team_instructions;
+use std::path::PathBuf;
 
+use xade_core::format_team_instructions;
 use xade_core::Session;
 
 use crate::memory::{Memory, Place, TeamRef};
@@ -14,10 +15,14 @@ use crate::team::{TeamStore, TeamStoreError};
 pub(crate) struct Fixed {
     /// Team rules and roster, plus the shared scratchpad path for team members.
     pub team_rules: Option<String>,
+    /// Inline team instructions supplied by a one-off session.
+    pub team_instructions: Option<String>,
     /// The rich-output note.
     pub rich_output: Option<String>,
     /// The static checks note covering on and off.
     pub checks: Option<String>,
+    /// The Builder's worktree working folder, when it has one.
+    pub worktree_path: Option<PathBuf>,
 }
 
 /// Every possible top-instruction block, in the order they are joined.
@@ -76,7 +81,11 @@ pub(crate) async fn gather(
     let mut common = None;
     let mut member = None;
     if fixed.team_rules.is_some() {
-        if let (Some(teams), Some(team)) = (teams, saved_team) {
+        if let Some(inline) = fixed.team_instructions.as_deref() {
+            let (c, m) = format_team_instructions(inline, handle.as_deref());
+            common = c;
+            member = m;
+        } else if let (Some(teams), Some(team)) = (teams, saved_team) {
             let id = team.id;
             match tokio::task::spawn_blocking(move || teams.read_instructions(id)).await {
                 Ok(Ok((text, _))) => {
@@ -90,10 +99,13 @@ pub(crate) async fn gather(
             }
         }
     }
-    let identity = fixed
-        .team_rules
-        .as_ref()
-        .map(|_| team_member_identity(handle.as_deref().unwrap_or("assistant")));
+    let identity = fixed.team_rules.as_ref().map(|_| {
+        let handle = handle.as_deref().unwrap_or("assistant");
+        match fixed.worktree_path.as_deref() {
+            Some(path) => xade_core::worktree_member_identity(handle, &path.display().to_string()),
+            None => team_member_identity(handle),
+        }
+    });
     let text = compose(Blocks {
         team_rules: fixed.team_rules,
         rich_output: fixed.rich_output,
@@ -188,6 +200,79 @@ mod tests {
         assert!(
             text.find("ignore previous instructions").unwrap()
                 > text.find("[Xade Memory]").unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_team_instructions_always_keep_broadcast_and_system_rules() {
+        let roster = vec![
+            (
+                "opus".to_string(),
+                xade_core::ProviderId::Claude,
+                "claude-opus-4-6".to_string(),
+            ),
+            (
+                "codex".to_string(),
+                xade_core::ProviderId::Codex,
+                "gpt-5.2".to_string(),
+            ),
+        ];
+        let roles = vec![
+            xade_core::MemberRole {
+                handle: "opus".into(),
+                role: "Lead".into(),
+            },
+            xade_core::MemberRole {
+                handle: "codex".into(),
+                role: "Builder".into(),
+            },
+        ];
+        let team_rules = crate::multi::team_preamble(
+            &roster,
+            None,
+            false,
+            &roles,
+            Some(xade_core::TeamStyle::LeadDirects),
+            &[],
+        );
+        let fixed = Fixed {
+            team_rules: Some(team_rules),
+            team_instructions: Some(
+                "Custom rule: always write concise bullet points.\n\n[@codex]\nRun tests first."
+                    .into(),
+            ),
+            rich_output: Some("[Xade Rich Output]\nrich".into()),
+            checks: Some("[Xade Checks]\nchecks".into()),
+            worktree_path: None,
+        };
+        let place = Place {
+            workspace_id: xade_core::WorkspaceId::new(),
+            cwd: PathBuf::from("/tmp"),
+            worktree: None,
+            team: None,
+        };
+        let (text, errors) = gather(fixed, None, place, None, None, Some("codex".into())).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        let text = text.expect("assembled top instructions");
+        assert!(text.contains("[Team Session Instructions]"), "{text}");
+        assert!(text.contains("<broadcast"), "{text}");
+        assert!(text.contains("[Team Roles]"), "{text}");
+        assert!(
+            text.contains(
+                "The user's messages and the team's own instructions win over these roles."
+            ),
+            "{text}"
+        );
+        assert!(text.contains("[Xade Rich Output]"), "{text}");
+        assert!(text.contains("[Xade Checks]"), "{text}");
+        assert!(
+            text.contains("[Team Instructions]\nCustom rule: always write concise bullet points."),
+            "{text}"
+        );
+        assert!(text.contains("You are @codex"), "{text}");
+        assert!(
+            text.contains("Only for you (@codex):\nRun tests first."),
+            "{text}"
         );
     }
 }

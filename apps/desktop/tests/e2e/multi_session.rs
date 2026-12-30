@@ -12,30 +12,32 @@ use crate::support::Xade;
 fn create_multi_session_send_targeted_broadcast_and_persist_card() {
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
 
-    // Open the "New Multi-Session" modal from the top bar and launch the default 2-model team.
+    // Open the "New Multi-Session" modal from the top bar and launch a Blank 2-model team,
+    // so a broadcast without a target reaches the other member like the old one-off did.
     x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.mm_title_new)
             .is_some()
     });
+    x.pick_starter_template(xade::i18n::EN.agents.teams_template_blank);
     x.ui.get_by_label(xade::i18n::EN.windows.mm_start).click();
     x.settle();
 
     x.wait_for("the composite Multi-Session window", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.multi_tab_team)
             .is_some()
-            && ui.get_all_by_label("fake-model-1").next().is_some()
+            && ui.get_all_by_label("fake-model").next().is_some()
     });
 
-    // Send a targeted prompt to @fake-model-1 that produces both private text and a <broadcast>.
+    // Send a targeted prompt to @fake-model that produces both private text and a <broadcast>.
     x.write_where(
         xade::i18n::EN.windows.multi_tab_team,
-        "@fake-model-1: TRIGGER_BROADCAST",
+        "@fake-model: TRIGGER_BROADCAST",
     );
     x.press(Modifiers::COMMAND, Key::Enter);
 
-    // Combined Team view shows all responses together (@fake-model-1's reply, its distinct
+    // Combined Team view shows all responses together (@fake-model's reply, its distinct
     // model-to-model broadcast container, and @fake-model-2's reply to that broadcast).
     x.wait_for("combined responses and broadcast in the Team view", |ui| {
         ui.query_by_label_contains("Private note to user.")
@@ -56,7 +58,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
     let stats = "in 0 \u{b7} out 0 \u{b7} cache 0";
     assert_eq!(x.ui.query_all_by_label(stats).count(), 0);
 
-    // Click the @fake-model-1 tab (on the same row as the "Team" tab) and check that its private
+    // Click the @fake-model tab (on the same row as the "Team" tab) and check that its private
     // note is shown in its own transcript.
     let tab_y =
         x.ui.get_by_label(xade::i18n::EN.windows.multi_tab_team)
@@ -64,12 +66,12 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
             .center()
             .y;
     let tab1 =
-        x.ui.get_all_by_label("fake-model-1")
+        x.ui.get_all_by_label("fake-model")
             .find(|n| n.rect().y_range().contains(tab_y))
-            .expect("@fake-model-1 tab");
+            .expect("@fake-model tab");
     tab1.click();
     x.settle();
-    x.wait_for("@fake-model-1 private reply", |ui| {
+    x.wait_for("@fake-model private reply", |ui| {
         ui.query_by_label_contains("Private note to user.")
             .is_some()
             && ui.query_all_by_label(stats).count() == 1
@@ -103,7 +105,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
         ui.query_by_label_contains("Plan ready from teammate")
             .is_some()
             && ui
-                .query_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
+                .query_by_label_contains("@fake-model \u{00B7} @fake-model-2")
                 .is_some()
     });
     assert!(
@@ -166,10 +168,10 @@ fn a_directed_broadcast_reaches_only_its_target() {
 
     x.write_where(
         xade::i18n::EN.windows.multi_tab_team,
-        "@fake-model-1: TRIGGER_DIRECT",
+        "@fake-model: TRIGGER_DIRECT",
     );
     x.press(Modifiers::COMMAND, Key::Enter);
-    let label = (xade::i18n::EN.windows.multi_to_members)("fake-model-1", "@fake-model-2");
+    let label = (xade::i18n::EN.windows.multi_to_members)("fake-model", "@fake-model-2");
     x.wait_for("the directed message on the Team feed", |ui| {
         ui.query_by_label(label.as_str()).is_some()
             && ui.query_by_label_contains("Direct plan for two").is_some()
@@ -183,7 +185,7 @@ fn a_directed_broadcast_reaches_only_its_target() {
     assert_eq!(
         prompts
             .iter()
-            .filter(|p| p.contains("Direct message from @fake-model-1 (only you see this)"))
+            .filter(|p| p.contains("Direct message from @fake-model (only you see this)"))
             .count(),
         1
     );
@@ -193,7 +195,7 @@ fn a_directed_broadcast_reaches_only_its_target() {
     );
     assert!(x
         .ui
-        .query_by_label((xade::i18n::EN.windows.multi_to_team)("fake-model-1").as_str())
+        .query_by_label((xade::i18n::EN.windows.multi_to_team)("fake-model").as_str())
         .is_none());
 }
 
@@ -210,6 +212,7 @@ fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
     );
     x.ui.get_by_label(en.windows.top_multi).click();
     x.settle();
+    x.pick_starter_template(en.agents.teams_template_blank);
     x.ui.get_by_label(en.windows.mm_start).click();
     x.settle();
     x.wait_for("the Team window", |ui| {
@@ -218,7 +221,7 @@ fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
 
     x.write_where(
         en.windows.multi_tab_team,
-        &format!("@fake-model-1: {TURN_DIGEST_PROMPT}"),
+        &format!("@fake-model: {TURN_DIGEST_PROMPT}"),
     );
     x.send(Modifiers::COMMAND, Key::Enter);
     x.wait_for("the mid-turn broadcast in the Team feed", |ui| {
@@ -236,11 +239,120 @@ fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
     x.wait_until("the teammate's single prompt", |x| x.prompts().len() >= 2);
     let prompts = x.prompts();
     assert_eq!(prompts.len(), 2, "{prompts:?}");
-    let digest = "[Changed in the workspace during @fake-model-1's turn: A committed.txt]";
+    let digest = "[Changed in the workspace during @fake-model's turn: A committed.txt]";
     assert_eq!(
         prompts.iter().filter(|p| p.contains(digest)).count(),
         1,
         "{prompts:?}"
     );
     assert!(prompts[1].contains(digest) && prompts[1].contains(TURN_DIGEST_BROADCAST));
+}
+
+/// At 1280×760 a six-member New Multi-Session dialog keeps its Start button inside the window;
+/// the member list and shared workflow card scroll inside the fixed body.
+#[test]
+fn new_multi_dialog_fits_six_members_at_1280x760() {
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 760.0]);
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.wait_for("the New Multi-Session modal", |ui| {
+        ui.query_by_label(en.windows.mm_title_new).is_some()
+    });
+    x.settle();
+    // The default dialog fits without scrolling: the workflow card and Save-as-team are visible.
+    let card = x.ui.get_by_label(en.agents.teams_builders_worktrees).rect();
+    assert!(
+        card.top() >= 0.0 && card.bottom() <= 760.0,
+        "the default dialog does not fit in 760 px: {card:?}"
+    );
+    let save_as = x.ui.get_by_label(en.windows.mm_save_as_team).rect();
+    assert!(
+        save_as.top() >= 0.0 && save_as.bottom() <= 760.0,
+        "Save as team is cut off in the default dialog: {save_as:?}"
+    );
+    for _ in 0..4 {
+        x.ui.get_all_by_label_contains(en.windows.mm_add_model)
+            .last()
+            .expect("the add-model button")
+            .click();
+        x.settle();
+    }
+    assert!(
+        x.ui.query_all_by_label("@fake-model-6").next().is_some(),
+        "the six members were not all added"
+    );
+    let start = x.ui.get_by_label(en.windows.mm_start).rect();
+    assert!(
+        start.left() >= 0.0
+            && start.top() >= 0.0
+            && start.right() <= 1280.0
+            && start.bottom() <= 760.0,
+        "Start left the 1280x760 window: {start:?}"
+    );
+    // The body scrolls to the bottom, where the shared workflow card and Save-as-team live,
+    // while Start stays pinned inside the window.
+    let title = x.ui.get_by_label(en.windows.mm_title_new).rect();
+    x.ui.event(egui::Event::PointerMoved(
+        title.center() + egui::vec2(0.0, 180.0),
+    ));
+    x.ui.step();
+    for _ in 0..10 {
+        x.ui.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        x.ui.step();
+    }
+    x.settle();
+    let card = x.ui.get_by_label(en.agents.teams_builders_worktrees).rect();
+    assert!(
+        card.top() >= 0.0 && card.bottom() <= 760.0,
+        "the workflow card is not visible after scrolling: {card:?}"
+    );
+    let start = x.ui.get_by_label(en.windows.mm_start).rect();
+    assert!(
+        start.top() >= 0.0 && start.bottom() <= 760.0,
+        "Start moved outside the window after scrolling: {start:?}"
+    );
+}
+
+/// Typed inline instructions stay visible after switching from Blank to a template that shows
+/// the workflow card, so text can never be sent while hidden.
+#[test]
+fn blank_instructions_stay_visible_after_picking_a_template() {
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.wait_for("the New Multi-Session modal", |ui| {
+        ui.query_by_label(en.windows.mm_title_new).is_some()
+    });
+    x.pick_starter_template(en.agents.teams_template_blank);
+    let field = x.ui.get_by_label(en.agents.teams_instructions_field);
+    field.click();
+    x.settle();
+    x.type_text("Keep this rule.");
+    x.settle();
+    assert_eq!(
+        x.ui.get_by_label(en.agents.teams_instructions_field)
+            .value()
+            .as_deref(),
+        Some("Keep this rule.")
+    );
+    x.pick_starter_template(en.agents.teams_template_parallel_builders);
+    assert!(
+        x.ui.query_by_label(en.agents.teams_builders_worktrees)
+            .is_some(),
+        "the workflow card did not appear"
+    );
+    let shown =
+        x.ui.query_by_label(en.agents.teams_instructions_field)
+            .expect("typed instructions were hidden after picking a template");
+    assert!(shown
+        .value()
+        .is_some_and(|text| text.contains("Keep this rule.")));
 }

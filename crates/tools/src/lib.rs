@@ -361,6 +361,51 @@ enum FileKind {
     Shell(shell::ShellKind),
 }
 
+/// Whether `path` is a supported regular file this crate can check. Markdown, JSON/JSONC, TOML
+/// and GitHub workflows are accepted from metadata alone (their check reports invalid UTF-8
+/// when read); plain YAML reads its text to skip template markers (`{{`), so Helm and Jinja
+/// templates stay unsupported. Shell scripts (`sh` shebang or none) are supported; other
+/// shebangs and extensionless or unknown files need a recognized shell shebang in the first
+/// 256 bytes.
+pub fn is_supported_file(path: &Path) -> bool {
+    let display = sanitize_text(&path.display().to_string());
+    let Some(kind) = classify(path, "") else {
+        let Some(preview) = read_preview(path, &display) else {
+            return false;
+        };
+        return shell::shebang_kind(&preview).is_some();
+    };
+    match kind {
+        FileKind::Yaml => {
+            let Ok(bytes) = read_regular_file(path, &display) else {
+                return false;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                return false;
+            };
+            !text.contains("{{")
+        }
+        FileKind::Markdown | FileKind::Json { .. } | FileKind::Toml | FileKind::Workflow => {
+            validate_regular_file(path, &display).is_ok()
+        }
+        FileKind::Shell(_) => {
+            let Some(preview) = read_preview(path, &display) else {
+                return false;
+            };
+            classify(path, &preview).is_some()
+        }
+    }
+}
+
+/// Reads at most the first 256 bytes of a regular supported-size file for shebang detection.
+fn read_preview(path: &Path, display: &str) -> Option<String> {
+    validate_regular_file(path, display).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(256).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn check_one_file(
     root: &Path,
     abs: &Path,

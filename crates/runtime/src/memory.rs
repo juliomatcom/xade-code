@@ -30,8 +30,18 @@ pub struct TeamRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub workspace_id: WorkspaceId,
+    /// The main workspace folder; memory is always keyed by it.
     pub cwd: PathBuf,
+    /// A Builder's worktree working folder, when it has one.
+    pub worktree: Option<PathBuf>,
     pub team: Option<TeamRef>,
+}
+
+impl Place {
+    /// Where the session works: its worktree folder when it has one, else the main folder.
+    pub fn work_dir(&self) -> &Path {
+        self.worktree.as_deref().unwrap_or(&self.cwd)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -418,6 +428,7 @@ mod tests {
         Place {
             workspace_id,
             cwd: cwd.to_path_buf(),
+            worktree: None,
             team: None,
         }
     }

@@ -273,6 +273,8 @@ impl ForkJob {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         };
         let count = history.len() as i64;
         let messages = history

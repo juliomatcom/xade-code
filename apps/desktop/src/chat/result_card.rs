@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, TextStyle};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role};
+use xade_core::{Message, ProviderId, Role, TurnCheckRun};
 use xade_proof::{
     parse_checks, starts_with_ci, CheckDir, CheckRow, CheckStatus, ChecksBlock, LastEdit,
 };
@@ -255,13 +255,23 @@ pub enum ResultCardAction {
     OpenOutput(String),
 }
 
+type CardKey = (Uuid, usize, Option<(String, time::OffsetDateTime)>);
+
 type MergedKey = (
-    Uuid,
-    usize,
+    CardKey,
     Option<(Uuid, usize)>,
     usize,
     Option<(String, time::OffsetDateTime)>,
 );
+
+fn card_key(turn: &[Message], turn_check: Option<&TurnCheckRun>) -> Option<CardKey> {
+    let last = turn.last()?;
+    Some((
+        last.id,
+        turn.len(),
+        turn_check.map(|run| (run.id.clone(), run.ended_at)),
+    ))
+}
 
 struct CachedCard {
     data: TurnResultData,
@@ -269,11 +279,12 @@ struct CachedCard {
     state_after: xade_proof::CheckState,
 }
 
-/// Per-turn result data, keyed by `(last message id, turn len)`, plus the incremental check state
-/// before and after each turn and the current Full card's data after later turns' reruns.
+/// Per-turn result data, keyed by `(last message id, turn len, turn check id)`, plus the
+/// incremental check state before and after each turn and the current Full card's data after
+/// later turns' reruns.
 #[derive(Default)]
 pub struct ResultCardCache {
-    cards: HashMap<(Uuid, usize), CachedCard>,
+    cards: HashMap<CardKey, CachedCard>,
     latest_merged: Option<(MergedKey, xade_proof::CheckState, TurnResultData)>,
 }
 
@@ -292,8 +303,14 @@ static EMPTY: TurnResultData = TurnResultData {
 };
 
 impl ResultCardCache {
+    #[cfg(test)]
+    pub(crate) fn cached_len(&self) -> usize {
+        self.cards.len()
+    }
+
     /// The result data of a finished `turn`, computed once and advancing `state` through the
     /// turn. `running` holds the tool calls whose background command has not ended.
+    #[allow(clippy::too_many_arguments)]
     pub fn get(
         &mut self,
         turn: &[Message],
@@ -301,11 +318,11 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(last) = turn.last() else {
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (last.id, turn.len());
         let reusable = self
             .cards
             .get(&key)
@@ -313,9 +330,10 @@ impl ResultCardCache {
         if !reusable {
             let state_before = state.clone();
             let mut state_after = state.clone();
-            let data = extract_with_state(turn, &mut state_after, cwd, provider, running);
+            let data =
+                extract_with_state(turn, &mut state_after, cwd, provider, running, turn_check);
             self.cards.insert(
-                key,
+                key.clone(),
                 CachedCard {
                     data,
                     state_before,
@@ -338,14 +356,14 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(last) = turn.last() else {
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (last.id, turn.len());
         if !self.cards.contains_key(&key) {
             let mut state = xade_proof::CheckState::default();
-            self.get(turn, &mut state, cwd, provider, running);
+            self.get(turn, &mut state, cwd, provider, running, turn_check);
         }
         self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data)
     }
@@ -361,21 +379,23 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(turn_last) = turn.last() else {
+        if turn.is_empty() {
+            return &EMPTY;
+        }
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (turn_last.id, turn.len());
         if !self.cards.contains_key(&key) {
             let mut state = xade_proof::CheckState::default();
-            self.get(turn, &mut state, cwd, provider, running);
+            self.get(turn, &mut state, cwd, provider, running, turn_check);
         }
         if later.is_empty() && local_runs.is_empty() {
             return self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data);
         }
         let merged_key = (
-            turn_last.id,
-            turn.len(),
+            key.clone(),
             later.last().map(|m| (m.id, later.len())),
             local_runs.len(),
             local_runs.last().map(|r| (r.id.clone(), r.ended_at)),
@@ -671,7 +691,7 @@ fn extract(
     running: &HashSet<String>,
 ) -> TurnResultData {
     let mut state = xade_proof::CheckState::default();
-    extract_with_state(turn, &mut state, cwd, provider, running)
+    extract_with_state(turn, &mut state, cwd, provider, running, None)
 }
 
 fn extract_with_state(
@@ -680,6 +700,7 @@ fn extract_with_state(
     cwd: &Path,
     provider: ProviderId,
     running: &HashSet<String>,
+    turn_check: Option<&TurnCheckRun>,
 ) -> TurnResultData {
     let summary = xade_proof::evaluate_block(
         turn,
@@ -688,6 +709,7 @@ fn extract_with_state(
         extract_checks_report(turn),
         cwd,
         state,
+        turn_check,
     );
     let only_checks = reply_is_only_checks(turn);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
@@ -1322,6 +1344,7 @@ struct PictureOut {
     zoom: Option<PictureSpec>,
     point: Option<PictureSpec>,
     open_window: Option<PictureSpec>,
+    save: Option<PictureSpec>,
     toggle_choice: Option<usize>,
 }
 
@@ -1379,6 +1402,36 @@ fn overlay_icon_button(
         .on_hover_text(label)
 }
 
+/// The save button at the top right of a picture that has no other controls there. It shows
+/// while the pointer is over the picture or it has the focus. True when clicked.
+pub(crate) fn save_picture_button(ui: &mut egui::Ui, image: egui::Rect, id: egui::Id) -> bool {
+    let size = egui::Vec2::splat(PICTURE_CONTROL);
+    // Closer to the edge on a thumbnail, and never outside a tiny picture's own corner.
+    let inset = (PICTURE_CONTROL_INSET / 2.0).min((image.height() - size.y).max(0.0) / 2.0);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(image.right() - inset - size.x, image.top() + inset),
+        size,
+    );
+    let button = overlay_icon_button(ui, rect, id, crate::i18n::t().chat.rich_save_image);
+    let hovered = ui.rect_contains_pointer(image.union(rect));
+    if hovered || button.has_focus() {
+        let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+        ui.painter()
+            .rect_filled(rect, radius, theme::overlay_fill());
+        if button.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(2.0),
+                egui::CornerRadius::same(theme::BUTTON_RADIUS.saturating_sub(2)),
+                egui::Stroke::new(1.5, theme::overlay_text()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+        controls::paint_centered_glyph(ui, rect, icons::DOWNLOAD, size, theme::overlay_text());
+    }
+    overlay_activated(ui, &button)
+}
+
 fn overlay_activated(ui: &mut egui::Ui, response: &egui::Response) -> bool {
     let keyboard = response.has_focus()
         && ui.input_mut(|i| {
@@ -1403,7 +1456,7 @@ fn picture_controls(
 ) -> Vec<egui::Rect> {
     let t = &crate::i18n::t().chat;
     let size = egui::vec2(PICTURE_CONTROL, PICTURE_CONTROL);
-    let group_w = size.x * 3.0;
+    let group_w = size.x * 4.0;
     let group_rect = egui::Rect::from_min_size(
         egui::pos2(
             img_rect.right() - PICTURE_CONTROL_INSET - group_w,
@@ -1414,6 +1467,7 @@ fn picture_controls(
     let zoom_rect = egui::Rect::from_min_size(group_rect.min, size);
     let point_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x, 0.0), size);
     let open_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x * 2.0, 0.0), size);
+    let save_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x * 3.0, 0.0), size);
     let zoom = overlay_icon_button(
         ui,
         zoom_rect,
@@ -1431,6 +1485,12 @@ fn picture_controls(
         open_rect,
         egui::Id::unique(("result_picture_open", id)),
         t.rich_canvas_open_window,
+    );
+    let save = overlay_icon_button(
+        ui,
+        save_rect,
+        egui::Id::unique(("result_picture_save", id)),
+        t.rich_save_image,
     );
 
     let mut toggle_info = None;
@@ -1505,7 +1565,7 @@ fn picture_controls(
     let pointer_inside = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|pos| img_rect.contains(pos));
-    let focused = zoom.has_focus() || point.has_focus() || open.has_focus();
+    let focused = zoom.has_focus() || point.has_focus() || open.has_focus() || save.has_focus();
     let visible = pointer_inside || focused;
 
     let mut controls_rects = vec![group_rect];
@@ -1568,6 +1628,7 @@ fn picture_controls(
             (zoom_rect, icons::ZOOM, zoom.has_focus()),
             (point_rect, icons::COMPUTER, point.has_focus()),
             (open_rect, icons::EXTERNAL_LINK, open.has_focus()),
+            (save_rect, icons::DOWNLOAD, save.has_focus()),
         ] {
             if focused {
                 painter.rect_stroke(
@@ -1589,6 +1650,9 @@ fn picture_controls(
     }
     if overlay_activated(ui, &open) {
         out.open_window = Some(spec.clone());
+    }
+    if overlay_activated(ui, &save) {
+        out.save = Some(spec.clone());
     }
     controls_rects
 }
@@ -2900,6 +2964,9 @@ fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardO
         if !media.points.is_active(point_id) {
             media.points.toggle(point_id);
         }
+    }
+    if let Some(spec) = pic_out.save {
+        media.save(&spec.key, &spec.title, spec.source.as_deref());
     }
     if let Some(spec) = pic_out.open_window {
         media.open_preview(PreviewContent::Picture {
@@ -7043,6 +7110,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&green, "tests").status, CheckStatus::Passed);
@@ -7070,6 +7138,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&red, "tests").status, CheckStatus::Failed);
@@ -7099,7 +7168,8 @@ mod tests {
                     &[],
                     Path::new("/tmp"),
                     ProviderId::Claude,
-                    &HashSet::new()
+                    &HashSet::new(),
+                    None
                 )
                 .checks,
             base.checks
@@ -7964,6 +8034,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&merged, "tests").status, CheckStatus::Failed);
@@ -8194,6 +8265,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8202,6 +8274,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8222,6 +8295,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8230,6 +8304,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8247,6 +8322,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8255,6 +8331,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8273,6 +8350,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8281,6 +8359,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(

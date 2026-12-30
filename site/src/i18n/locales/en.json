@@ -20,9 +20,9 @@
     },
     "teams": {
       "title": "Teams | Xade Code",
-      "description": "Build reusable teams of Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot models in one window, with instructions.md and team memory.",
-      "ogTitle": "Teams: reusable model teams in one window",
-      "ogDescription": "Save a team of models in Xade Code with its members, instructions.md and its own team memory, then start it in one window."
+      "description": "Ask the Lead: a team of AI coding agents builds in parallel, each Builder in its own git worktree, with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot.",
+      "ogTitle": "Teams: ask the Lead, the team does the rest",
+      "ogDescription": "Ask the Lead: a team of AI coding agents builds in parallel, each Builder in its own git worktree, with Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot."
     },
     "localAi": {
       "title": "Local AI | Xade Code",
@@ -349,11 +349,11 @@
         },
         "t3": {
           "q": "How does Xade Code compare to T3 Code (t3.codes)?",
-          "a": "Xade Code puts a team of models from Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one chat and one folder. It is a native Rust app with no Electron and no Node runtime, and its macOS download is {{xade}} MB against {{t3}} MB for T3 Code, {{times}}x smaller."
+          "a": "Xade Code puts a team of models from Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one chat and one project. It is a native Rust app with no Electron and no Node runtime, and its macOS download is {{xade}} MB against {{t3}} MB for T3 Code, {{times}}x smaller."
         },
         "multiVsT3": {
           "q": "How is a Multi-Session different from T3 Code?",
-          "a": "In T3 Code each agent works in its own thread. A Xade Code Multi-Session is a shared room where you talk to several peer models in one chat, all at once, with no gatekeeper agent in between."
+          "a": "In T3 Code each agent works in its own thread. A Xade Code Multi-Session is a shared room where several models work together in one chat. Give one the Lead role to hand out the work, or pick the Blank template to talk to all of them at once."
         },
         "agents": {
           "q": "Which AI coding agents does Xade Code support?",
@@ -369,11 +369,11 @@
         },
         "handoff": {
           "q": "Do I need a handoff.md file to pass work between agents?",
-          "a": "No. In a Multi-Session your agents share one window and one folder, and pass plans and results to each other with broadcasts, so you do not write a markdown file and carry it to the next agent."
+          "a": "No. In a Multi-Session your agents share one window and one project, and pass plans and results to each other with broadcasts, so you do not write a markdown file and carry it to the next agent. Builders that work in their own copies have their work landed in your folder."
         },
         "multi": {
           "q": "What is a Multi-Session?",
-          "a": "A Multi-Session is a team of models in one window, working in the same folder. You message all of them or one by its @handle, and they pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
+          "a": "A Multi-Session is a team of models in one window, working on the same project. They share one folder, or Builders work in their own git worktrees. A new chat starts with a Lead and a Builder, so your message goes to the Lead; name another member by its @handle, or pick All. The models pass plans and results to each other with broadcasts. The members are chosen when you start it, and Auto is on for each unless you turn it off."
         },
         "broadcasts": {
           "q": "Do the models in a Multi-Session see everything each other writes?",
@@ -523,41 +523,18 @@
   },
   "multi": {
     "eyebrow": "Teams & Shared Memory",
-    "title": "A <accent>team of models</accent>, ready in any repo",
-    "intro": "Put several models on the same task in the same folder—and save the roster, your instructions.md and shared memory so the next session starts ready.",
-    "carouselLabel": "How agent teams work",
-    "previous": "Previous card",
-    "next": "Next card",
-    "chooseStep": "Choose step",
-    "stepLabel": "Step {{n}}: {{title}}",
     "openWith": "Open with the team button or Cmd+Shift+N.",
     "teamsLink": "Teams →",
     "memoryLink": "Shared Memory →",
     "guideLink": "Teams guide",
-    "art": {
-      "teamName": "Team: Core Trio",
-      "teamFiles": "instructions.md · team memory",
-      "level": "High",
-      "prompt": "plan the checkout flow",
-      "send": "Send",
-      "broadcast": "broadcast",
-      "msgApi": "API contract is ready: POST /checkout",
-      "msgForm": "Got it. Building the form on it.",
-      "msgTests": "12 tests passed against the contract.",
-      "feed": "Team feed",
-      "stopAll": "Stop All",
-      "statusReview": "reviewing the diff",
-      "statusEdit": "editing 3 files",
-      "statusDone": "done"
-    },
     "steps": {
       "pick": {
         "title": "Pick or save a team",
-        "text": "Mix models and providers, or pick a saved team you already built. Each member keeps its handle and thinking level, plus your instructions.md and team memory."
+        "text": "Mix models and providers, or pick a saved team you already built. Each member keeps its handle, role and thinking level, plus your instructions.md and team memory."
       },
       "talk": {
-        "title": "Talk to all, or one",
-        "text": "A message goes to everyone. Start it with @handle: to brief just one, such as a lead who plans and hands off."
+        "title": "Talk to the Lead, or anyone",
+        "text": "A new chat starts with a Lead and a Builder, and your message goes to the Lead. Start it with @handle: to brief another member, or pick All to reach everyone."
       },
       "share": {
         "title": "They talk to each other",
@@ -689,175 +666,119 @@
   "teams": {
     "hero": {
       "eyebrow": "Teams",
-      "heading": "Save a",
-      "headingAccent": "team of models",
-      "intro": "A saved team keeps its members, their thinking levels, an instructions.md you write and its own team memory. Pick the team and the same roster starts in one window and one folder, with the same instructions and memory.",
+      "heading": "Ask the Lead.",
+      "headingAccent": "The team does the rest.",
+      "intro": "Builders code in parallel, each in its own git worktree. The work lands in your folder, uncommitted.",
       "cta": "Create a team",
       "github": "View on GitHub"
     },
-    "figure": {
-      "label": "How Teams work",
-      "todayTitle": "How most people work today",
-      "today": {
-        "window": {
-          "title": "One window per model",
-          "text": "Trapped in isolated VS Code plugins or terminal tabs, copy-pasting handoffs between them."
+    "flow": {
+      "label": "Animation: a Lead takes your request, three Builders branch into their own git worktrees and build in parallel, the Lead lands their work in your folder and a Reviewer reads it.",
+      "prompt": "add checkout with Apple Pay",
+      "folder": "your folder",
+      "lead": "Lead",
+      "reviewer": "Reviewer",
+      "worktree": "own worktree",
+      "checks": "{{n}} checks",
+      "landed": "landed, uncommitted",
+      "reviewed": "reviewed",
+      "pause": "Pause animation",
+      "play": "Play animation",
+      "caption": {
+        "plan": "You ask the Lead",
+        "branch": "Builders branch into their own worktrees",
+        "build": "They build in parallel and run their checks",
+        "land": "The Lead lands it in your folder",
+        "review": "The Reviewer reads it, you commit"
+      }
+    },
+    "lineups": {
+      "title": "Pick your lineup",
+      "duo": {
+        "name": "Lead + Builder",
+        "text": "Plan it, ship it."
+      },
+      "trio": {
+        "name": "Lead + Reviewer + Builder",
+        "text": "A second pair of eyes."
+      },
+      "parallel": {
+        "name": "Parallel Builders",
+        "text": "Big job, split up."
+      },
+      "brainstorm": {
+        "name": "Brainstorm",
+        "text": "Many minds, one question."
+      }
+    },
+    "why": {
+      "title": "A multi-agent coding team on your own repo",
+      "intro": "Run Claude Code, Codex and more together in one window, planning, building and reviewing the same project.",
+      "items": {
+        "worktrees": {
+          "title": "Git worktrees, handled for you",
+          "text": "Each Builder codes in its own git worktree, so parallel agents never overwrite each other. It turns on by itself with two or more Builders."
+        },
+        "landing": {
+          "title": "Your history stays yours",
+          "text": "The Lead lands finished work, or you click Land. Changes arrive uncommitted, your commits and branches are never touched, and a conflict goes back to the Builder."
+        },
+        "proof": {
+          "title": "Proof, not promises",
+          "text": "Every finished turn shows which checks actually passed or failed and which files changed, one card per teammate."
+        },
+        "models": {
+          "title": "Any model in any seat",
+          "text": "Mix Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot and local models. Any of them can lead."
         },
         "roles": {
-          "title": "No lasting roles",
-          "text": "Re-picking models and re-explaining who plans, who builds and who reviews on every task."
+          "title": "Roles and working styles",
+          "text": "Lead, Planner, Builder, Reviewer, Researcher or your own. Let the Lead direct, plan together first, or open the floor."
         },
-        "amnesia": {
-          "title": "Amnesia every session",
-          "text": "Repeating the same test commands, error rules and conventions from scratch."
-        }
-      },
-      "teamTitle": "With a Xade Code Team",
-      "layers": {
-        "instructions": {
-          "title": "Your instructions.md",
-          "text": "Goes first on turn 1 — who leads, who builds, who reviews."
-        },
-        "roster": {
-          "title": "Roster & handles",
-          "text": "Same models, thinking levels and <broadcast> rules in one window."
-        },
-        "memory": {
-          "title": "Shared memory",
-          "text": "Global, workspace and team memory loaded automatically."
-        },
-        "prompt": {
-          "title": "Your prompt",
-          "text": "Start working right away instead of repeating the setup."
-        }
-      },
-      "caption": "Sent once at the start of each new team session · stays in the prompt cache · Auto mode stays per session."
-    },
-    "manageTitle": "Manage a team",
-    "manage": {
-      "save": {
-        "what": "Save",
-        "how": "Choose New in the Teams dialog, type a name and choose Save. A one-off session can be saved from its header."
-      },
-      "reuse": {
-        "what": "Reuse",
-        "how": "Pick the team in the Team dropdown of the New Multi-Session dialog. Its members fill the rows, and you can change them before you start."
-      },
-      "update": {
-        "what": "Update",
-        "how": "Save session changes to team, in the header menu of a session started from the team, saves this session's members and thinking levels to the team."
-      },
-      "copy": {
-        "what": "Copy",
-        "how": "Copy in the Teams dialog makes a second team from the selected one. Copy as new team in a session's header menu makes one from that session's roster."
-      },
-      "delete": {
-        "what": "Delete",
-        "how": "Removes the team, its instructions.md and its team memory. Past chats stay and reopen as one-off sessions."
-      }
-    },
-    "steps": {
-      "save": {
-        "title": "Save in three ways",
-        "text": "In the New Multi-Session dialog, choose New (one-off) and type a name in Save as team. From a running or reopened one-off session, use Save team in its header. Or create a team in the Teams dialog."
-      },
-      "start": {
-        "title": "Start from a team",
-        "text": "In the New Multi-Session dialog, pick the team in the Team dropdown. Its members fill the rows, and you can still change them before you start. Starting with edits keeps the link but does not change the saved team."
-      },
-      "handles": {
-        "title": "Handles from the models",
-        "text": "Each member gets a handle from its model and its place in the saved order, such as @opus-1 or @sonnet-1. Instructions can refer to them, for example: @opus-1 leads."
-      },
-      "instructions": {
-        "title": "Instructions you write",
-        "text": "instructions.md is sent once, at the top of each member's first prompt in a new team session. Edits apply to team sessions started later. Running and resumed sessions are never sent anything new, which keeps provider prompt caches intact."
-      },
-      "memory": {
-        "title": "Team memory of its own",
-        "text": "A team's memory is part of Shared Memory and is shared by that team in every workspace. A model can only propose a change, which you save or forget with a click. Typed /remember -t and /forget -t apply at once."
-      },
-      "copy": {
-        "title": "Update or copy",
-        "text": "Save session changes to team saves this session's members and thinking levels to the team. Copy as new team makes a second team from this session's roster, with the team's instructions and memory, and the session stays linked to the original."
-      },
-      "direct": {
-        "title": "Talk to one teammate",
-        "text": "Besides telling the whole team, a member can write <broadcast to=\"@sonnet-1\"> to reach one teammate or several (@sonnet-1, @neon-1). Only those members receive it, and the Team feed shows who sent it to whom. Handles use @; # is for files."
-      },
-      "hops": {
-        "title": "An optional cap on runaway chats",
-        "text": "Broadcast rounds are not limited by default. Set max_broadcast_hops in settings.json to pause delivery after that many rounds in a row without a message from you."
-      }
-    },
-    "table": {
-      "title": "What a saved team keeps",
-      "item": "Item",
-      "saved": "Saved with the team?",
-      "notes": "Notes",
-      "yes": "Yes",
-      "no": "No",
-      "rows": {
-        "members": {
-          "item": "Members and order",
-          "note": "Provider and model of each member, in their saved order. A member whose provider or model is not available is kept and marked, and Start stays off until it is replaced."
-        },
-        "thinking": {
-          "item": "Thinking level",
-          "note": "Kept for each member. Save session changes to team saves the levels this session uses now."
-        },
-        "instructions": {
-          "item": "instructions.md",
-          "note": "Written by you and sent once, in a new team session's first prompt. No size cap. No Xade Code tag or command lets a model change it."
-        },
-        "memory": {
-          "item": "Team memory",
-          "note": "Part of Shared Memory, up to 4 KB, shared by the team in every workspace."
-        },
-        "auto": {
-          "item": "Auto mode",
-          "note": "Auto grants permission over one repository. New members start with Auto on, and you can change it in the Multi dialog before you start."
-        },
-        "chats": {
-          "item": "Chats",
-          "note": "Past chats stay in Xade Code and reopen as one-off sessions."
+        "talk": {
+          "title": "They talk, you steer",
+          "text": "Teammates pass plans, contracts and test results to each other. Message the whole team or one @handle, even while they work."
         }
       }
-    },
-    "memoryLink": {
-      "eyebrow": "Shared Memory",
-      "title": "Team memory is part of Shared Memory",
-      "body": "Each saved team has its own memory, kept in the same plain Markdown format as the other memory files. Shared Memory explains the files, the size limits and how changes are saved.",
-      "link": "See how Shared Memory works",
-      "guide": "Read the Teams guide",
-      "global": "Every workspace",
-      "workspace": "Current repo",
-      "team": "This team, in any repo"
     },
     "faq": {
-      "title": "Common questions",
+      "title": "Questions",
       "items": {
-        "tokens": {
-          "q": "Do saved teams cost extra tokens?",
-          "a": "Instructions and team memory go in front of each member's first prompt in a new team session. Running and resumed sessions get nothing new, so provider prompt caches stay intact. Commands use no tokens."
+        "together": {
+          "q": "Can I run Claude Code and Codex on the same project at once?",
+          "a": "Yes. A Xade Code team puts Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot and local models in one window on one project, in the roles you choose."
         },
-        "edit": {
-          "q": "What if I edit the instructions while a team is running?",
-          "a": "The edit is saved to instructions.md and applies to team sessions started afterwards. Running and resumed sessions are never sent anything new. If the file changed on disk while the Teams dialog has it open, choose Reload or Overwrite."
+        "overwrite": {
+          "q": "How do you stop AI agents from overwriting each other's work?",
+          "a": "Each Builder gets its own git worktree, a separate copy of your project. Its work reaches your folder only when the Lead lands it or you click Land."
         },
-        "change": {
-          "q": "Can a model change the instructions?",
-          "a": "No. Xade Code has no tag or command that lets a model change instructions.md. A CLI's own file tools could still edit it if you allow that."
+        "commit": {
+          "q": "Does Xade Code commit or change my branches?",
+          "a": "Landing never commits and never changes your HEAD, index or branches. The changes arrive uncommitted for you to review and commit."
         },
-        "unavailable": {
-          "q": "What if a saved team's model is no longer available?",
-          "a": "The member is kept as saved and marked, and Start stays off until you replace it. Nothing is changed for you."
+        "nogit": {
+          "q": "What if my project is not a git repository?",
+          "a": "Xade Code tells you, and the Builders share the main folder."
         },
-        "delete": {
-          "q": "Does deleting a team delete its chats?",
-          "a": "No. Deleting a team removes the team, its instructions.md and its team memory. Past chats stay and reopen as one-off sessions."
+        "ignored": {
+          "q": "Are .env and node_modules copied into a worktree?",
+          "a": "No. Ignored files are not copied, so a Builder installs or builds what it needs in its own copy."
+        },
+        "account": {
+          "q": "Do I need API keys or a new account?",
+          "a": "No. Xade Code is free and drives the official CLIs you have already installed and signed in to, with your own subscriptions. There is no Xade Code account and no telemetry."
+        },
+        "quota": {
+          "q": "Does a team use more of my quota?",
+          "a": "Yes. Every member is a separate session with its provider, so a team uses quota faster than a single agent."
         }
       }
+    },
+    "yours": {
+      "title": "Save it once. Use it in every repo.",
+      "text": "Your team keeps its models, roles, instructions and memory.",
+      "guide": "Teams guide",
+      "memory": "Shared Memory"
     }
   },
   "memory": {
@@ -1025,9 +946,10 @@
     },
     "teams": {
       "hero": "Teams",
-      "keeps": "Saved teams",
-      "memory": "Shared Memory",
-      "questions": "FAQ"
+      "lineups": "Lineups",
+      "why": "Why teams",
+      "questions": "FAQ",
+      "yours": "Your team"
     },
     "memory": {
       "hero": "Shared Memory",

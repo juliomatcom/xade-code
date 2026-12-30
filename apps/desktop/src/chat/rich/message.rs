@@ -20,6 +20,7 @@ use crate::chat::canvas::live::LiveCardKey;
 use crate::chat::canvas::ui::{self as canvas_ui, CanvasControlCtx};
 use crate::chat::canvas::SnapshotKey;
 use crate::chat::media::{self, MediaCache, MediaKey, MediaState, Zoom};
+use crate::chat::result_card::save_picture_button;
 use crate::chat::shader::{self, ShaderOwner};
 use crate::settings::theme;
 use crate::ui::controls;
@@ -911,6 +912,10 @@ impl Picture<'_> {
                             .on_hover_cursor(egui::CursorIcon::ZoomIn)
                             .clicked()
                     });
+                    let save_id = id.with("save");
+                    if save_picture_button(ui, framed.response.rect, save_id) {
+                        media.save(&self.key, self.title, self.source);
+                    }
                     ui.horizontal(|ui| {
                         let zoom = ui.add(secondary_small_button(t.rich_zoom)).clicked();
                         if zoom || framed.inner {
@@ -1168,6 +1173,17 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                             // Right to left: the X sits at the far right.
                             close = controls::window_button(ui, icons::CLOSE, t.rich_close, "")
                                 .clicked();
+                            if matches!(shown, Some(MediaState::Ready { .. }))
+                                && controls::window_button(
+                                    ui,
+                                    icons::DOWNLOAD,
+                                    t.rich_save_image,
+                                    "",
+                                )
+                                .clicked()
+                            {
+                                media.save(&zoom.key, &zoom.title, source);
+                            }
                             if zoom.owner != ShaderOwner::None
                                 && controls::window_button_active(
                                     ui,
@@ -1325,6 +1341,48 @@ mod tests {
     }
 
     #[test]
+    fn every_picture_has_a_save_button_that_does_not_open_the_lightbox() {
+        let save = crate::i18n::EN.chat.rich_save_image;
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 160'><rect width='300' height='160' fill='red'/></svg>";
+        let text: &'static str = format!("```svg\n{svg}\n```").leak();
+        let mut h = chat(text);
+        assert!(h.query_by_label(save).is_none(), "nothing to save yet");
+        load(&mut h);
+        let picture = h.get_by_label("SVG").rect();
+        let button = h.get_by_label(save).rect();
+        assert!(picture.expand(12.0).contains_rect(button));
+        assert!(button.center().x > picture.center().x && button.center().y < picture.center().y);
+        click(&mut h, save);
+        assert!(h.state().media.zoomed().is_none());
+        let mut saves = h.state().media.take_saves();
+        assert_eq!(saves.len(), 1);
+        let (name, bytes) = saves.remove(0).read().unwrap();
+        assert_eq!(name, "image.svg");
+        assert!(String::from_utf8(bytes).unwrap().contains("fill='red'"));
+
+        // The full-size view has its own.
+        click(&mut h, "Zoom");
+        assert_eq!(h.query_all_by_label(save).count(), 2);
+        h.query_all_by_label(save).last().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(h.state().media.take_saves().len(), 1);
+
+        // A picture attached to a prompt saves under its own name, byte for byte.
+        let dir = std::env::temp_dir().join(format!("xade-save-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.PNG");
+        std::fs::write(&path, media::tests::png(40, 24)).unwrap();
+        let mut h = attached(format!("see #{}", path.display()));
+        load_attached(&mut h);
+        h.get_by_label(save).click();
+        h.run_steps(3);
+        let (name, bytes) = h.state().media.take_saves().remove(0).read().unwrap();
+        assert_eq!(name, "shot.PNG");
+        assert_eq!(bytes, std::fs::read(&path).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_schedule_status_tag_is_hidden_outside_code_and_kept_inside() {
         assert_eq!(displayed("plain <b> text"), "plain <b> text");
         assert!(matches!(displayed("no tag"), Cow::Borrowed(_)));
@@ -1374,20 +1432,23 @@ mod tests {
             media: MediaCache::default(),
             text,
         };
-        let mut harness = Harness::builder().with_size([800.0, 700.0]).build_ui_state(
-            |ui, a: &mut Attached| {
-                attached_image_previews(
-                    ui,
-                    &mut a.md_cache,
-                    &a.media,
-                    Path::new("/no/such/dir"),
-                    ShaderOwner::None,
-                    Uuid::nil(),
-                    &a.text,
-                );
-            },
-            state,
-        );
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::settings::theme::apply)
+            .with_size([800.0, 700.0])
+            .build_ui_state(
+                |ui, a: &mut Attached| {
+                    attached_image_previews(
+                        ui,
+                        &mut a.md_cache,
+                        &a.media,
+                        Path::new("/no/such/dir"),
+                        ShaderOwner::None,
+                        Uuid::nil(),
+                        &a.text,
+                    );
+                },
+                state,
+            );
         harness.step();
         harness
     }

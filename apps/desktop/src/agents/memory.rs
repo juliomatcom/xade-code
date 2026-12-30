@@ -462,6 +462,7 @@ mod tests {
         Place {
             workspace_id,
             cwd: "/w".into(),
+            worktree: None,
             team,
         }
     }
@@ -500,6 +501,7 @@ mod tests {
         let place = Place {
             workspace_id: ws,
             cwd: "/w".into(),
+            worktree: None,
             team: None,
         };
         let card: CardId = (Uuid::new_v4(), 0);

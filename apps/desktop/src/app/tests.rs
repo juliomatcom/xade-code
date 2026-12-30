@@ -5,6 +5,7 @@
 use super::*;
 
 mod ai_settings;
+mod auto_check;
 mod files;
 mod providers;
 mod repos;
@@ -60,6 +61,8 @@ fn new_session_row() -> Session {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     }
 }
 

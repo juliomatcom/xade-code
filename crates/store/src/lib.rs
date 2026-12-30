@@ -88,6 +88,9 @@ pub struct StoreBackup {
     /// `Conversations::handoff_after` of the sessions that have one.
     #[serde(default)]
     pub handoffs: Vec<(SessionId, i64)>,
+    /// Automatic complementary check runs kept per turn.
+    #[serde(default)]
+    pub turn_checks: Vec<xade_core::TurnCheckRun>,
 }
 
 /// What `WriteOp::ImportBackup` did. Standalone sessions are counted in `sessions_*`; the member

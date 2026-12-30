@@ -15,7 +15,7 @@ Free and source-available (MITNC-1.0).
 ## Why Xade Code
 
 - 🛡️ **See what was checked, and what wasn't.** Every finished turn ends in one card showing the checks Xade actually saw pass, fail, or get skipped, so you never have to guess or dig through logs. You also get the exact files changed (even with multiple agents in the same repo), live visual previews you can click on to point out fixes, and a one-click review from another model. [How it works](docs/evaluation-and-proof.md).
-- 👥 **Teams that work together.** Put different models in the same folder with [Multi-Session](docs/multi-session.md), or save reusable [Teams](docs/teams.md) with their own instructions and memory. Message the whole team or ping one `@handle`.
+- 👥 **Teams that work together.** Put different models in the same folder with [Multi-Session](docs/multi-session.md), or save reusable [Teams](docs/teams.md) with their own instructions and memory. Message the whole team or ping one `@handle`. Each Builder can work in its own git worktree, and its changes land in your folder uncommitted ([Builder worktrees](docs/teams.md#builder-worktrees)).
 - 🧠 **Shared memory.** Plain markdown files keep context across every model. Edit them yourself, use `/remember` and `/forget`, or approve what your agents suggest.
 - 🔌 **Keep your setup.** Uses the CLIs you already have installed (`claude`, `codex`, `agy`, `opencode`, `grok`, `copilot`), with your existing logins, MCP servers, skills, and rules. No Xade account, no API keys to paste. Guides: [OpenCode](docs/opencode.md), [Grok](docs/grok.md), [Copilot](docs/copilot.md), [Local AI](docs/local.md).
 - ⚡ **Fast and native.** Built in Rust. No Electron, no browser engine running underneath.

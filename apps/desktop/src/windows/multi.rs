@@ -9,7 +9,7 @@ use egui_commonmark::CommonMarkCache;
 use xade_core::{
     parse_user_target, split_broadcast_segments, Effort, MultiSession, MultiSessionId, ProviderId,
     Role, SavedTeam, SavedTeamMember, SessionId, SessionStatus, TeamId, TeamMessage,
-    TeamMessageKind, TextSegment,
+    TeamMessageKind, TeamStyle, TextSegment,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
@@ -89,6 +89,12 @@ pub struct MultiSessionVm {
     /// That team's roster as last saved, kept with it by `App::sync_team_links`; empty for a
     /// one-off.
     pub saved_roster: Vec<SavedTeamMember>,
+    /// That team's raw style as last saved, kept beside `saved_roster`.
+    pub saved_style: Option<TeamStyle>,
+    /// That team's Builder-worktree flag as last saved.
+    pub saved_builders_use_worktrees: bool,
+    /// Whether that team uses bare handles (false for older teams with `-1` numbering).
+    pub saved_bare_handles: bool,
     /// The roster this window asked the team to save, until the team reports it saved.
     pub save_sent: Option<Vec<SavedTeamMember>>,
     /// When the team confirmed that save; the header says so for `TEAM_SAVED_FOR`.
@@ -135,11 +141,11 @@ impl MultiSessionVm {
     }
 
     /// The team reported `saved`: if it is what this window asked for, the header says so.
-    pub fn confirm_team_saved(&mut self, saved: &[SavedTeamMember]) {
+    pub fn confirm_team_saved(&mut self, saved: &[SavedTeamMember], bare: bool) {
         if self
             .save_sent
             .as_deref()
-            .is_some_and(|sent| teams::same_roster(sent, saved))
+            .is_some_and(|sent| teams::same_roster(sent, saved, bare))
         {
             self.save_sent = None;
             self.team_saved_at = Some(std::time::Instant::now());
@@ -154,14 +160,23 @@ impl MultiSessionVm {
         }
     }
 
-    /// Sets the initial sticky To: target from the saved team's first lead, else All. Runs once.
+    /// Sets the initial sticky To: target: the chat's Lead when live, else the saved team's first
+    /// star lead, else All. Runs once.
     pub fn init_sticky_target(&mut self, handles: &[String]) {
         if self.sticky_to_initialized {
             return;
         }
         self.sticky_to_initialized = true;
-        self.sticky_to =
-            teams::lead_handle(&self.saved_roster).filter(|h| handles.iter().any(|live| live == h));
+        let live = |handle: &String| handles.iter().any(|h| h == handle);
+        let lead = self
+            .multi
+            .leader()
+            .map(str::to_string)
+            .filter(live)
+            .or_else(|| {
+                teams::lead_handle(&self.saved_roster, self.saved_bare_handles).filter(live)
+            });
+        self.sticky_to = lead;
     }
 
     pub fn new(
@@ -192,6 +207,9 @@ impl MultiSessionVm {
             sticky_to_initialized: false,
             saved_team: None,
             saved_roster: Vec::new(),
+            saved_style: None,
+            saved_builders_use_worktrees: false,
+            saved_bare_handles: false,
             save_sent: None,
             team_saved_at: None,
             naming_team: None,
@@ -309,6 +327,7 @@ pub fn show(
                     out.open_file = team_feed(ui, vm, members, md_cache, env, &handles);
                 }
                 MultiTab::Member(sid) => {
+                    let (last_edit, checks_loading) = env.checks_for_member(sid);
                     if let Some(member) = members.get_mut(&sid) {
                         out.open_file = conversation::show(
                             ui,
@@ -316,9 +335,9 @@ pub fn show(
                             md_cache,
                             env.media,
                             &handles,
-                            env.workspace_last_edit,
+                            last_edit,
                             env.app_started_at,
-                            env.checks_loading,
+                            checks_loading,
                         );
                         session::flush_checks_actions(member, env);
                         if let Some(prompt) = session::take_fix_failed_draft(member) {

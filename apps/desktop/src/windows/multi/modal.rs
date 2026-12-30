@@ -6,25 +6,32 @@ use std::path::PathBuf;
 use egui::class::HasClasses as _;
 use egui::{Align, Layout, RichText};
 use xade_core::{
-    assign_named_handles, Effort, MultiMemberSpec, ProviderId, SavedTeam, SavedTeamMember,
-    SessionId, TeamId, WorkspaceId,
+    assign_team_handles, Effort, MultiMemberSpec, ProviderId, SavedTeam, SavedTeamMember,
+    SessionId, TeamId, TeamSetup, TeamStyle, WorkspaceId,
 };
 use xade_runtime::ManagerCmd;
 
 use crate::agents::teams;
-use crate::agents::teams::modal::Tab;
+use crate::agents::teams::modal::{
+    apply_role_choice, loaded_worktree_choice, role_combo, sync_worktree_flag, workflow, Tab,
+    Template,
+};
 use crate::app::{App, SessionVm};
 use crate::settings::theme;
 use crate::ui::controls;
 use crate::ui::icons;
 
-const MIN_WIDTH: f32 = 760.0;
-pub(crate) const COL_HANDLE: f32 = 116.0;
+const MIN_WIDTH: f32 = 900.0;
+/// Right-hand room kept clear of the vertical scrollbar.
+pub(crate) const SCROLL_GUTTER: f32 = 14.0;
+pub(crate) const COL_HANDLE: f32 = 148.0;
+pub(crate) const COL_ROLE: f32 = 116.0;
 const COL_PROVIDER: f32 = 132.0;
-const COL_MODEL: f32 = 228.0;
+const COL_MODEL: f32 = 190.0;
 const COL_EFFORT: f32 = 96.0;
 const COL_AUTO: f32 = 96.0;
 pub(crate) const COL_LEAD: f32 = 28.0;
+pub(crate) const COL_DUPLICATE: f32 = 28.0;
 pub(crate) const COL_REMOVE: f32 = 28.0;
 pub(crate) const ROW_HEIGHT: f32 = 24.0;
 
@@ -41,17 +48,32 @@ pub struct MultiCreateState {
     pub source_session: Option<SessionId>,
     /// The row index of the picked team's lead, kept across row edits.
     pub lead: Option<usize>,
+    /// The collaboration style handed to the new chat.
+    pub(crate) style: Option<TeamStyle>,
+    /// Whether Builders get their own git worktree.
+    pub(crate) builders_use_worktrees: bool,
+    /// The user's explicit worktree checkbox choice, if they made one.
+    pub(crate) worktree_choice: Option<bool>,
+    /// The starter template the rows were last filled from, if any.
+    pub(crate) template: Option<Template>,
+    /// Inline markdown instructions shown when Blank is picked for a one-off team.
+    pub(crate) instructions: String,
 }
 
 impl MultiCreateState {
-    /// Picks a saved team (its roster replaces the rows) or goes back to a one-off, which keeps
-    /// them. Auto mode is not part of a team: members start as new ones do.
+    /// Picks a saved team (its roster, style and worktree choice replace the rows) or goes back
+    /// to a one-off, which keeps them. Auto mode is not part of a team: members start as new
+    /// ones do.
     pub(crate) fn pick(&mut self, team: Option<&SavedTeam>) {
         self.team = team.map(|t| t.id);
         self.save_as.clear();
+        self.template = None;
         if let Some(team) = team {
             self.rows = crate::agents::teams::team_specs(team);
             self.lead = team.members.iter().position(|m| m.lead);
+            self.style = team.style;
+            self.builders_use_worktrees = team.builders_use_worktrees;
+            self.worktree_choice = loaded_worktree_choice(team);
         }
     }
 
@@ -68,6 +90,33 @@ impl MultiCreateState {
         };
     }
 
+    /// Fills the rows from a starter template, keeping each kept row's provider and model.
+    pub(crate) fn apply_template(&mut self, template: Template, app: &App) {
+        self.team = None;
+        self.lead = None;
+        self.worktree_choice = None;
+        self.template = Some(template);
+        self.style = template.style();
+        self.builders_use_worktrees = template.builders_use_worktrees();
+        let roles = template.roles();
+        let providers = app.selectable_providers();
+        for (i, role) in roles.iter().enumerate() {
+            if let Some(row) = self.rows.get_mut(i) {
+                row.role = (*role).to_string();
+            } else {
+                let provider = if providers.is_empty() {
+                    ProviderId::Claude
+                } else {
+                    providers[i % providers.len()]
+                };
+                let mut row = default_spec(app, provider);
+                row.role = (*role).to_string();
+                self.rows.push(row);
+            }
+        }
+        self.rows.truncate(roles.len());
+    }
+
     /// The rows as a team saves them.
     fn roster(&self) -> Vec<SavedTeamMember> {
         self.rows
@@ -79,18 +128,59 @@ impl MultiCreateState {
                 effort: r.effort,
                 name: r.name.clone(),
                 lead: self.lead == Some(i),
+                role: r.role.clone(),
             })
             .collect()
     }
 
-    /// Whether the rows no longer say what `team` does.
+    /// A saved-team view of the dialog for the shared workflow card and role rules.
+    pub(crate) fn working_team(&self) -> SavedTeam {
+        SavedTeam {
+            id: self.team.unwrap_or_default(),
+            name: String::new(),
+            members: self.roster(),
+            style: self.style,
+            builders_use_worktrees: self.builders_use_worktrees,
+            bare_handles: true,
+        }
+    }
+
+    /// Writes what the shared workflow card changed back into the dialog.
+    pub(crate) fn write_working(&mut self, team: &SavedTeam) {
+        for (row, member) in self.rows.iter_mut().zip(&team.members) {
+            row.role = member.role.clone();
+        }
+        self.style = team.style;
+        self.builders_use_worktrees = team.builders_use_worktrees;
+    }
+
+    /// Applies a role choice with the same Lead uniqueness and worktree rule as Teams.
+    pub(crate) fn set_role(&mut self, row: usize, role: String) {
+        let mut team = self.working_team();
+        apply_role_choice(&mut team, self.worktree_choice, row, role);
+        self.write_working(&team);
+        self.template = None;
+    }
+
+    /// Brings the worktree flag in line after a row was added or removed.
+    pub(crate) fn sync_worktree_flag(&mut self) {
+        let mut team = self.working_team();
+        sync_worktree_flag(&mut team, self.worktree_choice);
+        self.builders_use_worktrees = team.builders_use_worktrees;
+        self.template = None;
+    }
+
+    /// Whether the rows, style or worktree flag no longer say what `team` does.
     pub(crate) fn edits(&self, team: &SavedTeam) -> bool {
         team.members.len() != self.rows.len()
+            || team.style != self.style
+            || team.builders_use_worktrees != self.builders_use_worktrees
             || team.members.iter().zip(&self.rows).any(|(m, r)| {
                 m.provider_id != r.provider_id
                     || m.model_id != r.model_id
                     || m.effort != r.effort
                     || m.name != r.name
+                    || m.role != r.role
             })
     }
 }
@@ -101,6 +191,7 @@ impl MultiCreateState {
         if providers.is_empty() {
             return None;
         }
+        let template = Template::LeadBuilder;
         let mut rows = Vec::new();
         if providers.len() >= 2 {
             for p in providers.iter().take(2) {
@@ -111,6 +202,9 @@ impl MultiCreateState {
             rows.push(default_spec(app, p));
             rows.push(default_spec(app, p));
         }
+        for (row, role) in rows.iter_mut().zip(template.roles()) {
+            row.role = (*role).to_string();
+        }
         Some(Self {
             workspace_id,
             cwd,
@@ -120,6 +214,11 @@ impl MultiCreateState {
             save_as: String::new(),
             source_session: None,
             lead: None,
+            style: template.style(),
+            builders_use_worktrees: template.builders_use_worktrees(),
+            worktree_choice: None,
+            template: Some(template),
+            instructions: String::new(),
         })
     }
 
@@ -136,6 +235,7 @@ impl MultiCreateState {
             effort: vm.session.effort,
             auto_mode: vm.session.auto_mode,
             name: String::new(),
+            role: String::new(),
         };
         let second_provider = providers
             .iter()
@@ -152,6 +252,11 @@ impl MultiCreateState {
             save_as: String::new(),
             source_session: Some(vm.session.id),
             lead: None,
+            style: None,
+            builders_use_worktrees: false,
+            worktree_choice: None,
+            template: None,
+            instructions: String::new(),
         })
     }
 }
@@ -172,6 +277,7 @@ pub(crate) fn default_spec(app: &App, provider_id: ProviderId) -> MultiMemberSpe
         effort: Effort::Default,
         auto_mode: true,
         name: String::new(),
+        role: String::new(),
     }
 }
 
@@ -201,6 +307,8 @@ pub(crate) fn handle_field(ui: &mut egui::Ui, name: &mut String, generated: &str
         .add(
             egui::TextEdit::singleline(name)
                 .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text(generated)
                 .text_color(theme::accent())
                 .char_limit(24)
@@ -248,6 +356,7 @@ pub(crate) fn handle_field(ui: &mut egui::Ui, name: &mut String, generated: &str
 /// Returns the height they take, for a list below that keeps the total.
 pub(crate) fn roster_header(ui: &mut egui::Ui, columns: Columns) -> f32 {
     let tw = &crate::i18n::t().windows;
+    let t = &crate::i18n::t().agents;
     ui.horizontal(|ui| {
         let title = |ui: &mut egui::Ui, width: f32, text: &str| {
             cell(ui, width, |ui| {
@@ -255,6 +364,9 @@ pub(crate) fn roster_header(ui: &mut egui::Ui, columns: Columns) -> f32 {
             });
         };
         title(ui, COL_HANDLE, tw.mm_col_handle);
+        if columns.role {
+            title(ui, COL_ROLE, t.teams_role_col);
+        }
         if columns.provider {
             title(ui, COL_PROVIDER, tw.mm_col_provider);
         }
@@ -279,7 +391,8 @@ fn effort_label(e: Effort) -> &'static str {
     }
 }
 
-/// A `×` remove button painted dead-center inside `COL_REMOVE × ROW_HEIGHT`.
+/// A `×` remove button painted dead-center inside `COL_REMOVE × ROW_HEIGHT`. Borderless until
+/// hovered or keyboard-focused, with its accessible name and focus ring kept.
 pub(crate) fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     let tw = &crate::i18n::t().windows;
     let sense = if enabled {
@@ -298,24 +411,28 @@ pub(crate) fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
         } else {
             &ui.visuals().widgets.noninteractive
         };
-        let stroke = if !enabled {
-            egui::Stroke::NONE
-        } else if resp.hovered() || resp.is_pointer_button_down_on() {
-            egui::Stroke::new(1.0, theme::border_strong())
-        } else {
-            egui::Stroke::new(1.0, theme::border())
-        };
-        ui.painter().rect(
-            rect,
-            theme::BUTTON_RADIUS,
-            visuals.weak_bg_fill,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
-        let color = if enabled {
+        let shown =
+            enabled && (resp.hovered() || resp.is_pointer_button_down_on() || resp.has_focus());
+        if shown {
+            let stroke = if resp.has_focus() {
+                egui::Stroke::new(1.0, theme::accent())
+            } else {
+                egui::Stroke::new(1.0, theme::border_strong())
+            };
+            ui.painter().rect(
+                rect,
+                theme::BUTTON_RADIUS,
+                theme::bg_raised(),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if !enabled {
+            theme::text_muted().gamma_multiply(0.5)
+        } else if shown {
             visuals.text_color()
         } else {
-            theme::text_muted().gamma_multiply(0.5)
+            theme::text_muted()
         };
         let galley = ui.painter().layout_no_wrap(
             icons::CLOSE.into(),
@@ -326,6 +443,22 @@ pub(crate) fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
         ui.painter().galley(pos, galley, color);
     }
     resp.on_hover_text(tw.mm_remove_model)
+}
+
+/// The clean dropdown chevron shared by Role, Team, Provider and Thinking pickers.
+pub(crate) fn combo_chevron(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    _visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+) {
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::EXPANDED,
+        egui::TextStyle::Button.resolve(ui.style()),
+        theme::text_muted(),
+    );
 }
 
 pub(crate) fn cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
@@ -370,6 +503,7 @@ pub(crate) fn auto_toggle_button(ui: &mut egui::Ui, on: &mut bool) {
 #[derive(Clone, Copy)]
 pub(crate) struct Columns {
     pub provider: bool,
+    pub role: bool,
     pub model: f32,
 }
 
@@ -381,7 +515,17 @@ impl Columns {
         } else {
             model + COL_PROVIDER + 8.0
         };
-        Self { provider, model }
+        Self {
+            provider,
+            role: false,
+            model,
+        }
+    }
+
+    /// Adds the Teams dialog's role column after the handle.
+    pub fn with_role(mut self) -> Self {
+        self.role = true;
+        self
     }
 }
 
@@ -436,6 +580,7 @@ pub(crate) fn member_fields(
             egui::ComboBox::from_id_salt(("multi_prov", i))
                 .selected_text(with_provider_icon(ui.ctx(), prev, app.provider_name(prev)))
                 .width(COL_PROVIDER)
+                .icon(combo_chevron)
                 .truncate()
                 .show_ui(ui, |ui| {
                     for &pid in providers {
@@ -495,6 +640,7 @@ pub(crate) fn member_fields(
         egui::ComboBox::from_id_salt(("multi_effort", i))
             .selected_text(effort_label(*row.effort))
             .width(COL_EFFORT)
+            .icon(combo_chevron)
             .truncate()
             .show_ui(ui, |ui| {
                 for e in efforts {
@@ -514,13 +660,14 @@ fn team_picker(app: &App, ui: &mut egui::Ui, current: Option<TeamId>) -> Option<
     egui::ComboBox::from_id_salt("multi_team")
         .selected_text(selected)
         .width(COL_MODEL + COL_PROVIDER)
+        .icon(combo_chevron)
         .truncate()
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), one_off).clicked() {
                 choice = Some(None);
             }
             for team in &app.saved_teams {
-                let members = teams::handle_list(&team.members);
+                let members = teams::team_handle_list(team);
                 let mut label = egui::text::LayoutJob::default();
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let name = egui::TextFormat::simple(font.clone(), theme::text());
@@ -538,17 +685,49 @@ fn team_picker(app: &App, ui: &mut egui::Ui, current: Option<TeamId>) -> Option<
 
 impl App {
     /// Starts what the dialog holds, first saving a one-off team it names.
-    pub(crate) fn start_multi(&self, mut st: MultiCreateState) {
+    pub(crate) fn start_multi(&mut self, mut st: MultiCreateState) {
+        let style = st.style;
+        let builders_use_worktrees = st.builders_use_worktrees;
+        let is_one_off = st.team.is_none();
         let name = st.save_as.trim();
-        if st.team.is_none() && !name.is_empty() {
+        let named_save = is_one_off && !name.is_empty();
+        let typed_instructions =
+            (!st.instructions.trim().is_empty()).then(|| st.instructions.clone());
+        // A named one-off becomes a saved team whose instructions.md owns the text; passing it
+        // inline too would shadow later edits to that file. Saved teams never take inline text.
+        let inline_instructions = if is_one_off && !named_save {
+            typed_instructions.clone()
+        } else {
+            None
+        };
+        if named_save {
             let team = SavedTeam {
                 id: TeamId::new(),
                 name: name.to_string(),
                 members: st.roster(),
+                style,
+                builders_use_worktrees,
+                bare_handles: true,
             };
             st.team = Some(team.id);
-            let _ = self.cmd_tx.send(ManagerCmd::SaveTeam(team));
+            if let Some(text) = typed_instructions {
+                let _ = self.cmd_tx.send(ManagerCmd::SaveTeamWithInstructions {
+                    team,
+                    text,
+                    expected_hash: None,
+                });
+            } else {
+                let _ = self.cmd_tx.send(ManagerCmd::SaveTeam(team));
+            }
         }
+        if builders_use_worktrees {
+            self.preparing_worktrees = true;
+        }
+        let setup = Some(TeamSetup {
+            style,
+            builders_use_worktrees,
+            instructions: inline_instructions,
+        });
         if let Some(source_session_id) = st.source_session {
             let _ = self.cmd_tx.send(ManagerCmd::PromoteToMulti {
                 source_session_id,
@@ -557,6 +736,7 @@ impl App {
                 title: st.title,
                 members: st.rows,
                 team_id: st.team,
+                setup,
             });
         } else {
             let _ = self.cmd_tx.send(ManagerCmd::CreateMulti {
@@ -565,8 +745,24 @@ impl App {
                 title: st.title,
                 members: st.rows,
                 team_id: st.team,
+                setup,
             });
         }
+    }
+}
+
+/// The saved team with its roster, style and worktree flag replaced by what the dialog shows.
+fn updated_team(
+    team: &SavedTeam,
+    members: Vec<SavedTeamMember>,
+    style: Option<TeamStyle>,
+    builders_use_worktrees: bool,
+) -> SavedTeam {
+    SavedTeam {
+        members,
+        style,
+        builders_use_worktrees,
+        ..team.clone()
     }
 }
 
@@ -598,11 +794,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .iter()
         .map(|r| (r.model_id.as_str(), r.name.as_str()))
         .collect();
-    let handles = assign_named_handles(&named);
+    let bare_handles = st
+        .team
+        .and_then(|id| app.saved_team(id))
+        .is_none_or(|t| t.bare_handles);
+    let handles_before = assign_team_handles(&named, bare_handles);
+    let handles = &handles_before;
     // A team can name a provider that is not usable here; its picker must show to replace it.
     let show_provider =
         providers.len() > 1 || st.rows.iter().any(|r| !providers.contains(&r.provider_id));
-    let columns = Columns::new(show_provider, COL_MODEL);
+    let columns = Columns::new(show_provider, COL_MODEL).with_role();
     let model_col = columns.model;
     let mut start = false;
     let mut cancel = false;
@@ -612,10 +813,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut picked = None;
     let mut unavailable = false;
     let mut manage = false;
+    let mut role_choice = None;
+    let mut template_click = None;
 
     let promoting = st.source_session.is_some();
     let resp = crate::ui::modal(ctx, egui::Id::unique("create_multi_session")).show(ctx, |ui| {
-        ui.set_min_width(MIN_WIDTH);
+        ui.set_width(MIN_WIDTH);
         ui.label(theme::title(
             if promoting {
                 tw.mm_title_continue
@@ -631,80 +834,78 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         };
         ui.label(RichText::new(subtitle).small().color(theme::text_muted()));
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.label(tw.mm_team_label);
-            picked = team_picker(app, ui, st.team);
-            manage = ui
-                .button(tw.mm_manage)
-                .on_hover_text(tw.mm_manage_tip)
-                .clicked();
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(tw.mm_title_label);
-            ui.add(
-                egui::TextEdit::singleline(&mut st.title)
-                    .hint_text(tw.mm_title_hint)
-                    .desired_width(f32::INFINITY),
-            )
-            // Its hint is not a name.
-            .widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, tw.mm_title_label)
-            });
-        });
-        ui.add_space(12.0);
-        ui.label(RichText::new(tw.mm_members).strong());
-        ui.add_space(4.0);
-
-        // Column headers aligned with the member rows below.
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(10, 0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let hdr = |ui: &mut egui::Ui, w: f32, text: &str| {
-                        cell(ui, w, |ui| {
-                            ui.label(RichText::new(text).small().color(theme::text_muted()));
-                        });
-                    };
-                    hdr(ui, COL_HANDLE, tw.mm_col_handle);
-                    if show_provider {
-                        hdr(ui, COL_PROVIDER, tw.mm_col_provider);
-                    }
-                    hdr(ui, model_col, tw.mm_col_model);
-                    hdr(ui, COL_EFFORT, tw.mm_col_thinking);
-                    hdr(ui, COL_AUTO, tw.mm_col_auto);
-                });
-            });
-        ui.add_space(2.0);
-
-        let can_remove = st.rows.len() > 1;
+        let screen_h = ui.ctx().content_rect().height();
+        let max_scroll =
+            (screen_h - 2.0 * f32::from(crate::ui::modal::MODAL_MARGIN) - 140.0).max(200.0);
         egui::ScrollArea::vertical()
-            .max_height(380.0)
+            .id_salt("new_multi_body")
+            .max_height(max_scroll)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.set_width((MIN_WIDTH - SCROLL_GUTTER).max(0.0));
+                ui.horizontal(|ui| {
+                    ui.label(tw.mm_team_label);
+                    picked = team_picker(app, ui, st.team);
+                    manage = ui
+                        .button(tw.mm_manage)
+                        .on_hover_text(tw.mm_manage_tip)
+                        .clicked();
+                    ui.add_space(10.0);
+                    ui.label(tw.mm_title_label);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.title)
+                            .hint_text(tw.mm_title_hint)
+                            .desired_width(f32::INFINITY),
+                    )
+                    // Its hint is not a name.
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, tw.mm_title_label)
+                    });
+                });
+                ui.add_space(12.0);
+                ui.label(RichText::new(tw.mm_members).strong());
+                ui.add_space(4.0);
+
+                // Column headers aligned with the member rows below.
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(10, 0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let hdr = |ui: &mut egui::Ui, w: f32, text: &str| {
+                                cell(ui, w, |ui| {
+                                    ui.label(
+                                        RichText::new(text).small().color(theme::text_muted()),
+                                    );
+                                });
+                            };
+                            hdr(ui, COL_HANDLE, tw.mm_col_handle);
+                            hdr(ui, COL_ROLE, crate::i18n::t().agents.teams_role_col);
+                            if show_provider {
+                                hdr(ui, COL_PROVIDER, tw.mm_col_provider);
+                            }
+                            hdr(ui, model_col, tw.mm_col_model);
+                            hdr(ui, COL_EFFORT, tw.mm_col_thinking);
+                            hdr(ui, COL_AUTO, tw.mm_col_auto);
+                        });
+                    });
+                ui.add_space(2.0);
+
+                let can_remove = st.rows.len() > 1;
                 for (i, row) in st.rows.iter_mut().enumerate() {
                     let handle = handles.get(i).map_or("agent", String::as_str);
                     // A saved member keeps what it says until the user replaces it.
                     let usable = usable(app, &providers, row.provider_id, &row.model_id);
                     unavailable |= !usable;
                     egui::Frame::new()
-                        .fill(theme::bg_raised())
-                        .stroke(egui::Stroke::new(1.0, theme::border()))
-                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 cell(ui, COL_HANDLE, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("@{handle}"))
-                                                .strong()
-                                                .color(theme::accent()),
-                                        )
-                                        .truncate(),
-                                    );
+                                    handle_field(ui, &mut row.name, handle);
                                 });
+                                role_combo(ui, i, handle, &row.role, &mut role_choice);
                                 let fields = MemberFields {
                                     provider_id: &mut row.provider_id,
                                     model_id: &mut row.model_id,
@@ -728,41 +929,93 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                 );
                             }
                         });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                }
+
+                let after_named: Vec<(&str, &str)> = st
+                    .rows
+                    .iter()
+                    .map(|r| (r.model_id.as_str(), r.name.as_str()))
+                    .collect();
+                let handles = assign_team_handles(&after_named, bare_handles);
+                if handles != handles_before {
+                    workflow::rename_handles(&mut st.instructions, &handles_before, &handles);
+                }
+
+                ui.add_space(4.0);
+                if ui
+                    .button(icons::with(icons::PLUS, tw.mm_add_model))
+                    .clicked()
+                {
+                    add_row = true;
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(tw.mm_templates).strong());
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let t = &crate::i18n::t().agents;
+                    for template in Template::ALL {
+                        let active = st.template == Some(template);
+                        let label = if template == Template::Blank {
+                            icons::with(icons::PLUS, template.name(t))
+                        } else {
+                            template.name(t).to_string()
+                        };
+                        let resp = ui.add(egui::Button::selectable(active, label));
+                        if resp.clicked() {
+                            template_click = Some(template);
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                let mut work = st.working_team();
+                work.bare_handles = bare_handles;
+                let has_workflow =
+                    work.members.iter().any(|m| !m.role.trim().is_empty()) || work.style.is_some();
+                if has_workflow {
+                    let before_style = work.style;
+                    let before_worktrees = work.builders_use_worktrees;
+                    workflow::show(ui, &mut work, &mut st.worktree_choice);
+                    if work.style != before_style || work.builders_use_worktrees != before_worktrees
+                    {
+                        st.write_working(&work);
+                        st.template = None;
+                    }
+                }
+                // A one-off's typed instructions stay visible whatever template is picked, so
+                // text can never be sent while hidden.
+                if st.team.is_none() && (!has_workflow || !st.instructions.trim().is_empty()) {
+                    if has_workflow {
+                        ui.add_space(10.0);
+                    }
+                    workflow::instructions_card(ui, &mut st.instructions, &handles);
+                }
+
+                ui.add_space(10.0);
+                match st.team.and_then(|id| app.saved_team(id)) {
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.label(tw.mm_save_as_team);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut st.save_as)
+                                    .hint_text(tw.mm_save_as_hint)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    }
+                    Some(team) if st.edits(team) => {
+                        let complete = st.rows.iter().all(|r| !r.model_id.is_empty());
+                        update_team = ui
+                            .add_enabled(complete, egui::Button::new(tw.mm_update_team))
+                            .on_hover_text(tw.mm_update_team_tip)
+                            .clicked();
+                    }
+                    Some(_) => {}
                 }
             });
-
-        ui.add_space(4.0);
-        if ui
-            .button(icons::with(icons::PLUS, tw.mm_add_model))
-            .clicked()
-        {
-            add_row = true;
-        }
-
-        ui.add_space(10.0);
-        match st.team.and_then(|id| app.saved_team(id)) {
-            None => {
-                ui.horizontal(|ui| {
-                    ui.label(tw.mm_save_as_team);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut st.save_as)
-                            .hint_text(tw.mm_save_as_hint)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-            }
-            Some(team) if st.edits(team) => {
-                let complete = st.rows.iter().all(|r| !r.model_id.is_empty());
-                update_team = ui
-                    .add_enabled(complete, egui::Button::new(tw.mm_update_team))
-                    .on_hover_text(tw.mm_update_team_tip)
-                    .clicked();
-            }
-            Some(_) => {}
-        }
-
-        ui.add_space(14.0);
+        ui.add_space(8.0);
         crate::ui::modal_actions(ui, |ui| {
             let can_start = !unavailable
                 && !st.rows.is_empty()
@@ -777,25 +1030,46 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 .clicked();
             cancel = ui.button(tw.win_cancel).clicked();
         });
+        // `egui::Modal` centers using the previous frame's size; repaint once when the body's
+        // height changes (e.g. first frame of `ScrollArea`) so the centered position settles
+        // immediately instead of jumping on the first hover/click.
+        let h_id = egui::Id::unique("new_multi_modal_h");
+        let h = ui.min_rect().height();
+        if ui
+            .data(|d| d.get_temp::<f32>(h_id))
+            .is_none_or(|prev| (prev - h).abs() > 0.5)
+        {
+            ui.data_mut(|d| d.insert_temp(h_id, h));
+            ctx.request_repaint();
+        }
     });
 
     if let Some(idx) = remove_idx {
         if st.rows.len() > 1 {
             st.remove_row(idx);
+            st.sync_worktree_flag();
         }
     }
     if add_row {
         let pid = st.rows.last().map_or(providers[0], |r| r.provider_id);
         st.rows.push(default_spec(app, pid));
+        st.sync_worktree_flag();
+    }
+    if let Some((row, role)) = role_choice {
+        st.set_role(row, role);
+    }
+    if let Some(template) = template_click {
+        st.apply_template(template, app);
     }
 
     if update_team {
-        if let Some(team) = st.team.and_then(|id| app.saved_team(id)) {
-            let _ = app.cmd_tx.send(ManagerCmd::SaveTeam(SavedTeam {
-                id: team.id,
-                name: team.name.clone(),
-                members: st.roster(),
-            }));
+        if let Some(team) = st.team.and_then(|id| app.saved_team(id)).cloned() {
+            let _ = app.cmd_tx.send(ManagerCmd::SaveTeam(updated_team(
+                &team,
+                st.roster(),
+                st.style,
+                st.builders_use_worktrees,
+            )));
         }
     }
     if manage {
@@ -875,6 +1149,47 @@ mod tests {
     }
 
     #[test]
+    fn handle_text_is_vertically_centered_with_the_at_sign() {
+        let mut name = "opus".to_string();
+        let mut harness = Harness::builder()
+            .with_size([COL_HANDLE + 60.0, ROW_HEIGHT + 40.0])
+            .with_context_setup(crate::settings::theme::apply)
+            .build_ui(|ui| handle_field(ui, &mut name, "agent"));
+        harness.step();
+        let mut texts = Vec::new();
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(l) => l.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        harness
+            .output()
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, &mut texts));
+        let rect = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("no {text:?} painted in {texts:?}"))
+                .1
+        };
+        let at = rect("@");
+        let typed = rect("opus");
+        assert!(
+            (at.center().y - typed.center().y).abs() <= 0.5,
+            "@ center {:?} vs text center {:?}",
+            at.center(),
+            typed.center()
+        );
+    }
+
+    #[test]
     fn clicking_the_pencil_focuses_the_handle() {
         field_is_focused_after_clicking(icons::RENAME);
     }
@@ -885,6 +1200,37 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_team_keeps_its_style() {
+        let team = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: Vec::new(),
+            style: Some(xade_core::TeamStyle::PlanTogetherFirst),
+            builders_use_worktrees: true,
+            bare_handles: true,
+        };
+        let updated = updated_team(
+            &team,
+            vec![SavedTeamMember {
+                provider_id: ProviderId::Claude,
+                model_id: "claude-opus-4-6".into(),
+                effort: Effort::Default,
+                name: String::new(),
+                lead: false,
+                role: "Builder".into(),
+            }],
+            Some(TeamStyle::OpenDiscussion),
+            false,
+        );
+        assert_eq!(updated.id, team.id);
+        assert_eq!(updated.name, team.name);
+        assert_eq!(updated.style, Some(TeamStyle::OpenDiscussion));
+        assert!(!updated.builders_use_worktrees);
+        assert_eq!(updated.members.len(), 1);
+        assert_eq!(updated.members[0].role, "Builder");
+    }
+
+    #[test]
     fn updating_a_team_keeps_its_lead_through_row_removal() {
         let member = |model: &str, name: &str, lead: bool| SavedTeamMember {
             provider_id: ProviderId::Claude,
@@ -892,6 +1238,7 @@ mod tests {
             effort: Effort::Default,
             name: name.into(),
             lead,
+            role: String::new(),
         };
         let saved = SavedTeam {
             id: TeamId::new(),
@@ -901,6 +1248,9 @@ mod tests {
                 member("claude-sonnet-4-6", "lead", true),
                 member("claude-haiku-4-5", "third", false),
             ],
+            style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         };
         let mut state = MultiCreateState {
             workspace_id: WorkspaceId::new(),
@@ -911,15 +1261,25 @@ mod tests {
             save_as: String::new(),
             source_session: None,
             lead: None,
+            style: None,
+            builders_use_worktrees: false,
+            worktree_choice: None,
+            template: None,
+            instructions: String::new(),
         };
+        let mut saved = saved;
+        saved.members[1].role = "Lead".into();
         state.pick(Some(&saved));
         assert_eq!(state.lead, Some(1));
+        assert_eq!(state.rows[1].role, "Lead");
+        assert_eq!(state.roster()[1].role, "Lead");
         state.remove_row(0);
         assert_eq!(state.lead, Some(0));
         let roster = state.roster();
         assert_eq!(roster.len(), 2);
         assert!(roster[0].lead && !roster[1].lead);
         assert_eq!(roster[0].name, "lead");
+        assert_eq!(roster[0].role, "Lead");
         // Switching to one-off keeps both rows and the lead for Save as.
         state.pick(None);
         assert_eq!(state.rows.len(), 2);
@@ -929,5 +1289,206 @@ mod tests {
         state.remove_row(0);
         assert_eq!(state.lead, None);
         assert!(state.roster().iter().all(|m| !m.lead));
+    }
+
+    fn test_app() -> (tokio::runtime::Runtime, App, std::path::PathBuf) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("xade-multi-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let app = App::for_test(&ctx, rt.handle().clone(), &dir.join("workspace.db"));
+        (rt, app, dir)
+    }
+
+    fn empty_state() -> MultiCreateState {
+        MultiCreateState {
+            workspace_id: WorkspaceId::new(),
+            cwd: "/tmp".into(),
+            title: String::new(),
+            rows: Vec::new(),
+            team: None,
+            save_as: String::new(),
+            source_session: None,
+            lead: None,
+            style: None,
+            builders_use_worktrees: false,
+            worktree_choice: None,
+            template: None,
+            instructions: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_template_fills_roles_by_position_and_keeps_row_models() {
+        let (_rt, app, dir) = test_app();
+        let mut state = empty_state();
+        for (model, name, role) in [("kept-0", "Ada", "Reviewer"), ("kept-1", "Bo", "Planner")] {
+            let mut row = default_spec(&app, ProviderId::Claude);
+            row.model_id = model.into();
+            row.name = name.into();
+            row.role = role.into();
+            state.rows.push(row);
+        }
+        state.style = Some(TeamStyle::OpenDiscussion);
+        state.builders_use_worktrees = false;
+        state.apply_template(Template::ParallelBuilders, &app);
+        assert_eq!(state.rows.len(), 3);
+        assert_eq!(state.rows[0].model_id, "kept-0");
+        assert_eq!(state.rows[0].name, "Ada");
+        assert_eq!(state.rows[1].model_id, "kept-1");
+        assert_eq!(state.rows[1].name, "Bo");
+        assert_eq!(state.rows[0].role, "Lead");
+        assert_eq!(state.rows[1].role, "Builder");
+        assert_eq!(state.rows[2].role, "Builder");
+        assert_eq!(state.style, Some(TeamStyle::LeadDirects));
+        assert!(state.builders_use_worktrees);
+        assert_eq!(state.worktree_choice, None);
+        assert_eq!(state.template, Some(Template::ParallelBuilders));
+
+        // Blank drops the extra row, clears roles and keeps two models.
+        state.apply_template(Template::Blank, &app);
+        assert_eq!(state.rows.len(), 2);
+        assert!(state.rows.iter().all(|r| r.role.is_empty()));
+        assert_eq!(state.rows[0].model_id, "kept-0");
+        assert_eq!(state.style, None);
+        assert!(!state.builders_use_worktrees);
+        assert_eq!(state.template, Some(Template::Blank));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn row_and_role_edits_update_the_worktree_flag_and_lock_lead() {
+        let (_rt, app, dir) = test_app();
+        let mut state = empty_state();
+        for _ in 0..2 {
+            let mut row = default_spec(&app, ProviderId::Claude);
+            row.role = "Builder".into();
+            state.rows.push(row);
+        }
+        state.sync_worktree_flag();
+        assert!(state.builders_use_worktrees);
+        state.remove_row(0);
+        state.sync_worktree_flag();
+        assert!(!state.builders_use_worktrees);
+        // Once the user chooses, the choice stays.
+        state.worktree_choice = Some(true);
+        state.set_role(0, "Builder".into());
+        assert!(state.builders_use_worktrees);
+        let mut second = default_spec(&app, ProviderId::Claude);
+        second.role = "Builder".into();
+        state.rows.push(second);
+        state.set_role(1, "Lead".into());
+        assert_eq!(state.rows[0].role, "Builder");
+        assert_eq!(state.rows[1].role, "Lead");
+        assert!(state.builders_use_worktrees);
+        // A second Lead clears the first.
+        state.set_role(0, "Lead".into());
+        assert_eq!(state.rows[0].role, "Lead");
+        assert_eq!(state.rows[1].role, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_multi_gives_named_one_off_instructions_to_the_team_file_only() {
+        let (_rt, mut app, dir) = test_app();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.cmd_tx = tx;
+        let mut state = empty_state();
+        state.rows = vec![default_spec(&app, ProviderId::Claude)];
+        state.instructions = "typed rules".into();
+        state.save_as = "Crew".into();
+        app.start_multi(state);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        let saved_team = cmds.iter().find_map(|cmd| match cmd {
+            ManagerCmd::SaveTeamWithInstructions { team, text, .. } => {
+                assert_eq!(text, "typed rules");
+                Some(team.id)
+            }
+            _ => None,
+        });
+        assert!(
+            saved_team.is_some(),
+            "the named team did not get its file text"
+        );
+        let setup = cmds.iter().find_map(|cmd| match cmd {
+            ManagerCmd::CreateMulti { team_id, setup, .. } => {
+                assert_eq!(*team_id, saved_team);
+                Some(setup.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(
+            setup.unwrap().unwrap().instructions,
+            None,
+            "inline instructions would shadow the saved team's file"
+        );
+
+        // A pure one-off keeps its text inline and saves no team.
+        let mut pure = empty_state();
+        pure.rows = vec![default_spec(&app, ProviderId::Claude)];
+        pure.instructions = "inline rules".into();
+        app.start_multi(pure);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(!cmds.iter().any(|cmd| matches!(
+            cmd,
+            ManagerCmd::SaveTeam(_) | ManagerCmd::SaveTeamWithInstructions { .. }
+        )));
+        let setup = cmds.iter().find_map(|cmd| match cmd {
+            ManagerCmd::CreateMulti { setup, .. } => Some(setup.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            setup.unwrap().unwrap().instructions.as_deref(),
+            Some("inline rules")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edits_and_pick_follow_role_style_and_worktree_flag() {
+        let saved = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: vec![SavedTeamMember {
+                provider_id: ProviderId::Claude,
+                model_id: "m".into(),
+                effort: Effort::Default,
+                name: String::new(),
+                lead: false,
+                role: "Lead".into(),
+            }],
+            style: Some(TeamStyle::LeadDirects),
+            builders_use_worktrees: true,
+            bare_handles: true,
+        };
+        let mut state = empty_state();
+        state.pick(Some(&saved));
+        assert_eq!(state.style, Some(TeamStyle::LeadDirects));
+        assert!(state.builders_use_worktrees);
+        assert_eq!(state.template, None);
+        assert!(!state.edits(&saved));
+        state.rows[0].role = "Builder".into();
+        assert!(state.edits(&saved));
+        state.rows[0].role = "Lead".into();
+        state.style = None;
+        assert!(state.edits(&saved));
+        state.style = saved.style;
+        state.builders_use_worktrees = false;
+        assert!(state.edits(&saved));
+        state.builders_use_worktrees = true;
+        assert!(!state.edits(&saved));
+        // Switching to one-off keeps rows, style and worktree flag.
+        state.pick(None);
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.style, Some(TeamStyle::LeadDirects));
+        assert!(state.builders_use_worktrees);
     }
 }

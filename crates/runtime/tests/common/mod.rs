@@ -40,6 +40,24 @@ pub async fn start_with_tools(
     providers: Vec<Arc<dyn AgentProvider>>,
     tools_exe: Option<PathBuf>,
 ) -> Harness {
+    start_with_all(dir, providers, tools_exe, None).await
+}
+
+/// Like `start_with`, with a memory folder (and so a data folder for worktrees).
+pub async fn start_with_memory(
+    dir: &Path,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    memory_dir: PathBuf,
+) -> Harness {
+    start_with_all(dir, providers, None, Some(memory_dir)).await
+}
+
+async fn start_with_all(
+    dir: &Path,
+    providers: Vec<Arc<dyn AgentProvider>>,
+    tools_exe: Option<PathBuf>,
+    memory_dir: Option<PathBuf>,
+) -> Harness {
     let cwd = dir.join("project");
     std::fs::create_dir_all(&cwd).expect("cwd");
     let db = dir.join("workspace.db");
@@ -62,7 +80,7 @@ pub async fn start_with_tools(
         writer.clone(),
         reader.clone(),
         Some(forks.clone()),
-        None,
+        memory_dir,
         None,
         tools_exe,
     );

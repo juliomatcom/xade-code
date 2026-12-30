@@ -755,6 +755,10 @@ fn promoting_a_single_session_opens_the_multi_window_and_closes_the_single_windo
         updated_at: now,
         team_id: None,
         archived: false,
+        roles: Vec::new(),
+        style: None,
+
+        inline_instructions: None,
     };
     let mut m1 = new_session_row();
     m1.workspace_id = ws;

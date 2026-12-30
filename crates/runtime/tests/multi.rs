@@ -11,7 +11,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use xade_core::{
     AgentProvider, Effort, MultiMemberSpec, ProviderError, ProviderEvent, ProviderId,
-    SessionCommand, SessionHandle, SessionStatus, SpawnConfig, TeamMessageKind, UsageTotals,
+    SessionCommand, SessionHandle, SessionStatus, SpawnConfig, TeamMessageKind, TeamStyle,
+    UsageTotals,
 };
 use xade_runtime::{AppEvent, AppEventKind, ManagerCmd};
 
@@ -37,6 +38,8 @@ struct TeamProvider {
     stop_gates: Mutex<HashMap<String, Arc<Notify>>>,
     /// Models whose next turn asks for permission before finishing.
     ask_permission: Mutex<std::collections::HashSet<String>>,
+    /// Models whose next spawn fails once.
+    fail_spawn: Mutex<std::collections::HashSet<String>>,
     exit_after_text: Mutex<std::collections::HashSet<String>>,
     hooks: Mutex<HashMap<String, Vec<TurnHook>>>,
     usages: Mutex<HashMap<String, std::collections::VecDeque<UsageTotals>>>,
@@ -57,6 +60,7 @@ impl TeamProvider {
             after_text_gates: Mutex::default(),
             stop_gates: Mutex::default(),
             ask_permission: Mutex::default(),
+            fail_spawn: Mutex::default(),
             exit_after_text: Mutex::default(),
             hooks: Mutex::default(),
             usages: Mutex::default(),
@@ -115,6 +119,10 @@ impl TeamProvider {
             .lock()
             .unwrap()
             .insert(model.to_string());
+    }
+
+    fn fail_spawn_once(&self, model: &str) {
+        self.fail_spawn.lock().unwrap().insert(model.to_string());
     }
 
     fn set_blocks(&self, model: &str, turns: Vec<Vec<&str>>) {
@@ -207,6 +215,9 @@ impl AgentProvider for SharedProvider {
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let model = cfg.model_id.clone();
         let cwd = cfg.cwd.clone();
+        if self.inner.fail_spawn.lock().unwrap().remove(&model) {
+            return Err(ProviderError::Spawn("failed to start".into()));
+        }
         let psid = cfg.resume.clone().unwrap_or_else(|| {
             let mut n = self.inner.next_psid.lock().unwrap();
             let id = format!("{:?}-{model}-{}", self.id, *n);
@@ -502,6 +513,7 @@ fn spec(provider_id: ProviderId, model_id: &str) -> MultiMemberSpec {
         effort: Effort::Default,
         auto_mode: true,
         name: String::new(),
+        role: String::new(),
     }
 }
 
@@ -521,6 +533,8 @@ async fn a_named_member_is_addressed_by_its_name() {
         title: String::new(),
         members: vec![ada, spec(ProviderId::Claude, "claude-opus-4-6")],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -539,7 +553,7 @@ async fn a_named_member_is_addressed_by_its_name() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(handles, ["Ada", "opus-1"]);
+    assert_eq!(handles, ["Ada", "opus"]);
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
@@ -593,6 +607,8 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
             spec(ProviderId::Antigravity, "gemini-4-neon"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -611,10 +627,10 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
     assert_eq!(claude.inner.spawns.lock().unwrap().len(), 0, "all dormant");
     assert_eq!(agy.inner.spawns.lock().unwrap().len(), 0);
 
-    // Send targeted message to @opus-1 only: Opus broadcasts, waking Sonnet and Neon.
+    // Send targeted message to @opus only: Opus broadcasts, waking Sonnet and Neon.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: Plan Feature X".into(),
+        text: "@opus: Plan Feature X".into(),
         steer: false,
         context: None,
     })
@@ -644,18 +660,18 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
     // Opus got the user prompt + team preamble; Sonnet & Neon got ONLY the broadcast + preamble.
     let opus_prompts = claude.inner.prompts_for("claude-opus-4-6");
     assert_eq!(opus_prompts.len(), 1);
-    assert!(opus_prompts[0].contains("You are @opus-1"));
+    assert!(opus_prompts[0].contains("You are @opus"));
     assert!(opus_prompts[0].contains("Plan Feature X"));
 
     let sonnet_prompts = claude.inner.prompts_for("claude-sonnet-4-6");
     assert_eq!(sonnet_prompts.len(), 1);
-    assert!(sonnet_prompts[0].contains("You are @sonnet-1"));
+    assert!(sonnet_prompts[0].contains("You are @sonnet"));
     assert!(sonnet_prompts[0].contains("Sonnet do A, Neon do B"));
     assert!(!sonnet_prompts[0].contains("Planning for the user"));
 
     let neon_prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon_prompts.len(), 1);
-    assert!(neon_prompts[0].contains("You are @neon-1"));
+    assert!(neon_prompts[0].contains("You are @neon"));
     assert!(neon_prompts[0].contains("Sonnet do A, Neon do B"));
 
     // Store persisted title derivation, team messages, and sender attribution on member messages.
@@ -665,22 +681,23 @@ async fn lazy_spawn_targeted_send_and_broadcast_routing() {
     assert_eq!(
         loaded.team_messages[0].kind,
         TeamMessageKind::User {
-            target: Some("opus-1".into()),
+            target: Some("opus".into()),
             delivery: None,
         }
     );
     assert_eq!(
         loaded.team_messages[1].kind,
         TeamMessageKind::Broadcast {
-            sender_handle: "opus-1".into(),
+            sender_handle: "opus".into(),
             sender_provider: ProviderId::Claude,
             targets: vec![],
             delivery: None,
+            requested: Vec::new(),
         }
     );
     assert_eq!(
         loaded.members[1].1[0].sender_handle.as_deref(),
-        Some("opus-1")
+        Some("opus")
     );
 }
 
@@ -699,6 +716,8 @@ async fn members_get_the_preamble_after_the_team_instructions() {
         title: String::new(),
         members: vec![spec(ProviderId::Claude, "claude-opus-4-6")],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -734,7 +753,7 @@ async fn members_get_the_preamble_after_the_team_instructions() {
     };
     assert!(at("[Team Session Instructions]") < at("[note]"));
     assert!(at("[note]") < at("[checks]"));
-    assert!(at("[checks]") < at("You are @opus-1"));
+    assert!(at("[checks]") < at("You are @opus"));
     assert!(prompt.contains(
         "Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one."
     ));
@@ -753,6 +772,8 @@ async fn team_checks_inherit_the_default_and_toggle_notices_on_the_next_message(
         title: String::new(),
         members: vec![spec(ProviderId::Claude, "claude-opus-4-6")],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -814,6 +835,8 @@ async fn team_checks_inherit_the_default_and_toggle_notices_on_the_next_message(
         title: "Second".into(),
         members: vec![spec(ProviderId::Claude, "claude-opus-4-6")],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -851,6 +874,8 @@ async fn a_member_reached_only_by_a_broadcast_hears_that_checks_are_off_once() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -863,7 +888,7 @@ async fn a_member_reached_only_by_a_broadcast_hears_that_checks_are_off_once() {
             _ => None,
         })
         .unwrap();
-    for text in ["@opus-1: go", "@opus-1: again"] {
+    for text in ["@opus: go", "@opus: again"] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
             text: text.into(),
@@ -909,6 +934,8 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -924,10 +951,10 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
         })
         .unwrap();
 
-    // Start a held turn on sonnet-1.
+    // Start a held turn on sonnet.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -938,8 +965,8 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     })
     .await;
 
-    // While sonnet-1 is busy, opus-1 sends two broadcasts in separate turns.
-    for msg in ["@opus-1: send 1", "@opus-1: send 2"] {
+    // While sonnet is busy, opus sends two broadcasts in separate turns.
+    for msg in ["@opus: send 1", "@opus: send 2"] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
             text: msg.into(),
@@ -957,10 +984,10 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     // Sonnet must NOT have received either broadcast while Streaming.
     assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
 
-    // User CAN steer sonnet-1 mid-turn.
+    // User CAN steer sonnet mid-turn.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: user steer now".into(),
+        text: "@sonnet: user steer now".into(),
         steer: true,
         context: None,
     })
@@ -970,7 +997,7 @@ async fn broadcasts_queue_and_coalesce_while_user_can_steer() {
     assert_eq!(mid_prompts.len(), 2, "user steer delivered mid-turn");
     assert!(mid_prompts[1].contains("user steer now"));
 
-    // Release sonnet-1's gate: once Idle, both queued broadcasts coalesce into ONE turn.
+    // Release sonnet's gate: once Idle, both queued broadcasts coalesce into ONE turn.
     claude
         .inner
         .gates
@@ -1017,6 +1044,8 @@ async fn hop_cap_pauses_broadcast_loops_and_interrupt_clears_queues() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1034,7 +1063,7 @@ async fn hop_cap_pauses_broadcast_loops_and_interrupt_clears_queues() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: start ping pong".into(),
+        text: "@opus: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1081,6 +1110,8 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1105,7 +1136,7 @@ async fn the_hop_cap_is_settable_and_a_lowered_cap_pauses_at_the_next_hop() {
     h.tx.send(ManagerCmd::SetMaxBroadcastHops(Some(3))).unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: start ping pong".into(),
+        text: "@opus: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1181,6 +1212,8 @@ async fn broadcast_hop_cap_is_off_by_default() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1195,7 +1228,7 @@ async fn broadcast_hop_cap_is_off_by_default() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: start ping pong".into(),
+        text: "@opus: start ping pong".into(),
         steer: false,
         context: None,
     })
@@ -1241,6 +1274,8 @@ async fn close_reopen_model_lock_and_delete_multi() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1262,7 +1297,7 @@ async fn close_reopen_model_lock_and_delete_multi() {
     .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: hello".into(),
+        text: "@opus: hello".into(),
         steer: false,
         context: None,
     })
@@ -1299,8 +1334,8 @@ async fn close_reopen_model_lock_and_delete_multi() {
         |e| matches!(&e.kind, AppEventKind::MultiOpened { members, .. } if members.len() == 2)
     ));
 
-    // Sending after reopen: opus-1 resumes with provider_session_id (no duplicate preamble),
-    // while sonnet-1 (never spawned before) spawns fresh with its team preamble.
+    // Sending after reopen: opus resumes with provider_session_id (no duplicate preamble),
+    // while sonnet (never spawned before) spawns fresh with its team preamble.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
         text: "continue after reopen".into(),
@@ -1332,13 +1367,13 @@ async fn close_reopen_model_lock_and_delete_multi() {
         spawns[1..]
             .iter()
             .any(|s| s.model_id == "claude-opus-4-6" && s.resume.is_some()),
-        "reopened opus-1 must resume"
+        "reopened opus must resume"
     );
     assert!(
         spawns[1..]
             .iter()
             .any(|s| s.model_id == "claude-sonnet-4-6" && s.resume.is_none()),
-        "first-time sonnet-1 spawns fresh"
+        "first-time sonnet spawns fresh"
     );
     let opus_prompts = claude.inner.prompts_for("claude-opus-4-6");
     assert!(
@@ -1346,7 +1381,7 @@ async fn close_reopen_model_lock_and_delete_multi() {
         "resumed member should not repeat preamble"
     );
     let sonnet_prompts = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(sonnet_prompts[0].contains("You are @sonnet-1"));
+    assert!(sonnet_prompts[0].contains("You are @sonnet"));
 
     // DeleteMulti deletes provider transcript(s) and cascades DB rows.
     h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
@@ -1381,6 +1416,8 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1425,10 +1462,10 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
     h.until(5, |e| matches!(e.kind, AppEventKind::ForkFailed { .. }))
         .await;
 
-    // Hold sonnet-1 busy, enqueue a broadcast first, then a non-steering user message.
+    // Hold sonnet busy, enqueue a broadcast first, then a non-steering user message.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: first".into(),
+        text: "@sonnet: first".into(),
         steer: false,
         context: None,
     })
@@ -1441,7 +1478,7 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: broadcast now".into(),
+        text: "@opus: broadcast now".into(),
         steer: false,
         context: None,
     })
@@ -1457,13 +1494,13 @@ async fn queued_user_beats_broadcasts_and_member_guards_reject_bypass() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: user queued".into(),
+        text: "@sonnet: user queued".into(),
         steer: false,
         context: None,
     })
     .unwrap();
 
-    // Release sonnet-1: user queued prompt must run BEFORE the queued broadcast.
+    // Release sonnet: user queued prompt must run BEFORE the queued broadcast.
     claude
         .inner
         .gates
@@ -1525,6 +1562,8 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let mk = |seq: i64, role: Role, text: &str| xade_core::Message {
         id: uuid::Uuid::new_v4(),
@@ -1566,6 +1605,8 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
             spec(ProviderId::Antigravity, "gemini-4-neon"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
 
@@ -1603,11 +1644,11 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     assert_eq!(orig.multi_session_id, None);
     assert_eq!(orig_msgs.len(), 4);
 
-    // Send only to @opus-1 first, then close and reopen the multi-session so @neon-1's first
+    // Send only to @opus first, then close and reopen the multi-session so @neon's first
     // prompt happens after a reopen.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: opus-private-followup".into(),
+        text: "@opus: opus-private-followup".into(),
         steer: false,
         context: None,
     })
@@ -1624,7 +1665,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     let opus_prompts = claude.inner.prompts_for("claude-opus-4-6");
     assert_eq!(opus_prompts.len(), 1);
     assert!(opus_prompts[0].contains("[user] help me design auth"));
-    assert!(opus_prompts[0].contains("[@opus-1] Here is the plan"));
+    assert!(opus_prompts[0].contains("[@opus] Here is the plan"));
     assert!(
         !opus_prompts[0].contains("tool_call") && !opus_prompts[0].contains("secret.rs"),
         "tool calls must be omitted: {}",
@@ -1638,11 +1679,11 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     h.until(5, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
         .await;
 
-    // Now address @neon-1 for the first time after reopen: it must still receive the pre-promotion
-    // conversation without tool calls (and not opus-1's private turn).
+    // Now address @neon for the first time after reopen: it must still receive the pre-promotion
+    // conversation without tool calls (and not opus's private turn).
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@neon-1: review the plan".into(),
+        text: "@neon: review the plan".into(),
         steer: false,
         context: None,
     })
@@ -1659,7 +1700,7 @@ async fn promote_to_multi_copies_conversation_without_tool_calls_and_survives_re
     let neon_prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon_prompts.len(), 1);
     assert!(neon_prompts[0].contains("[user] help me design auth"));
-    assert!(neon_prompts[0].contains("[@opus-1] Here is the plan"));
+    assert!(neon_prompts[0].contains("[@opus] Here is the plan"));
     assert!(!neon_prompts[0].contains("[assistant]"));
     assert!(!neon_prompts[0].contains("tool_call"));
     assert!(!neon_prompts[0].contains("opus-private-followup"));
@@ -1704,6 +1745,8 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let mk = |seq: i64, role: Role, text: &str| xade_core::Message {
         id: uuid::Uuid::new_v4(),
@@ -1742,6 +1785,8 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
             spec(ProviderId::Antigravity, "gemini-4-neon"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1755,7 +1800,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
         })
         .unwrap();
 
-    // Close and simulate a failed first turn on @neon-1 that persisted a user row without ever
+    // Close and simulate a failed first turn on @neon that persisted a user row without ever
     // receiving a provider_session_id.
     h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
     h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
@@ -1786,7 +1831,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@neon-1: try again".into(),
+        text: "@neon: try again".into(),
         steer: false,
         context: None,
     })
@@ -1803,7 +1848,7 @@ async fn open_multi_prepends_seeded_history_for_member_with_messages_and_no_prov
     let prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(prompts.len(), 1);
     let p = &prompts[0];
-    let seeded_idx = p.find("[@opus-1] Plan A").expect("seeded history present");
+    let seeded_idx = p.find("[@opus] Plan A").expect("seeded history present");
     let own_idx = p
         .find("[user] earlier failed attempt")
         .expect("own message present");
@@ -1876,6 +1921,8 @@ async fn promote_to_multi_rejects_busy_live_source_session() {
             spec(ProviderId::Antigravity, "gemini-4-neon"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let err_evs = h
@@ -1938,6 +1985,8 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let mk = |seq: i64, role: Role, text: &str| xade_core::Message {
         id: uuid::Uuid::new_v4(),
@@ -1977,6 +2026,8 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -1998,7 +2049,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@neon-1: continue".into(),
+        text: "@neon: continue".into(),
         steer: false,
         context: None,
     })
@@ -2015,7 +2066,7 @@ async fn promote_to_multi_attributes_replaced_row0_to_source_model() {
     let prompts = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("[claude-opus-4-6] Opus reply"));
-    assert!(!prompts[0].contains("[@neon-1] Opus reply"));
+    assert!(!prompts[0].contains("[@neon] Opus reply"));
 }
 
 #[tokio::test]
@@ -2042,6 +2093,8 @@ async fn team_prompts_to_busy_members_are_marked_queued_or_steered() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -2087,7 +2140,7 @@ async fn team_prompts_to_busy_members_are_marked_queued_or_steered() {
 
     // An idle member takes it as a normal turn: no mark.
     assert_eq!(
-        sent(&mut h, multi_id, "@sonnet-1: long task", false).await,
+        sent(&mut h, multi_id, "@sonnet: long task", false).await,
         None
     );
     h.until(5, |e| {
@@ -2097,11 +2150,11 @@ async fn team_prompts_to_busy_members_are_marked_queued_or_steered() {
     .await;
     // Busy: queued, or steered into the running turn.
     assert_eq!(
-        sent(&mut h, multi_id, "@sonnet-1: later", false).await,
+        sent(&mut h, multi_id, "@sonnet: later", false).await,
         Some(Delivery::Queued)
     );
     assert_eq!(
-        sent(&mut h, multi_id, "@sonnet-1: now", true).await,
+        sent(&mut h, multi_id, "@sonnet: now", true).await,
         Some(Delivery::Steered)
     );
 
@@ -2124,6 +2177,8 @@ async fn create_team(
         title: "Direct".into(),
         members,
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -2173,7 +2228,7 @@ async fn directed_broadcast_wakes_only_the_named_members() {
     let agy = SharedProvider::new(ProviderId::Antigravity);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r##"<broadcast to="@sonnet-1, @neon-1">Do B</broadcast>"##],
+        vec![r##"<broadcast to="@sonnet, @neon">Do B</broadcast>"##],
     );
     let mut h = common::start_with(
         dir.path(),
@@ -2192,7 +2247,7 @@ async fn directed_broadcast_wakes_only_the_named_members() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2203,10 +2258,10 @@ async fn directed_broadcast_wakes_only_the_named_members() {
 
     let sonnet = claude.inner.prompts_for("claude-sonnet-4-6");
     assert_eq!(sonnet.len(), 1);
-    assert!(sonnet[0].contains("Direct message from @opus-1 (to @sonnet-1, @neon-1):\nDo B"));
+    assert!(sonnet[0].contains("Direct message from @opus (to @sonnet, @neon):\nDo B"));
     let neon = agy.inner.prompts_for("gemini-4-neon");
     assert_eq!(neon.len(), 1);
-    assert!(neon[0].contains("Direct message from @opus-1 (to @sonnet-1, @neon-1)"));
+    assert!(neon[0].contains("Direct message from @opus (to @sonnet, @neon)"));
     // The unaddressed member never woke: no prompt and no spawn.
     assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
     assert!(!claude
@@ -2220,7 +2275,7 @@ async fn directed_broadcast_wakes_only_the_named_members() {
     let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
     assert_eq!(
         broadcast_kinds(&loaded),
-        [vec!["sonnet-1".to_string(), "neon-1".to_string()]]
+        [vec!["sonnet".to_string(), "neon".to_string()]]
     );
 }
 
@@ -2244,7 +2299,7 @@ async fn single_target_is_a_private_direct_message() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2254,10 +2309,10 @@ async fn single_target_is_a_private_direct_message() {
     xade_runtime::flush(&h.writer).await;
 
     let sonnet = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(sonnet[0].contains("Direct message from @opus-1 (only you see this):\njust you"));
+    assert!(sonnet[0].contains("Direct message from @opus (only you see this):\njust you"));
     assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
     let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
-    assert_eq!(broadcast_kinds(&loaded), [vec!["sonnet-1".to_string()]]);
+    assert_eq!(broadcast_kinds(&loaded), [vec!["sonnet".to_string()]]);
 }
 
 #[tokio::test]
@@ -2266,7 +2321,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     let claude = SharedProvider::new(ProviderId::Claude);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r##"<broadcast to="ghost-9, @opus-1">everyone</broadcast>"##],
+        vec![r##"<broadcast to="ghost-9, @opus">everyone</broadcast>"##],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let multi_id = create_team(
@@ -2280,7 +2335,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2291,7 +2346,7 @@ async fn unknown_or_self_targets_fall_back_to_the_whole_team() {
     for model in ["claude-sonnet-4-6", "claude-haiku-4-5"] {
         let prompts = claude.inner.prompts_for(model);
         assert!(
-            prompts[0].contains("Broadcast from @opus-1 (whole team):\neveryone"),
+            prompts[0].contains("Broadcast from @opus (whole team):\neveryone"),
             "{model}"
         );
     }
@@ -2305,11 +2360,11 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
     let claude = SharedProvider::new(ProviderId::Claude);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="sonnet-1">ping</broadcast>"#; 20],
+        vec![r#"<broadcast to="sonnet">ping</broadcast>"#; 20],
     );
     claude.inner.set_replies(
         "claude-sonnet-4-6",
-        vec![r#"<broadcast to="opus-1">pong</broadcast>"#; 20],
+        vec![r#"<broadcast to="opus">pong</broadcast>"#; 20],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let multi_id = create_team(
@@ -2324,7 +2379,7 @@ async fn direct_message_ping_pong_still_hits_the_hop_cap() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: start".into(),
+        text: "@opus: start".into(),
         steer: false,
         context: None,
     })
@@ -2364,6 +2419,8 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -2380,7 +2437,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
     // The message enters the Team feed at once, but nobody receives it until the turn ends.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2422,7 +2479,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
         .set_after_text_gate("claude-opus-4-6", interrupt_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: interrupt me".into(),
+        text: "@opus: interrupt me".into(),
         steer: false,
         context: None,
     })
@@ -2460,7 +2517,7 @@ async fn broadcasts_are_held_until_turn_end_cleared_on_interrupt_and_flushed_on_
     claude.inner.exit_after_text("claude-opus-4-6");
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: error turn".into(),
+        text: "@opus: error turn".into(),
         steer: false,
         context: None,
     })
@@ -2495,6 +2552,8 @@ async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -2509,7 +2568,7 @@ async fn multiple_broadcasts_in_one_turn_count_as_one_hop() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2541,7 +2600,7 @@ async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
     let claude = SharedProvider::new(ProviderId::Claude);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="opus-1">note to self</broadcast>"#],
+        vec![r#"<broadcast to="opus">note to self</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let multi_id = create_team(
@@ -2554,7 +2613,7 @@ async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2570,7 +2629,7 @@ async fn a_self_only_broadcast_stays_in_the_feed_without_waking_anyone() {
     assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
     xade_runtime::flush(&h.writer).await;
     let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
-    assert_eq!(broadcast_kinds(&loaded), [vec!["opus-1".to_string()]]);
+    assert_eq!(broadcast_kinds(&loaded), [vec!["opus".to_string()]]);
     assert!(loaded
         .team_messages
         .iter()
@@ -2587,6 +2646,8 @@ async fn create_team_with_members(
         title: "Steer".into(),
         members,
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -2646,7 +2707,7 @@ async fn steered_broadcast_reaches_a_busy_member_before_the_sender_turn_ends() {
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">change approach</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">change approach</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -2662,7 +2723,7 @@ async fn steered_broadcast_reaches_a_busy_member_before_the_sender_turn_ends() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -2680,7 +2741,7 @@ async fn steered_broadcast_reaches_a_busy_member_before_the_sender_turn_ends() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: correct".into(),
+        text: "@opus: correct".into(),
         steer: false,
         context: None,
     })
@@ -2716,7 +2777,7 @@ async fn steered_broadcast_reaches_a_busy_member_before_the_sender_turn_ends() {
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![(
-            vec!["sonnet-1".to_string()],
+            vec!["sonnet".to_string()],
             Some(xade_core::Delivery::Steered)
         )]
     );
@@ -2732,7 +2793,7 @@ async fn steer_to_an_idle_member_starts_a_normal_turn() {
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">after finish</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">after finish</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -2748,7 +2809,7 @@ async fn steer_to_an_idle_member_starts_a_normal_turn() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: briefly busy".into(),
+        text: "@sonnet: briefly busy".into(),
         steer: false,
         context: None,
     })
@@ -2775,7 +2836,7 @@ async fn steer_to_an_idle_member_starts_a_normal_turn() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: steer now".into(),
+        text: "@opus: steer now".into(),
         steer: false,
         context: None,
     })
@@ -2788,7 +2849,7 @@ async fn steer_to_an_idle_member_starts_a_normal_turn() {
     assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 2);
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
-        vec![(vec!["sonnet-1".to_string()], None)]
+        vec![(vec!["sonnet".to_string()], None)]
     );
 }
 
@@ -2803,8 +2864,8 @@ async fn two_steers_in_one_message_to_an_idle_member_wake_then_steer() {
     claude.inner.set_blocks(
         "claude-opus-4-6",
         vec![vec![
-            r#"<broadcast to="@sonnet-1" steer="true">first</broadcast>"#,
-            r#"<broadcast to="@sonnet-1" steer="true">second</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">first</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">second</broadcast>"#,
         ]],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
@@ -2820,7 +2881,7 @@ async fn two_steers_in_one_message_to_an_idle_member_wake_then_steer() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2833,9 +2894,9 @@ async fn two_steers_in_one_message_to_an_idle_member_wake_then_steer() {
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![
-            (vec!["sonnet-1".to_string()], None),
+            (vec!["sonnet".to_string()], None),
             (
-                vec!["sonnet-1".to_string()],
+                vec!["sonnet".to_string()],
                 Some(xade_core::Delivery::Steered)
             ),
         ]
@@ -2860,7 +2921,7 @@ async fn directed_steer_with_streaming_and_idle_targets_steers_each_once_and_cou
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1, @haiku-1" steer="true">both</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet, @haiku" steer="true">both</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -2878,7 +2939,7 @@ async fn directed_steer_with_streaming_and_idle_targets_steers_each_once_and_cou
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -2892,7 +2953,7 @@ async fn directed_steer_with_streaming_and_idle_targets_steers_each_once_and_cou
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -2910,7 +2971,7 @@ async fn directed_steer_with_streaming_and_idle_targets_steers_each_once_and_cou
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![(
-            vec!["sonnet-1".to_string(), "haiku-1".to_string()],
+            vec!["sonnet".to_string(), "haiku".to_string()],
             Some(xade_core::Delivery::Steered)
         )]
     );
@@ -2942,7 +3003,7 @@ async fn stopping_target_blocks_steering_and_everyone_gets_it_after_sender_turn_
         .set_stop_gate("claude-haiku-4-5", haiku_stop.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1, @haiku-1" steer="true">both</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet, @haiku" steer="true">both</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -2959,7 +3020,7 @@ async fn stopping_target_blocks_steering_and_everyone_gets_it_after_sender_turn_
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy a".into(),
+        text: "@sonnet: busy a".into(),
         steer: false,
         context: None,
     })
@@ -2967,7 +3028,7 @@ async fn stopping_target_blocks_steering_and_everyone_gets_it_after_sender_turn_
     wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@haiku-1: busy b".into(),
+        text: "@haiku: busy b".into(),
         steer: false,
         context: None,
     })
@@ -2989,7 +3050,7 @@ async fn stopping_target_blocks_steering_and_everyone_gets_it_after_sender_turn_
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3037,7 +3098,7 @@ async fn stopping_target_blocks_steering_and_everyone_gets_it_after_sender_turn_
     assert!(haiku[1].contains("both"));
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
-        vec![(vec!["sonnet-1".to_string(), "haiku-1".to_string()], None)]
+        vec![(vec!["sonnet".to_string(), "haiku".to_string()], None)]
     );
     claude
         .inner
@@ -3061,7 +3122,7 @@ async fn interrupt_multi_all_blocks_steering() {
         .set_stop_gate("claude-sonnet-4-6", sonnet_stop.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">after stop</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">after stop</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -3077,7 +3138,7 @@ async fn interrupt_multi_all_blocks_steering() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: stop me".into(),
+        text: "@sonnet: stop me".into(),
         steer: false,
         context: None,
     })
@@ -3097,7 +3158,7 @@ async fn interrupt_multi_all_blocks_steering() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3132,7 +3193,7 @@ async fn interrupt_multi_all_blocks_steering() {
     assert!(sonnet[1].contains("after stop"));
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
-        vec![(vec!["sonnet-1".to_string()], None)]
+        vec![(vec!["sonnet".to_string()], None)]
     );
     claude
         .inner
@@ -3159,15 +3220,15 @@ async fn paused_team_blocks_steering() {
         .set_after_text_gate("claude-opus-4-6", opus_done.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">pause blocks</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">pause blocks</broadcast>"#],
     );
     claude.inner.set_replies(
         "claude-haiku-4-5",
-        vec![r#"<broadcast to="@neon-1">hop one</broadcast>"#],
+        vec![r#"<broadcast to="@neon">hop one</broadcast>"#],
     );
     agy.inner.set_replies(
         "gemini-4-neon",
-        vec![r#"<broadcast to="@haiku-1">hop two</broadcast>"#],
+        vec![r#"<broadcast to="@haiku">hop two</broadcast>"#],
     );
     let mut h = common::start_with(
         dir.path(),
@@ -3189,7 +3250,7 @@ async fn paused_team_blocks_steering() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy target".into(),
+        text: "@sonnet: busy target".into(),
         steer: false,
         context: None,
     })
@@ -3197,7 +3258,7 @@ async fn paused_team_blocks_steering() {
     wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: sender".into(),
+        text: "@opus: sender".into(),
         steer: false,
         context: None,
     })
@@ -3207,7 +3268,7 @@ async fn paused_team_blocks_steering() {
     // Drive two agent-to-agent hops to pause the team while both opus and sonnet are busy.
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@haiku-1: start chain".into(),
+        text: "@haiku: start chain".into(),
         steer: false,
         context: None,
     })
@@ -3243,8 +3304,8 @@ async fn paused_team_blocks_steering() {
         stored_broadcasts(&h, multi_id)
             .await
             .into_iter()
-            .find(|(targets, _)| targets.as_slice() == ["sonnet-1".to_string()]),
-        Some((vec!["sonnet-1".to_string()], None))
+            .find(|(targets, _)| targets.as_slice() == ["sonnet".to_string()]),
+        Some((vec!["sonnet".to_string()], None))
     );
 
     claude
@@ -3269,8 +3330,8 @@ async fn steers_into_running_turns_add_no_hop() {
     claude.inner.set_blocks(
         "claude-opus-4-6",
         vec![vec![
-            r#"<broadcast to="@sonnet-1" steer="true">no hop</broadcast>"#,
-            r#"<broadcast to="@haiku-1" steer="true">wake haiku</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">no hop</broadcast>"#,
+            r#"<broadcast to="@haiku" steer="true">wake haiku</broadcast>"#,
         ]],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
@@ -3290,7 +3351,7 @@ async fn steers_into_running_turns_add_no_hop() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -3304,7 +3365,7 @@ async fn steers_into_running_turns_add_no_hop() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3348,8 +3409,8 @@ async fn hop_cap_reached_by_idle_steer_pauses_keeps_queued_and_resume_delivers()
     claude.inner.set_blocks(
         "claude-opus-4-6",
         vec![vec![
-            r#"<broadcast to="@haiku-1" steer="true">first wake</broadcast>"#,
-            r#"<broadcast to="@sonnet-1" steer="true">second paused</broadcast>"#,
+            r#"<broadcast to="@haiku" steer="true">first wake</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">second paused</broadcast>"#,
         ]],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
@@ -3367,7 +3428,7 @@ async fn hop_cap_reached_by_idle_steer_pauses_keeps_queued_and_resume_delivers()
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3392,8 +3453,8 @@ async fn hop_cap_reached_by_idle_steer_pauses_keeps_queued_and_resume_delivers()
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![
-            (vec!["haiku-1".to_string()], None),
-            (vec!["sonnet-1".to_string()], None),
+            (vec!["haiku".to_string()], None),
+            (vec!["sonnet".to_string()], None),
         ]
     );
 }
@@ -3407,10 +3468,10 @@ async fn fifty_first_steer_in_one_turn_is_held_and_count_resets_next_turn() {
         .inner
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     let blocks: Vec<String> = (0..51)
-        .map(|i| format!(r#"<broadcast to="@sonnet-1" steer="true">steer {i}</broadcast>"#))
+        .map(|i| format!(r#"<broadcast to="@sonnet" steer="true">steer {i}</broadcast>"#))
         .collect();
     let after_reset =
-        vec![r#"<broadcast to="@sonnet-1" steer="true">after reset</broadcast>"#.to_string()];
+        vec![r#"<broadcast to="@sonnet" steer="true">after reset</broadcast>"#.to_string()];
     claude
         .inner
         .set_blocks_owned("claude-opus-4-6", vec![blocks, after_reset]);
@@ -3428,7 +3489,7 @@ async fn fifty_first_steer_in_one_turn_is_held_and_count_resets_next_turn() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -3442,7 +3503,7 @@ async fn fifty_first_steer_in_one_turn_is_held_and_count_resets_next_turn() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: many steers".into(),
+        text: "@opus: many steers".into(),
         steer: false,
         context: None,
     })
@@ -3481,7 +3542,7 @@ async fn fifty_first_steer_in_one_turn_is_held_and_count_resets_next_turn() {
         .set_gate("claude-sonnet-4-6", sonnet_gate2.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task 2".into(),
+        text: "@sonnet: long task 2".into(),
         steer: false,
         context: None,
     })
@@ -3489,7 +3550,7 @@ async fn fifty_first_steer_in_one_turn_is_held_and_count_resets_next_turn() {
     wait_prompts(&claude, "claude-sonnet-4-6", 53).await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: one more".into(),
+        text: "@opus: one more".into(),
         steer: false,
         context: None,
     })
@@ -3516,7 +3577,7 @@ async fn steer_to_needs_approval_member_arrives_once_after_its_turn_ends() {
     claude.inner.set_ask_permission("claude-sonnet-4-6");
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">after approval</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">after approval</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -3532,7 +3593,7 @@ async fn steer_to_needs_approval_member_arrives_once_after_its_turn_ends() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: run it".into(),
+        text: "@sonnet: run it".into(),
         steer: false,
         context: None,
     })
@@ -3550,7 +3611,7 @@ async fn steer_to_needs_approval_member_arrives_once_after_its_turn_ends() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3581,7 +3642,7 @@ async fn steer_to_needs_approval_member_arrives_once_after_its_turn_ends() {
     assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 2);
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
-        vec![(vec!["sonnet-1".to_string()], None)]
+        vec![(vec!["sonnet".to_string()], None)]
     );
 }
 
@@ -3595,7 +3656,7 @@ async fn default_setting_holds_steer_broadcast_until_after_sender_turn() {
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1" steer="true">default held</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet" steer="true">default held</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -3610,7 +3671,7 @@ async fn default_setting_holds_steer_broadcast_until_after_sender_turn() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -3628,7 +3689,7 @@ async fn default_setting_holds_steer_broadcast_until_after_sender_turn() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3668,7 +3729,7 @@ async fn default_setting_holds_steer_broadcast_until_after_sender_turn() {
     );
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
-        vec![(vec!["sonnet-1".to_string()], None)]
+        vec![(vec!["sonnet".to_string()], None)]
     );
 }
 
@@ -3683,9 +3744,9 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
     claude.inner.set_replies(
         "claude-opus-4-6",
         vec![
-            r#"<broadcast to="@sonnet-1" steer="true">while off</broadcast>"#,
-            r#"<broadcast to="@sonnet-1" steer="true">while on</broadcast>"#,
-            r#"<broadcast to="@sonnet-1" steer="true">while off again</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">while off</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">while on</broadcast>"#,
+            r#"<broadcast to="@sonnet" steer="true">while off again</broadcast>"#,
         ],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
@@ -3701,7 +3762,7 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -3715,7 +3776,7 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: one".into(),
+        text: "@opus: one".into(),
         steer: false,
         context: None,
     })
@@ -3730,7 +3791,7 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: two".into(),
+        text: "@opus: two".into(),
         steer: false,
         context: None,
     })
@@ -3749,7 +3810,7 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
     h.tx.send(ManagerCmd::SetTeamSteer(false)).unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: three".into(),
+        text: "@opus: three".into(),
         steer: false,
         context: None,
     })
@@ -3777,12 +3838,12 @@ async fn toggling_team_steer_live_enables_and_disables_steering() {
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![
-            (vec!["sonnet-1".to_string()], None),
+            (vec!["sonnet".to_string()], None),
             (
-                vec!["sonnet-1".to_string()],
+                vec!["sonnet".to_string()],
                 Some(xade_core::Delivery::Steered)
             ),
-            (vec!["sonnet-1".to_string()], None),
+            (vec!["sonnet".to_string()], None),
         ]
     );
 }
@@ -3798,7 +3859,7 @@ async fn error_target_does_not_block_steering_a_streaming_target() {
     claude.inner.exit_after_text("claude-haiku-4-5");
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1, @haiku-1" steer="true">steer a skip b</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet, @haiku" steer="true">steer a skip b</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
@@ -3816,7 +3877,7 @@ async fn error_target_does_not_block_steering_a_streaming_target() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -3830,7 +3891,7 @@ async fn error_target_does_not_block_steering_a_streaming_target() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@haiku-1: crash".into(),
+        text: "@haiku: crash".into(),
         steer: false,
         context: None,
     })
@@ -3844,7 +3905,7 @@ async fn error_target_does_not_block_steering_a_streaming_target() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3859,7 +3920,7 @@ async fn error_target_does_not_block_steering_a_streaming_target() {
     assert_eq!(
         stored_broadcasts(&h, multi_id).await,
         vec![(
-            vec!["sonnet-1".to_string(), "haiku-1".to_string()],
+            vec!["sonnet".to_string(), "haiku".to_string()],
             Some(xade_core::Delivery::Steered)
         )]
     );
@@ -3923,7 +3984,7 @@ async fn a_broadcast_handoff_carries_the_turns_changed_files_digest() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -3935,7 +3996,7 @@ async fn a_broadcast_handoff_carries_the_turns_changed_files_digest() {
     }
     let prompt = &claude.inner.prompts_for("claude-sonnet-4-6")[0];
     assert!(
-        prompt.contains("[Changed in the workspace during @opus-1's turn: A turn.txt]"),
+        prompt.contains("[Changed in the workspace during @opus's turn: A turn.txt]"),
         "{prompt}"
     );
     let evs = h
@@ -3987,7 +4048,7 @@ async fn a_second_turn_without_edits_does_not_repeat_the_first_digest() {
     for (turn_text, want) in [("first", 1usize), ("second", 2usize)] {
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: format!("@opus-1: {turn_text}"),
+            text: format!("@opus: {turn_text}"),
             steer: false,
             context: None,
         })
@@ -4002,7 +4063,7 @@ async fn a_second_turn_without_edits_does_not_repeat_the_first_digest() {
         }
     }
     let prompts = claude.inner.prompts_for("claude-sonnet-4-6");
-    assert!(prompts[0].contains("[Changed in the workspace during @opus-1's turn: A turn.txt]"));
+    assert!(prompts[0].contains("[Changed in the workspace during @opus's turn: A turn.txt]"));
     assert!(prompts[1].contains("second turn"), "{}", prompts[1]);
     assert!(
         !prompts[1].contains("[Changed in the workspace during"),
@@ -4079,9 +4140,9 @@ async fn two_members_woken_together_share_a_snapshot_with_their_own_digests() {
     }
     opus_gate.notify_one();
     sonnet_gate.notify_one();
-    let opus_digest = "[Changed in the workspace during @opus-1's turn: A opus.txt, A sonnet.txt]";
+    let opus_digest = "[Changed in the workspace during @opus's turn: A opus.txt, A sonnet.txt]";
     let sonnet_digest =
-        "[Changed in the workspace during @sonnet-1's turn: A opus.txt, A sonnet.txt]";
+        "[Changed in the workspace during @sonnet's turn: A opus.txt, A sonnet.txt]";
     let start = std::time::Instant::now();
     loop {
         let seen = {
@@ -4134,6 +4195,8 @@ async fn a_digest_survives_a_stale_idle() {
             spec(ProviderId::Claude, "claude-sonnet-4-6"),
         ],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -4148,7 +4211,7 @@ async fn a_digest_survives_a_stale_idle() {
         .unwrap();
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: first".into(),
+        text: "@opus: first".into(),
         steer: false,
         context: None,
     })
@@ -4165,7 +4228,7 @@ async fn a_digest_survives_a_stale_idle() {
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: second".into(),
+        text: "@opus: second".into(),
         steer: true,
         context: None,
     })
@@ -4183,11 +4246,11 @@ async fn a_digest_survives_a_stale_idle() {
     assert_eq!(prompts.len(), 1, "the two held broadcasts did not coalesce");
     let prompt = &prompts[0];
     assert!(
-        prompt.contains("[Changed in the workspace during @opus-1's turn: A f00.txt"),
+        prompt.contains("[Changed in the workspace during @opus's turn: A f00.txt"),
         "first digest lost: {prompt}"
     );
     assert!(
-        prompt.contains("[Changed in the workspace during @opus-1's turn: A second.txt]"),
+        prompt.contains("[Changed in the workspace during @opus's turn: A second.txt]"),
         "second digest missing: {prompt}"
     );
     if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
@@ -4206,7 +4269,7 @@ async fn team_scratchpad_is_in_the_preamble_and_removed_on_delete_multi() {
     assert!(scratch.is_dir(), "team scratchpad was not created");
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -4250,6 +4313,8 @@ async fn create_one_member_on(
         title: "Refresh".into(),
         members: vec![spec(provider_id, "claude-opus-4-6")],
         team_id: None,
+
+        setup: None,
     })
     .unwrap();
     let evs = h
@@ -4278,7 +4343,7 @@ async fn send_and_idle(
 ) -> Vec<AppEvent> {
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: format!("@opus-1: {text}"),
+        text: format!("@opus: {text}"),
         steer: false,
         context: None,
     })
@@ -4334,7 +4399,7 @@ async fn high_context_fill_refreshes_lazily_and_deletes_the_old_session_after_fi
     claude.inner.set_gate("claude-opus-4-6", gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: second".into(),
+        text: "@opus: second".into(),
         steer: false,
         context: None,
     })
@@ -4641,7 +4706,7 @@ async fn an_import_before_the_refreshed_sessions_first_output_skips_the_old_one(
     claude.inner.set_gate("claude-opus-4-6", gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: second".into(),
+        text: "@opus: second".into(),
         steer: false,
         context: None,
     })
@@ -4711,7 +4776,7 @@ async fn stop_cancels_a_pending_refresh_without_delivering_the_prompt() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: second".into(),
+        text: "@opus: second".into(),
         steer: false,
         context: None,
     })
@@ -4798,7 +4863,7 @@ async fn close_and_delete_cancel_a_pending_refresh() {
         send_and_idle(&mut h, multi_id, sid, "first").await;
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "@opus-1: second".into(),
+            text: "@opus: second".into(),
             steer: false,
             context: None,
         })
@@ -4946,7 +5011,7 @@ async fn manual_steer_of_held_broadcast_reaches_streaming_target_with_setting_of
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1">held now</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet">held now</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -4961,7 +5026,7 @@ async fn manual_steer_of_held_broadcast_reaches_streaming_target_with_setting_of
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -4979,7 +5044,7 @@ async fn manual_steer_of_held_broadcast_reaches_streaming_target_with_setting_of
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5035,7 +5100,7 @@ async fn manual_steer_of_broadcast_queued_on_busy_target() {
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1">already queued</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet">already queued</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -5050,7 +5115,7 @@ async fn manual_steer_of_broadcast_queued_on_busy_target() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -5068,7 +5133,7 @@ async fn manual_steer_of_broadcast_queued_on_busy_target() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5147,7 +5212,7 @@ async fn manual_steer_of_whole_team_broadcast_with_streaming_idle_and_needs_appr
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: busy".into(),
+        text: "@sonnet: busy".into(),
         steer: false,
         context: None,
     })
@@ -5160,7 +5225,7 @@ async fn manual_steer_of_whole_team_broadcast_with_streaming_idle_and_needs_appr
     .await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@neon-1: ask".into(),
+        text: "@neon: ask".into(),
         steer: false,
         context: None,
     })
@@ -5177,7 +5242,7 @@ async fn manual_steer_of_whole_team_broadcast_with_streaming_idle_and_needs_appr
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5240,13 +5305,13 @@ async fn manual_steer_wakes_only_the_clicked_message_on_a_paused_team() {
     claude.inner.set_gate("claude-opus-4-6", opus_gate.clone());
     claude.inner.set_replies(
         "claude-haiku-4-5",
-        vec![r#"<broadcast to="@sonnet-1">hop one</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet">hop one</broadcast>"#],
     );
     claude.inner.set_blocks(
         "claude-opus-4-6",
         vec![vec![
-            r#"<broadcast to="@haiku-1">queued A</broadcast>"#,
-            r#"<broadcast to="@haiku-1">queued B</broadcast>"#,
+            r#"<broadcast to="@haiku">queued A</broadcast>"#,
+            r#"<broadcast to="@haiku">queued B</broadcast>"#,
         ]],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
@@ -5264,7 +5329,7 @@ async fn manual_steer_wakes_only_the_clicked_message_on_a_paused_team() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: sender".into(),
+        text: "@opus: sender".into(),
         steer: false,
         context: None,
     })
@@ -5272,7 +5337,7 @@ async fn manual_steer_wakes_only_the_clicked_message_on_a_paused_team() {
     wait_prompts(&claude, "claude-opus-4-6", 1).await;
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@haiku-1: trigger".into(),
+        text: "@haiku: trigger".into(),
         steer: false,
         context: None,
     })
@@ -5333,7 +5398,7 @@ async fn manual_steer_does_nothing_for_a_stopping_target() {
         .set_stop_gate("claude-sonnet-4-6", sonnet_stop.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1">after stop</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet">after stop</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -5348,7 +5413,7 @@ async fn manual_steer_does_nothing_for_a_stopping_target() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: stop me".into(),
+        text: "@sonnet: stop me".into(),
         steer: false,
         context: None,
     })
@@ -5370,7 +5435,7 @@ async fn manual_steer_does_nothing_for_a_stopping_target() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5426,7 +5491,7 @@ async fn double_clicking_a_waiting_message_delivers_it_once() {
         .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="@sonnet-1">once only</broadcast>"#],
+        vec![r#"<broadcast to="@sonnet">once only</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -5441,7 +5506,7 @@ async fn double_clicking_a_waiting_message_delivers_it_once() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -5458,7 +5523,7 @@ async fn double_clicking_a_waiting_message_delivers_it_once() {
         .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5501,7 +5566,7 @@ async fn self_only_broadcast_never_appears_as_pending() {
     let claude = SharedProvider::new(ProviderId::Claude);
     claude.inner.set_replies(
         "claude-opus-4-6",
-        vec![r#"<broadcast to="opus-1">note to self</broadcast>"#],
+        vec![r#"<broadcast to="opus">note to self</broadcast>"#],
     );
     let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
     let (multi_id, ids) = create_team_with_members(
@@ -5520,7 +5585,7 @@ async fn self_only_broadcast_never_appears_as_pending() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@opus-1: go".into(),
+        text: "@opus: go".into(),
         steer: false,
         context: None,
     })
@@ -5554,7 +5619,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
             .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
         claude.inner.set_replies(
             "claude-opus-4-6",
-            vec![r#"<broadcast to="@sonnet-1">normal later</broadcast>"#],
+            vec![r#"<broadcast to="@sonnet">normal later</broadcast>"#],
         );
         let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
         let (multi_id, ids) = create_team_with_members(
@@ -5568,7 +5633,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
         let sonnet_id = ids[1];
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "@sonnet-1: long task".into(),
+            text: "@sonnet: long task".into(),
             steer: false,
             context: None,
         })
@@ -5585,7 +5650,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
             .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "@opus-1: go".into(),
+            text: "@opus: go".into(),
             steer: false,
             context: None,
         })
@@ -5621,7 +5686,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
             .set_gate("claude-sonnet-4-6", sonnet_gate.clone());
         claude.inner.set_replies(
             "claude-opus-4-6",
-            vec![r#"<broadcast to="@sonnet-1">to stop</broadcast>"#],
+            vec![r#"<broadcast to="@sonnet">to stop</broadcast>"#],
         );
         let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
         let (multi_id, ids) = create_team_with_members(
@@ -5635,7 +5700,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
         let (opus_id, sonnet_id) = (ids[0], ids[1]);
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "@sonnet-1: long task".into(),
+            text: "@sonnet: long task".into(),
             steer: false,
             context: None,
         })
@@ -5652,7 +5717,7 @@ async fn pending_messages_clear_on_delivery_stop_stop_all_and_reopen() {
             .set_after_text_gate("claude-opus-4-6", opus_gate.clone());
         h.tx.send(ManagerCmd::SendMulti {
             multi_id,
-            text: "@opus-1: go".into(),
+            text: "@opus: go".into(),
             steer: false,
             context: None,
         })
@@ -5744,7 +5809,7 @@ async fn manual_steer_of_queued_user_prompt_marks_delivery_steered() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: long task".into(),
+        text: "@sonnet: long task".into(),
         steer: false,
         context: None,
     })
@@ -5758,7 +5823,7 @@ async fn manual_steer_of_queued_user_prompt_marks_delivery_steered() {
 
     h.tx.send(ManagerCmd::SendMulti {
         multi_id,
-        text: "@sonnet-1: queued user message".into(),
+        text: "@sonnet: queued user message".into(),
         steer: false,
         context: None,
     })
@@ -5797,4 +5862,4006 @@ async fn manual_steer_of_queued_user_prompt_marks_delivery_steered() {
         .unwrap()
         .remove("claude-sonnet-4-6");
     sonnet_gate.notify_one();
+}
+
+fn spec_with_role(model: &str, role: &str) -> MultiMemberSpec {
+    let mut s = spec(ProviderId::Claude, model);
+    s.role = role.into();
+    s
+}
+
+async fn stored_broadcasts_with_requested(
+    h: &common::Harness,
+    multi_id: xade_core::MultiSessionId,
+) -> Vec<(Vec<String>, Vec<String>)> {
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    loaded
+        .team_messages
+        .iter()
+        .filter_map(|m| match &m.kind {
+            TeamMessageKind::Broadcast {
+                targets, requested, ..
+            } => Some((targets.clone(), requested.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn wait_completed_turns_for(h: &mut common::Harness, sid: xade_core::SessionId, n: usize) {
+    for _ in 0..n {
+        h.until(5, |e| {
+            e.session_id == Some(sid)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn member_names_peer_reroutes_to_lead_with_forward_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["lead reply"]);
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec![r##"<broadcast to="@haiku">for haiku</broadcast>"##],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+            spec_with_role("claude-haiku-4-5", "Reviewer"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let sonnet = wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    assert!(sonnet[0].contains("[Team Roles]"), "{}", sonnet[0]);
+    assert!(
+        sonnet[0].contains("2. This team has a Lead: @opus."),
+        "{}",
+        sonnet[0]
+    );
+    let lead = wait_prompts(&claude, "claude-opus-4-6", 1).await;
+    assert!(
+        lead[0].contains(
+            "normal text is for the user only; message teammates by name with <broadcast to=\"@handle\">...</broadcast>"
+        ),
+        "{}",
+        lead[0]
+    );
+    assert!(
+        lead[0].contains(
+            "Message from @sonnet (written for @haiku, sent to you as Lead; forward it if needed):\nfor haiku"
+        ),
+        "{}",
+        lead[0]
+    );
+    assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
+    assert_eq!(
+        stored_broadcasts_with_requested(&h, multi_id).await,
+        vec![(vec!["opus".to_string()], vec!["haiku".to_string()])]
+    );
+}
+
+#[tokio::test]
+async fn member_names_nobody_still_reaches_only_the_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec!["<broadcast>no one named</broadcast>"],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+            spec_with_role("claude-haiku-4-5", "Reviewer"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let lead = wait_prompts(&claude, "claude-opus-4-6", 1).await;
+    assert!(
+        lead[0].contains("Direct message from @sonnet (only you see this):\nno one named"),
+        "{}",
+        lead[0]
+    );
+    assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
+    assert_eq!(
+        stored_broadcasts_with_requested(&h, multi_id).await,
+        vec![(vec!["opus".to_string()], Vec::new())]
+    );
+}
+
+#[tokio::test]
+async fn lead_names_one_then_two_teammates() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            r##"<broadcast to="@sonnet">one</broadcast>"##,
+            r##"<broadcast to="@haiku, @sonnet">two</broadcast>"##,
+        ],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+            spec_with_role("claude-haiku-4-5", "Reviewer"),
+        ],
+    )
+    .await;
+    let opus_id = ids[0];
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let sonnet = wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    assert!(sonnet[0].contains("one"), "{}", sonnet[0]);
+    assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
+    wait_completed_turns_for(&mut h, opus_id, 1).await;
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let sonnet = wait_prompts(&claude, "claude-sonnet-4-6", 2).await;
+    assert!(sonnet[1].contains("two"), "{}", sonnet[1]);
+    let haiku = wait_prompts(&claude, "claude-haiku-4-5", 1).await;
+    assert!(haiku[0].contains("two"), "{}", haiku[0]);
+    assert_eq!(
+        stored_broadcasts_with_requested(&h, multi_id).await,
+        vec![
+            (vec!["sonnet".to_string()], Vec::new()),
+            (vec!["haiku".to_string(), "sonnet".to_string()], Vec::new()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn lead_names_nobody_gets_one_notice_until_next_user_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec![
+            "<broadcast>oops</broadcast>",
+            "<broadcast>oops again</broadcast>",
+            "<broadcast>oops after user</broadcast>",
+        ],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+        ],
+    )
+    .await;
+    let opus_id = ids[0];
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_completed_turns_for(&mut h, opus_id, 2).await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    assert!(
+        prompts[1].contains(
+            "Note from Xade Code:\nYour message was not delivered: it named no teammate. Send it again with <broadcast to=\"@handle\">...</broadcast>. Teammates: @sonnet."
+        ),
+        "{}",
+        prompts[1]
+    );
+    // The notice turn's repeated mistake did not queue a second notice.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 2);
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+
+    // A user message allows a fresh notice.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let prompts = wait_prompts(&claude, "claude-opus-4-6", 4).await;
+    assert!(
+        prompts[3].contains("Your message was not delivered: it named no teammate."),
+        "{}",
+        prompts[3]
+    );
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+}
+
+#[tokio::test]
+async fn lead_only_team_notice_has_no_teammate_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<broadcast>oops</broadcast>"]);
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) =
+        create_team_with_members(&mut h, vec![spec_with_role("claude-opus-4-6", "Lead")]).await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_completed_turns_for(&mut h, ids[0], 2).await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains(
+            "Note from Xade Code:\nYour message was not delivered: this team has no other members."
+        ),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("Teammates:"));
+    assert!(!prompts[1].contains("Send it again"));
+}
+
+#[tokio::test]
+async fn rerouted_message_never_steers_the_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let opus_gate = Arc::new(Notify::new());
+    claude.inner.set_gate("claude-opus-4-6", opus_gate.clone());
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec![r##"<broadcast to="@haiku" steer="true">reroute</broadcast>"##],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    h.tx.send(ManagerCmd::SetTeamSteer(true)).unwrap();
+    let (multi_id, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+            spec_with_role("claude-haiku-4-5", "Reviewer"),
+        ],
+    )
+    .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: work".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    wait_prompts(&claude, "claude-opus-4-6", 1).await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "reroute").await;
+    wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    assert_eq!(stored_delivery(&h, multi_id, message.id).await, None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 1);
+    assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
+
+    claude.inner.gates.lock().unwrap().remove("claude-opus-4-6");
+    opus_gate.notify_one();
+    let lead = wait_prompts(&claude, "claude-opus-4-6", 2).await;
+    assert!(
+        lead[1].contains(
+            "Message from @sonnet (written for @haiku, sent to you as Lead; forward it if needed):\nreroute"
+        ),
+        "{}",
+        lead[1]
+    );
+    assert!(claude.inner.prompts_for("claude-haiku-4-5").is_empty());
+}
+
+#[tokio::test]
+async fn lead_in_error_waits_for_its_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.exit_after_text("claude-opus-4-6");
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec!["<broadcast>report to lead</broadcast>"],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+        ],
+    )
+    .await;
+    let opus_id = ids[0];
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: fail".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 1);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: report".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "report to lead").await;
+    pending_until(&mut h, message.id, true).await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 1);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: wake".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let lead = wait_prompts(&claude, "claude-opus-4-6", 3).await;
+    assert!(lead[1].contains("wake"), "{}", lead[1]);
+    assert!(lead[2].contains("report to lead"), "{}", lead[2]);
+    pending_until(&mut h, message.id, false).await;
+}
+
+#[tokio::test]
+async fn reviving_an_error_member_is_lead_only() {
+    // Without a Lead, a failed member stays refused exactly as before.
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.exit_after_text("claude-sonnet-4-6");
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let sonnet_id = ids[1];
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: fail".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(sonnet_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: wake".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(sonnet_id) && matches!(e.kind, AppEventKind::Error(_))
+        })
+        .await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::Error(message) if message == "member session is not running"
+        )),
+        "{evs:?}"
+    );
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+
+    // With a Lead, a failed Builder is still refused and not revived.
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.exit_after_text("claude-sonnet-4-6");
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+        ],
+    )
+    .await;
+    let builder_id = ids[1];
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: fail".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(builder_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: wake".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id) && matches!(e.kind, AppEventKind::Error(_))
+        })
+        .await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::Error(message) if message == "member session is not running"
+        )),
+        "{evs:?}"
+    );
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+}
+
+#[tokio::test]
+async fn steering_a_held_broadcast_for_an_error_lead_keeps_it_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.exit_after_text("claude-opus-4-6");
+    let sonnet_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", sonnet_gate.clone());
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec!["<broadcast>report for lead</broadcast>"],
+    );
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+    let (multi_id, ids) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec_with_role("claude-sonnet-4-6", "Builder"),
+        ],
+    )
+    .await;
+    let (opus_id, _sonnet_id) = (ids[0], ids[1]);
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: fail".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(opus_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: report".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let message = next_team_message(&mut h, "report for lead").await;
+    pending_until(&mut h, message.id, true).await;
+    h.tx.send(ManagerCmd::SteerTeamMessage {
+        multi_id,
+        message_id: message.id,
+    })
+    .unwrap();
+    // Steering to a failed Lead queues it there without waking it and keeps it pending.
+    h.tx.send(ManagerCmd::RenameMulti {
+        multi_id,
+        title: "Still waiting".into(),
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiRenamed { .. }))
+        .await;
+    assert!(
+        !evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::MultiPendingMessages { ids, .. } if !ids.contains(&message.id)
+        )),
+        "{evs:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 1);
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@opus: wake".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let lead = wait_prompts(&claude, "claude-opus-4-6", 3).await;
+    assert!(lead[1].contains("wake"), "{}", lead[1]);
+    assert!(lead[2].contains("report for lead"), "{}", lead[2]);
+    pending_until(&mut h, message.id, false).await;
+
+    claude
+        .inner
+        .after_text_gates
+        .lock()
+        .unwrap()
+        .remove("claude-sonnet-4-6");
+    sonnet_gate.notify_one();
+}
+
+#[tokio::test]
+async fn revived_lead_gets_seeded_history_when_not_first_member() {
+    use xade_core::{Role, SessionId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.fail_spawn_once("claude-sonnet-4-6");
+    let mut h = common::start(dir.path(), Arc::new(claude.clone())).await;
+
+    let source_id = SessionId::new();
+    let earlier = time::OffsetDateTime::now_utc() - time::Duration::seconds(30);
+    let source_session = xade_core::Session {
+        id: source_id,
+        workspace_id: h.workspace_id,
+        provider_id: ProviderId::Claude,
+        provider_session_id: Some("psid-orig".into()),
+        origin: xade_core::SessionOrigin::Xade,
+        title: "Solo".into(),
+        preview_snippet: "Plan A".into(),
+        model_id: "claude-opus-4-6".into(),
+        effort: Effort::Default,
+        sent_model_id: "claude-opus-4-6".into(),
+        sent_effort: Effort::Default,
+        auto_mode: false,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
+        usage: xade_core::UsageTotals::default(),
+        created_at: earlier,
+        updated_at: earlier,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
+    };
+    let mk = |seq: i64, role: Role, text: &str| xade_core::Message {
+        id: uuid::Uuid::new_v4(),
+        session_id: source_id,
+        seq,
+        role,
+        content_text: text.into(),
+        thinking_text: None,
+        tool_name: None,
+        tool_use_id: None,
+        tool_payload_json: None,
+        is_error: false,
+        created_at: earlier + time::Duration::seconds(seq),
+        provider_id: None,
+        sender_handle: None,
+        starts_turn: false,
+    };
+    h.writer
+        .send(xade_store::WriteOp::InsertSessionWithMessages {
+            session: source_session,
+            messages: vec![
+                mk(1, Role::User, "design the cache"),
+                mk(2, Role::Assistant, "Plan A"),
+            ],
+        })
+        .unwrap();
+    h.writer.flush().unwrap();
+
+    h.tx.send(ManagerCmd::PromoteToMulti {
+        source_session_id: source_id,
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Solo".into(),
+        members: vec![
+            spec_with_role("claude-opus-4-6", "Builder"),
+            spec_with_role("claude-sonnet-4-6", "Lead"),
+        ],
+        team_id: None,
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiPromoted { .. }))
+        .await;
+    let (multi_id, lead_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiPromoted { multi, members, .. } => Some((multi.id, members[1].0.id)),
+            _ => None,
+        })
+        .unwrap();
+
+    // The Lead is the second member and its first spawn fails before a provider session exists.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: first try".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(lead_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+    })
+    .await;
+    assert!(claude.inner.prompts_for("claude-sonnet-4-6").is_empty());
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@sonnet: wake".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let prompts = wait_prompts(&claude, "claude-sonnet-4-6", 1).await;
+    let prompt = &prompts[0];
+    assert!(prompt.contains("[@opus] Plan A"), "{prompt}");
+    assert!(prompt.contains("design the cache"), "{prompt}");
+    assert!(prompt.contains("wake"), "{prompt}");
+}
+
+#[tokio::test]
+async fn one_off_chat_resolves_style_from_its_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let mut h = common::start(dir.path(), Arc::new(claude)).await;
+    let (lead_multi, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec_with_role("claude-opus-4-6", "Lead"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    let (plain_multi, _) = create_team_with_members(
+        &mut h,
+        vec![
+            spec(ProviderId::Claude, "claude-opus-4-6"),
+            spec(ProviderId::Claude, "claude-sonnet-4-6"),
+        ],
+    )
+    .await;
+    xade_runtime::flush(&h.writer).await;
+    assert_eq!(
+        h.reader
+            .load_multi_session(lead_multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::LeadDirects)
+    );
+    assert_eq!(
+        h.reader
+            .load_multi_session(plain_multi)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        None
+    );
+}
+
+// ---- Builder worktrees (Phase 3, Step 3) -----------------------------------------------
+
+fn named_spec(name: &str, role: &str, model: &str) -> MultiMemberSpec {
+    let mut s = spec(ProviderId::Claude, model);
+    s.name = name.into();
+    s.role = role.into();
+    s
+}
+
+fn saved_worktree_team(memory: &Path, flag: bool) -> xade_core::TeamId {
+    saved_styled_team(memory, None, flag)
+}
+
+async fn created_team_members(
+    h: &mut common::Harness,
+    multi_id: xade_core::MultiSessionId,
+) -> Vec<xade_core::Session> {
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    loaded.members.into_iter().map(|(s, _)| s).collect()
+}
+
+async fn wait_until_gone(path: &Path) {
+    let start = std::time::Instant::now();
+    while path.exists() {
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "{} was not removed",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn saved_styled_team(memory: &Path, style: Option<TeamStyle>, flag: bool) -> xade_core::TeamId {
+    let team = xade_core::SavedTeam {
+        id: xade_core::TeamId::new(),
+        name: format!("Worktrees {}", uuid::Uuid::new_v4()),
+        members: vec![xade_core::SavedTeamMember {
+            provider_id: ProviderId::Claude,
+            model_id: "claude-opus-4-6".into(),
+            effort: Effort::Default,
+            name: "lead".into(),
+            lead: false,
+            role: "Lead".into(),
+        }],
+        style,
+        builders_use_worktrees: flag,
+        bare_handles: true,
+    };
+    xade_runtime::TeamStore::beside(memory.to_path_buf())
+        .save(&team)
+        .unwrap()
+        .id
+}
+
+async fn insert_solo_session(h: &mut common::Harness, model: &str) -> xade_core::SessionId {
+    let source_id = xade_core::SessionId::new();
+    let now = time::OffsetDateTime::now_utc();
+    let source = xade_core::Session {
+        id: source_id,
+        workspace_id: h.workspace_id,
+        provider_id: ProviderId::Claude,
+        provider_session_id: None,
+        origin: xade_core::SessionOrigin::Xade,
+        title: "Solo".into(),
+        preview_snippet: String::new(),
+        model_id: model.into(),
+        effort: Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: Effort::Default,
+        auto_mode: true,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
+        usage: UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
+    };
+    h.writer
+        .send(xade_store::WriteOp::InsertSessionWithMessages {
+            session: source,
+            messages: Vec::new(),
+        })
+        .unwrap();
+    xade_runtime::flush(&h.writer).await;
+    source_id
+}
+
+fn created_members(events: &[AppEvent]) -> (xade_core::MultiSession, Vec<xade_core::Session>) {
+    events
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.clone(), members.clone())),
+            _ => None,
+        })
+        .expect("MultiCreated event")
+}
+
+#[tokio::test]
+async fn create_multi_with_setup_applies_style_and_creates_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h = common::start_with_memory(dir.path(), vec![Arc::new(claude)], memory).await;
+    git_repo(&h.cwd);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Setup".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+        setup: Some(xade_core::TeamSetup {
+            style: Some(TeamStyle::OpenDiscussion),
+            builders_use_worktrees: true,
+            instructions: None,
+        }),
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi, members) = created_members(&evs);
+    let multi_id = multi.id;
+    let builder = members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap();
+    let path = builder.worktree_path.clone().expect("builder worktree");
+    assert!(path.is_dir());
+    let short: String = multi_id.0.to_string().chars().take(8).collect();
+    assert_eq!(
+        path,
+        dir.path().join("worktrees").join(short).join("builder-1")
+    );
+    assert!(members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("lead"))
+        .unwrap()
+        .worktree_path
+        .is_none());
+
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::OpenDiscussion));
+    let stored = created_team_members(&mut h, multi_id).await;
+    assert!(stored
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap()
+        .worktree_path
+        .is_some());
+}
+
+#[tokio::test]
+async fn promote_to_multi_with_setup_applies_style_and_creates_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h = common::start_with_memory(dir.path(), vec![Arc::new(claude)], memory).await;
+    git_repo(&h.cwd);
+    let source_id = insert_solo_session(&mut h, "claude-opus-4-6").await;
+    h.tx.send(ManagerCmd::PromoteToMulti {
+        source_session_id: source_id,
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Promoted".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+        setup: Some(xade_core::TeamSetup {
+            style: Some(TeamStyle::PlanTogetherFirst),
+            builders_use_worktrees: true,
+            instructions: None,
+        }),
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiPromoted { .. }))
+        .await;
+    let (multi_id, members) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiPromoted { multi, members, .. } => Some((
+                multi.id,
+                members.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    let builder = members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap();
+    let path = builder.worktree_path.clone().expect("builder worktree");
+    assert!(path.is_dir());
+    let short: String = multi_id.0.to_string().chars().take(8).collect();
+    assert_eq!(
+        path,
+        dir.path().join("worktrees").join(short).join("builder-1")
+    );
+    assert!(members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("lead"))
+        .unwrap()
+        .worktree_path
+        .is_none());
+
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(multi_id).await.unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::PlanTogetherFirst));
+    let stored = created_team_members(&mut h, multi_id).await;
+    assert!(stored
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap()
+        .worktree_path
+        .is_some());
+}
+
+#[tokio::test]
+async fn setup_overrides_a_saved_teams_style_and_worktree_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-opus-4-6", vec!["ok"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+
+    // Saved team asks for open discussion and worktrees; setup turns both off.
+    let saved = saved_styled_team(&memory, Some(TeamStyle::OpenDiscussion), true);
+    xade_runtime::TeamStore::beside(memory.clone())
+        .write_instructions(saved, "Always use tabs.", None)
+        .unwrap();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Off".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(saved),
+        setup: Some(xade_core::TeamSetup {
+            style: Some(TeamStyle::LeadDirects),
+            builders_use_worktrees: false,
+            instructions: None,
+        }),
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (off_multi, off_members) = created_members(&evs);
+    assert_eq!(off_multi.team_id, Some(saved));
+    assert!(off_members.iter().all(|s| s.worktree_path.is_none()));
+    assert!(!dir.path().join("worktrees").exists());
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(off_multi.id).await.unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::LeadDirects));
+    assert_eq!(loaded.multi.team_id, Some(saved));
+
+    // The saved team link stays, so its instructions still reach the members.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id: off_multi.id,
+        text: "@lead: hello".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let lead_id = off_members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("lead"))
+        .unwrap()
+        .id;
+    h.until(10, |e| {
+        e.session_id == Some(lead_id)
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert!(prompts[0].contains("Always use tabs."), "{}", prompts[0]);
+
+    // Saved team asks for neither; setup turns both on.
+    let saved = saved_styled_team(&memory, None, false);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "On".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(saved),
+        setup: Some(xade_core::TeamSetup {
+            style: Some(TeamStyle::OpenDiscussion),
+            builders_use_worktrees: true,
+            instructions: None,
+        }),
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (on_multi, on_members) = created_members(&evs);
+    assert_eq!(on_multi.team_id, Some(saved));
+    let builder = on_members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap();
+    assert!(builder.worktree_path.as_ref().is_some_and(|p| p.is_dir()));
+    xade_runtime::flush(&h.writer).await;
+    let loaded = h.reader.load_multi_session(on_multi.id).await.unwrap();
+    assert_eq!(loaded.multi.style, Some(TeamStyle::OpenDiscussion));
+    assert_eq!(loaded.multi.team_id, Some(saved));
+}
+
+#[tokio::test]
+async fn setup_none_preserves_saved_team_and_default_behavior() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h = common::start_with_memory(dir.path(), vec![Arc::new(claude)], memory.clone()).await;
+    git_repo(&h.cwd);
+
+    // One-off chat with no setup: style comes from its roles and no worktrees are made.
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Default".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: None,
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (default_multi, default_members) = created_members(&evs);
+    assert!(default_members.iter().all(|s| s.worktree_path.is_none()));
+    assert!(!dir.path().join("worktrees").exists());
+    xade_runtime::flush(&h.writer).await;
+    assert_eq!(
+        h.reader
+            .load_multi_session(default_multi.id)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::LeadDirects)
+    );
+
+    // Saved team with no setup: its style and worktree flag apply.
+    let saved = saved_styled_team(&memory, Some(TeamStyle::PlanTogetherFirst), true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Saved".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(saved),
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (saved_multi, saved_members) = created_members(&evs);
+    let builder = saved_members
+        .iter()
+        .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap();
+    assert!(builder.worktree_path.as_ref().is_some_and(|p| p.is_dir()));
+    xade_runtime::flush(&h.writer).await;
+    assert_eq!(
+        h.reader
+            .load_multi_session(saved_multi.id)
+            .await
+            .unwrap()
+            .multi
+            .style,
+        Some(TeamStyle::PlanTogetherFirst)
+    );
+}
+
+#[tokio::test]
+async fn flag_off_keeps_builders_in_the_main_folder_and_phase_two_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["done"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, false);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Off".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap()
+                    .id,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    let members = created_team_members(&mut h, multi_id).await;
+    assert!(members.iter().all(|m| m.worktree_path.is_none()));
+    assert!(!dir.path().join("worktrees").exists());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let spawns = claude.inner.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].cwd, h.cwd);
+    let prompt = &claude.inner.prompts_for("claude-sonnet-4-6")[0];
+    assert!(prompt.contains("All teammates share the same working directory"));
+    assert!(!prompt.contains("git worktree"));
+}
+
+#[tokio::test]
+async fn builders_spawn_in_their_worktree_others_in_main_and_builder_memory_stays_in_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies(
+        "claude-sonnet-4-6",
+        vec![
+            "<memory key=\"builder-note\" scope=\"workspace\" mode=\"save\">from the worktree</memory>done",
+        ],
+    );
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["lead done"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "On".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, lead_id, builder_id, worktree_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                let lead = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("lead"))
+                    .unwrap();
+                let builder = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap();
+                Some((
+                    multi.id,
+                    lead.id,
+                    builder.id,
+                    builder.worktree_path.clone().expect("builder worktree"),
+                ))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let short: String = multi_id.0.to_string().chars().take(8).collect();
+    assert_eq!(
+        worktree_path,
+        dir.path().join("worktrees").join(short).join("builder-1")
+    );
+    assert!(worktree_path.is_dir());
+    let members = created_team_members(&mut h, multi_id).await;
+    assert!(members
+        .iter()
+        .find(|m| m.agent_handle.as_deref() == Some("builder-1"))
+        .unwrap()
+        .worktree_path
+        .is_some());
+    assert!(members
+        .iter()
+        .find(|m| m.agent_handle.as_deref() == Some("lead"))
+        .unwrap()
+        .worktree_path
+        .is_none());
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let builder_prompt = claude.inner.prompts_for("claude-sonnet-4-6")[0].clone();
+    assert!(builder_prompt.contains(&format!(
+        "You work in your own copy of the project: {}.",
+        worktree_path.display()
+    )));
+    assert!(builder_prompt.contains(&format!(
+        "Each Builder works in its own copy of the project (a git worktree): @builder-1 in {}.",
+        worktree_path.display()
+    )));
+    assert!(builder_prompt.contains(
+        "Only the Lead lands: after a Builder reports, @lead checks its work and writes <land>@builder-1</land>."
+    ));
+    assert!(builder_prompt.contains(
+        "Each Builder has its own copy of the project: finish your task there and report; do not edit the main folder."
+    ));
+    assert!(!builder_prompt.contains("All teammates share the same working directory"));
+    {
+        let spawns = claude.inner.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].cwd, worktree_path);
+    }
+    // The workspace memory file is the main folder's, not a worktree one.
+    let workspace_file = xade_core::memory::workspace_memory_filename(&h.cwd, h.workspace_id);
+    let contents = std::fs::read_to_string(memory.join(&workspace_file)).unwrap();
+    assert!(contents.contains("from the worktree"), "{contents}");
+    let suffix = xade_core::memory::workspace_memory_suffix(h.workspace_id);
+    let entries: Vec<_> = std::fs::read_dir(&memory).unwrap().flatten().collect();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+            .count(),
+        1,
+        "memory split into two workspace files"
+    );
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(lead_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    {
+        let spawns = claude.inner.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 2);
+        assert_eq!(spawns[1].cwd, h.cwd);
+    }
+    let lead_prompt = claude.inner.prompts_for("claude-opus-4-6")[0].clone();
+    assert!(lead_prompt.contains(
+        "Only the Lead lands: after a Builder reports, @lead checks its work and writes <land>@builder-1</land>."
+    ));
+    assert!(lead_prompt.contains(
+        "Each Builder has its own copy of the project: finish your task there and report; do not edit the main folder."
+    ));
+    assert!(!lead_prompt.contains("All teammates share the same working directory"));
+}
+
+#[tokio::test]
+async fn two_builders_woken_together_report_only_their_own_worktree_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["<broadcast>from b1</broadcast>"]);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<broadcast>from b2</broadcast>"]);
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("b1-turn.txt"), "one\n").unwrap();
+    });
+    claude.inner.on_next_turn("claude-opus-4-6", |cwd| {
+        std::fs::write(cwd.join("b2-turn.txt"), "two\n").unwrap();
+    });
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Two".into(),
+        members: vec![
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+            named_spec("builder-2", "Builder", "claude-opus-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, b1_id, b1_path, b2_id, b2_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                let b1 = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap();
+                let b2 = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-2"))
+                    .unwrap();
+                Some((
+                    multi.id,
+                    b1.id,
+                    b1.worktree_path.clone().unwrap(),
+                    b2.id,
+                    b2.worktree_path.clone().unwrap(),
+                ))
+            }
+            _ => None,
+        })
+        .unwrap();
+    // Each worktree starts with a different file before the turn: a snapshot taken in the
+    // other Builder's folder would report it as deleted.
+    std::fs::write(b1_path.join("only-b1.txt"), "only b1\n").unwrap();
+    std::fs::write(b2_path.join("only-b2.txt"), "only b2\n").unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let mut files: HashMap<xade_core::SessionId, Vec<String>> = HashMap::new();
+    let start = std::time::Instant::now();
+    while files.len() < 2 {
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "missing TurnFiles events: {files:?}"
+        );
+        let ev = h
+            .until(5, |e| matches!(e.kind, AppEventKind::TurnFiles(_)))
+            .await
+            .pop()
+            .unwrap();
+        if let (Some(sid), AppEventKind::TurnFiles(changes)) = (ev.session_id, ev.kind) {
+            if !changes.files.is_empty() {
+                files.insert(
+                    sid,
+                    changes
+                        .files
+                        .iter()
+                        .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                        .collect(),
+                );
+            }
+        }
+    }
+    let b1_files = &files[&b1_id];
+    let b2_files = &files[&b2_id];
+    assert_eq!(b1_files.len(), 1, "{b1_files:?}");
+    assert!(b1_files[0].ends_with("b1-turn.txt"), "{b1_files:?}");
+    assert_eq!(b2_files.len(), 1, "{b2_files:?}");
+    assert!(b2_files[0].ends_with("b2-turn.txt"), "{b2_files:?}");
+
+    // Each Builder's digest names its own worktree and paths relative to its folder.
+    let start = std::time::Instant::now();
+    loop {
+        let b1_prompts = claude.inner.prompts_for("claude-sonnet-4-6");
+        let b2_prompts = claude.inner.prompts_for("claude-opus-4-6");
+        let b1_sees_b2 = b1_prompts.iter().any(|p| {
+            p.contains(
+                "[Changed in @builder-2's worktree, not in the main folder yet: A b2-turn.txt]",
+            )
+        });
+        let b2_sees_b1 = b2_prompts.iter().any(|p| {
+            p.contains(
+                "[Changed in @builder-1's worktree, not in the main folder yet: A b1-turn.txt]",
+            )
+        });
+        if b1_sees_b2 && b2_sees_b1 {
+            break;
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "missing worktree digest: b1={b1_prompts:?} b2={b2_prompts:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if let Some(base) = xade_runtime::private_temp_dir("xade-team") {
+        let _ = std::fs::remove_dir_all(base.join(multi_id.0.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn a_non_git_folder_warns_once_and_builders_share_the_main_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["done"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Plain".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let warnings: Vec<&String> = evs
+        .iter()
+        .filter_map(|e| match &e.kind {
+            AppEventKind::Error(msg) => Some(msg),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("Builder worktrees were not created"),
+        "{warnings:?}"
+    );
+    assert!(warnings[0].contains("not a git repository"), "{warnings:?}");
+    let (multi_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap()
+                    .id,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    let members = created_team_members(&mut h, multi_id).await;
+    assert!(members.iter().all(|m| m.worktree_path.is_none()));
+    assert!(!dir.path().join("worktrees").exists());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let spawns = claude.inner.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].cwd, h.cwd);
+    let prompt = &claude.inner.prompts_for("claude-sonnet-4-6")[0];
+    assert!(prompt.contains("All teammates share the same working directory"));
+    assert!(!prompt.contains("git worktree"));
+}
+
+#[tokio::test]
+async fn close_and_reopen_reuses_the_same_worktree_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["one", "two"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Reopen".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    std::fs::write(path.join("keep.txt"), "kept\n").unwrap();
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+        .await;
+    assert!(path.is_dir(), "closing kept the worktree");
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
+        .await;
+    let opened_path = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiOpened { members, .. } => {
+                Some(members[0].0.worktree_path.clone().unwrap())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(opened_path, path);
+    assert!(
+        path.join("keep.txt").is_file(),
+        "reopen kept unlanded files"
+    );
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let spawns = claude.inner.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].cwd, path);
+}
+
+#[tokio::test]
+async fn reopening_recreates_a_missing_worktree_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["ok"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Missing".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+        .await;
+    std::fs::remove_dir_all(&path).unwrap();
+    assert!(!path.exists());
+    // Closed while git still works: it does not open on its own.
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !path.join(".git").exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut quiet = Vec::new();
+    while let Ok(event) = h.rx.try_recv() {
+        quiet.push(event);
+    }
+    assert!(
+        !quiet
+            .iter()
+            .any(|e| matches!(e.kind, AppEventKind::MultiOpened { .. })),
+        "a closed chat opened: {quiet:?}"
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+    // Opened twice and deleted while git still works: it opens once and is not deleted.
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
+        .await;
+    for e in &evs {
+        assert!(
+            !matches!(&e.kind, AppEventKind::Status(SessionStatus::Error(_))),
+            "recreation should succeed: {evs:?}"
+        );
+    }
+    assert!(path.is_dir(), "recreated worktree folder");
+    assert!(
+        evs.iter()
+            .any(|e| matches!(&e.kind, AppEventKind::Error(m) if m.contains("still opening"))),
+        "{evs:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = h.rx.try_recv() {
+        assert!(
+            !matches!(event.kind, AppEventKind::MultiOpened { .. }),
+            "opened twice"
+        );
+    }
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let spawns = claude.inner.spawns.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].cwd, path);
+}
+
+#[tokio::test]
+async fn reopening_puts_a_member_in_error_when_its_worktree_cannot_be_recreated() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["ok"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Broken".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+        .await;
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::remove_dir_all(h.cwd.join(".git")).unwrap();
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    let evs = h
+        .until(10, |e| {
+            matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+        })
+        .await;
+    let status = evs
+        .iter()
+        .find_map(|e| match (&e.kind, e.session_id) {
+            (AppEventKind::Status(SessionStatus::Error(msg)), Some(sid)) if sid == builder_id => {
+                Some(msg.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        status.contains("Could not recreate the Builder's worktree"),
+        "{status}"
+    );
+    assert!(
+        !path.exists(),
+        "never silently fell back to the main folder"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_team_keeps_unlanded_worktrees_and_removes_clean_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Delete".into(),
+        members: vec![
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+            named_spec("builder-2", "Builder", "claude-opus-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, b1_path, b2_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].worktree_path.clone().unwrap(),
+                members[1].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    std::fs::write(b1_path.join("unlanded.txt"), "keep me\n").unwrap();
+    h.tx.send(ManagerCmd::DeleteMulti { multi_id }).unwrap();
+    let seen = h
+        .until(5, |e| matches!(e.kind, AppEventKind::MultiDeleted { .. }))
+        .await;
+    wait_until_gone(&b2_path).await;
+    assert!(b1_path.is_dir(), "unlanded worktree was removed");
+    assert!(b1_path.join("unlanded.txt").is_file());
+    let mut warning = seen.iter().find_map(|e| match &e.kind {
+        AppEventKind::Error(msg) if msg.contains("Kept the Builder's worktree") => {
+            Some(msg.clone())
+        }
+        _ => None,
+    });
+    if warning.is_none() {
+        let evs = h
+            .until(5, |e| {
+                matches!(&e.kind, AppEventKind::Error(msg) if msg.contains("Kept the Builder's worktree"))
+            })
+            .await;
+        warning = evs.into_iter().find_map(|e| match e.kind {
+            AppEventKind::Error(msg) => Some(msg),
+            _ => None,
+        });
+    }
+    let warning = warning.unwrap();
+    assert!(
+        warning.contains(&b1_path.display().to_string()),
+        "{warning}"
+    );
+}
+
+#[tokio::test]
+async fn promoting_with_a_worktree_team_creates_builder_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-opus-4-6", vec!["ok"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    let source_id = xade_core::SessionId::new();
+    let now = time::OffsetDateTime::now_utc();
+    let source = xade_core::Session {
+        id: source_id,
+        workspace_id: h.workspace_id,
+        provider_id: ProviderId::Claude,
+        provider_session_id: None,
+        origin: xade_core::SessionOrigin::Xade,
+        title: "Solo".into(),
+        preview_snippet: String::new(),
+        model_id: "claude-opus-4-6".into(),
+        effort: Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: Effort::Default,
+        auto_mode: true,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
+        usage: UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: None,
+        agent_handle: None,
+        schedule_status: None,
+        archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
+    };
+    h.writer
+        .send(xade_store::WriteOp::InsertSessionWithMessages {
+            session: source,
+            messages: Vec::new(),
+        })
+        .unwrap();
+    xade_runtime::flush(&h.writer).await;
+    h.tx.send(ManagerCmd::PromoteToMulti {
+        source_session_id: source_id,
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Promoted".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-opus-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiPromoted { .. }))
+        .await;
+    let path = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiPromoted { members, .. } => members[0].0.worktree_path.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_git_worktree_creation_does_not_block_the_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    assert!(git_ok(
+        &h.cwd,
+        &["config", "filter.slow.clean", "sleep 2; cat"]
+    ));
+    assert!(git_ok(
+        &h.cwd,
+        &["config", "filter.slow.smudge", "sleep 2; cat"]
+    ));
+    std::fs::write(h.cwd.join(".gitattributes"), "slow.txt filter=slow\n").unwrap();
+    std::fs::write(h.cwd.join("slow.txt"), "slow\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "."]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "slow filter"]));
+    let team = saved_worktree_team(&memory, true);
+    let started = std::time::Instant::now();
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Slow".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::ListTeams).unwrap();
+    let evs = h
+        .until(1, |e| matches!(e.kind, AppEventKind::TeamsListed(_)))
+        .await;
+    assert!(
+        started.elapsed().as_secs() < 1,
+        "ListTeams waited for git: {:?}",
+        evs
+    );
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    assert!(
+        started.elapsed().as_secs() >= 1,
+        "the slow git filter did not delay worktree creation: {:?}",
+        evs.len()
+    );
+    let path = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { members, .. } => members[0].worktree_path.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert!(path.join("slow.txt").is_file());
+}
+
+#[tokio::test]
+async fn a_builder_turn_refreshes_its_clean_worktree_from_main_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["one", "two"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join("shared.txt"), "before\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "shared before"]));
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Refresh".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+    // Main moves on while the Builder is still clean.
+    std::fs::write(h.cwd.join("shared.txt"), "from main\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "shared after"]));
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_in_hook = seen.clone();
+    claude.inner.on_next_turn("claude-sonnet-4-6", move |cwd| {
+        *seen_in_hook.lock().unwrap() = std::fs::read_to_string(cwd.join("shared.txt")).unwrap();
+    });
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert_eq!(&*seen.lock().unwrap(), "from main\n");
+}
+
+#[tokio::test]
+async fn a_missing_worktree_is_recreated_before_wake_and_before_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["one", "two"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join("shared.txt"), "v1\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "v1"]));
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Missing".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    for _ in 0..2 {
+        let seen = seen.clone();
+        claude.inner.on_next_turn("claude-sonnet-4-6", move |cwd| {
+            seen.lock()
+                .unwrap()
+                .push(std::fs::read_to_string(cwd.join("shared.txt")).unwrap_or_default());
+        });
+    }
+    // Missing before waking the dormant CLI.
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(h.cwd.join("shared.txt"), "v2\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "v2"]));
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::Provider(ProviderEvent::AssistantText { text }, _) if text == "one"
+        )),
+        "reply arrived after the wake"
+    );
+    assert!(path.is_dir(), "wake recreated the worktree");
+    {
+        let spawns = claude.inner.spawns.lock().unwrap();
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].cwd, path);
+    }
+
+    // Missing before a later turn of the live actor.
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::write(h.cwd.join("shared.txt"), "v3\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "v3"]));
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.kind,
+            AppEventKind::Provider(ProviderEvent::AssistantText { text }, _) if text == "two"
+        )),
+        "reply arrived after the turn recreate"
+    );
+    assert!(path.is_dir(), "turn recreated the worktree");
+    assert_eq!(
+        &*seen.lock().unwrap(),
+        &["v2\n".to_string(), "v3\n".to_string()]
+    );
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_worktree_from_another_computer_errors_without_creating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    let outside = tempfile::tempdir().unwrap();
+    let missing = outside.path().join("other-computer-worktree");
+    let multi_id = xade_core::MultiSessionId::new();
+    let member_id = xade_core::SessionId::new();
+    let now = time::OffsetDateTime::now_utc();
+    let member = xade_core::Session {
+        id: member_id,
+        workspace_id: h.workspace_id,
+        provider_id: ProviderId::Claude,
+        provider_session_id: None,
+        origin: xade_core::SessionOrigin::Xade,
+        title: "builder-1".into(),
+        preview_snippet: String::new(),
+        model_id: "claude-sonnet-4-6".into(),
+        effort: Effort::Default,
+        sent_model_id: String::new(),
+        sent_effort: Effort::Default,
+        auto_mode: true,
+        checks_enabled: true,
+        checks_announced: true,
+        instructed_session: None,
+        usage: UsageTotals::default(),
+        created_at: now,
+        updated_at: now,
+        multi_session_id: Some(multi_id),
+        agent_handle: Some("builder-1".into()),
+        schedule_status: None,
+        archived: false,
+        worktree_path: Some(missing.clone()),
+        worktree_landed_at: None,
+    };
+    let multi = xade_core::MultiSession {
+        id: multi_id,
+        workspace_id: h.workspace_id,
+        title: "Backup".into(),
+        preview_snippet: String::new(),
+        created_at: now,
+        updated_at: now,
+        team_id: None,
+        archived: false,
+        roles: vec![xade_core::MemberRole {
+            handle: "builder-1".into(),
+            role: "Builder".into(),
+        }],
+        style: None,
+
+        inline_instructions: None,
+    };
+    h.writer
+        .send(xade_store::WriteOp::InsertMultiSession {
+            multi,
+            members: vec![member],
+        })
+        .unwrap();
+    xade_runtime::flush(&h.writer).await;
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::Status(SessionStatus::Error(_)))
+                && e.session_id == Some(member_id)
+        })
+        .await;
+    let message = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::Status(SessionStatus::Error(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        message.contains("not in Xade Code's data folder"),
+        "{message}"
+    );
+    assert!(!missing.exists());
+    // A message to the errored Builder never falls back to the main folder.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::Error(_)))
+        .await;
+    assert!(evs.iter().any(
+        |e| matches!(&e.kind, AppEventKind::Error(msg) if msg == "member session is not running")
+    ));
+    assert!(claude.inner.spawns.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+fn enable_slow_git_filter(repo: &Path, secs: u64) {
+    let delay = format!("sleep {secs}; cat");
+    assert!(git_ok(repo, &["config", "filter.slow.clean", &delay]));
+    assert!(git_ok(repo, &["config", "filter.slow.smudge", &delay]));
+    std::fs::write(repo.join(".gitattributes"), "slow.txt filter=slow\n").unwrap();
+    std::fs::write(repo.join("slow.txt"), "slow\n").unwrap();
+    assert!(git_ok(repo, &["add", "."]));
+    assert!(git_ok(repo, &["commit", "-qm", "slow filter"]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn settings_sent_during_a_pending_wake_are_queued_and_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["ok"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    enable_slow_git_filter(&h.cwd, 1);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Pending".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: hi".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    // Sent while the wake job is waiting on git.
+    h.tx.send(ManagerCmd::SetEffort {
+        session_id: builder_id,
+        effort: Effort::High,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::SetAutoMode {
+        session_id: builder_id,
+        on: false,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::SetModel {
+        session_id: builder_id,
+        model_id: "claude-haiku-4-6".into(),
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::Provider(ProviderEvent::AssistantText { text }, _) if text == "ok"
+    )));
+    // The effort change applies after the turn, respawning the child.
+    let start = std::time::Instant::now();
+    loop {
+        {
+            let spawns = claude.inner.spawns.lock().unwrap();
+            if spawns.len() >= 2 {
+                assert_eq!(spawns.last().unwrap().effort, Effort::High);
+                assert!(!spawns.last().unwrap().auto_mode);
+                // Model changes stay locked on team members.
+                assert_eq!(spawns.last().unwrap().model_id, "claude-sonnet-4-6");
+                break;
+            }
+        }
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "effort change during pending wake never respawned"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn close_then_reopen_during_a_pending_wake_opens_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["back"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    enable_slow_git_filter(&h.cwd, 1);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Reopen".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    std::fs::remove_dir_all(&path).unwrap();
+    // Start a pending wake, then close before it finishes.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    h.tx.send(ManagerCmd::CloseMulti { multi_id }).unwrap();
+    h.until(5, |e| matches!(e.kind, AppEventKind::MultiClosed { .. }))
+        .await;
+    h.tx.send(ManagerCmd::OpenMulti { multi_id }).unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiOpened { .. }))
+        .await;
+    assert!(evs
+        .iter()
+        .all(|e| !matches!(&e.kind, AppEventKind::Status(SessionStatus::Error(_)))));
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::Provider(ProviderEvent::AssistantText { text }, _) if text == "back"
+    )));
+    assert!(path.is_dir());
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 1);
+}
+
+// ---- Step 4: landing, removing and cleaning worktrees ------------------------------------
+
+#[tokio::test]
+async fn lead_lands_builder_work_into_main_uncommitted_on_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["built"]);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["Working.\n<land>@builder-1</land>", "seen"],
+    );
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("a.txt"), "from builder\n").unwrap();
+    });
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join("base.txt"), "base\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "base.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "base"]));
+    let before = std::process::Command::new("git")
+        .args(["-C", h.cwd.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let before = String::from_utf8_lossy(&before.stdout).trim().to_string();
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Land".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, lead_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("lead"))
+                    .unwrap()
+                    .id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap()
+                    .id,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: write a.txt".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    assert!(!h.cwd.join("a.txt").exists());
+
+    let mut placed = None;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land it".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let mut land_prompt = None;
+    let mut lead_turn_files = None;
+    let mut landed_event = None;
+    let start = std::time::Instant::now();
+    while land_prompt.is_none()
+        || lead_turn_files.is_none()
+        || landed_event.is_none()
+        || placed.is_none()
+    {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "timed out waiting for landing: prompt={land_prompt:?} files={lead_turn_files:?} event={landed_event:?}"
+        );
+        let evs = h.until(5, |_| true).await;
+        for e in evs {
+            match &e.kind {
+                AppEventKind::WorktreeLanded {
+                    session_id, files, ..
+                } if *session_id == builder_id => {
+                    landed_event = Some(files.clone());
+                }
+                AppEventKind::TurnFiles(changes)
+                    if e.session_id == Some(lead_id)
+                        && changes.files.iter().any(|f| f.path.ends_with("a.txt")) =>
+                {
+                    lead_turn_files = Some(changes.files.clone());
+                }
+                _ => {}
+            }
+            if let AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _) = &e.kind {
+                if e.session_id == Some(builder_id) {
+                    placed = Some(());
+                }
+            }
+        }
+        let prompts = claude.inner.prompts_for("claude-opus-4-6");
+        if prompts.len() >= 2 {
+            land_prompt = Some(prompts[1].clone());
+        }
+        if placed.is_none() {
+            // builder already finished earlier; mark so loop does not wait forever
+            placed = Some(());
+        }
+    }
+    let prompt = land_prompt.unwrap();
+    assert!(
+        prompt.contains("Landed @builder-1's work in the main folder: A a.txt. Run the checks here before you report to the user."),
+        "{prompt}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.cwd.join("a.txt")).unwrap(),
+        "from builder\n"
+    );
+    let after = std::process::Command::new("git")
+        .args(["-C", h.cwd.to_str().unwrap(), "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&after.stdout).trim(), before);
+    let status = std::process::Command::new("git")
+        .args(["-C", h.cwd.to_str().unwrap(), "status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).contains("a.txt"));
+    let files = lead_turn_files.unwrap();
+    let landed = files.iter().find(|f| f.path.ends_with("a.txt")).unwrap();
+    assert_eq!(landed.owner, xade_runtime::write_ledger::Owner::Own);
+    assert!(matches!(
+        landed_event.unwrap().as_slice(),
+        [f] if f.status == 'A' && f.path == "a.txt"
+    ));
+    xade_runtime::flush(&h.writer).await;
+    let (builder, _) = h.reader.load_session(builder_id).await.unwrap();
+    assert!(builder.worktree_landed_at.is_some());
+}
+
+#[tokio::test]
+async fn user_land_button_lands_uncommitted_and_refuses_a_working_builder() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["built", "busy"]);
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("button.txt"), "clicked\n").unwrap();
+    });
+    let gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Button".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((multi.id, members[0].id)),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: write".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    // Gate would hold this turn; open it right away so it finishes cleanly.
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    gate.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    claude.inner.after_text_gates.lock().unwrap().clear();
+    assert!(!h.cwd.join("button.txt").exists());
+    h.tx.send(ManagerCmd::LandWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::WorktreeLanded { .. }))
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::WorktreeLanded { session_id, files, .. }
+            if *session_id == builder_id && files.len() == 1 && files[0].path == "button.txt"
+    )));
+    assert_eq!(
+        std::fs::read_to_string(h.cwd.join("button.txt")).unwrap(),
+        "clicked\n"
+    );
+
+    // A working Builder is refused with an error.
+    let gate2 = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", gate2.clone());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: busy".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.tx.send(ManagerCmd::LandWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| matches!(e.kind, AppEventKind::Error(_)))
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::Error(msg) if msg.contains("still working")
+    )));
+    gate2.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lead_land_of_a_busy_builder_answers_once_and_does_not_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["working"]);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["<land>@builder-1</land>", "<land>@builder-1</land>", "done"],
+    );
+    let builder_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", builder_gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Busy land".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, builder_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                let builder = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap();
+                Some((multi.id, builder.id, builder.worktree_path.clone().unwrap()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: work".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land it".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-opus-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "lead note never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompts = claude.inner.prompts_for("claude-opus-4-6");
+    assert!(
+        prompts[1].contains("@builder-1 is still working. Land it after it reports."),
+        "{}",
+        prompts[1]
+    );
+    // The Lead repeats the tag; the guard stops a second note.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 2);
+    assert_eq!(claude.inner.prompts_for("claude-sonnet-4-6").len(), 1);
+    assert!(!h.cwd.join("button.txt").exists());
+    assert!(builder_path.is_dir());
+    builder_gate.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_invalid_land_name_gets_one_answer_and_non_lead_tags_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<land>@ghost</land>", "done"]);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["<land>@builder-1</land>done"]);
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("not-lead.txt"), "x\n").unwrap();
+    });
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Invalid".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, builder_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                let builder = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap();
+                Some((multi.id, builder.id, builder.worktree_path.clone().unwrap()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    // Builder's own <land> tag is ignored.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(!h.cwd.join("not-lead.txt").exists());
+    assert!(builder_path.join("not-lead.txt").exists());
+
+    // Lead naming no Builder gets one answer.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land ghost".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-opus-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompt = &claude.inner.prompts_for("claude-opus-4-6")[1];
+    assert!(
+        prompt.contains("@ghost is not a Builder with a worktree, so nothing was landed."),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_lead_turn_drops_its_land_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<land>@builder-1</land>"]);
+    claude.inner.set_replies("claude-sonnet-4-6", vec!["done"]);
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("interrupted.txt"), "x\n").unwrap();
+    });
+    let gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Interrupted".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, lead_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("lead"))
+                    .unwrap()
+                    .id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap()
+                    .id,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: write".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land it".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(lead_id)
+                && matches!(
+                    &e.kind,
+                    AppEventKind::Provider(ProviderEvent::AssistantText { text }, _)
+                        if text.contains("<land>")
+                )
+        })
+        .await;
+    h.tx.send(ManagerCmd::Interrupt {
+        session_id: lead_id,
+    })
+    .unwrap();
+    gate.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(lead_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!h.cwd.join("interrupted.txt").exists());
+    assert_eq!(claude.inner.prompts_for("claude-opus-4-6").len(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_clean_worktree_stops_the_cli_and_a_new_message_recreates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["one", "two"]);
+    let seen = Arc::new(Mutex::new(String::new()));
+    for _ in 0..2 {
+        let seen_hook = seen.clone();
+        claude.inner.on_next_turn("claude-sonnet-4-6", move |cwd| {
+            *seen_hook.lock().unwrap() =
+                std::fs::read_to_string(cwd.join("shared.txt")).unwrap_or_default();
+        });
+    }
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join("shared.txt"), "v1\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "v1"]));
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Remove".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 1);
+    // Main moves on while the worktree is clean.
+    std::fs::write(h.cwd.join("shared.txt"), "v2\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "shared.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "v2"]));
+
+    h.tx.send(ManagerCmd::RemoveWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::WorktreeRemoved { .. })
+        })
+        .await;
+    let removed = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::WorktreeRemoved {
+                session_id,
+                path: p,
+                kept,
+            } if *session_id == builder_id => Some((p.clone(), kept.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(removed, (path.clone(), None));
+    assert!(!path.exists(), "clean worktree removed");
+    // Removing twice is fine.
+    h.tx.send(ManagerCmd::RemoveWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::WorktreeRemoved { .. })
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::WorktreeRemoved { session_id, kept: None, .. } if *session_id == builder_id
+    )));
+
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    // The folder is recreated before the CLI wakes and the reply arrives.
+    while !path.exists() {
+        assert!(start.elapsed().as_secs() < 5, "worktree not recreated");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert_eq!(&*seen.lock().unwrap(), "v2\n");
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 2);
+    xade_runtime::flush(&h.writer).await;
+    let (_, msgs) = h.reader.load_session(builder_id).await.unwrap();
+    assert!(msgs.len() >= 4, "chat history intact");
+}
+
+#[tokio::test]
+async fn removing_unlanded_or_busy_worktrees_keeps_them_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["ok", "busy"]);
+    let gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Keep".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    std::fs::write(path.join("unlanded.txt"), "keep me\n").unwrap();
+    h.tx.send(ManagerCmd::RemoveWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::WorktreeRemoved { .. })
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::WorktreeRemoved { session_id, kept: Some(reason), .. }
+            if *session_id == builder_id && reason == "work not landed"
+    )));
+    assert!(path.is_dir());
+
+    // Start a turn that stays Streaming, then refuse removal.
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").is_empty() {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.tx.send(ManagerCmd::RemoveWorktree {
+        session_id: builder_id,
+    })
+    .unwrap();
+    let evs = h
+        .until(5, |e| {
+            matches!(e.kind, AppEventKind::WorktreeRemoved { .. })
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::WorktreeRemoved { session_id, kept: Some(reason), .. }
+            if *session_id == builder_id && reason == "in use"
+    )));
+    assert!(path.is_dir());
+    gate.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn cleaning_worktrees_removes_clean_and_orphans_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("model-clean", vec!["ok"]);
+    claude.inner.set_replies("model-unlanded", vec!["ok"]);
+    claude.inner.set_replies("model-busy", vec!["busy"]);
+    let busy_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("model-busy", busy_gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Clean".into(),
+        members: vec![
+            named_spec("builder-clean", "Builder", "model-clean"),
+            named_spec("builder-unlanded", "Builder", "model-unlanded"),
+            named_spec("builder-busy", "Builder", "model-busy"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, ids, paths): (
+        xade_core::MultiSessionId,
+        Vec<xade_core::SessionId>,
+        Vec<std::path::PathBuf>,
+    ) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members.iter().map(|s| s.id).collect(),
+                members
+                    .iter()
+                    .map(|s| s.worktree_path.clone().unwrap())
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    let (clean_path, unlanded_path, busy_path) =
+        (paths[0].clone(), paths[1].clone(), paths[2].clone());
+    std::fs::write(unlanded_path.join("unlanded.txt"), "keep\n").unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-busy: go".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("model-busy").is_empty() {
+        assert!(start.elapsed().as_secs() < 5);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let base = dir.path().join("worktrees");
+    // Orphan Xade worktree (clean) under its own chat folder.
+    let orphan_root = base.join("deadbeef").join("orphan-1");
+    xade_runtime::worktree::create(&h.cwd, &orphan_root)
+        .await
+        .unwrap();
+    // Orphan whose main project was deleted.
+    let repo2 = tempfile::tempdir().unwrap();
+    git_repo(repo2.path());
+    let gone_root = base.join("dead0000").join("gone-1");
+    xade_runtime::worktree::create(repo2.path(), &gone_root)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(repo2.path()).unwrap();
+    // Foreign real folder (not a git worktree).
+    let foreign = base.join("foreign0").join("foreign-1");
+    std::fs::create_dir_all(&foreign).unwrap();
+    // Empty chat folder.
+    let empty_chat = base.join("empty000");
+    std::fs::create_dir_all(&empty_chat).unwrap();
+
+    h.tx.send(ManagerCmd::CleanWorktrees).unwrap();
+    let evs = h
+        .until(10, |e| {
+            matches!(e.kind, AppEventKind::WorktreesCleaned { .. })
+        })
+        .await;
+    let (removed, kept) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::WorktreesCleaned { removed, kept } => Some((*removed, kept.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        removed, 2,
+        "clean builder and clean orphan removed: {kept:?}"
+    );
+    assert!(!clean_path.exists());
+    assert!(!orphan_root.exists());
+    assert!(!empty_chat.exists(), "empty chat folder removed");
+    let reason = |path: &Path| {
+        kept.iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_else(|| panic!("{path:?} missing from kept {kept:?}"))
+    };
+    assert_eq!(reason(&unlanded_path), "work not landed");
+    assert_eq!(reason(&busy_path), "in use");
+    let foreign_reason = reason(&foreign);
+    assert!(!foreign_reason.is_empty());
+    let gone_reason = reason(&gone_root);
+    assert!(!gone_reason.is_empty());
+    assert_eq!(kept.len(), 4, "{kept:?}");
+    // Second run removes nothing; kept reasons stay.
+    h.tx.send(ManagerCmd::CleanWorktrees).unwrap();
+    let evs = h
+        .until(10, |e| {
+            matches!(e.kind, AppEventKind::WorktreesCleaned { .. })
+        })
+        .await;
+    let (removed2, kept2) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::WorktreesCleaned { removed, kept } => Some((*removed, kept.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(removed2, 0);
+    assert_eq!(kept2.len(), 4, "{kept2:?}");
+    let _ = ids;
+    busy_gate.notify_one();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(ids[2])
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn lead_land_reports_conflict_and_nothing_in_one_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude.inner.set_replies("model-conflict", vec!["edited"]);
+    claude.inner.set_replies("model-empty", vec!["idle"]);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["<land>@builder-conflict, @builder-empty</land>", "ok"],
+    );
+    claude.inner.on_next_turn("model-conflict", |cwd| {
+        std::fs::write(cwd.join("a.txt"), "builder\n").unwrap();
+    });
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join("a.txt"), "base\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "a.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "base"]));
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Conflict".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-conflict", "Builder", "model-conflict"),
+            named_spec("builder-empty", "Builder", "model-empty"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, conflict_id, conflict_path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                let b = members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-conflict"))
+                    .unwrap();
+                Some((multi.id, b.id, b.worktree_path.clone().unwrap()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-conflict: edit".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(conflict_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(conflict_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    std::fs::write(h.cwd.join("a.txt"), "main\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", "a.txt"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "main change"]));
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land both".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-opus-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "lead note never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompt = claude.inner.prompts_for("claude-opus-4-6")[1].clone();
+    assert!(
+        !prompt.contains("Landed @builder-conflict's work")
+            && prompt.contains("@builder-conflict's work conflicts with the main folder in a.txt. Nothing was landed. Its worktree now has the latest files with conflict markers: ask @builder-conflict to fix them, then land again."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("@builder-empty has nothing to land."),
+        "{prompt}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.cwd.join("a.txt")).unwrap(),
+        "main\n"
+    );
+    let wt_text = std::fs::read_to_string(conflict_path.join("a.txt")).unwrap();
+    assert!(wt_text.contains("<<<<<<<"), "{wt_text}");
+}
+
+#[tokio::test]
+async fn a_land_error_tells_the_lead_the_real_text_without_land_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["edited"]);
+    claude
+        .inner
+        .set_replies("claude-opus-4-6", vec!["<land>@builder-1</land>", "ok"]);
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("out.log"), "builder\n").unwrap();
+        assert!(git_ok(cwd, &["add", "-f", "out.log"]));
+    });
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    std::fs::write(h.cwd.join(".gitignore"), "*.log\n").unwrap();
+    assert!(git_ok(&h.cwd, &["add", ".gitignore"]));
+    assert!(git_ok(&h.cwd, &["commit", "-qm", "ignore logs"]));
+    std::fs::write(h.cwd.join("out.log"), "user's\n").unwrap();
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Err".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members
+                    .iter()
+                    .find(|s| s.agent_handle.as_deref() == Some("builder-1"))
+                    .unwrap()
+                    .id,
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: edit".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@lead: land".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-opus-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "lead note never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let prompt = claude.inner.prompts_for("claude-opus-4-6")[1].clone();
+    assert!(
+        prompt.contains("@builder-1's work could not be landed:"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Land again"), "{prompt}");
+    assert!(!prompt.contains("Landed @builder-1's work"), "{prompt}");
+    assert_eq!(
+        std::fs::read_to_string(h.cwd.join("out.log")).unwrap(),
+        "user's\n"
+    );
+}
+
+#[tokio::test]
+async fn cleaning_worktrees_stops_an_idle_live_builder_and_wakes_it_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["one", "two"]);
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "CleanLive".into(),
+        members: vec![named_spec("builder-1", "Builder", "claude-sonnet-4-6")],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, builder_id, path) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => Some((
+                multi.id,
+                members[0].id,
+                members[0].worktree_path.clone().unwrap(),
+            )),
+            _ => None,
+        })
+        .unwrap();
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: first".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+        })
+        .await;
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 1);
+    h.tx.send(ManagerCmd::CleanWorktrees).unwrap();
+    let evs = h
+        .until(10, |e| {
+            matches!(e.kind, AppEventKind::WorktreesCleaned { .. })
+        })
+        .await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.kind,
+        AppEventKind::WorktreesCleaned { removed: 1, kept } if kept.is_empty()
+    )));
+    assert!(!path.exists());
+    h.tx.send(ManagerCmd::SendMulti {
+        multi_id,
+        text: "@builder-1: second".into(),
+        steer: false,
+        context: None,
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for("claude-sonnet-4-6").len() < 2 {
+        assert!(start.elapsed().as_secs() < 5, "builder never woke again");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _ = h
+        .until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+                )
+        })
+        .await;
+    assert!(path.is_dir());
+    assert_eq!(claude.inner.spawns.lock().unwrap().len(), 2);
+}
+
+/// A worktree team whose Builder has work to land, and whose Lead tagged it in a turn that a
+/// second user message already follows: the land note waits behind that message's turn.
+struct WaitingLandNote {
+    _dir: tempfile::TempDir,
+    claude: SharedProvider,
+    lead_gate: Arc<Notify>,
+    h: common::Harness,
+    multi_id: xade_core::MultiSessionId,
+    lead_id: xade_core::SessionId,
+    builder_id: xade_core::SessionId,
+}
+
+async fn wait_for_prompts(claude: &SharedProvider, model: &str, count: usize) {
+    let start = std::time::Instant::now();
+    while claude.inner.prompts_for(model).len() < count {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "{model} never got prompt {count}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn waiting_land_note() -> WaitingLandNote {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = SharedProvider::new(ProviderId::Claude);
+    claude
+        .inner
+        .set_replies("claude-sonnet-4-6", vec!["built", "more"]);
+    claude.inner.set_replies(
+        "claude-opus-4-6",
+        vec!["<land>@builder-1</land>", "talking", "seen", "seen"],
+    );
+    claude.inner.on_next_turn("claude-sonnet-4-6", |cwd| {
+        std::fs::write(cwd.join("work.txt"), "built\n").unwrap();
+    });
+    let lead_gate = Arc::new(Notify::new());
+    claude
+        .inner
+        .set_after_text_gate("claude-opus-4-6", lead_gate.clone());
+    let memory = dir.path().join("memory");
+    let mut h =
+        common::start_with_memory(dir.path(), vec![Arc::new(claude.clone())], memory.clone()).await;
+    git_repo(&h.cwd);
+    let team = saved_worktree_team(&memory, true);
+    h.tx.send(ManagerCmd::CreateMulti {
+        workspace_id: h.workspace_id,
+        cwd: h.cwd.clone(),
+        title: "Waiting note".into(),
+        members: vec![
+            named_spec("lead", "Lead", "claude-opus-4-6"),
+            named_spec("builder-1", "Builder", "claude-sonnet-4-6"),
+        ],
+        team_id: Some(team),
+
+        setup: None,
+    })
+    .unwrap();
+    let evs = h
+        .until(10, |e| matches!(e.kind, AppEventKind::MultiCreated { .. }))
+        .await;
+    let (multi_id, lead_id, builder_id) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            AppEventKind::MultiCreated { multi, members } => {
+                Some((multi.id, members[0].id, members[1].id))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let say = |text: &str| ManagerCmd::SendMulti {
+        multi_id,
+        text: text.into(),
+        steer: false,
+        context: None,
+    };
+    h.tx.send(say("@builder-1: write")).unwrap();
+    h.until(5, |e| {
+        e.session_id == Some(builder_id)
+            && matches!(
+                e.kind,
+                AppEventKind::Provider(ProviderEvent::TurnComplete { .. }, _)
+            )
+    })
+    .await;
+    h.until(5, |e| {
+        e.session_id == Some(builder_id)
+            && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    h.tx.send(say("@lead: land it")).unwrap();
+    wait_for_prompts(&claude, "claude-opus-4-6", 1).await;
+    h.tx.send(say("@lead: and one question")).unwrap();
+    // Lets the manager queue it before the first turn ends.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    lead_gate.notify_one();
+    wait_for_prompts(&claude, "claude-opus-4-6", 2).await;
+    WaitingLandNote {
+        _dir: dir,
+        claude,
+        lead_gate,
+        h,
+        multi_id,
+        lead_id,
+        builder_id,
+    }
+}
+
+#[tokio::test]
+async fn a_land_note_dropped_by_an_interrupt_leaves_the_builder_free_to_land() {
+    let mut t = waiting_land_note().await;
+    t.h.tx
+        .send(ManagerCmd::InterruptMultiAll {
+            multi_id: t.multi_id,
+        })
+        .unwrap();
+    t.lead_gate.notify_one();
+    let lead_id = t.lead_id;
+    t.h.until(5, |e| {
+        e.session_id == Some(lead_id) && matches!(e.kind, AppEventKind::Status(SessionStatus::Idle))
+    })
+    .await;
+    assert!(!t.h.cwd.join("work.txt").exists());
+    t.h.tx
+        .send(ManagerCmd::LandWorktree {
+            session_id: t.builder_id,
+        })
+        .unwrap();
+    let builder_id = t.builder_id;
+    let evs =
+        t.h.until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::WorktreeLanded { .. } | AppEventKind::Error(_)
+                )
+        })
+        .await;
+    assert!(
+        matches!(
+            evs.last().unwrap().kind,
+            AppEventKind::WorktreeLanded { .. }
+        ),
+        "{:?}",
+        evs.last()
+    );
+    assert!(t.h.cwd.join("work.txt").is_file());
+
+    // Landing again finds nothing left, which counts as landed and not as an error.
+    t.h.tx
+        .send(ManagerCmd::LandWorktree {
+            session_id: t.builder_id,
+        })
+        .unwrap();
+    let evs =
+        t.h.until(5, |e| {
+            e.session_id == Some(builder_id)
+                && matches!(
+                    e.kind,
+                    AppEventKind::WorktreeLanded { .. } | AppEventKind::Error(_)
+                )
+        })
+        .await;
+    assert!(
+        matches!(&evs.last().unwrap().kind, AppEventKind::WorktreeLanded { files, .. } if files.is_empty()),
+        "{:?}",
+        evs.last()
+    );
+}
+
+#[tokio::test]
+async fn a_builder_that_starts_while_the_land_note_waits_is_not_landed() {
+    let t = waiting_land_note().await;
+    let builder_gate = Arc::new(Notify::new());
+    t.claude
+        .inner
+        .set_after_text_gate("claude-sonnet-4-6", builder_gate.clone());
+    t.h.tx
+        .send(ManagerCmd::SendMulti {
+            multi_id: t.multi_id,
+            text: "@builder-1: change it".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+    wait_for_prompts(&t.claude, "claude-sonnet-4-6", 2).await;
+    t.lead_gate.notify_one();
+    wait_for_prompts(&t.claude, "claude-opus-4-6", 3).await;
+    let prompt = t.claude.inner.prompts_for("claude-opus-4-6")[2].clone();
+    assert!(
+        prompt.contains("@builder-1 is still working. Land it after it reports."),
+        "{prompt}"
+    );
+    assert!(!t.h.cwd.join("work.txt").exists());
+    builder_gate.notify_one();
+    t.lead_gate.notify_one();
+}
+
+#[tokio::test]
+async fn a_builder_message_sent_during_a_landing_waits_for_it() {
+    let mut t = waiting_land_note().await;
+    let git = |args: &[&str]| assert!(git_ok(&t.h.cwd, args), "{args:?}");
+    git(&["config", "filter.slow.clean", "sleep 1; cat"]);
+    std::fs::write(t.h.cwd.join(".git/info/attributes"), "*.txt filter=slow\n").unwrap();
+    t.h.tx
+        .send(ManagerCmd::LandWorktree {
+            session_id: t.builder_id,
+        })
+        .unwrap();
+    t.h.tx
+        .send(ManagerCmd::SendMulti {
+            multi_id: t.multi_id,
+            text: "@builder-1: change it".into(),
+            steer: false,
+            context: None,
+        })
+        .unwrap();
+    let builder_id = t.builder_id;
+    let evs =
+        t.h.until(20, |e| {
+            matches!(e.kind, AppEventKind::WorktreeLanded { .. })
+                || (e.session_id == Some(builder_id)
+                    && matches!(e.kind, AppEventKind::MemberMessage(_)))
+        })
+        .await;
+    assert!(
+        matches!(
+            evs.last().unwrap().kind,
+            AppEventKind::WorktreeLanded { .. }
+        ),
+        "the Builder's turn started before its landing ended"
+    );
+    wait_for_prompts(&t.claude, "claude-sonnet-4-6", 2).await;
 }

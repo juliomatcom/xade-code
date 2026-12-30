@@ -44,12 +44,74 @@ pub struct Strings {
     pub teams_add_model: &'static str,
     /// Save button of the teams tabs.
     pub teams_save: &'static str,
-    /// Note under the members list.
-    pub teams_handles_note: &'static str,
+    /// Checkbox: each Builder works in its own git worktree.
+    pub teams_builders_worktrees: &'static str,
+    /// Muted note under that checkbox when it is on.
+    pub teams_builders_worktrees_note: &'static str,
+    /// Tooltip when the checkbox is disabled for lack of a Builder.
+    pub teams_builders_worktrees_no_builder: &'static str,
     /// Accessible name of a roster row's lead toggle, with the row's handle.
     pub teams_member_lead: fn(&str) -> String,
     /// Tooltip of a roster row's lead toggle.
     pub teams_member_lead_tip: &'static str,
+    /// Column header: member role.
+    pub teams_role_col: &'static str,
+    /// Accessible name of a roster row's role menu, with the row's handle.
+    pub teams_role_field: fn(&str) -> String,
+    /// Role menu entry that clears a member's role.
+    pub teams_role_none: &'static str,
+    /// Role menu text field for a role not in the built-in list.
+    pub teams_role_other: &'static str,
+    /// Built-in role name: Lead.
+    pub teams_role_lead: &'static str,
+    /// Built-in role name: Planner.
+    pub teams_role_planner: &'static str,
+    /// Built-in role name: Builder.
+    pub teams_role_builder: &'static str,
+    /// Built-in role name: Reviewer.
+    pub teams_role_reviewer: &'static str,
+    /// Built-in role name: Researcher.
+    pub teams_role_researcher: &'static str,
+    /// Muted hint under the members list when roles exist but none is Lead.
+    pub teams_no_lead_hint: &'static str,
+    /// Team style name: Lead directs.
+    pub teams_style_lead_directs: &'static str,
+    /// Team style name: Plan together first.
+    pub teams_style_plan_first: &'static str,
+    /// Team style name: Open discussion.
+    pub teams_style_open_discussion: &'static str,
+    /// One-line meaning of Lead directs.
+    pub teams_style_lead_directs_hint: &'static str,
+    /// One-line meaning of Plan together first.
+    pub teams_style_plan_first_hint: &'static str,
+    /// One-line meaning of Open discussion.
+    pub teams_style_open_discussion_hint: &'static str,
+    /// Hint when a saved style needs a Lead and the team has none.
+    pub teams_style_needs_lead: &'static str,
+    /// Template name: Lead + Builder.
+    pub teams_template_lead_builder: &'static str,
+    /// Template name: Lead + Reviewer + Builder.
+    pub teams_template_lead_reviewer_builder: &'static str,
+    /// Template name: Parallel Builders.
+    pub teams_template_parallel_builders: &'static str,
+    /// Template name: Brainstorm.
+    pub teams_template_brainstorm: &'static str,
+    /// Template name: Blank.
+    pub teams_template_blank: &'static str,
+    /// One-line description of the Lead + Builder template.
+    pub teams_template_lead_builder_hint: &'static str,
+    /// One-line description of the Lead + Reviewer + Builder template.
+    pub teams_template_lead_reviewer_builder_hint: &'static str,
+    /// One-line description of the Parallel Builders template.
+    pub teams_template_parallel_builders_hint: &'static str,
+    /// One-line description of the Brainstorm template.
+    pub teams_template_brainstorm_hint: &'static str,
+    /// One-line description of the Blank template.
+    pub teams_template_blank_hint: &'static str,
+    /// Grouped flow chip label, with the role and how many it stands for.
+    pub teams_role_group: fn(&str, usize) -> String,
+    /// Accessible name of a roster row's duplicate button, with the row's handle.
+    pub teams_duplicate: fn(&str) -> String,
     /// Button that retries loading the team.
     pub teams_retry: &'static str,
     /// Shown while the team files load.
@@ -74,6 +136,16 @@ pub struct Strings {
     pub teams_instructions_member_hint: fn(&str) -> String,
     /// A block whose handle no member has: its chip's tip and its empty editor's hint.
     pub teams_instructions_orphan: &'static str,
+    /// Toggle showing what the team is told to its members and models.
+    pub teams_preview_toggle: &'static str,
+    /// Muted note under the preview.
+    pub teams_preview_note: &'static str,
+    /// Preview shown while the team has no roles or instructions.
+    pub teams_preview_empty: &'static str,
+    /// Warning line listing handles not in the team (joined list).
+    pub teams_unknown_handles: fn(&str) -> String,
+    /// One unknown handle, with a close match when there is one.
+    pub teams_unknown_handle: fn(&str, Option<&str>) -> String,
     /// Button that opens the file in the editor.
     pub teams_open_editor: &'static str,
     /// Tooltip of the disabled open button.
@@ -83,6 +155,7 @@ pub struct Strings {
     pub teams_start_tip: fn(&str) -> String,
     /// Note beside the instructions buttons.
     pub teams_instructions_note: &'static str,
+    pub teams_instructions_override_note: &'static str,
     /// Warning when the team memory changed on disk.
     pub teams_memory_conflict: &'static str,
     /// Memory size line when over the cap (used and cap in KB).
@@ -333,9 +406,40 @@ pub const EN: Strings = Strings {
     teams_member_unavailable: "Not available here: it is kept as saved until you replace it.",
     teams_add_model: "Add model",
     teams_save: "Save",
-    teams_handles_note: "Type in a handle to name a member (for example @leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
+    teams_builders_worktrees: "Builders use their own copy (git worktree)",
+    teams_builders_worktrees_note: "They can't overwrite each other. Ignored files such as .env and node_modules are not copied.",
+    teams_builders_worktrees_no_builder: "Add a member with the Builder role to use worktrees.",
     teams_member_lead: |handle| format!("Team lead @{handle}"),
     teams_member_lead_tip: "Team lead: new prompts open on this member's To: pill. Click again to clear.",
+    teams_role_col: "Role",
+    teams_role_field: |handle| format!("Role of @{handle}"),
+    teams_role_none: "No role",
+    teams_role_other: "Other role",
+    teams_role_lead: "Lead",
+    teams_role_planner: "Planner",
+    teams_role_builder: "Builder",
+    teams_role_reviewer: "Reviewer",
+    teams_role_researcher: "Researcher",
+    teams_no_lead_hint: "Tip: give one member the Lead role so teammates report to it.",
+    teams_style_lead_directs: "Lead directs",
+    teams_style_plan_first: "Plan together first",
+    teams_style_open_discussion: "Open discussion",
+    teams_style_lead_directs_hint: "The Lead hands out the work; everyone reports to it.",
+    teams_style_plan_first_hint: "Lead, Planner and Reviewer agree on a plan before Builders start.",
+    teams_style_open_discussion_hint: "Everyone can talk to everyone.",
+    teams_style_needs_lead: "Needs a Lead. Until then everyone can message everyone.",
+    teams_template_lead_builder: "Lead + Builder",
+    teams_template_lead_reviewer_builder: "Lead + Reviewer + Builder",
+    teams_template_parallel_builders: "Parallel Builders",
+    teams_template_brainstorm: "Brainstorm",
+    teams_template_blank: "Blank",
+    teams_template_lead_builder_hint: "A Lead plans and hands work to one Builder.",
+    teams_template_lead_reviewer_builder_hint: "Plan together first, then one Builder implements.",
+    teams_template_parallel_builders_hint: "One Lead hands work to two Builders.",
+    teams_template_brainstorm_hint: "Everyone shares ideas with no Lead.",
+    teams_template_blank_hint: "Start from scratch with two models.",
+    teams_role_group: |role, n| format!("{role} \u{00d7}{n}"),
+    teams_duplicate: |handle| format!("Duplicate @{handle}"),
     teams_retry: "Retry",
     teams_loading: "Loading the team",
     teams_instructions_conflict: "instructions.md changed since it was opened here.",
@@ -350,11 +454,21 @@ pub const EN: Strings = Strings {
         format!("Only @{handle} reads this, after the part for everyone.")
     },
     teams_instructions_orphan: "No member has this handle, so nobody reads this part. Name a member after it, or clear it.",
+    teams_preview_toggle: "What the team is told",
+    teams_preview_note: "New chats use this. Xade Code also adds its own team rules.",
+    teams_preview_empty: "Nothing yet: add roles or instructions.",
+    teams_unknown_handles: |list| format!("Not in this team: {list}"),
+    teams_unknown_handle: |handle, close| match close {
+        Some(close) => format!("@{handle} (did you mean @{close}?)"),
+        None => format!("@{handle}"),
+    },
     teams_open_editor: "Open in editor",
     teams_save_first: "Save first",
     teams_start: "Start a session",
     teams_start_tip: |workspace| format!("Start this team now in {workspace}"),
     teams_instructions_note: "Sent at the top of each member's first prompt: new sessions only.",
+    teams_instructions_override_note:
+        "Instructions you add here override the template's role and style rules; broadcast and system rules always stay.",
     teams_memory_conflict: "Team memory changed since it was opened here.",
     teams_memory_over: |used, cap| format!("{used:.1} / {cap:.0} KB \u{b7} over the 4 KB cap — text past 4 KB is truncated on turn 1"),
     teams_memory_status: |used, cap| {

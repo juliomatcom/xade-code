@@ -233,6 +233,7 @@ impl App {
             if self.layout.contains_kind(kind) && !self.is_kind_busy(kind) {
                 self.close_tabs(vec![kind]);
             }
+            self.archive_worktree_sessions(target);
         }
         self.refresh_cards();
         if let Some(ws_id) = ws_id {
@@ -784,13 +785,21 @@ impl App {
         messages: Vec<Message>,
         status: SessionStatus,
     ) -> SessionVm {
-        let cwd = self
+        let main_cwd = self
             .home
             .workspaces
             .iter()
             .find(|w| w.id == session.workspace_id)
             .map(|w| w.root_path.clone())
             .unwrap_or_default();
+        let cwd = session
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| main_cwd.clone());
+        let worktree_exists = session
+            .worktree_path
+            .as_ref()
+            .is_some_and(|path| path.exists());
         let (sent_model, sent_effort) = sent_choice(&session);
         let has_tree_print = messages.iter().any(|m| {
             m.role == Role::ToolResult
@@ -798,7 +807,14 @@ impl App {
         });
         let check_state = xade_proof::CheckState::replay(&messages, session.provider_id, &cwd);
         SessionVm {
+            main_cwd,
             cwd,
+            worktree_exists,
+            worktree_landing: false,
+            worktree_removing: false,
+            worktree_error: None,
+            request_land: false,
+            request_remove_worktree: false,
             active_repo: None,
             session,
             status,
@@ -828,6 +844,9 @@ impl App {
             run_checks: false,
             fix_failed: None,
             ask_agent: None,
+            turn_clean: None,
+            turn_check_state: None,
+            turn_checks: Default::default(),
             local_check: None,
             run_local_check: None,
             run_all: None,

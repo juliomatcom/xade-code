@@ -13,8 +13,8 @@ use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd,
-    TeamId, TeamMessage, TeamMessageKind, UsageTotals, Workspace, WorkspaceId, BACKGROUND_END_KEY,
-    CHECK_BRANCH_KEY, TREE_PRINT_KEY,
+    TeamId, TeamMessage, TeamMessageKind, TeamStyle, TurnCheckRun, UsageTotals, Workspace,
+    WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -72,6 +72,13 @@ pub enum WriteOp {
     },
     /// Upserts a local check rerun by `(session_id, command)`.
     SaveCheckRun(LocalCheckRun),
+    /// Upserts an automatic complementary turn check by its anchor message id.
+    SaveTurnCheck(TurnCheckRun),
+    /// Removes turn checks by anchor message id (rewinds).
+    DeleteTurnChecks {
+        session_id: SessionId,
+        anchors: Vec<uuid::Uuid>,
+    },
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
@@ -164,6 +171,11 @@ pub enum WriteOp {
         id: MultiSessionId,
         team_id: Option<TeamId>,
     },
+    /// Replaces a one-off multi-session's inline instructions (cleared when saved as a team).
+    SetMultiInstructions {
+        id: MultiSessionId,
+        instructions: Option<String>,
+    },
     /// Hides or restores a multi-session in default listings without touching `updated_at`.
     SetMultiSessionArchived {
         id: MultiSessionId,
@@ -192,6 +204,11 @@ pub enum WriteOp {
         id: SessionId,
         archived: bool,
     },
+    /// Records when a Builder's worktree was last landed into the main folder.
+    SetWorktreeLandedAt {
+        session_id: SessionId,
+        at: Option<OffsetDateTime>,
+    },
     /// Crash recovery on startup: a session still `running` cannot be, so it becomes `failed`.
     FailStaleScheduledSessions,
     /// Replies once every earlier op has been applied.
@@ -212,6 +229,8 @@ impl WriteOp {
                 | WriteOp::SetTreePrint { .. }
                 | WriteOp::SetCheckBranch { .. }
                 | WriteOp::SaveCheckRun(_)
+                | WriteOp::SaveTurnCheck(_)
+                | WriteOp::DeleteTurnChecks { .. }
                 | WriteOp::HandoffDelivered(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
@@ -562,6 +581,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             )?;
             tx.execute("DELETE FROM check_runs WHERE session_id = ?1", [&id])?;
             tx.execute(
+                "DELETE FROM turn_checks
+                 WHERE session_id = ?1
+                   AND anchor_id NOT IN (SELECT id FROM messages WHERE session_id = ?1)",
+                [&id],
+            )?;
+            tx.execute(
                 "DELETE FROM parked_conversations WHERE session_id = ?1 AND last_seq >= ?2",
                 params![id, from_seq],
             )?;
@@ -725,6 +750,48 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 run.branch,
             ])?;
         }
+        WriteOp::SaveTurnCheck(run) => {
+            tx.prepare_cached(
+                "INSERT INTO turn_checks (anchor_id, session_id, id, command, exit_code, output,
+                    started_at, ended_at, tree_print, output_cut, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(anchor_id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    id = excluded.id,
+                    command = excluded.command,
+                    exit_code = excluded.exit_code,
+                    output = excluded.output,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    tree_print = excluded.tree_print,
+                    output_cut = excluded.output_cut,
+                    branch = excluded.branch",
+            )?
+            .execute(params![
+                run.anchor_id.to_string(),
+                run.session_id.0.to_string(),
+                run.id,
+                run.command,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
+                run.branch,
+            ])?;
+        }
+        WriteOp::DeleteTurnChecks {
+            session_id,
+            anchors,
+        } => {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM turn_checks WHERE session_id = ?1 AND anchor_id = ?2",
+            )?;
+            for anchor in anchors {
+                stmt.execute(params![session_id.0.to_string(), anchor.to_string()])?;
+            }
+        }
         WriteOp::ApplyTurnUsage { session_id, turn } => {
             let id = session_id.0.to_string();
             let total = (turn.cost_usd > 0.0).then_some(turn.cost_usd);
@@ -812,6 +879,10 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
         } => import_session(tx, session, messages, &workspace_root)?,
         WriteOp::DeleteSession(id) => {
             tx.execute(
+                "DELETE FROM turn_checks WHERE session_id = ?1",
+                params![id.0.to_string()],
+            )?;
+            tx.execute(
                 "DELETE FROM sessions WHERE id = ?1 AND multi_session_id IS NULL",
                 params![id.0.to_string()],
             )?;
@@ -856,6 +927,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 params![id.0.to_string(), team_id.map(|t| t.to_string())],
             )?;
         }
+        WriteOp::SetMultiInstructions { id, instructions } => {
+            tx.execute(
+                "UPDATE multi_sessions SET instructions = ?2 WHERE id = ?1",
+                params![id.0.to_string(), instructions],
+            )?;
+        }
         WriteOp::SetMultiSessionArchived { id, archived } => {
             tx.execute(
                 "UPDATE multi_sessions SET archived = ?1 WHERE id = ?2",
@@ -863,6 +940,11 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             )?;
         }
         WriteOp::DeleteMultiSession(id) => {
+            tx.execute(
+                "DELETE FROM turn_checks WHERE session_id IN
+                    (SELECT id FROM sessions WHERE multi_session_id = ?1)",
+                params![id.0.to_string()],
+            )?;
             tx.execute(
                 "DELETE FROM multi_sessions WHERE id = ?1",
                 params![id.0.to_string()],
@@ -880,6 +962,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             tx.execute(
                 "UPDATE sessions SET archived = ?1 WHERE id = ?2",
                 params![archived, id.0.to_string()],
+            )?;
+        }
+        WriteOp::SetWorktreeLandedAt { session_id, at } => {
+            tx.execute(
+                "UPDATE sessions SET worktree_landed_at = ?2 WHERE id = ?1",
+                params![session_id.0.to_string(), at.map(fmt_ts)],
             )?;
         }
         WriteOp::FailStaleScheduledSessions => {
@@ -1023,9 +1111,11 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
             created_at, updated_at, origin, sent_model_id, sent_effort,
             multi_session_id, agent_handle, member_order, schedule_status, reported_cost_usd,
-            archived, checks_enabled, checks_announced, instructed_session)
+            archived, checks_enabled, checks_announced, instructed_session, worktree_path,
+            worktree_landed_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25, ?26, ?27, ?28)",
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, CASE WHEN ?4 IS NULL THEN 0 END, ?25, ?26, ?27, ?28,
+            ?29, ?30)",
         params![
             s.id.0.to_string(),
             s.workspace_id.0.to_string(),
@@ -1055,6 +1145,10 @@ fn insert_session(tx: &Connection, s: &Session, member_order: i64) -> rusqlite::
             s.checks_enabled,
             s.checks_announced,
             s.instructed_session,
+            s.worktree_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            s.worktree_landed_at.map(fmt_ts),
         ],
     )?;
     Ok(())
@@ -1211,6 +1305,7 @@ fn import_session(
                 [&id],
             )?;
             tx.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
+            tx.execute("DELETE FROM turn_checks WHERE session_id = ?1", [&id])?;
             id
         }
         None => {
@@ -1220,9 +1315,9 @@ fn import_session(
                     preview_snippet, model_id, effort, auto_mode, context_tokens_used,
                     context_window_max, input_tokens, output_tokens, cache_read_tokens, cost_usd,
                     created_at, updated_at, origin, sent_model_id, sent_effort, checks_enabled,
-                    instructed_session)
+                    instructed_session, worktree_path, worktree_landed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16,
-                    ?7, ?8, ?17, ?18)",
+                    ?7, ?8, ?17, ?18, ?19, ?20)",
                 params![
                     id,
                     workspace_id,
@@ -1242,6 +1337,10 @@ fn import_session(
                     schema::origin_str(s.origin),
                     s.checks_enabled,
                     s.instructed_session,
+                    s.worktree_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    s.worktree_landed_at.map(fmt_ts),
                 ],
             )?;
             id
@@ -1310,10 +1409,11 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
             continue;
         }
         multi.workspace_id = workspace_id;
+        let roles = roles_json(&multi);
         tx.execute(
             "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-                created_at, updated_at, team_id, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                created_at, updated_at, team_id, archived, roles, style, instructions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 multi.id.0.to_string(),
                 multi.workspace_id.0.to_string(),
@@ -1323,6 +1423,9 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 fmt_ts(multi.updated_at),
                 multi.team_id.map(|t| t.to_string()),
                 multi.archived,
+                roles,
+                multi.style.map(TeamStyle::key),
+                multi.inline_instructions,
             ],
         )?;
         inserted_multis.insert(multi.id);
@@ -1410,6 +1513,31 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 p.sent_model_id,
                 schema::effort_str(p.sent_effort),
                 p.replaced,
+            ],
+        )?;
+    }
+
+    for run in backup
+        .turn_checks
+        .into_iter()
+        .filter(|run| inserted_sessions.contains(&run.session_id))
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO turn_checks (anchor_id, session_id, id, command, exit_code,
+                output, started_at, ended_at, tree_print, output_cut, branch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                run.anchor_id.to_string(),
+                run.session_id.0.to_string(),
+                run.id,
+                run.command,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
+                run.branch,
             ],
         )?;
     }
@@ -1508,10 +1636,11 @@ fn insert_multi_session(
             multi.preview_snippet = tail_chars(last, PREVIEW_CHARS);
         }
     }
+    let roles = roles_json(&multi);
     tx.execute(
         "INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
-            created_at, updated_at, team_id, archived)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            created_at, updated_at, team_id, archived, roles, style, instructions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             multi.id.0.to_string(),
             multi.workspace_id.0.to_string(),
@@ -1521,6 +1650,9 @@ fn insert_multi_session(
             fmt_ts(multi.updated_at),
             multi.team_id.map(|t| t.to_string()),
             multi.archived,
+            roles,
+            multi.style.map(TeamStyle::key),
+            multi.inline_instructions,
         ],
     )?;
     for (idx, (member, msgs)) in members.into_iter().enumerate() {
@@ -1535,34 +1667,46 @@ fn insert_multi_session(
     Ok(())
 }
 
+fn roles_json(multi: &MultiSession) -> Option<String> {
+    if multi.roles.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&multi.roles).ok()
+    }
+}
+
 fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite::Error> {
-    let (kind, target_handle, sender_handle, sender_provider, delivery, targets) = match &tm.kind {
-        TeamMessageKind::User { target, delivery } => (
-            "user",
-            target.as_deref(),
-            None,
-            None,
-            delivery.map(Delivery::tag),
-            None,
-        ),
-        TeamMessageKind::Broadcast {
-            sender_handle,
-            sender_provider,
-            targets,
-            delivery,
-        } => (
-            "broadcast",
-            None,
-            Some(sender_handle.as_str()),
-            Some(schema::provider_str(*sender_provider)),
-            delivery.map(Delivery::tag),
-            (!targets.is_empty()).then(|| targets.join(",")),
-        ),
-    };
+    let (kind, target_handle, sender_handle, sender_provider, delivery, targets, requested) =
+        match &tm.kind {
+            TeamMessageKind::User { target, delivery } => (
+                "user",
+                target.as_deref(),
+                None,
+                None,
+                delivery.map(Delivery::tag),
+                None,
+                None,
+            ),
+            TeamMessageKind::Broadcast {
+                sender_handle,
+                sender_provider,
+                targets,
+                delivery,
+                requested,
+            } => (
+                "broadcast",
+                None,
+                Some(sender_handle.as_str()),
+                Some(schema::provider_str(*sender_provider)),
+                delivery.map(Delivery::tag),
+                (!targets.is_empty()).then(|| targets.join(",")),
+                (!requested.is_empty()).then(|| requested.join(",")),
+            ),
+        };
     tx.execute(
         "INSERT INTO team_messages (id, multi_session_id, seq, kind, target_handle,
-            sender_handle, sender_provider, content_text, created_at, delivery, targets)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            sender_handle, sender_provider, content_text, created_at, delivery, targets, requested)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             tm.id.to_string(),
             tm.multi_session_id.0.to_string(),
@@ -1575,6 +1719,7 @@ fn insert_team_message(tx: &Connection, tm: &TeamMessage) -> Result<(), rusqlite
             fmt_ts(tm.created_at),
             delivery,
             targets,
+            requested,
         ],
     )?;
     Ok(())
@@ -1633,6 +1778,8 @@ mod tests {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         }
     }
 

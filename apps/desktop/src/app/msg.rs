@@ -21,6 +21,13 @@ pub enum UiMsg {
     OpenWorkspace(u64, WorkspaceId, Vec<Workspace>),
     /// `open_folder` at startup failed before `OpenWorkspace` could be sent.
     OpenWorkspaceFailed,
+    /// Disk bytes under `<data>/worktrees`, counted off the UI thread.
+    WorktreesSize {
+        generation: u64,
+        bytes: u64,
+    },
+    /// Sessions of an archived chat that had worktrees, found in the store off the UI thread.
+    ArchiveWorktreeSessions(Vec<SessionId>),
     /// One provider's preflight (startup, or its Retry).
     Preflight(ProviderId, Result<(), ProviderError>),
     /// A provider's CLI update finished, with the reason if it failed.
@@ -117,11 +124,28 @@ pub enum UiMsg {
         stored: Option<crate::chat::rewind_store::StoredTurn>,
         /// The tree as the turn ended: where the next turn starts.
         next_base: Option<crate::chat::turn_files::Snapshot>,
+        /// The turn's clean flag captured when it ended.
+        turn_clean: Option<bool>,
+        /// The turn's check state before it ran, captured when it ended.
+        turn_check_state: Option<xade_proof::CheckState>,
     },
     /// Local check reruns stored for a session.
     LocalCheckRuns {
         session: SessionId,
         runs: Vec<xade_core::LocalCheckRun>,
+    },
+    /// Automatic complementary turn checks stored for a session.
+    TurnChecks {
+        session: SessionId,
+        runs: Vec<xade_core::TurnCheckRun>,
+    },
+    /// An automatic complementary check finished for a turn anchor.
+    AutoCheckDone {
+        session: SessionId,
+        anchor: uuid::Uuid,
+        run: Option<xade_core::TurnCheckRun>,
+        /// A working-tree print timed out during the run, even if it left no row.
+        timed_out: bool,
     },
     /// Completed turns' models for a session.
     TurnModels {

@@ -1,12 +1,34 @@
 //! Saved teams: composed in the Teams dialog and started from the Multi dialog, or saved from a
 //! running Multi-Session and deleted afterwards.
 
+use std::path::Path;
+
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use xade::icons;
 
 use crate::support::Xade;
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "git {args:?} in {dir:?} (git is needed for this flow)");
+}
 
 /// A team made in the Teams dialog, with instructions and a memory, starts from the Multi
 /// dialog with its instructions at the top of the first prompt; a copy takes everything along.
@@ -24,6 +46,9 @@ fn a_team_is_composed_started_and_copied() {
     x.ui.get_by_label(&icons::with(icons::PLUS, xade::i18n::EN.agents.teams_new))
         .click();
     x.settle();
+    x.ui.get_by_label(xade::i18n::EN.agents.teams_template_blank)
+        .click();
+    x.settle();
     x.fill(xade::i18n::EN.agents.teams_name_field, "Crew");
     // Instructions are written before the team is first saved, and saved with it.
     x.ui.get_by_label(xade::i18n::EN.agents.teams_tab_instructions)
@@ -31,14 +56,14 @@ fn a_team_is_composed_started_and_copied() {
     x.settle();
     x.fill(
         xade::i18n::EN.agents.teams_instructions_field,
-        "@fake-model-1 leads.",
+        "@fake-model leads.",
     );
     x.ui.get_by_label(xade::i18n::EN.agents.teams_save).click();
     x.wait_for("the saved team", |ui| {
         ui.query_by_label("New team (unsaved)").is_none()
     });
     x.wait_until("the instructions on disk", |x| {
-        x.team_files("instructions.md") == ["@fake-model-1 leads."]
+        x.team_files("instructions.md") == ["@fake-model leads."]
     });
 
     x.ui.get_by_label(xade::i18n::EN.agents.teams_tab_memory)
@@ -73,7 +98,7 @@ fn a_team_is_composed_started_and_copied() {
     x.wait_for("the team's window", |ui| {
         ui.query_by_label(&crew_menu).is_some()
     });
-    x.write_where(xade::i18n::EN.windows.multi_tab_team, "@fake-model-1: go");
+    x.write_where(xade::i18n::EN.windows.multi_tab_team, "@fake-model: go");
     x.press(Modifiers::COMMAND, Key::Enter);
     x.wait_until("the first prompt", |x| !x.prompts().is_empty());
     let prompt = x.prompts()[0].clone();
@@ -86,13 +111,13 @@ fn a_team_is_composed_started_and_copied() {
     assert!(at("[Team Session Instructions]") < at("[Xade Rich Output]"));
     assert!(
         at("[Xade Rich Output]")
-            < at("[Team Instructions]\n@fake-model-1 leads.\n[End Team Instructions]")
+            < at("[Team Instructions]\n@fake-model leads.\n[End Team Instructions]")
     );
     assert!(
-        at("[Team Instructions]\n@fake-model-1 leads.\n[End Team Instructions]")
-            < at("You are @fake-model-1")
+        at("[Team Instructions]\n@fake-model leads.\n[End Team Instructions]")
+            < at("You are @fake-model")
     );
-    assert!(at("You are @fake-model-1") < at("[Xade Memory]"));
+    assert!(at("You are @fake-model") < at("[Xade Memory]"));
     assert!(prompt.contains("Team:\n## Style\nBe terse.\n"), "{prompt}");
 
     x.ui.get_by_label(&crew_menu).click();
@@ -110,7 +135,7 @@ fn a_team_is_composed_started_and_copied() {
     assert!(rosters.iter().any(|r| r.contains("\"Crew copy\"")));
     assert_eq!(
         x.team_files("instructions.md"),
-        ["@fake-model-1 leads.", "@fake-model-1 leads."]
+        ["@fake-model leads.", "@fake-model leads."]
     );
     assert_eq!(x.team_memories(), ["## Style\nBe terse."; 2]);
 
@@ -143,6 +168,8 @@ fn the_editor_button_keeps_the_new_multi_draft_and_the_team() {
     for name in ["Alpha", "Beta"] {
         x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
             .click();
+        x.settle();
+        x.ui.get_by_label(en.agents.teams_template_blank).click();
         x.settle();
         x.fill(en.agents.teams_name_field, name);
         x.ui.get_by_label(en.agents.teams_save).click();
@@ -250,6 +277,8 @@ fn a_running_team_is_saved_and_then_deleted() {
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
     x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
     x.settle();
+    // Blank keeps the old one-off behavior: unaddressed messages wake every member.
+    x.pick_starter_template(xade::i18n::EN.agents.teams_template_blank);
     x.ui.get_by_label(xade::i18n::EN.windows.mm_start).click();
     x.wait_for("the window", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.multi_save_team)
@@ -318,10 +347,10 @@ fn a_running_team_is_saved_and_then_deleted() {
     x.ui.get_by_label(&icons::with(icons::HOME, xade::i18n::EN.windows.top_home))
         .click();
     x.wait_for("the card on Home", |ui| {
-        ui.query_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
+        ui.query_by_label_contains("@fake-model \u{00B7} @fake-model-2")
             .is_some()
     });
-    x.ui.get_by_label_contains("@fake-model-1 \u{00B7} @fake-model-2")
+    x.ui.get_by_label_contains("@fake-model \u{00B7} @fake-model-2")
         .click();
     x.wait_for("the chat, a one-off again", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.multi_save_team)
@@ -347,6 +376,8 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
     x.settle();
     x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
         .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_blank).click();
     x.settle();
     x.fill(en.agents.teams_name_field, "Crew");
     x.ui.get_by_label(&(en.agents.teams_member_lead)("fake-model-2"))
@@ -401,9 +432,9 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
     assert_eq!(prompts[1], format!("{STICKY_PROMPT} second"));
 
     // An inline handle overrides for this message only.
-    let prompts = send(&mut x, &format!("@fake-model-1: {STICKY_PROMPT} other"), 3);
+    let prompts = send(&mut x, &format!("@fake-model: {STICKY_PROMPT} other"), 3);
     assert!(
-        prompts[2].contains("You are @fake-model-1") && prompts[2].ends_with("STICKY_REPLY other"),
+        prompts[2].contains("You are @fake-model") && prompts[2].ends_with("STICKY_REPLY other"),
         "{}",
         prompts[2]
     );
@@ -425,5 +456,378 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
         ui.query_all_by_label_contains("STICKY_REPLY back")
             .next()
             .is_some()
+    });
+}
+
+/// A saved team with a Lead and a Builder opens on the Lead's To: pill; a Builder broadcast
+/// reaches only the Lead, and reopening the chat restores the Lead pill.
+#[test]
+fn a_lead_role_routes_the_team() {
+    use crate::fake_provider::STICKY_PROMPT;
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_blank).click();
+    x.settle();
+    x.fill(en.agents.teams_name_field, "Crew");
+    for (handle, role) in [
+        ("fake-model", en.agents.teams_role_lead),
+        ("fake-model-2", en.agents.teams_role_builder),
+    ] {
+        x.ui.get_by_role_and_label(Role::ComboBox, &(en.agents.teams_role_field)(handle))
+            .click();
+        x.settle();
+        x.ui.get_by_label(role).click();
+        x.settle();
+    }
+
+    // A typed role that starts like a built-in stays as typed, and the Lead keeps the role.
+    let builder = (en.agents.teams_role_field)("fake-model-2");
+    x.ui.get_by_role_and_label(Role::ComboBox, &builder).click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_role_other).click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_role_other)
+        .type_text("Lead architect");
+    x.settle();
+    x.press(Modifiers::NONE, Key::Enter);
+    x.settle();
+    assert!(x.ui.query_by_label(en.agents.teams_role_other).is_none());
+    assert!(x.ui.query_by_label(en.agents.teams_no_lead_hint).is_none());
+
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.ui.get_by_label(en.app.dialog_close).click();
+    x.settle();
+
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.ui.get_all_by_role(Role::ComboBox)
+        .find(|n| format!("{n:?}").contains("one-off"))
+        .expect("the team dropdown")
+        .click();
+    x.settle();
+    x.ui.get_by_label_contains("Crew   @").click();
+    x.settle();
+    assert!(
+        x.ui.get_all_by_role(Role::ComboBox)
+            .any(|n| n.value().as_deref() == Some("Lead architect")),
+        "the start dialog shows the typed role"
+    );
+    x.ui.get_by_label(en.windows.mm_start).click();
+    let crew_menu = icons::with(icons::MULTI, "Crew");
+    x.wait_for("the team's window", |ui| {
+        ui.query_by_label(&crew_menu).is_some()
+    });
+    let pill_selected = |x: &Xade, handle: &str| {
+        x.ui.get_all_by_label(&format!("@{handle}")).any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    };
+    x.ui.run_ok();
+    assert!(pill_selected(&x, "fake-model"), "To: is not on the Lead");
+    assert!(!pill_selected(&x, "fake-model-2"));
+
+    // An unprefixed message opens on the Lead.
+    x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's prompt", |x| !x.prompts().is_empty());
+    assert!(x.prompts()[0].contains("You are @fake-model"));
+
+    // The Builder's broadcast is rerouted to the Lead only.
+    x.write_where(en.windows.multi_tab_team, "@fake-model-2: TRIGGER_DIRECT");
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's broadcast prompt", |x| {
+        x.prompts()
+            .iter()
+            .any(|p| p.contains("Direct plan for two"))
+    });
+    let prompts = x.prompts();
+    assert_eq!(
+        prompts
+            .iter()
+            .filter(|p| p.contains("You are @fake-model-2"))
+            .count(),
+        1,
+        "the Builder must not wake for its own rerouted broadcast"
+    );
+    assert!(prompts.iter().any(|p| {
+        p.contains("Direct message from @fake-model-2 (only you see this):")
+            && p.contains("Direct plan for two")
+    }));
+    let label = (en.windows.multi_to_members)("fake-model-2", "@fake-model");
+    x.wait_for("the broadcast on the Team feed", |ui| {
+        ui.query_by_label(label.as_str()).is_some()
+            && ui.query_by_label_contains("Direct plan for two").is_some()
+    });
+    // Closing a team with a turn still running asks first, so wait for the Lead's reply to end.
+    x.wait_for("the Lead's reply", |ui| {
+        ui.query_by_label_contains("Received direct message!")
+            .is_some()
+    });
+    // The text shows before the turn ends, and `settle` does not wait for that.
+    x.wait_until("the team to go idle", |x| x.ui.state().busy_sessions() == 0);
+
+    x.press(Modifiers::COMMAND, Key::W);
+    x.wait_for("the window to close", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_none()
+    });
+    x.ui.get_by_label(&icons::with(icons::HOME, en.windows.top_home))
+        .click();
+    x.settle();
+    x.wait_for("the card on Home", |ui| {
+        ui.query_by_label_contains("@fake-model \u{00B7} @fake-model-2")
+            .is_some()
+    });
+    x.ui.get_by_label_contains("@fake-model \u{00B7} @fake-model-2")
+        .click();
+    x.wait_for("the reopened team", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_some()
+    });
+    x.ui.run_ok();
+    assert!(
+        pill_selected(&x, "fake-model"),
+        "To: did not return to the Lead after reopening"
+    );
+    assert!(!pill_selected(&x, "fake-model-2"));
+}
+
+/// A template card fills an editable draft; saving it starts a Plan together first team with
+/// its Lead on the To: pill, and picking the template again still has its single Builder.
+#[test]
+fn a_team_starts_from_a_template() {
+    use crate::fake_provider::STICKY_PROMPT;
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_lead_reviewer_builder)
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_name_field).click();
+    x.settle();
+    x.press(Modifiers::COMMAND, Key::A);
+    x.type_text("Crew");
+    let builder = (en.agents.teams_duplicate)("fake-model-3");
+    x.ui.get_by_label(&builder).click();
+    x.settle();
+    assert!(
+        x.ui.query_by_label(&(en.agents.teams_duplicate)("fake-model-4"))
+            .is_some(),
+        "duplicating the Builder did not add a fourth member"
+    );
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.wait_until("the team file", |x| x.team_files("team.json").len() == 1);
+    let json = x.team_files("team.json").pop().unwrap();
+    assert!(
+        json.contains("\"name\": \"Crew\""),
+        "the template team was not renamed: {json}"
+    );
+    assert!(
+        json.contains("\"style\": \"plan_together_first\""),
+        "the template style was not saved: {json}"
+    );
+
+    let start = icons::with(icons::NEW_SESSION, en.agents.teams_start);
+    x.ui.get_by_label(&start).click();
+    let crew_menu = icons::with(icons::MULTI, "Crew");
+    x.wait_for("the team's window", |ui| {
+        ui.query_by_label(&crew_menu).is_some()
+    });
+    let pill_selected = |x: &Xade, handle: &str| {
+        x.ui.get_all_by_label(&format!("@{handle}")).any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    };
+    x.ui.run_ok();
+    assert!(pill_selected(&x, "fake-model"), "To: is not on the Lead");
+    assert!(!pill_selected(&x, "fake-model-2"));
+    x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the Lead's prompt", |x| !x.prompts().is_empty());
+    let prompt = &x.prompts()[0];
+    assert!(
+        prompt.contains("How this team works: plan first."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("2. This team has a Lead: @fake-model."),
+        "{prompt}"
+    );
+
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_lead_reviewer_builder)
+        .click();
+    x.settle();
+    assert!(x.ui.query_by_label(&builder).is_some());
+    assert!(
+        x.ui.query_by_label(&(en.agents.teams_duplicate)("fake-model-4"))
+            .is_none(),
+        "the template draft kept the duplicated Builder"
+    );
+}
+
+/// Parallel Builders: a Builder writes in its own git worktree, the Lead lands it, and the
+/// cards show the worktree line, the landed file on the Lead's card, and the Builder's landed
+/// line.
+#[test]
+fn parallel_builders_work_in_worktrees_and_the_lead_lands_their_work() {
+    use crate::fake_provider::{WORKTREE_LAND_PROMPT, WORKTREE_WRITE_FILE, WORKTREE_WRITE_PROMPT};
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start_prepared(&[("README.md", "hi\n")], [1280.0, 800.0], |ws| {
+        git(ws, &["init", "-q"]);
+        git(ws, &["add", "-A"]);
+        git(ws, &["commit", "-q", "-m", "init"]);
+    });
+    x.ui.get_by_label(icons::MENU).click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::MULTI, en.windows.menu_teams))
+        .click();
+    x.settle();
+    x.ui.get_by_label(&icons::with(icons::PLUS, en.agents.teams_new))
+        .click();
+    x.settle();
+    x.ui.get_by_label(en.agents.teams_template_parallel_builders)
+        .click();
+    x.settle();
+    x.fill(en.agents.teams_name_field, "Crew WT");
+    x.ui.get_by_label(en.agents.teams_save).click();
+    x.wait_for("the saved team", |ui| {
+        ui.query_by_label(en.agents.teams_new_unsaved).is_none()
+    });
+    x.ui.get_by_label(en.app.dialog_close).click();
+    x.settle();
+
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.ui.get_all_by_role(Role::ComboBox)
+        .find(|n| format!("{n:?}").contains("one-off"))
+        .expect("the team dropdown")
+        .click();
+    x.settle();
+    x.ui.get_by_label_contains("Crew WT   @").click();
+    x.settle();
+    x.ui.get_by_label(en.windows.mm_start).click();
+    x.wait_for("the team's window", |ui| {
+        ui.query_all_by_label_contains("Crew WT").next().is_some()
+    });
+
+    // The Builder writes into its worktree: the main folder does not have the file yet.
+    x.write_where(
+        en.windows.multi_tab_team,
+        &format!("@fake-model-2: {WORKTREE_WRITE_PROMPT}"),
+    );
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the Builder's unlanded card", |ui| {
+        ui.query_all_by_label_contains("not in the main folder yet")
+            .next()
+            .is_some()
+    });
+    assert!(x.read_file(WORKTREE_WRITE_FILE).is_none());
+
+    // The Lead lands it; the file appears in the main folder, the Builder's card says landed,
+    // and the Lead's card lists the file.
+    x.write_where(
+        en.windows.multi_tab_team,
+        &format!("@fake-model: {WORKTREE_LAND_PROMPT}"),
+    );
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_until("the landed file", |x| {
+        x.read_file(WORKTREE_WRITE_FILE).is_some()
+    });
+    x.wait_for("the Builder's landed card", |ui| {
+        ui.query_all_by_label_contains(en.chat.worktree_landed)
+            .next()
+            .is_some()
+    });
+    x.wait_for("the Lead's result card", |ui| {
+        ui.query_all_by_label(en.chat.result_show_checks_files)
+            .next()
+            .is_some()
+            || ui
+                .query_all_by_label(en.chat.result_show_files)
+                .next()
+                .is_some()
+    });
+    if let Some(expand) =
+        x.ui.get_all_by_label(en.chat.result_show_checks_files)
+            .last()
+            .or_else(|| x.ui.get_all_by_label(en.chat.result_show_files).last())
+    {
+        expand.click();
+    }
+    x.wait_for("the landed file on the Lead's card", |ui| {
+        ui.query_all_by_label_contains(WORKTREE_WRITE_FILE)
+            .next()
+            .is_some()
+    });
+}
+
+/// Starting a one-off chat from the **Parallel Builders** starter template in New Multi-Session
+/// creates real git worktrees for its two Builders and none for the Lead.
+#[test]
+fn new_multi_parallel_builders_template_creates_real_worktrees() {
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start_prepared(&[("README.md", "hi\n")], [1280.0, 800.0], |ws| {
+        git(ws, &["init", "-q"]);
+        git(ws, &["add", "-A"]);
+        git(ws, &["commit", "-q", "-m", "init"]);
+    });
+    x.ui.get_by_label(en.windows.top_multi).click();
+    x.settle();
+    x.wait_for("the New Multi-Session modal", |ui| {
+        ui.query_by_label(en.windows.mm_title_new).is_some()
+    });
+    x.pick_starter_template(en.agents.teams_template_parallel_builders);
+    x.ui.get_by_label(en.windows.mm_start).click();
+    x.wait_for("the Parallel Builders window", |ui| {
+        ui.query_by_label(en.windows.multi_tab_team).is_some()
+    });
+    x.wait_until("the two Builder worktrees", |x| {
+        let root = x.data_path("worktrees");
+        let Ok(chats) = std::fs::read_dir(&root) else {
+            return false;
+        };
+        chats.flatten().any(|chat| {
+            let path = chat.path();
+            let worktree = |handle: &str| {
+                let dir = path.join(handle);
+                dir.join(".git").is_file() && dir.join("README.md").is_file()
+            };
+            worktree("fake-model-2")
+                && worktree("fake-model-3")
+                && !path.join("fake-model").exists()
+        })
     });
 }
