@@ -349,11 +349,11 @@
         },
         "t3": {
           "q": "¿En qué se diferencia Xade Code de T3 Code (t3.codes)?",
-          "a": "Xade Code reúne en un solo chat y una carpeta un equipo de modelos de Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot. Es una app nativa en Rust, sin Electron ni runtime de Node, y su descarga para macOS pesa {{xade}} MB frente a {{t3}} MB de T3 Code, {{times}}x más pequeña."
+          "a": "Xade Code reúne en un solo chat y un solo proyecto un equipo de modelos de Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot. Es una app nativa en Rust, sin Electron ni runtime de Node, y su descarga para macOS pesa {{xade}} MB frente a {{t3}} MB de T3 Code, {{times}}x más pequeña."
         },
         "multiVsT3": {
           "q": "¿En qué se diferencia una Multisesión de T3 Code?",
-          "a": "En T3 Code cada agente trabaja en su propio hilo. Una Multisesión de Xade Code es una sala compartida donde hablas con varios modelos pares en un mismo chat, todos a la vez, sin un agente intermediario que controle."
+          "a": "En T3 Code cada agente trabaja en su propio hilo. Una Multisesión de Xade Code es una sala compartida donde varios modelos trabajan juntos en un mismo chat. Asigna a uno el rol Líder para que reparta el trabajo, o elige la plantilla En blanco para hablar con todos a la vez."
         },
         "agents": {
           "q": "¿Qué agentes de programación con IA admite Xade Code?",
@@ -369,11 +369,11 @@
         },
         "handoff": {
           "q": "¿Necesito un archivo handoff.md para pasar trabajo entre agentes?",
-          "a": "No. En una Multisesión tus agentes comparten una ventana y una carpeta, y se pasan planes y resultados mediante difusiones, así que no tienes que escribir un archivo Markdown y llevarlo al siguiente agente."
+          "a": "No. En una Multisesión tus agentes comparten una ventana y un proyecto, y se pasan planes y resultados mediante difusiones, así que no escribes un archivo markdown ni lo llevas al siguiente agente. Los Constructores que trabajan en sus propias copias tienen su trabajo integrado en tu carpeta."
         },
         "multi": {
           "q": "¿Qué es una Multisesión?",
-          "a": "Una Multisesión es un equipo de modelos en una sola ventana, que trabaja en la misma carpeta. Envías mensajes a todos o a uno por su @handle, y se pasan planes y resultados mediante difusiones. Los miembros se eligen al iniciarla, y Auto está activado para cada uno salvo que lo desactives."
+          "a": "Una Multisesión es un equipo de modelos en una sola ventana, que trabaja en el mismo proyecto. Comparten una carpeta, o los Constructores trabajan en sus propios worktrees de git. Un chat nuevo empieza con un Líder y un Constructor, así que tu mensaje va al Líder; para nombrar a otro miembro usa su @handle, o elige Todos. Los modelos se pasan planes y resultados mediante difusiones. Los miembros se eligen al iniciarla, y Auto está activado para cada uno salvo que lo desactives."
         },
         "broadcasts": {
           "q": "¿Los modelos de una Multisesión ven todo lo que escribe cada uno?",
@@ -524,7 +524,7 @@
   "multi": {
     "eyebrow": "Equipos y Memoria compartida",
     "title": "Un <accent>equipo de modelos</accent>, listo en cualquier repo",
-    "intro": "Pon varios modelos a trabajar en la misma tarea y en la misma carpeta, y guarda la lista, tu instructions.md y la memoria compartida para que la siguiente sesión arranque lista.",
+    "intro": "Pon varios modelos en la misma tarea dentro de un proyecto, y guarda la lista, tu instructions.md y la memoria compartida para que la siguiente sesión arranque lista.",
     "carouselLabel": "Cómo funcionan los equipos de agentes",
     "previous": "Tarjeta anterior",
     "next": "Tarjeta siguiente",
@@ -553,11 +553,11 @@
     "steps": {
       "pick": {
         "title": "Elige o guarda un equipo",
-        "text": "Combina modelos y proveedores, o elige un equipo guardado que ya creaste. Cada miembro conserva su @handle y su nivel de razonamiento, además de tu instructions.md y la memoria del equipo."
+        "text": "Combina modelos y proveedores, o elige un equipo guardado que ya creaste. Cada miembro conserva su handle, su rol y su nivel de razonamiento, además de tu instructions.md y la memoria del equipo."
       },
       "talk": {
-        "title": "Habla con todos, o con uno",
-        "text": "Un mensaje llega a todos. Empieza con @handle: para informar solo a uno, por ejemplo a un líder que planifica y delega."
+        "title": "Habla con el Líder o con cualquiera",
+        "text": "Un chat nuevo empieza con un Líder y un Constructor, y tu mensaje va al Líder. Empieza con @handle: para informar a otro miembro, o elige Todos para llegar a todos."
       },
       "share": {
         "title": "Se hablan entre sí",
@@ -691,7 +691,7 @@
       "eyebrow": "Equipos",
       "heading": "Guarda un",
       "headingAccent": "equipo de modelos",
-      "intro": "Un equipo guardado conserva sus miembros, sus niveles de razonamiento, un instructions.md que escribes y su propia memoria de equipo. Elige el equipo y la misma lista arranca en una sola ventana y una sola carpeta, con las mismas instrucciones y memoria.",
+      "intro": "Un equipo guardado conserva sus miembros, sus roles y niveles de razonamiento, su estilo, un instructions.md que escribes y su propia memoria de equipo. Elige el equipo y la misma lista arranca en una sola ventana y en un mismo proyecto, con las mismas instrucciones y memoria.",
       "cta": "Crear un equipo",
       "github": "Ver en GitHub"
     },
@@ -745,7 +745,7 @@
       },
       "update": {
         "what": "Actualizar",
-        "how": "Guardar cambios de la sesión en el equipo, en el menú del encabezado de una sesión iniciada desde el equipo, guarda los miembros y los niveles de razonamiento de esta sesión en el equipo."
+        "how": "Guardar cambios de la sesión en el equipo, en el menú del encabezado de una sesión iniciada desde el equipo, guarda en el equipo los modelos, nombres, niveles de razonamiento y roles de esta sesión. Su estilo y la opción de copias de los constructores se mantienen como estaban guardados."
       },
       "copy": {
         "what": "Copiar",
@@ -767,7 +767,7 @@
       },
       "handles": {
         "title": "Handles a partir de los modelos",
-        "text": "Cada miembro recibe un handle a partir de su modelo y de su lugar en el orden guardado, como @opus-1 o @sonnet-1. Las instrucciones pueden referirse a ellos, por ejemplo: @opus-1 lidera."
+        "text": "Cada miembro recibe un handle a partir de su modelo, como @opus o @sonnet, y solo lleva número si se repite (@opus-2). Puedes escribir tu propio nombre. Las instrucciones pueden referirse a ellos, por ejemplo: @opus lidera."
       },
       "instructions": {
         "title": "Instrucciones que escribes",
@@ -779,15 +779,45 @@
       },
       "copy": {
         "title": "Actualizar o copiar",
-        "text": "Guardar cambios de la sesión en el equipo guarda los miembros y niveles de razonamiento de esta sesión en el equipo. Copiar como nuevo equipo crea un segundo equipo a partir de la lista de esta sesión, con las instrucciones y la memoria del equipo, y la sesión sigue vinculada al original."
+        "text": "Guardar cambios de la sesión en el equipo guarda en el equipo los modelos, nombres, niveles de razonamiento y roles de esta sesión. Copiar como nuevo equipo crea un segundo equipo a partir de la lista de esta sesión, con el estilo, las instrucciones y la memoria del equipo, y la sesión sigue vinculada al original."
       },
       "direct": {
         "title": "Habla con un compañero",
-        "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"@sonnet-1\"> para llegar a un compañero o a varios (@sonnet-1, @neon-1). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Los handles usan @; # es para archivos."
+        "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"@sonnet\"> para llegar a un compañero o a varios (@sonnet, @neon). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Con un Líder, el estilo del equipo decide a quién pueden escribir los miembros. Los handles usan @; # es para archivos."
       },
       "hops": {
         "title": "Un límite opcional para los chats descontrolados",
         "text": "Las rondas de broadcast no tienen límite por defecto. Configura max_broadcast_hops en settings.json para pausar la entrega tras ese número de rondas seguidas sin un mensaje tuyo."
+      }
+    },
+    "workflow": {
+      "title": "Roles, estilos y copias de los Constructores",
+      "intro": "Asigna a cada miembro una función, elige cómo trabajan juntos y deja que los Constructores editen sin pisarse entre sí.",
+      "items": {
+        "templates": {
+          "title": "Plantillas iniciales",
+          "text": "Líder + Constructor, Líder + Revisor + Constructor, Constructores en paralelo, Lluvia de ideas o En blanco rellenan un borrador editable. Una nueva Multisesión empieza con Líder + Constructor."
+        },
+        "roles": {
+          "title": "Roles y el Líder",
+          "text": "Asigna a un miembro el rol Líder, Planificador, Constructor, Revisor o Investigador, o escribe tu propio rol. Un chat nuevo con un Líder envía tus mensajes al Líder, salvo que elijas otro destino, y el Líder reparte el trabajo por @handle."
+        },
+        "styles": {
+          "title": "Tres estilos",
+          "text": "El Líder dirige: el Líder reparte el trabajo y todos le informan. Planificar juntos primero: el Líder se pone de acuerdo con el Planificador y el Revisor antes de que empiecen los Constructores. Debate abierto: todos pueden escribir a cualquiera mencionando su @handle."
+        },
+        "worktrees": {
+          "title": "Los Constructores trabajan en sus propias copias",
+          "text": "Con la opción «Los constructores usan su propia copia (git worktree)» activada, cada Constructor trabaja en un git worktree aparte. Se activa sola con dos o más Constructores. Necesita un repositorio de git; los archivos ignorados, como .env y node_modules, no se copian."
+        },
+        "landing": {
+          "title": "Integrar deja tu historial intacto",
+          "text": "El Líder integra el trabajo de un Constructor, o tú haces clic en Integrar en su tarjeta de resultado. Los cambios llegan sin confirmar a tu carpeta principal, y tus commits y ramas nunca se tocan. Si hay un conflicto, tu carpeta queda como estaba y el Constructor recibe el conflicto para corregirlo."
+        },
+        "cleanup": {
+          "title": "Libera espacio",
+          "text": "Quita una copia integrada desde su tarjeta de resultado, o límpialas todas en Ajustes > General, que muestra el espacio en disco que usan. El trabajo que no se ha integrado nunca se borra."
+        }
       }
     },
     "table": {
@@ -805,6 +835,18 @@
         "thinking": {
           "item": "Nivel de razonamiento",
           "note": "Se conserva para cada miembro. Guardar cambios de la sesión en el equipo guarda los niveles que usa esta sesión ahora."
+        },
+        "roles": {
+          "item": "Roles",
+          "note": "El rol opcional de cada miembro, como Líder, Constructor o Revisor, o uno que escribas. Con un Líder, el Para: de un chat nuevo empieza en el Líder."
+        },
+        "style": {
+          "item": "Estilo",
+          "note": "El líder dirige, Planificar juntos primero o Debate abierto. Se copia en un chat cuando este empieza."
+        },
+        "worktrees": {
+          "item": "Copias de los Constructores",
+          "note": "Si los Constructores trabajan en sus propios worktrees de git."
         },
         "instructions": {
           "item": "instructions.md",
@@ -1025,6 +1067,7 @@
     },
     "teams": {
       "hero": "Equipos",
+      "workflow": "Trabajo en equipo",
       "keeps": "Equipos guardados",
       "memory": "Shared Memory",
       "questions": "Preguntas"

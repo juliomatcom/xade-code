@@ -1,6 +1,6 @@
 # Saved Teams
 
-A saved team is a Multi-Session team you keep under a name. It stores the members, in order, with their provider, model, thinking level and optional role; an `instructions.md` you write; and its own team memory. You start it again from the New Multi-Session dialog, and the same roster starts in one window and one folder.
+A saved team is a Multi-Session team you keep under a name. It stores the members, in order, with their provider, model, thinking level and optional role; an `instructions.md` you write; and its own team memory. You start it again from the New Multi-Session dialog, and the same roster starts in one window and one folder (Builders can work in their own copies, see [Builder worktrees](#builder-worktrees)).
 
 A saved team does not keep Auto mode or chats. See [Multi-Session](multi-session.md) for how a team works once it runs.
 
@@ -57,7 +57,7 @@ A style that needs a Lead but has none shows a **Needs a Lead** line until a mem
 
 ## Builder worktrees
 
-When a team has at least one **Builder**, the **Members** tab also shows **Builders use their own copy (git worktree)** below the style strip. It turns on by itself when the team has two or more Builders and turns off when it has fewer; clicking it keeps your choice. It is disabled until a member has the Builder role. **Parallel Builders** starts with it on.
+When a team has at least one **Builder**, the **Members** tab also shows **Builders use their own copy (git worktree)** below the style strip, and the New Multi-Session dialog shows it too, so a one-off team can use it. It turns on by itself when the team has two or more Builders and turns off when it has fewer; clicking it keeps your choice. It is disabled until a member has the Builder role. **Parallel Builders** starts with it on.
 
 With it on, each Builder works in its own git worktree under `<Xade data folder>/worktrees/<chat>/<handle>` instead of the main folder. Together with the roles, the first prompt tells each Builder its own folder and tells the Lead to land its work. Shared memory always belongs to the main folder, and everyone else works there. Ignored files such as `.env` and `node_modules` are not copied into a worktree, so a Builder installs or builds what it needs in its own copy. If the project is not a git repository, or git cannot make the copies, Xade Code says so and the Builders share the main folder.
 
