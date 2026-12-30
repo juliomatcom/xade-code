@@ -418,6 +418,8 @@ pub enum AppEventKind {
     Git {
         dir: PathBuf,
         state: GitState,
+        /// Read by a Git window scan, so no refresh request is waiting for it.
+        scan: bool,
     },
     SessionDeleted {
         session_id: SessionId,

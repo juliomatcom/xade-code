@@ -35,6 +35,8 @@ pub enum GitState {
     },
     NotARepo,
     GitMissing,
+    /// The read took too long, so nothing is known about the folder.
+    TimedOut,
 }
 
 /// Runs `git status --porcelain=v2 --branch` limited to `dir`, so a repo around it (dotfiles
@@ -80,7 +82,7 @@ pub async fn git_status(dir: &Path) -> GitState {
         }
         Err(_) => {
             tracing::warn!("git status timed out");
-            GitState::NotARepo
+            GitState::TimedOut
         }
     }
 }

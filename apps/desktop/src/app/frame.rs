@@ -307,16 +307,18 @@ impl App {
                         // postponing the refresh of the other repos.
                         self.git_checked = Instant::now();
                         // The repos the workspaces last worked in, and every folder the tree
-                        // still colours, stay fresh.
-                        let others: std::collections::BTreeSet<PathBuf> = self
-                            .workspace_repo
-                            .values()
-                            .cloned()
-                            .chain(self.dirty_cached_repos())
-                            .filter(|r| *r != d)
-                            .collect();
-                        for r in others {
-                            self.refresh_git(r);
+                        // still colours, stay fresh: one round at a time.
+                        if self.git_round.is_empty() {
+                            let others: std::collections::BTreeSet<PathBuf> = self
+                                .workspace_repo
+                                .values()
+                                .cloned()
+                                .chain(self.dirty_cached_repos())
+                                .filter(|r| *r != d)
+                                .collect();
+                            for r in others {
+                                self.queue_git_refresh(r);
+                            }
                         }
                         if let Some(root) = self.shown_tree_print_root() {
                             let first = !self.tree_print_tried.contains(&root);
