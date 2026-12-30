@@ -542,6 +542,109 @@ pub struct Zoom {
     pub owner: ShaderOwner,
 }
 
+/// A picture the user asked to save, taken from where chat got it.
+pub struct SaveImage {
+    title: String,
+    from: SaveFrom,
+}
+
+enum SaveFrom {
+    Svg(Arc<str>),
+    File(PathBuf),
+    Url(String),
+    /// A picture only Xade Code has, such as a canvas snapshot.
+    Pixels(Arc<egui::ColorImage>),
+}
+
+impl SaveImage {
+    /// The name to suggest and the file's bytes: the original, never the scaled preview.
+    /// Blocking.
+    pub fn read(self) -> Result<(String, Vec<u8>), String> {
+        let (name, bytes, svg) = match self.from {
+            // An `svg` block has no name of its own.
+            SaveFrom::Svg(text) => ("image".into(), text.as_bytes().to_vec(), true),
+            SaveFrom::File(path) => {
+                let bytes = read_chat_image(&path)?;
+                let name = path
+                    .file_name()
+                    .map_or(self.title, |n| n.to_string_lossy().into_owned());
+                // Its own name, extension included.
+                return Ok((name, bytes));
+            }
+            SaveFrom::Url(url) => {
+                let (bytes, svg) = fetch_chat_image(&url)?;
+                (url_name(&url).unwrap_or(self.title), bytes, svg)
+            }
+            SaveFrom::Pixels(image) => (self.title, encode_png(&image)?, false),
+        };
+        let ext = if svg {
+            "svg"
+        } else {
+            image::guess_format(&bytes)
+                .ok()
+                .and_then(|format| format.extensions_str().first().copied())
+                .unwrap_or("png")
+        };
+        Ok((image_name(&name, ext), bytes))
+    }
+}
+
+/// The last part of a web address's path.
+fn url_name(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let (_, rest) = path.split_once("://")?;
+    let (_, name) = rest.rsplit_once('/')?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// `title` as a file name every system takes, ending in `ext`.
+fn image_name(title: &str, ext: &str) -> String {
+    const MAX_CHARS: usize = 80;
+    let stem = match title.rsplit_once('.') {
+        Some((stem, old))
+            if old.eq_ignore_ascii_case(ext)
+                || image::ImageFormat::from_extension(old).is_some() =>
+        {
+            stem
+        }
+        _ => title,
+    };
+    let clean: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .take(MAX_CHARS)
+        .collect();
+    let clean = clean.trim_matches([' ', '.', '-']);
+    let stem = if clean.is_empty() { "image" } else { clean };
+    format!("{stem}.{ext}")
+}
+
+fn encode_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    let [w, h] = image.size;
+    let pixels: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|p| p.to_srgba_unmultiplied())
+        .collect();
+    let mut out = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut out,
+        &pixels,
+        w as u32,
+        h as u32,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
 #[derive(Default)]
 struct Inner {
     entries: HashMap<Slot, Entry>,
@@ -566,6 +669,8 @@ pub struct MediaCache {
     pub points: crate::chat::point::PointHost,
     /// Preview windows asked for during the frame, drained by `App`.
     previews: RefCell<Vec<crate::windows::preview::PreviewContent>>,
+    /// Pictures asked to be saved during the frame, drained by `App`.
+    saves: RefCell<Vec<SaveImage>>,
     inner: RefCell<Inner>,
 }
 
@@ -583,6 +688,28 @@ impl MediaCache {
     /// Takes the preview requests made since the last call.
     pub fn take_preview_requests(&self) -> Vec<crate::windows::preview::PreviewContent> {
         std::mem::take(&mut *self.previews.borrow_mut())
+    }
+
+    /// Asks `App` to save the picture of `key`; `source` is the text of an `svg` block.
+    pub fn save(&self, key: &MediaKey, title: &str, source: Option<&str>) {
+        let from = match (key, source) {
+            (MediaKey::Svg(_), Some(text)) => SaveFrom::Svg(text.into()),
+            (MediaKey::File(path), _) => SaveFrom::File(path.clone()),
+            (MediaKey::Url(url), _) => SaveFrom::Url(url.clone()),
+            _ => match self.state(key, false) {
+                Some(MediaState::Ready { image, .. }) => SaveFrom::Pixels(image),
+                _ => return,
+            },
+        };
+        self.saves.borrow_mut().push(SaveImage {
+            title: title.to_string(),
+            from,
+        });
+    }
+
+    /// Takes the saves asked for since the last call.
+    pub fn take_saves(&self) -> Vec<SaveImage> {
+        std::mem::take(&mut *self.saves.borrow_mut())
     }
 
     /// The entry of `key`, `None` until requested (or once evicted).
@@ -854,6 +981,31 @@ pub(crate) mod tests {
             zoomed: false,
         };
         load(&Source::File(path.into()), &slot, LIMITS)
+    }
+
+    #[test]
+    fn a_saved_picture_gets_a_name_every_system_takes() {
+        assert_eq!(image_name("Q3: sales/costs", "svg"), "Q3- sales-costs.svg");
+        assert_eq!(image_name("photo.jpeg", "jpg"), "photo.jpg");
+        assert_eq!(image_name("v1.2 plan", "png"), "v1.2 plan.png");
+        assert_eq!(image_name("../..", "png"), "image.png");
+        assert_eq!(image_name(&"x".repeat(300), "png").len(), 84);
+        let name = |url| url_name(url);
+        assert_eq!(name("https://x.y/a/cat.png?w=2#t").unwrap(), "cat.png");
+        assert_eq!(name("https://x.y/a/"), None);
+        assert_eq!(name("https://x.y"), None);
+
+        // One only Xade Code has is written as a PNG with the same pixels.
+        let pixels = egui::ColorImage::filled([3, 2], egui::Color32::from_rgb(10, 20, 30));
+        let save = SaveImage {
+            title: "Demo".into(),
+            from: SaveFrom::Pixels(Arc::new(pixels)),
+        };
+        let (name, bytes) = save.read().unwrap();
+        assert_eq!(name, "Demo.png");
+        let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(back.dimensions(), (3, 2));
+        assert_eq!(back.get_pixel(2, 1).0, [10, 20, 30, 255]);
     }
 
     #[test]

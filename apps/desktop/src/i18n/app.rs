@@ -408,6 +408,8 @@ pub struct Strings {
     pub review_modal_all: &'static str,
     /// The repository a review reads: name, branch, and the superproject when a submodule.
     pub review_modal_repo: fn(&str, Option<&str>, Option<&str>) -> String,
+    /// Note after archiving: worktrees that stayed, with path and reason (joined list).
+    pub archive_worktrees_kept: fn(&str) -> String,
 }
 
 pub const EN: Strings = Strings {
@@ -653,6 +655,7 @@ pub const EN: Strings = Strings {
         }
         line
     },
+    archive_worktrees_kept: |list| format!("Archived. Kept worktrees: {list}"),
 };
 
 /// `Sunday, December 20th, 2026`.

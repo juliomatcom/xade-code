@@ -87,7 +87,7 @@ impl Launch {
                 .map(|t| RemoteTeam {
                     id: t.id.0.to_string(),
                     name: t.name.clone(),
-                    handles: crate::agents::teams::member_handles(&t.members),
+                    handles: crate::agents::teams::team_handles(t),
                     providers: t.members.iter().map(|m| m.provider_id).collect(),
                 })
                 .collect(),

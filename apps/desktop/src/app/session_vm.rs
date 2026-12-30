@@ -5,7 +5,22 @@ use super::*;
 /// Per-session UI state; lives in `App` so background sessions keep updating.
 pub struct SessionVm {
     pub session: Session,
+    /// The workspace's main folder; memory stays here for a Builder in its own worktree.
+    pub main_cwd: PathBuf,
+    /// Where this session works: its worktree folder when it has one, else the main folder.
     pub cwd: PathBuf,
+    /// Whether the Builder's worktree folder exists now, kept by events (never probed every frame).
+    pub worktree_exists: bool,
+    /// A user Land request is in flight.
+    pub worktree_landing: bool,
+    /// A user RemoveWorktree request is in flight.
+    pub worktree_removing: bool,
+    /// The last land or remove result shown under the Builder's latest card.
+    pub worktree_error: Option<String>,
+    /// The card asked to land this Builder's work; sent by `flush_checks_actions`.
+    pub request_land: bool,
+    /// The card asked to remove this Builder's worktree; sent by `flush_checks_actions`.
+    pub request_remove_worktree: bool,
     /// The nested repo or submodule the agent last edited a file in; the status bar and git
     /// changes follow it.
     pub active_repo: Option<PathBuf>,
@@ -71,6 +86,12 @@ pub struct SessionVm {
     pub ask_agent: Option<(String, Vec<String>)>,
     /// Check names triggered from the result card, spinning until the turn ends or errors.
     pub running_checks: Vec<String>,
+    /// Whether the last finished turn ended cleanly (not interrupted/errored); recorded at turn end.
+    pub turn_clean: Option<bool>,
+    /// Claude carried-folder state before the running turn started, for automatic checks.
+    pub turn_check_state: Option<xade_proof::CheckState>,
+    /// Automatic complementary check runs of finished turns, keyed by anchor message.
+    pub turn_checks: std::collections::HashMap<uuid::Uuid, xade_core::TurnCheckRun>,
     /// The local check this session is running, separate from triggered model checks.
     pub local_check: Option<crate::app::local_check::RunningLocalCheck>,
     /// The card asked to run this check locally.

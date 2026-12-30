@@ -666,6 +666,17 @@ impl Xade {
         self.type_text(text);
     }
 
+    /// Picks a starter template by name in the New Multi-Session dialog.
+    pub fn pick_starter_template(&mut self, name: &str) {
+        self.settle();
+        self.ui
+            .get_all_by_label_contains(name)
+            .last()
+            .unwrap_or_else(|| panic!("the {name:?} starter template"))
+            .click();
+        self.settle();
+    }
+
     /// Writes a file into Xade Code's data folder, such as `settings.json`.
     pub fn write_data(&self, name: &str, text: &str) {
         let path = self.dir.join("data").join(name);

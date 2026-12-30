@@ -127,6 +127,14 @@ enum Taken {
     Preview(PreviewId, Box<PreviewVm>),
 }
 
+/// A team member's check state, looked up per member instead of the shared main-folder one.
+#[derive(Clone, Copy, Default)]
+pub struct MemberChecks {
+    pub workspace_last_edit: Option<xade_proof::LastEdit>,
+    pub checks_loading: bool,
+    pub take_local_prints: bool,
+}
+
 /// What session views need from `App` while their `SessionVm` is borrowed out of it.
 pub struct Env<'a> {
     pub cmd_tx: &'a UnboundedSender<ManagerCmd>,
@@ -156,12 +164,32 @@ pub struct Env<'a> {
     pub checks_loading: bool,
     /// Takes the working tree's snapshot before a turn's prompt goes out; `None` sends at once.
     pub presnap: Option<&'a crate::app::PreSnap>,
+    /// A team window's per-member check state, looked up by each member's own folder.
+    pub member_checks: Option<&'a HashMap<SessionId, MemberChecks>>,
+}
+
+impl Env<'_> {
+    /// The check state of team member `sid`, or the window's fallback outside a team.
+    pub(crate) fn checks_for_member(&self, sid: SessionId) -> (Option<xade_proof::LastEdit>, bool) {
+        self.member_checks
+            .and_then(|map| map.get(&sid))
+            .map_or((self.workspace_last_edit, self.checks_loading), |checks| {
+                (checks.workspace_last_edit, checks.checks_loading)
+            })
+    }
+
+    /// Whether a local check in `vm`'s folder takes working-tree prints.
+    pub(crate) fn take_prints_for(&self, vm: &SessionVm) -> bool {
+        self.member_checks
+            .and_then(|map| map.get(&vm.session.id))
+            .map_or(self.take_local_prints, |checks| checks.take_local_prints)
+    }
 }
 
 /// Builds the `Env` of a window from `App`'s fields, so the borrow stays on those fields and
 /// leaves the others (`md_cache`, the layout) free.
 macro_rules! env {
-    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr, $take_local_prints:expr) => {
+    ($app:expr, $fork_targets:expr, $ide:expr, $focused:expr, $presnap:expr, $ws_edit:expr, $checks_loading:expr, $take_local_prints:expr, $member_checks:expr) => {
         Env {
             cmd_tx: &$app.cmd_tx,
             bridge: &$app.bridge,
@@ -178,6 +206,7 @@ macro_rules! env {
             app_started_at: $app.app_started_at,
             checks_loading: $checks_loading,
             presnap: Some($presnap),
+            member_checks: Some($member_checks),
         }
     };
 }
@@ -607,7 +636,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             WindowKind::Session(id) => app
                 .sessions
                 .get(&id)
-                .and_then(|vm| app.workspace_last_edit_for(vm.session.workspace_id, &vm.cwd)),
+                .and_then(|vm| app.check_last_edit_for(vm)),
             WindowKind::MultiSession(id) => app
                 .multi_sessions
                 .get(&id)
@@ -618,7 +647,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             WindowKind::Session(id) => app
                 .sessions
                 .get(&id)
-                .is_some_and(|vm| app.checks_loading_for(vm.session.workspace_id, &vm.cwd)),
+                .is_some_and(|vm| app.check_loading_for(vm)),
             WindowKind::MultiSession(id) => app
                 .multi_sessions
                 .get(&id)
@@ -627,11 +656,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         };
         let take_local_prints = match kind {
             WindowKind::Session(id) => app.sessions.get(&id).is_some_and(|vm| {
-                let root = crate::app::workspace_root_for(
-                    &app.home.workspaces,
-                    vm.session.workspace_id,
-                    &vm.cwd,
-                );
+                let root = app.check_root(vm);
                 vm.cwd == root && !app.tree_print_timed_out(&root)
             }),
             WindowKind::MultiSession(id) => app.multi_sessions.get(&id).is_some_and(|vm| {
@@ -643,6 +668,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 vm.cwd == root && !app.tree_print_timed_out(&root)
             }),
             _ => false,
+        };
+        let member_checks: HashMap<SessionId, MemberChecks> = match kind {
+            WindowKind::MultiSession(id) => app
+                .multi_sessions
+                .get(&id)
+                .map(|vm| {
+                    vm.member_ids
+                        .iter()
+                        .filter_map(|sid| {
+                            let member = app.sessions.get(sid)?;
+                            let root = app.check_root(member);
+                            Some((
+                                *sid,
+                                MemberChecks {
+                                    workspace_last_edit: app
+                                        .workspace_last_edit
+                                        .get(&root)
+                                        .copied(),
+                                    checks_loading: app.tree_print_loading(&root),
+                                    take_local_prints: member.cwd == root
+                                        && !app.tree_print_timed_out(&root),
+                                },
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => HashMap::new(),
         };
         let taken = if collapsed {
             None
@@ -703,7 +756,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             &presnap,
             pane_edit,
             checks_loading,
-            take_local_prints
+            take_local_prints,
+            &member_checks
         );
         let is_maximized = app.layout.maximized_pane == Some(pane_id);
         let wid = pane_win_id(pane_id);
@@ -1072,7 +1126,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             &presnap,
                             pane_edit,
                             checks_loading,
-                            take_local_prints
+                            take_local_prints,
+                            &member_checks
                         );
                         opens.extend(diff_modal_for(&ctx, id, vm, &env));
                     }
@@ -1095,7 +1150,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     &presnap,
                                     pane_edit,
                                     checks_loading,
-                                    take_local_prints
+                                    take_local_prints,
+                                    &member_checks
                                 );
                                 opens.extend(diff_modal_for(&ctx, sid, m, &env));
                             }

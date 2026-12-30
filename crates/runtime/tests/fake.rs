@@ -1180,6 +1180,8 @@ async fn old_session_without_receipt(h: &Harness, psid: &str) -> SessionId {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     h.writer
         .send(xade_store::WriteOp::InsertSession(session))
@@ -2933,6 +2935,8 @@ async fn an_imported_session_forks_into_an_xade_session() {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let message = |seq, role, text: &str| xade_core::Message {
         id: uuid::Uuid::new_v4(),

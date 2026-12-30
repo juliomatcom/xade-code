@@ -339,8 +339,9 @@ fn rewrite_markdown_images(text: &str, cwd: &Path, images: &mut ImageMap) -> Str
 }
 
 fn assistant_text(text: &str, cwd: &Path, images: &mut ImageMap) -> (String, Option<String>) {
-    let plain = xade_core::checks::plain_text(text);
-    let stripped = xade_core::checks::strip_checks(text);
+    let text = xade_core::format_land_tags(text);
+    let plain = xade_core::checks::plain_text(&text);
+    let stripped = xade_core::checks::strip_checks(&text);
     let differs = stripped != plain;
     let plain = rewrite_markdown_images(&plain, cwd, images);
     let stripped = rewrite_markdown_images(&stripped, cwd, images);
@@ -818,7 +819,7 @@ fn cards_for_thread(
         };
         let has_files = !files.is_empty();
         let code_changed = files.iter().any(|f| !is_docs_path(&f.path));
-        let data = result_cards.get(turn, &mut state, cwd, session.provider_id, running);
+        let data = result_cards.get(turn, &mut state, cwd, session.provider_id, running, None);
         let kind = card_kind(has_files, code_changed, data, data.has_any_picture());
         facts.push(Fact {
             start,
@@ -840,7 +841,7 @@ fn cards_for_thread(
         if keep.is_some_and(|keep| !keep.contains(&end_seq)) {
             continue;
         }
-        let data = result_cards.get_cached(turn, cwd, session.provider_id, running);
+        let data = result_cards.get_cached(turn, cwd, session.provider_id, running, None);
         let show_checks = matches!(kind, TurnCardKind::Full | TurnCardKind::Row);
         let checks = if show_checks {
             data.checks
@@ -1229,6 +1230,8 @@ impl Relay {
             title: String::new(),
             members,
             team_id: Some(team),
+
+            setup: None,
         });
         tracing::info!(%request_id, "remote: phone started a multi-session");
         self.creating.push(Creating {
@@ -2966,11 +2969,15 @@ mod tests {
             effort: xade_core::Effort::High,
             name: String::new(),
             lead: false,
+            role: String::new(),
         };
         let team = xade_core::SavedTeam {
             id: TeamId::new(),
             name: "pair".into(),
             members: vec![member("opus"), member("sonnet")],
+            style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         };
         let launch = super::super::Launch {
             workspaces: vec![xade_core::Workspace {
@@ -3031,6 +3038,8 @@ mod tests {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         }
     }
 
@@ -3146,6 +3155,10 @@ mod tests {
             updated_at: now,
             team_id: Some(l.team),
             archived: false,
+            roles: Vec::new(),
+            style: None,
+
+            inline_instructions: None,
         };
         let mid = multi.id;
         let out = l.relay.on_event(event(AppEventKind::MultiCreated {
@@ -4876,6 +4889,7 @@ mod tests {
                 sender_provider: ProviderId::Grok,
                 targets: vec!["opus".into()],
                 delivery: None,
+                requested: Vec::new(),
             },
             content_text: "![Chart](before.png)".into(),
             created_at: time::OffsetDateTime::now_utc(),
@@ -5683,6 +5697,10 @@ mod tests {
             updated_at: now,
             team_id: None,
             archived: false,
+            roles: Vec::new(),
+            style: None,
+
+            inline_instructions: None,
         };
         let mut member = created_session(ws, ProviderId::Claude);
         member.multi_session_id = Some(mid);

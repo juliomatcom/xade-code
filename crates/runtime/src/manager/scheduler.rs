@@ -314,6 +314,8 @@ impl SessionManager {
             agent_handle: None,
             schedule_status: Some(ScheduleStatus::Running),
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         };
         let id = session.id;
         self.try_create(session, cwd, true).await?;

@@ -134,6 +134,8 @@ pub fn finish_turn(
     let base = vm.turn_base.take();
     let anchor = vm.messages.last().map(|m| m.id);
     let end_seq = vm.messages.iter().map(|m| m.seq).max().unwrap_or(0);
+    let turn_clean = vm.turn_clean;
+    let turn_check_state = vm.turn_check_state.clone();
     let store = store.clone();
     match (base, anchor) {
         (Some(base), Some(anchor)) => {
@@ -181,6 +183,8 @@ pub fn finish_turn(
                     changes,
                     stored,
                     next_base,
+                    turn_clean,
+                    turn_check_state,
                 });
             });
         }
@@ -638,6 +642,21 @@ impl App {
         let fades = !ghosts.is_empty();
         vm.rewind.fading.start(ghosts);
         vm.turn_files.retain(|anchor, _| kept.contains(anchor));
+        let dropped_checks: Vec<uuid::Uuid> = vm
+            .turn_checks
+            .keys()
+            .copied()
+            .filter(|anchor| !kept.contains(anchor))
+            .collect();
+        for anchor in &dropped_checks {
+            vm.turn_checks.remove(anchor);
+        }
+        if !dropped_checks.is_empty() {
+            let _ = self.writer.send(WriteOp::DeleteTurnChecks {
+                session_id: id,
+                anchors: dropped_checks,
+            });
+        }
         // A turn the app did not send has no message of its own: it is erased with the messages
         // after it, so it stays only when it ended before the last kept one.
         let last_kept = messages.iter().map(|m| m.seq).max().unwrap_or(0);
@@ -662,7 +681,9 @@ impl App {
         vm.has_tree_print = messages.iter().any(|m| {
             m.role == Role::ToolResult
                 && xade_core::tree_print(m.tool_payload_json.as_deref()).is_some()
-        });
+        }) || vm.turn_checks.values().any(|run| run.tree_print.is_some());
+        vm.turn_clean = None;
+        vm.turn_check_state = None;
         vm.check_state = xade_proof::CheckState::replay(&messages, vm.session.provider_id, &vm.cwd);
         vm.messages = messages;
         vm.changes = Default::default();
