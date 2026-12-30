@@ -862,6 +862,8 @@ fn a_turn_the_ui_did_not_send_blocks_rewinding_what_came_before_only_if_it_chang
             // What the finish_turn task would have sent for a turn with no prompt.
             stored: (!files.is_empty()).then(|| StoredTurn::gap(None, 9)),
             next_base: None,
+            turn_clean: None,
+            turn_check_state: None,
         })
     };
     // No prompt and no edits (a duplicate end-of-turn): nothing to record.
@@ -924,6 +926,8 @@ fn a_turn_card_keeps_owned_and_shared_files_and_drops_other_sessions() {
         },
         stored: None,
         next_base: None,
+        turn_clean: None,
+        turn_check_state: None,
     });
     let kept: Vec<_> = app.sessions[&sid].turn_files[&anchor]
         .files
@@ -2470,7 +2474,13 @@ fn an_edit_in_one_session_makes_a_check_in_another_session_stale() {
         let vm = app.sessions.get_mut(&check_sid).unwrap();
         let messages = vm.messages.clone();
         vm.result_cards
-            .get_cached(&messages, &dir, ProviderId::Claude, &Default::default())
+            .get_cached(
+                &messages,
+                &dir,
+                ProviderId::Claude,
+                &Default::default(),
+                None,
+            )
             .checks
             .clone()
     };
@@ -2572,6 +2582,8 @@ fn turn_files_events_update_workspace_last_edit() {
         },
         stored: None,
         next_base: None,
+        turn_clean: None,
+        turn_check_state: None,
     });
     for _ in 0..100 {
         if app
@@ -2887,6 +2899,8 @@ fn a_lockfile_rewritten_during_a_check_does_not_stale_its_passes() {
         },
         stored: None,
         next_base: None,
+        turn_clean: None,
+        turn_check_state: None,
     });
     for _ in 0..100 {
         if app
@@ -2901,7 +2915,13 @@ fn a_lockfile_rewritten_during_a_check_does_not_stale_its_passes() {
         let vm = app.sessions.get_mut(&sid).unwrap();
         let messages = vm.messages.clone();
         vm.result_cards
-            .get_cached(&messages, &dir, ProviderId::Claude, &Default::default())
+            .get_cached(
+                &messages,
+                &dir,
+                ProviderId::Claude,
+                &Default::default(),
+                None,
+            )
             .checks
             .clone()
     };
@@ -3057,6 +3077,8 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
         },
         stored: None,
         next_base: None,
+        turn_clean: None,
+        turn_check_state: None,
     });
     for _ in 0..100 {
         if app.workspace_last_edit_for(ws, &dir).is_some() {
@@ -3083,7 +3105,7 @@ fn deleting_a_file_before_a_background_check_does_not_stale_it() {
         let messages = vm.messages.clone();
         let running = vm.background_checks.clone();
         vm.result_cards
-            .get_cached(&messages, &dir, ProviderId::Claude, &running)
+            .get_cached(&messages, &dir, ProviderId::Claude, &running, None)
             .checks
             .clone()
     };
@@ -3477,6 +3499,7 @@ fn last_updated_after_reloading_check_runs_keeps_the_stored_date() {
             &dir,
             ProviderId::Claude,
             &std::collections::HashSet::new(),
+            None,
         )
         .clone();
     assert_eq!(merged.last_updated(), Some(stored[0].ended_at));
@@ -4951,6 +4974,7 @@ fn rewind_past_enter_worktree_resets_live_check_state_and_cards() {
             &vm.cwd,
             ProviderId::Claude,
             &std::collections::HashSet::new(),
+            None,
         )
         .clone();
     let row = data
@@ -5093,6 +5117,7 @@ fn a_branch_arriving_after_the_card_was_drawn_appears() {
                 &vm.cwd,
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         data.checks

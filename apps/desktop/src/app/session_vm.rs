@@ -86,6 +86,12 @@ pub struct SessionVm {
     pub ask_agent: Option<(String, Vec<String>)>,
     /// Check names triggered from the result card, spinning until the turn ends or errors.
     pub running_checks: Vec<String>,
+    /// Whether the last finished turn ended cleanly (not interrupted/errored); recorded at turn end.
+    pub turn_clean: Option<bool>,
+    /// Claude carried-folder state before the running turn started, for automatic checks.
+    pub turn_check_state: Option<xade_proof::CheckState>,
+    /// Automatic complementary check runs of finished turns, keyed by anchor message.
+    pub turn_checks: std::collections::HashMap<uuid::Uuid, xade_core::TurnCheckRun>,
     /// The local check this session is running, separate from triggered model checks.
     pub local_check: Option<crate::app::local_check::RunningLocalCheck>,
     /// The card asked to run this check locally.

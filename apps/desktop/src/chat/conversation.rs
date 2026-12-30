@@ -106,6 +106,7 @@ pub fn show(
         changes,
         result_cards,
         turn_files,
+        turn_checks,
         background_checks,
         running_checks,
         local_check,
@@ -158,6 +159,7 @@ pub fn show(
             changes,
             result_cards,
             turn_files,
+            turn_checks,
             running: background_checks,
         },
     );
@@ -430,6 +432,7 @@ pub fn show(
                                 changes,
                                 result_cards,
                                 turn_files,
+                                turn_checks,
                                 running: background_checks,
                             };
                             if let Some(click) = turn.show(ui, &mut rows, media, caches) {

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role, TurnModel};
+use xade_core::{Message, ProviderId, Role, TurnCheckRun, TurnModel};
 use xade_proof::{call_command, check_command, LastEdit};
 
 use super::{is_diff_review, row};
@@ -159,6 +159,19 @@ pub(crate) fn tree_in_turn<'a>(
     None
 }
 
+/// The turn's automatic check run anchored at one of its messages, newest anchor wins.
+pub(crate) fn turn_check_in_turn<'a>(
+    turn: &[Message],
+    turn_checks: &'a HashMap<Uuid, TurnCheckRun>,
+) -> Option<&'a TurnCheckRun> {
+    if turn_checks.is_empty() {
+        return None;
+    }
+    turn.iter()
+        .rev()
+        .find_map(|message| turn_checks.get(&message.id))
+}
+
 /// The card of one finished turn and what its messages leave to it.
 #[derive(Debug)]
 pub(crate) struct TurnPlan {
@@ -179,6 +192,8 @@ pub(crate) struct TurnCaches<'a> {
     pub changes: &'a mut ChangesCache,
     pub result_cards: &'a mut ResultCardCache,
     pub turn_files: &'a std::collections::HashMap<Uuid, TurnChanges>,
+    /// Automatic complementary check runs of finished turns, keyed by anchor message.
+    pub turn_checks: &'a std::collections::HashMap<Uuid, TurnCheckRun>,
     /// Tool calls whose background command has not ended.
     pub running: &'a std::collections::HashSet<String>,
 }
@@ -228,9 +243,15 @@ impl TurnPlans {
                     )
                 }
             };
-            let data = caches
-                .result_cards
-                .get(turn, &mut state, cwd, provider, caches.running);
+            let turn_check = turn_check_in_turn(turn, caches.turn_checks);
+            let data = caches.result_cards.get(
+                turn,
+                &mut state,
+                cwd,
+                provider,
+                caches.running,
+                turn_check,
+            );
             let ran_checks = data.ran_checks();
             // A turn that ran checks keeps its row when a newer turn takes the full card.
             let reported = data.reported || data.background || ran_checks;
@@ -260,9 +281,11 @@ impl TurnPlans {
         let mut turns = Vec::with_capacity(facts.len());
         for ((start, end, _, _, triggered_by), kind) in facts.into_iter().zip(kinds) {
             let turn = &messages[start..=end];
-            let data = caches
-                .result_cards
-                .get_cached(turn, cwd, provider, caches.running);
+            let turn_check = turn_check_in_turn(turn, caches.turn_checks);
+            let data =
+                caches
+                    .result_cards
+                    .get_cached(turn, cwd, provider, caches.running, turn_check);
             let (suppress_media, hide_checks) = match kind {
                 Some(TurnCardKind::Full) => (data.suppressed_media(media, CardMode::Full), true),
                 Some(TurnCardKind::PictureOnly) => {
@@ -422,15 +445,21 @@ impl CardClick {
             Some(ResultCardAction::CancelLocalCheck) => vm.cancel_local_check(),
             Some(ResultCardAction::OpenOutput(call_id)) => {
                 if let Some(local_id) = call_id.strip_prefix("local:") {
-                    let Some(run) = vm
+                    let found = vm
                         .local_check_runs
                         .iter()
                         .find(|run| run.id == local_id)
-                        .cloned()
-                    else {
+                        .map(|run| (run.command.clone(), run.output.clone()))
+                        .or_else(|| {
+                            vm.turn_checks
+                                .values()
+                                .find(|run| run.id == local_id)
+                                .map(|run| (run.command.clone(), run.output.clone()))
+                        });
+                    let Some((command, output)) = found else {
                         return;
                     };
-                    let text = format!("$ {}\n\n{}", run.command, run.output);
+                    let text = format!("$ {command}\n\n{output}");
                     crate::chat::checks::request_open_script(ctx, "output.txt".to_string(), text);
                     return;
                 }
@@ -678,6 +707,7 @@ impl TurnView<'_> {
             changes,
             result_cards,
             turn_files,
+            turn_checks,
             running,
         } = caches;
         let tree =
@@ -686,6 +716,7 @@ impl TurnView<'_> {
             Some((_, count)) => count,
             None => changes.get(turn, self.cwd).len(),
         };
+        let turn_check = turn_check_in_turn(turn, turn_checks);
         let open = changes_summary::is_expanded(ui.ctx(), id);
         let show_all = changes_summary::shows_all(ui.ctx(), id);
         let result = match kind {
@@ -698,15 +729,16 @@ impl TurnView<'_> {
                     self.cwd,
                     self.provider,
                     running,
+                    turn_check,
                 ),
             )),
             TurnCardKind::Row => Some((
                 CardMode::Row,
-                result_cards.get_cached(turn, self.cwd, self.provider, running),
+                result_cards.get_cached(turn, self.cwd, self.provider, running, turn_check),
             )),
             TurnCardKind::PictureOnly => Some((
                 CardMode::PictureOnly,
-                result_cards.get_cached(turn, self.cwd, self.provider, running),
+                result_cards.get_cached(turn, self.cwd, self.provider, running, turn_check),
             )),
             TurnCardKind::Framed => None,
         };
@@ -987,6 +1019,7 @@ mod tests {
                 changes: &mut changes,
                 result_cards: &mut cards,
                 turn_files: &turn_files,
+                turn_checks: &Default::default(),
                 running: &Default::default(),
             },
         )

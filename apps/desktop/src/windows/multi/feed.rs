@@ -251,6 +251,7 @@ impl FeedCards {
                     changes: &mut m.changes,
                     result_cards: &mut m.result_cards,
                     turn_files: &m.turn_files,
+                    turn_checks: &m.turn_checks,
                     running: &m.background_checks,
                 },
             );
@@ -342,6 +343,7 @@ impl FeedCards {
             changes: &mut m.changes,
             result_cards: &mut m.result_cards,
             turn_files: &m.turn_files,
+            turn_checks: &m.turn_checks,
             running: &m.background_checks,
         };
         let click = turn.show(ui, rows, env.media, caches)?;

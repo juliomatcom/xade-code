@@ -5,6 +5,7 @@
 use super::*;
 
 mod ai_settings;
+mod auto_check;
 mod files;
 mod providers;
 mod repos;

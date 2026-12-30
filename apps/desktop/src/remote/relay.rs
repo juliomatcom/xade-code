@@ -819,7 +819,7 @@ fn cards_for_thread(
         };
         let has_files = !files.is_empty();
         let code_changed = files.iter().any(|f| !is_docs_path(&f.path));
-        let data = result_cards.get(turn, &mut state, cwd, session.provider_id, running);
+        let data = result_cards.get(turn, &mut state, cwd, session.provider_id, running, None);
         let kind = card_kind(has_files, code_changed, data, data.has_any_picture());
         facts.push(Fact {
             start,
@@ -841,7 +841,7 @@ fn cards_for_thread(
         if keep.is_some_and(|keep| !keep.contains(&end_seq)) {
             continue;
         }
-        let data = result_cards.get_cached(turn, cwd, session.provider_id, running);
+        let data = result_cards.get_cached(turn, cwd, session.provider_id, running, None);
         let show_checks = matches!(kind, TurnCardKind::Full | TurnCardKind::Row);
         let checks = if show_checks {
             data.checks

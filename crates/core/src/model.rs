@@ -118,6 +118,23 @@ pub struct TurnModel {
     pub created_at: OffsetDateTime,
 }
 
+/// An automatic complementary `xade check` run for one finished turn, keyed by its anchor
+/// message so different turns checking the same files keep separate rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnCheckRun {
+    pub id: String,
+    pub session_id: SessionId,
+    pub anchor_id: Uuid,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub started_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
+    pub tree_print: Option<String>,
+    pub output_cut: bool,
+    pub branch: Option<String>,
+}
+
 /// The latest run of a check command that Xade ran itself, kept outside the transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCheckRun {

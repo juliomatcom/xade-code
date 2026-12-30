@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::{
-    check_paths, cli, format_file, format_markdown, CheckRun, Diagnostic, ToolsError,
-    MAX_FILE_BYTES, MAX_PATHS,
+    check_paths, cli, format_file, format_markdown, is_supported_file, CheckRun, Diagnostic,
+    ToolsError, MAX_FILE_BYTES, MAX_PATHS,
 };
 
 static SHELL_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -554,6 +554,62 @@ fn missing_unsupported_non_regular_and_oversized_files_are_errors() {
         "{}",
         over.sentinel()
     );
+}
+
+#[test]
+fn supported_files_reuse_classification_and_skip_templates() {
+    let dir = TempDir::new();
+    dir.write("README.md", "# Readme\n");
+    dir.write("plain.yml", "name: app\n");
+    dir.write(".github/workflows/ci.yml", "on: push\njobs: {}\n");
+    dir.write("helm.yml", "image: {{ .Values.image }}\n");
+    dir.write("compose.yaml", "services:\n  x: {}\n");
+    dir.write("action.yml", "on: push\nrun: ${{ github.event_name }}\n");
+    dir.write("data.json", "{}\n");
+    dir.write("config.jsonc", "{ // comment\n}\n");
+    dir.write("Cargo.toml", "[package]\nname = \"x\"\n");
+    dir.write("script.sh", "echo hi\n");
+    dir.write("no-shebang.sh", "echo hi\n");
+    dir.write("python.sh", "#!/usr/bin/env python3\nprint('hi')\n");
+    dir.write("zsh.sh", "#!/bin/zsh\necho hi\n");
+    dir.write("notes.txt", "plain text\n");
+    dir.write("tool", "#!/usr/bin/env bash\necho hi\n");
+    dir.write("plain-tool", "just text\n");
+    dir.write_bytes("binary.md", &[0xff, 0xfe]);
+    dir.mkdir("folder.md");
+    std::fs::write(dir.path().join("large.md"), vec![b'a'; MAX_FILE_BYTES + 1])
+        .expect("write large file");
+    dir.write(
+        ".github/workflows/template.yml",
+        "on: push\njobs:\n  x:\n    steps:\n      - run: echo ${{ github.sha }}\n",
+    );
+
+    assert!(is_supported_file(&dir.path().join("README.md")));
+    assert!(is_supported_file(&dir.path().join("plain.yml")));
+    assert!(is_supported_file(
+        &dir.path().join(".github/workflows/ci.yml")
+    ));
+    assert!(is_supported_file(
+        &dir.path().join(".github/workflows/template.yml")
+    ));
+    assert!(is_supported_file(&dir.path().join("compose.yaml")));
+    assert!(!is_supported_file(&dir.path().join("action.yml")));
+    assert!(is_supported_file(&dir.path().join("data.json")));
+    assert!(is_supported_file(&dir.path().join("config.jsonc")));
+    assert!(is_supported_file(&dir.path().join("Cargo.toml")));
+    assert!(is_supported_file(&dir.path().join("script.sh")));
+    assert!(is_supported_file(&dir.path().join("no-shebang.sh")));
+    assert!(is_supported_file(&dir.path().join("tool")));
+    assert!(is_supported_file(&dir.path().join("binary.md")));
+
+    assert!(!is_supported_file(&dir.path().join("python.sh")));
+    assert!(!is_supported_file(&dir.path().join("zsh.sh")));
+    assert!(!is_supported_file(&dir.path().join("helm.yml")));
+    assert!(!is_supported_file(&dir.path().join("notes.txt")));
+    assert!(!is_supported_file(&dir.path().join("plain-tool")));
+    assert!(!is_supported_file(&dir.path().join("folder.md")));
+    assert!(!is_supported_file(&dir.path().join("missing.md")));
+    assert!(!is_supported_file(&dir.path().join("large.md")));
 }
 
 #[test]

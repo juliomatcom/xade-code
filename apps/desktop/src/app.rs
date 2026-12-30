@@ -5,6 +5,7 @@ pub mod errors;
 pub mod voice;
 
 mod ai_settings;
+pub(crate) mod auto_check;
 mod changes_review;
 mod database;
 mod events;
@@ -1496,6 +1497,8 @@ impl App {
                 changes,
                 stored,
                 next_base,
+                turn_clean,
+                turn_check_state,
             } => {
                 let ide = self.editors.ide_context();
                 if let Some(vm) = self.sessions.get_mut(&session) {
@@ -1505,6 +1508,18 @@ impl App {
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
                     changes.drop_others();
+                    crate::app::auto_check::maybe_start(
+                        &self.home.workspaces,
+                        &self.tree_print_timeouts,
+                        &self.throwaways,
+                        &self.bridge,
+                        session,
+                        anchor,
+                        turn_clean,
+                        turn_check_state,
+                        vm,
+                        &changes,
+                    );
                     if !changes.files.is_empty() {
                         vm.turn_files.insert(anchor, changes);
                     }
@@ -1538,6 +1553,13 @@ impl App {
                 }
             }
             UiMsg::LocalCheckRuns { session, runs } => self.on_local_check_runs(session, runs),
+            UiMsg::TurnChecks { session, runs } => self.on_turn_checks(session, runs),
+            UiMsg::AutoCheckDone {
+                session,
+                anchor,
+                run,
+                timed_out,
+            } => self.on_auto_check_done(session, anchor, run, timed_out),
             UiMsg::TurnModels { session, models } => self.on_turn_models(session, models),
             UiMsg::LocalCheckDone {
                 session,

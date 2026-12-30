@@ -17,7 +17,7 @@ use crate::StoreError;
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23,
+    V22, V23, V24,
 ];
 
 /// Team roles on multi-sessions and requested teammates on rerouted broadcasts.
@@ -40,6 +40,24 @@ ALTER TABLE sessions ADD COLUMN worktree_landed_at TEXT;
 /// Inline instructions typed for a one-off chat (not a saved team's file), nullable.
 const V23: &str = "
 ALTER TABLE multi_sessions ADD COLUMN instructions TEXT;
+";
+
+/// Automatic complementary check runs, one row per turn anchor message.
+const V24: &str = "
+CREATE TABLE turn_checks (
+    anchor_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    command TEXT NOT NULL,
+    exit_code INTEGER,
+    output TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    tree_print TEXT,
+    output_cut INTEGER NOT NULL DEFAULT 0,
+    branch TEXT
+);
+CREATE INDEX turn_checks_session ON turn_checks(session_id);
 ";
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -816,6 +834,60 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, ("team".into(), Some("lead_directs".into()), None));
+    }
+
+    #[test]
+    fn v24_adds_turn_checks_without_changing_existing_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..23] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 23).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
+                created_at, updated_at, team_id, archived, roles, style, instructions)
+             VALUES ('m', 'w', 'team', 'preview', '2026-01-01T00:00:00Z',
+                '2026-01-02T00:00:00Z', NULL, 0, '[]', 'lead_directs', 'inline');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let v: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 24);
+        let row: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title, style, instructions FROM multi_sessions WHERE id = 'm'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                "team".into(),
+                Some("lead_directs".into()),
+                Some("inline".into())
+            )
+        );
+        conn.execute_batch(
+            "INSERT INTO sessions (id, workspace_id, provider_id, title, model_id, effort,
+                created_at, updated_at)
+             VALUES ('s', 'w', 'claude', 't', 'm', 'default', 't', 't');
+             INSERT INTO turn_checks (anchor_id, session_id, id, command, output, started_at,
+                ended_at)
+             VALUES ('a', 's', 'r', 'xade check a.md', 'xade-check: ok files=1', 't', 't');",
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM turn_checks WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

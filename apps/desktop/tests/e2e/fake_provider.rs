@@ -220,6 +220,12 @@ pub const EDIT_PROMPT: &str = "EDIT_A_FILE";
 /// A prompt with this makes the model edit `script.sh` through a shell tool call.
 pub const SHELL_PROMPT: &str = "SHELL_WRITE";
 
+/// A prompt with this edits `README.md` through Bash and reports no checks, so Xade must
+/// auto-check the Markdown file itself.
+pub const AUTO_CHECK_DOC_PROMPT: &str = "AUTO_CHECK_DOC";
+/// The reply `AUTO_CHECK_DOC_PROMPT` ends with.
+pub const AUTO_CHECK_DOC_REPLIED: &str = "Updated the readme.";
+
 /// A prompt with this edits `note.md` and runs the built-in `xade_check` MCP tool on it,
 /// reporting its pass.
 pub const XADE_CHECK_PROMPT: &str = "RUN_XADE_CHECK";
@@ -470,6 +476,33 @@ impl AgentProvider for FakeProvider {
                                 is_error: false,
                                 structured_json: None,
                             });
+                        }
+                        if text.contains(AUTO_CHECK_DOC_PROMPT) {
+                            let _ = ev_tx.send(ProviderEvent::ToolUse {
+                                tool_use_id: "edit-auto".into(),
+                                name: "Bash".into(),
+                                input_json: serde_json::json!({
+                                    "command": "printf '# Notes\\n' > README.md",
+                                })
+                                .to_string(),
+                            });
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                            let _ = std::fs::write(cwd.join("README.md"), "# Notes\n");
+                            let _ = ev_tx.send(ProviderEvent::ToolResult {
+                                tool_use_id: "edit-auto".into(),
+                                output: "".into(),
+                                is_error: false,
+                                structured_json: None,
+                            });
+                            let _ = ev_tx.send(ProviderEvent::AssistantText {
+                                text: AUTO_CHECK_DOC_REPLIED.into(),
+                            });
+                            let _ = ev_tx.send(ProviderEvent::TurnComplete {
+                                usage: UsageTotals::default(),
+                                is_error: false,
+                                interrupted: false,
+                            });
+                            continue;
                         }
                         if text.contains(XADE_CHECK_PROMPT) {
                             let path = cwd.join("note.md");

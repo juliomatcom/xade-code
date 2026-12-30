@@ -35,7 +35,8 @@ pub use memory::{
 pub use model::{
     cache_expired, Delivery, Effort, ImportedMessage, ImportedSession, LocalCheckRun, Message,
     ModelOption, QuotaGroup, QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session,
-    SessionOrigin, SessionStatus, SpawnConfig, TurnModel, UsageTotals, Workspace, CACHE_TTL_SECS,
+    SessionOrigin, SessionStatus, SpawnConfig, TurnCheckRun, TurnModel, UsageTotals, Workspace,
+    CACHE_TTL_SECS,
 };
 pub use multi::{
     assign_handles, assign_named_handles, assign_numbered_handles, assign_team_handles,

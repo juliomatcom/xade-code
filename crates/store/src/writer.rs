@@ -13,8 +13,8 @@ use time::OffsetDateTime;
 use xade_core::{
     panic_message, Delivery, Effort, LocalCheckRun, Message, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, Role, ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd,
-    TeamId, TeamMessage, TeamMessageKind, TeamStyle, UsageTotals, Workspace, WorkspaceId,
-    BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
+    TeamId, TeamMessage, TeamMessageKind, TeamStyle, TurnCheckRun, UsageTotals, Workspace,
+    WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 
 use crate::schema::{self, fmt_ts, to_i64};
@@ -72,6 +72,13 @@ pub enum WriteOp {
     },
     /// Upserts a local check rerun by `(session_id, command)`.
     SaveCheckRun(LocalCheckRun),
+    /// Upserts an automatic complementary turn check by its anchor message id.
+    SaveTurnCheck(TurnCheckRun),
+    /// Removes turn checks by anchor message id (rewinds).
+    DeleteTurnChecks {
+        session_id: SessionId,
+        anchors: Vec<uuid::Uuid>,
+    },
     /// Erases a session's messages from `from_seq` on (a rewind), as if they were never sent: the
     /// search rows go with them (triggers), the preview follows the last message left, and the
     /// provider session id is cleared so the next send starts a fresh conversation from the
@@ -222,6 +229,8 @@ impl WriteOp {
                 | WriteOp::SetTreePrint { .. }
                 | WriteOp::SetCheckBranch { .. }
                 | WriteOp::SaveCheckRun(_)
+                | WriteOp::SaveTurnCheck(_)
+                | WriteOp::DeleteTurnChecks { .. }
                 | WriteOp::HandoffDelivered(_)
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
@@ -572,6 +581,12 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             )?;
             tx.execute("DELETE FROM check_runs WHERE session_id = ?1", [&id])?;
             tx.execute(
+                "DELETE FROM turn_checks
+                 WHERE session_id = ?1
+                   AND anchor_id NOT IN (SELECT id FROM messages WHERE session_id = ?1)",
+                [&id],
+            )?;
+            tx.execute(
                 "DELETE FROM parked_conversations WHERE session_id = ?1 AND last_seq >= ?2",
                 params![id, from_seq],
             )?;
@@ -735,6 +750,48 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                 run.branch,
             ])?;
         }
+        WriteOp::SaveTurnCheck(run) => {
+            tx.prepare_cached(
+                "INSERT INTO turn_checks (anchor_id, session_id, id, command, exit_code, output,
+                    started_at, ended_at, tree_print, output_cut, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(anchor_id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    id = excluded.id,
+                    command = excluded.command,
+                    exit_code = excluded.exit_code,
+                    output = excluded.output,
+                    started_at = excluded.started_at,
+                    ended_at = excluded.ended_at,
+                    tree_print = excluded.tree_print,
+                    output_cut = excluded.output_cut,
+                    branch = excluded.branch",
+            )?
+            .execute(params![
+                run.anchor_id.to_string(),
+                run.session_id.0.to_string(),
+                run.id,
+                run.command,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
+                run.branch,
+            ])?;
+        }
+        WriteOp::DeleteTurnChecks {
+            session_id,
+            anchors,
+        } => {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM turn_checks WHERE session_id = ?1 AND anchor_id = ?2",
+            )?;
+            for anchor in anchors {
+                stmt.execute(params![session_id.0.to_string(), anchor.to_string()])?;
+            }
+        }
         WriteOp::ApplyTurnUsage { session_id, turn } => {
             let id = session_id.0.to_string();
             let total = (turn.cost_usd > 0.0).then_some(turn.cost_usd);
@@ -822,6 +879,10 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
         } => import_session(tx, session, messages, &workspace_root)?,
         WriteOp::DeleteSession(id) => {
             tx.execute(
+                "DELETE FROM turn_checks WHERE session_id = ?1",
+                params![id.0.to_string()],
+            )?;
+            tx.execute(
                 "DELETE FROM sessions WHERE id = ?1 AND multi_session_id IS NULL",
                 params![id.0.to_string()],
             )?;
@@ -879,6 +940,11 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
             )?;
         }
         WriteOp::DeleteMultiSession(id) => {
+            tx.execute(
+                "DELETE FROM turn_checks WHERE session_id IN
+                    (SELECT id FROM sessions WHERE multi_session_id = ?1)",
+                params![id.0.to_string()],
+            )?;
             tx.execute(
                 "DELETE FROM multi_sessions WHERE id = ?1",
                 params![id.0.to_string()],
@@ -1239,6 +1305,7 @@ fn import_session(
                 [&id],
             )?;
             tx.execute("DELETE FROM messages WHERE session_id = ?1", [&id])?;
+            tx.execute("DELETE FROM turn_checks WHERE session_id = ?1", [&id])?;
             id
         }
         None => {
@@ -1446,6 +1513,31 @@ fn import_backup(tx: &Connection, backup: StoreBackup) -> rusqlite::Result<Backu
                 p.sent_model_id,
                 schema::effort_str(p.sent_effort),
                 p.replaced,
+            ],
+        )?;
+    }
+
+    for run in backup
+        .turn_checks
+        .into_iter()
+        .filter(|run| inserted_sessions.contains(&run.session_id))
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO turn_checks (anchor_id, session_id, id, command, exit_code,
+                output, started_at, ended_at, tree_print, output_cut, branch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                run.anchor_id.to_string(),
+                run.session_id.0.to_string(),
+                run.id,
+                run.command,
+                run.exit_code,
+                run.output,
+                fmt_ts(run.started_at),
+                fmt_ts(run.ended_at),
+                run.tree_print,
+                run.output_cut,
+                run.branch,
             ],
         )?;
     }

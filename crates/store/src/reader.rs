@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
-    TeamMessageKind, TeamStyle, TurnModel, UsageTotals, Workspace, WorkspaceId,
+    TeamMessageKind, TeamStyle, TurnCheckRun, TurnModel, UsageTotals, Workspace, WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -245,6 +245,23 @@ impl StoreReader {
                     branch: r.get(9)?,
                 })
             })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Automatic complementary check runs stored for a session, oldest first.
+    pub async fn turn_checks(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<TurnCheckRun>, StoreError> {
+        self.with_conn(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT id, session_id, anchor_id, command, exit_code, output, started_at,
+                        ended_at, tree_print, output_cut, branch
+                 FROM turn_checks WHERE session_id = ?1 ORDER BY started_at ASC",
+            )?;
+            let rows = stmt.query_map([session_id.0.to_string()], turn_check_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
         .await
@@ -572,6 +589,22 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
     })
 }
 
+fn turn_check_from_row(r: &Row) -> rusqlite::Result<TurnCheckRun> {
+    Ok(TurnCheckRun {
+        id: r.get(0)?,
+        session_id: schema::session_id(1, &r.get::<_, String>(1)?)?,
+        anchor_id: schema::parse_uuid(2, &r.get::<_, String>(2)?)?,
+        command: r.get(3)?,
+        exit_code: r.get(4)?,
+        output: r.get(5)?,
+        started_at: schema::parse_ts(6, &r.get::<_, String>(6)?)?,
+        ended_at: schema::parse_ts(7, &r.get::<_, String>(7)?)?,
+        tree_print: r.get(8)?,
+        output_cut: r.get(9)?,
+        branch: r.get(10)?,
+    })
+}
+
 fn load_messages(conn: &Connection, session_key: &str) -> Result<Vec<Message>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {MESSAGE_COLS} FROM messages WHERE session_id = ?1 ORDER BY seq"
@@ -709,6 +742,14 @@ fn export_backup(conn: &Connection) -> Result<StoreBackup, StoreError> {
             Ok((schema::session_id(0, &r.get::<_, String>(0)?)?, r.get(1)?))
         })?
         .collect::<Result<_, _>>()?;
+    let turn_checks = tx
+        .prepare(
+            "SELECT id, session_id, anchor_id, command, exit_code, output, started_at,
+                    ended_at, tree_print, output_cut, branch
+             FROM turn_checks ORDER BY session_id, started_at",
+        )?
+        .query_map([], turn_check_from_row)?
+        .collect::<Result<_, _>>()?;
     Ok(StoreBackup {
         workspaces,
         sessions,
@@ -717,6 +758,7 @@ fn export_backup(conn: &Connection) -> Result<StoreBackup, StoreError> {
         team_messages,
         parked: parked(&tx, None)?,
         handoffs,
+        turn_checks,
     })
 }
 

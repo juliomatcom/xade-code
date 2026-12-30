@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, TextStyle};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role};
+use xade_core::{Message, ProviderId, Role, TurnCheckRun};
 use xade_proof::{
     parse_checks, starts_with_ci, CheckDir, CheckRow, CheckStatus, ChecksBlock, LastEdit,
 };
@@ -255,13 +255,23 @@ pub enum ResultCardAction {
     OpenOutput(String),
 }
 
+type CardKey = (Uuid, usize, Option<(String, time::OffsetDateTime)>);
+
 type MergedKey = (
-    Uuid,
-    usize,
+    CardKey,
     Option<(Uuid, usize)>,
     usize,
     Option<(String, time::OffsetDateTime)>,
 );
+
+fn card_key(turn: &[Message], turn_check: Option<&TurnCheckRun>) -> Option<CardKey> {
+    let last = turn.last()?;
+    Some((
+        last.id,
+        turn.len(),
+        turn_check.map(|run| (run.id.clone(), run.ended_at)),
+    ))
+}
 
 struct CachedCard {
     data: TurnResultData,
@@ -269,11 +279,12 @@ struct CachedCard {
     state_after: xade_proof::CheckState,
 }
 
-/// Per-turn result data, keyed by `(last message id, turn len)`, plus the incremental check state
-/// before and after each turn and the current Full card's data after later turns' reruns.
+/// Per-turn result data, keyed by `(last message id, turn len, turn check id)`, plus the
+/// incremental check state before and after each turn and the current Full card's data after
+/// later turns' reruns.
 #[derive(Default)]
 pub struct ResultCardCache {
-    cards: HashMap<(Uuid, usize), CachedCard>,
+    cards: HashMap<CardKey, CachedCard>,
     latest_merged: Option<(MergedKey, xade_proof::CheckState, TurnResultData)>,
 }
 
@@ -292,8 +303,14 @@ static EMPTY: TurnResultData = TurnResultData {
 };
 
 impl ResultCardCache {
+    #[cfg(test)]
+    pub(crate) fn cached_len(&self) -> usize {
+        self.cards.len()
+    }
+
     /// The result data of a finished `turn`, computed once and advancing `state` through the
     /// turn. `running` holds the tool calls whose background command has not ended.
+    #[allow(clippy::too_many_arguments)]
     pub fn get(
         &mut self,
         turn: &[Message],
@@ -301,11 +318,11 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(last) = turn.last() else {
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (last.id, turn.len());
         let reusable = self
             .cards
             .get(&key)
@@ -313,9 +330,10 @@ impl ResultCardCache {
         if !reusable {
             let state_before = state.clone();
             let mut state_after = state.clone();
-            let data = extract_with_state(turn, &mut state_after, cwd, provider, running);
+            let data =
+                extract_with_state(turn, &mut state_after, cwd, provider, running, turn_check);
             self.cards.insert(
-                key,
+                key.clone(),
                 CachedCard {
                     data,
                     state_before,
@@ -338,14 +356,14 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(last) = turn.last() else {
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (last.id, turn.len());
         if !self.cards.contains_key(&key) {
             let mut state = xade_proof::CheckState::default();
-            self.get(turn, &mut state, cwd, provider, running);
+            self.get(turn, &mut state, cwd, provider, running, turn_check);
         }
         self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data)
     }
@@ -361,21 +379,23 @@ impl ResultCardCache {
         cwd: &Path,
         provider: ProviderId,
         running: &HashSet<String>,
+        turn_check: Option<&TurnCheckRun>,
     ) -> &TurnResultData {
-        let Some(turn_last) = turn.last() else {
+        if turn.is_empty() {
+            return &EMPTY;
+        }
+        let Some(key) = card_key(turn, turn_check) else {
             return &EMPTY;
         };
-        let key = (turn_last.id, turn.len());
         if !self.cards.contains_key(&key) {
             let mut state = xade_proof::CheckState::default();
-            self.get(turn, &mut state, cwd, provider, running);
+            self.get(turn, &mut state, cwd, provider, running, turn_check);
         }
         if later.is_empty() && local_runs.is_empty() {
             return self.cards.get(&key).map_or(&EMPTY, |entry| &entry.data);
         }
         let merged_key = (
-            turn_last.id,
-            turn.len(),
+            key.clone(),
             later.last().map(|m| (m.id, later.len())),
             local_runs.len(),
             local_runs.last().map(|r| (r.id.clone(), r.ended_at)),
@@ -671,7 +691,7 @@ fn extract(
     running: &HashSet<String>,
 ) -> TurnResultData {
     let mut state = xade_proof::CheckState::default();
-    extract_with_state(turn, &mut state, cwd, provider, running)
+    extract_with_state(turn, &mut state, cwd, provider, running, None)
 }
 
 fn extract_with_state(
@@ -680,6 +700,7 @@ fn extract_with_state(
     cwd: &Path,
     provider: ProviderId,
     running: &HashSet<String>,
+    turn_check: Option<&TurnCheckRun>,
 ) -> TurnResultData {
     let summary = xade_proof::evaluate_block(
         turn,
@@ -688,6 +709,7 @@ fn extract_with_state(
         extract_checks_report(turn),
         cwd,
         state,
+        turn_check,
     );
     let only_checks = reply_is_only_checks(turn);
     let (before_after, last_visual, last_picture) = visuals(turn, cwd);
@@ -7088,6 +7110,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&green, "tests").status, CheckStatus::Passed);
@@ -7115,6 +7138,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&red, "tests").status, CheckStatus::Failed);
@@ -7144,7 +7168,8 @@ mod tests {
                     &[],
                     Path::new("/tmp"),
                     ProviderId::Claude,
-                    &HashSet::new()
+                    &HashSet::new(),
+                    None
                 )
                 .checks,
             base.checks
@@ -8009,6 +8034,7 @@ mod tests {
                 Path::new("/tmp"),
                 ProviderId::Claude,
                 &HashSet::new(),
+                None,
             )
             .clone();
         assert_eq!(row_named(&merged, "tests").status, CheckStatus::Failed);
@@ -8239,6 +8265,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8247,6 +8274,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8267,6 +8295,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8275,6 +8304,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8292,6 +8322,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8300,6 +8331,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(
@@ -8318,6 +8350,7 @@ mod tests {
             Path::new("/w"),
             ProviderId::Claude,
             &running,
+            None,
         );
         let data = cache
             .get(
@@ -8326,6 +8359,7 @@ mod tests {
                 Path::new("/w"),
                 ProviderId::Claude,
                 &running,
+                None,
             )
             .clone();
         assert_eq!(

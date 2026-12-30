@@ -76,6 +76,28 @@ fn shell_turn(calls: &[(&str, &str, bool)], report: Option<&str>) -> Vec<Message
     turn
 }
 
+fn turn_check_run(
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+    started_at: OffsetDateTime,
+) -> xade_core::TurnCheckRun {
+    xade_core::TurnCheckRun {
+        id: id.into(),
+        session_id: xade_core::SessionId::new(),
+        anchor_id: Uuid::new_v4(),
+        command: command.into(),
+        exit_code,
+        output: output.into(),
+        started_at,
+        ended_at: started_at + Duration::seconds(1),
+        tree_print: None,
+        output_cut: false,
+        branch: None,
+    }
+}
+
 fn local_run(
     id: &str,
     command: &str,
@@ -4475,6 +4497,221 @@ fn xade_check_local_runs_use_the_final_sentinel_line_and_keep_the_tree_print() {
     let row = row_named(&summary, "markdown");
     assert_eq!(row.status, CheckStatus::Passed);
     assert_eq!(row.output_call.as_deref(), Some("local:x4"));
+}
+
+#[test]
+fn checked_xade_paths_reads_mcp_payload_and_shell_tokens() {
+    let cwd = Path::new("/work");
+    let mcp = mcp_check_turn(
+        "mcp__xade_tools__xade_check",
+        r#"{"paths":["a.md","dir/b c.md"]}"#,
+        "Report as: xade check a.md 'dir/b c.md'\nxade-check: ok files=2\n",
+        false,
+        None,
+    );
+    let at = mcp[1].created_at;
+    let mut state = CheckState::default();
+    let got = crate::checked_xade_paths(&mcp, ProviderId::Claude, cwd, &mut state);
+    assert_eq!(
+        got,
+        vec![
+            (PathBuf::from("/work/a.md"), at),
+            (PathBuf::from("/work/dir/b c.md"), at),
+        ]
+    );
+
+    let shell = shell_turn(
+        &[(
+            "xade check -- 'a.md' 'dir/b c.md'",
+            "Report as: xade check a.md 'dir/b c.md'\nxade-check: failed files=2 issues=1\n",
+            false,
+        )],
+        None,
+    );
+    let mut state = CheckState::default();
+    let got = crate::checked_xade_paths(&shell, ProviderId::Claude, cwd, &mut state);
+    assert_eq!(
+        got.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+        vec![
+            PathBuf::from("/work/a.md"),
+            PathBuf::from("/work/dir/b c.md")
+        ]
+    );
+
+    let failed_mcp = mcp_check_turn(
+        "mcp__xade_tools__xade_check",
+        r#"{"paths":["missing.md"]}"#,
+        "Report as: xade check missing.md\nxade-check: failed files=1 issues=1\n",
+        false,
+        None,
+    );
+    let mut state = CheckState::default();
+    assert_eq!(
+        crate::checked_xade_paths(&failed_mcp, ProviderId::Claude, cwd, &mut state)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect::<Vec<_>>(),
+        vec![PathBuf::from("/work/missing.md")]
+    );
+
+    // A check run from another folder is not fresh coverage of the session folder.
+    let other_dir = shell_turn(
+        &[(
+            "cd sub && xade check a.md",
+            "xade-check: ok files=1\n",
+            false,
+        )],
+        None,
+    );
+    let mut state = CheckState::default();
+    assert!(crate::checked_xade_paths(&other_dir, ProviderId::Claude, cwd, &mut state).is_empty());
+
+    // A missing sentinel is not a clear outcome.
+    let unclear = mcp_check_turn(
+        "mcp__xade_tools__xade_check",
+        r#"{"paths":["a.md"]}"#,
+        "Report as: xade check a.md\n",
+        false,
+        None,
+    );
+    let mut state = CheckState::default();
+    assert!(crate::checked_xade_paths(&unclear, ProviderId::Claude, cwd, &mut state).is_empty());
+}
+
+#[test]
+fn a_turn_check_run_attaches_to_the_base_card_without_duplicating_commands() {
+    let turn = shell_turn(
+        &[("cargo test", "test result: ok. 2 passed; 0 failed", false)],
+        Some("pass | tests | Tests | cargo test"),
+    );
+    let print = TreePrint {
+        files: [3; 16],
+        locks: [4; 16],
+    };
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(2_500);
+    let mut run = turn_check_run(
+        "auto1",
+        "xade check README.md",
+        Some(0),
+        "Report as: xade check README.md\nxade-check: ok files=1\n",
+        at,
+    );
+    run.tree_print = Some(print.to_text());
+    run.branch = Some("main".into());
+    let mut state = CheckState::default();
+    let summary = crate::evaluate_block(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        parse_checks("pass | tests | Tests | cargo test"),
+        Path::new("/work"),
+        &mut state,
+        Some(&run),
+    );
+    let auto = summary
+        .checks
+        .iter()
+        .find(|row| row.detail == "xade check README.md")
+        .unwrap_or_else(|| panic!("missing auto row: {:?}", summary.checks));
+    assert_eq!(auto.status, CheckStatus::Passed);
+    assert_eq!(auto.output_call.as_deref(), Some("local:auto1"));
+    assert_eq!(auto.tree, Some(print));
+    assert_eq!(auto.branch.as_deref(), Some("main"));
+    assert_eq!(auto.started_at, Some(at));
+    assert_eq!(auto.ended_at, Some(at + Duration::seconds(1)));
+
+    let failed = turn_check_run(
+        "auto2",
+        "xade check b.md",
+        Some(1),
+        "Report as: xade check b.md\nxade-check: failed files=1 issues=1\n",
+        at,
+    );
+    let mut state = CheckState::default();
+    let summary = crate::evaluate_block(
+        &turn,
+        ProviderId::Claude,
+        &HashSet::new(),
+        None,
+        Path::new("/work"),
+        &mut state,
+        Some(&failed),
+    );
+    assert!(summary.saw_failure);
+    let auto = summary
+        .checks
+        .iter()
+        .find(|row| row.detail == "xade check b.md")
+        .unwrap_or_else(|| panic!("missing auto row: {:?}", summary.checks));
+    assert_eq!(auto.status, CheckStatus::Failed);
+    assert_eq!(auto.output_call.as_deref(), Some("local:auto2"));
+    assert_eq!(auto.started_at, Some(at));
+    assert_eq!(auto.ended_at, Some(at + Duration::seconds(1)));
+
+    // The same normalized command already on the card is not duplicated.
+    let same = shell_turn(
+        &[("xade check README.md", "xade-check: ok files=1\n", false)],
+        None,
+    );
+    let duplicate = turn_check_run(
+        "auto3",
+        "xade check README.md",
+        Some(0),
+        "xade-check: ok files=1\n",
+        at,
+    );
+    let mut state = CheckState::default();
+    let summary = crate::evaluate_block(
+        &same,
+        ProviderId::Claude,
+        &HashSet::new(),
+        None,
+        Path::new("/work"),
+        &mut state,
+        Some(&duplicate),
+    );
+    assert_eq!(
+        summary
+            .checks
+            .iter()
+            .filter(|row| row.detail == "xade check README.md")
+            .count(),
+        1,
+        "{:?}",
+        summary.checks
+    );
+    let row = summary
+        .checks
+        .iter()
+        .find(|row| row.detail == "xade check README.md")
+        .unwrap();
+    assert_eq!(row.output_call.as_deref(), Some("local:auto3"));
+    assert_eq!(row.started_at, Some(at));
+    assert_eq!(row.ended_at, Some(at + Duration::seconds(1)));
+
+    // A reported row's name and description stay while its evidence is replaced.
+    let reported = shell_turn(
+        &[("xade check README.md", "xade-check: ok files=1\n", false)],
+        Some("pass | markdown | Docs check | xade check README.md"),
+    );
+    let mut state = CheckState::default();
+    let summary = crate::evaluate_block(
+        &reported,
+        ProviderId::Claude,
+        &HashSet::new(),
+        parse_checks("pass | markdown | Docs check | xade check README.md"),
+        Path::new("/work"),
+        &mut state,
+        Some(&duplicate),
+    );
+    let row = summary
+        .checks
+        .iter()
+        .find(|row| row.detail == "xade check README.md")
+        .unwrap();
+    assert_eq!(row.name, "markdown");
+    assert_eq!(row.description, "Docs check");
+    assert_eq!(row.output_call.as_deref(), Some("local:auto3"));
 }
 
 #[test]

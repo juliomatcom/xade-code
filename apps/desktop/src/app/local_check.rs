@@ -157,6 +157,29 @@ pub fn start(
     running
 }
 
+/// The current-thread runtime local checks use for tree prints and git branch lookups.
+pub(super) type LocalRuntime = Result<tokio::runtime::Runtime, std::io::Error>;
+
+pub(super) fn build_runtime() -> LocalRuntime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+pub(super) fn tree_print_with(runtime: &LocalRuntime, cwd: &Path) -> Result<TreePrint, PrintError> {
+    match runtime {
+        Ok(runtime) => runtime.block_on(xade_proof::tree_print(cwd)),
+        Err(_) => Err(PrintError::Unsupported),
+    }
+}
+
+pub(super) fn branch_with(runtime: &LocalRuntime, cwd: &Path, target: &Path) -> Option<String> {
+    match runtime {
+        Ok(runtime) => runtime.block_on(xade_runtime::git::branch_for_dir(cwd, target)),
+        Err(_) => None,
+    }
+}
+
 /// Runs one local check synchronously on the calling (dedicated) thread.
 pub(crate) fn execute(
     session_id: SessionId,
@@ -222,9 +245,7 @@ fn execute_impl(
             outcome: Err(LocalCheckFailure::Cancelled),
         };
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
+    let runtime = build_runtime();
     let in_process = in_process_xade_check(command);
     #[cfg(unix)]
     let path: Option<OsString> = if in_process.is_none() && path_override.is_none() {
@@ -250,10 +271,7 @@ fn execute_impl(
         None
     };
     let before = if take_prints {
-        match &runtime {
-            Ok(runtime) => runtime.block_on(xade_proof::tree_print(cwd)),
-            Err(_) => Err(PrintError::Unsupported),
-        }
+        tree_print_with(&runtime, cwd)
     } else {
         Err(PrintError::Unsupported)
     };
@@ -344,17 +362,11 @@ fn execute_impl(
         cancel.load(Ordering::Relaxed) || matches!(outcome, Err(LocalCheckFailure::Cancelled));
     if !cancelled {
         if let Ok(run) = &mut outcome {
-            run.branch = match &runtime {
-                Ok(runtime) => runtime.block_on(xade_runtime::git::branch_for_dir(cwd, &target)),
-                Err(_) => None,
-            };
+            run.branch = branch_with(&runtime, cwd, &target);
         }
     }
     let after = if take_prints && !cancelled {
-        match &runtime {
-            Ok(runtime) => runtime.block_on(xade_proof::tree_print(cwd)),
-            Err(_) => Err(PrintError::Unsupported),
-        }
+        tree_print_with(&runtime, cwd)
     } else {
         Err(PrintError::Unsupported)
     };
@@ -886,7 +898,7 @@ fn exit_code_of(status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-fn capped_output(output: String) -> (String, bool) {
+pub(super) fn capped_output(output: String) -> (String, bool) {
     if output.len() <= OUTPUT_CAP {
         return (output, false);
     }

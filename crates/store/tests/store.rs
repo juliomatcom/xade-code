@@ -9,8 +9,8 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, ProviderId, QuotaKind, QuotaWindow, Role,
-    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, UsageTotals, Workspace,
-    WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
+    ScheduleStatus, Session, SessionId, SessionOrigin, TaskEnd, TurnCheckRun, UsageTotals,
+    Workspace, WorkspaceId, BACKGROUND_END_KEY, CHECK_BRANCH_KEY, TREE_PRINT_KEY,
 };
 use xade_store::{StoreReader, StoreWriter, WriteOp, WriterHandle, SCHEMA_VERSION};
 
@@ -218,6 +218,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
          DROP TABLE check_runs;
+         DROP TABLE turn_checks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE messages DROP COLUMN starts_turn;
@@ -629,6 +630,30 @@ fn local_run(
     }
 }
 
+fn turn_check_run(
+    sid: SessionId,
+    anchor: Uuid,
+    id: &str,
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+    started_at: OffsetDateTime,
+) -> TurnCheckRun {
+    TurnCheckRun {
+        id: id.into(),
+        session_id: sid,
+        anchor_id: anchor,
+        command: command.into(),
+        exit_code,
+        output: output.into(),
+        started_at,
+        ended_at: started_at + Duration::seconds(1),
+        tree_print: None,
+        output_cut: false,
+        branch: None,
+    }
+}
+
 #[test]
 fn check_runs_migration_adds_the_table_to_an_older_database() {
     let f = Fixture::new();
@@ -636,7 +661,7 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
     f.writer.flush().unwrap();
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
-        "DROP TABLE check_runs; DROP TABLE parked_conversations;
+        "DROP TABLE check_runs; DROP TABLE turn_checks; DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE sessions DROP COLUMN worktree_path;
          ALTER TABLE sessions DROP COLUMN worktree_landed_at;
@@ -672,6 +697,147 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
 }
 
 #[test]
+fn v24_turn_checks_migration_and_round_trip() {
+    let f = Fixture::new();
+    let sid = f.add_session("turn checks", 0);
+    f.writer.flush().unwrap();
+    let conn = rusqlite::Connection::open(&f.path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE turn_checks;
+         PRAGMA user_version = 23;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let writer = StoreWriter::spawn(&f.path).unwrap();
+    let reader = StoreReader::open(&f.path).unwrap();
+    writer.flush().unwrap();
+    assert_eq!(user_version(&f.path), 24);
+    let (session, _) = block_on(reader.load_session(sid)).unwrap();
+    assert_eq!(session.title, "turn checks");
+    assert!(block_on(reader.turn_checks(sid)).unwrap().is_empty());
+
+    let anchor1 = Uuid::new_v4();
+    let anchor2 = Uuid::new_v4();
+    let started = OffsetDateTime::UNIX_EPOCH + Duration::seconds(5_000);
+    let mut first = turn_check_run(
+        sid,
+        anchor1,
+        "r1",
+        "xade check a.md",
+        Some(0),
+        "ok",
+        started,
+    );
+    first.tree_print = Some("print".into());
+    first.branch = Some("main".into());
+    first.output_cut = true;
+    let second = turn_check_run(
+        sid,
+        anchor2,
+        "r2",
+        "xade check b.md",
+        Some(1),
+        "failed",
+        started + Duration::seconds(10),
+    );
+    writer.send(WriteOp::SaveTurnCheck(second.clone())).unwrap();
+    writer.send(WriteOp::SaveTurnCheck(first.clone())).unwrap();
+    writer.flush().unwrap();
+    let got = block_on(reader.turn_checks(sid)).unwrap();
+    assert_eq!(got, vec![first.clone(), second.clone()]);
+    assert_eq!(got[0].anchor_id, anchor1);
+    assert!(got[0].output_cut);
+    assert_eq!(got[0].branch.as_deref(), Some("main"));
+
+    let mut replaced = first.clone();
+    replaced.exit_code = Some(1);
+    replaced.output = "broken".into();
+    replaced.tree_print = None;
+    writer
+        .send(WriteOp::SaveTurnCheck(replaced.clone()))
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(
+        block_on(reader.turn_checks(sid)).unwrap(),
+        vec![replaced, second.clone()]
+    );
+
+    writer
+        .send(WriteOp::DeleteTurnChecks {
+            session_id: sid,
+            anchors: vec![anchor2],
+        })
+        .unwrap();
+    writer.flush().unwrap();
+    assert_eq!(block_on(reader.turn_checks(sid)).unwrap().len(), 1);
+}
+
+#[test]
+fn turn_checks_survive_only_their_anchor_and_session() {
+    let f = Fixture::new();
+    let sid = f.add_session("rewind", 0);
+    let keep = f.add_session("keep", 0);
+    let first = message(sid, 1, Role::User, "first");
+    let second = message(sid, 2, Role::User, "second");
+    let first_id = first.id;
+    let second_id = second.id;
+    f.writer.send(WriteOp::InsertMessage(first)).unwrap();
+    f.writer.send(WriteOp::InsertMessage(second)).unwrap();
+    f.writer
+        .send(WriteOp::SaveTurnCheck(turn_check_run(
+            sid,
+            first_id,
+            "r1",
+            "xade check a.md",
+            Some(0),
+            "ok",
+            f.base,
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveTurnCheck(turn_check_run(
+            sid,
+            second_id,
+            "r2",
+            "xade check a.md",
+            Some(1),
+            "bad",
+            f.base + Duration::seconds(1),
+        )))
+        .unwrap();
+    f.writer
+        .send(WriteOp::SaveTurnCheck(turn_check_run(
+            keep,
+            Uuid::new_v4(),
+            "r3",
+            "xade check a.md",
+            Some(0),
+            "ok",
+            f.base,
+        )))
+        .unwrap();
+    f.writer.flush().unwrap();
+
+    f.writer
+        .send(WriteOp::TruncateSessionMessages {
+            session_id: sid,
+            from_seq: 2,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let left = block_on(f.reader.turn_checks(sid)).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].anchor_id, first_id);
+    assert_eq!(block_on(f.reader.turn_checks(keep)).unwrap().len(), 1);
+
+    f.writer.send(WriteOp::DeleteSession(sid)).unwrap();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.turn_checks(sid)).unwrap().is_empty());
+    assert_eq!(block_on(f.reader.turn_checks(keep)).unwrap().len(), 1);
+}
+
+#[test]
 fn check_runs_branch_migration_and_round_trip() {
     let f = Fixture::new();
     let sid = f.add_session("branch", 0);
@@ -679,6 +845,7 @@ fn check_runs_branch_migration_and_round_trip() {
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
         "DROP TABLE check_runs;
+         DROP TABLE turn_checks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE sessions DROP COLUMN worktree_path;
@@ -2645,6 +2812,17 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
     let solo = f.add_session("Solo chat", 60);
     f.add_message(solo, 1, Role::User, "please refactor the zebra module");
     f.add_message(solo, 2, Role::Assistant, "zebra module refactored");
+    f.writer
+        .send(WriteOp::SaveTurnCheck(turn_check_run(
+            solo,
+            Uuid::new_v4(),
+            "tc-solo",
+            "xade check README.md",
+            Some(0),
+            "xade-check: ok files=1\n",
+            f.base,
+        )))
+        .unwrap();
     let elsewhere = f.add_session_in(other, "Other chat", 30);
     f.add_message(elsewhere, 1, Role::User, "hello from the other workspace");
 
@@ -2730,6 +2908,13 @@ fn export_backup_holds_every_table() {
     assert_eq!(backup.messages.len(), 4);
     assert_eq!(backup.multi_sessions.len(), 1);
     assert_eq!(backup.team_messages.len(), 2);
+    assert_eq!(backup.turn_checks.len(), 1);
+    assert_eq!(backup.turn_checks[0].command, "xade check README.md");
+
+    let mut old = serde_json::to_value(&backup).unwrap();
+    old.as_object_mut().unwrap().remove("turn_checks");
+    let old: xade_store::StoreBackup = serde_json::from_value(old).unwrap();
+    assert!(old.turn_checks.is_empty());
 }
 
 #[test]
@@ -2751,6 +2936,8 @@ fn import_backup_restores_history_with_search_into_an_empty_store() {
     assert_eq!(got.sessions.len(), 4);
     assert_eq!(got.messages.len(), 4);
     assert_eq!(got.team_messages.len(), 2);
+    assert_eq!(got.turn_checks.len(), 1);
+    assert_eq!(got.turn_checks[0].id, "tc-solo");
     assert!(got.team_messages.iter().any(|m| matches!(
         &m.kind,
         xade_core::TeamMessageKind::Broadcast { targets, .. } if targets == &["neon-1".to_string()]
@@ -3110,6 +3297,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          DROP TABLE check_runs;
+         DROP TABLE turn_checks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;

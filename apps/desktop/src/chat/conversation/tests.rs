@@ -145,6 +145,9 @@ fn vm(messages: Vec<Message>) -> SessionVm {
         local_check: None,
         run_local_check: None,
         run_all: None,
+        turn_clean: None,
+        turn_check_state: None,
+        turn_checks: Default::default(),
         local_check_runs: Vec::new(),
         local_check_error: None,
         turn_models: Vec::new(),
@@ -1906,6 +1909,7 @@ fn antigravity_steered_interjection_keeps_backgrounded_checks_in_one_turn() {
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            turn_checks: &Default::default(),
             running: &Default::default(),
         },
     );
@@ -1951,6 +1955,7 @@ fn a_queued_message_still_starts_a_new_turn() {
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            turn_checks: &Default::default(),
             running: &Default::default(),
         },
     );
@@ -4356,6 +4361,7 @@ fn turn_plans_with_models(
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            turn_checks: &Default::default(),
             running,
         },
     )
@@ -4704,6 +4710,7 @@ fn an_older_background_check_keeps_its_row_without_a_report() {
             changes: &mut changes,
             result_cards: &mut cards,
             turn_files: &turn_files,
+            turn_checks: &Default::default(),
             running: &Default::default(),
         },
     );

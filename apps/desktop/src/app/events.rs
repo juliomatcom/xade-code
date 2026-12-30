@@ -580,6 +580,7 @@ impl App {
                 self.insert_vm(session, messages);
                 self.load_rewind_log(id);
                 self.load_local_check_runs(id);
+                self.load_turn_checks(id);
                 self.load_turn_models(id);
                 self.media.refresh_files();
                 self.refresh_workspaces();
@@ -647,6 +648,15 @@ impl App {
                             | SessionStatus::Streaming
                             | SessionStatus::NeedsApproval
                     );
+                    if !was_busy
+                        && matches!(&status, SessionStatus::Starting | SessionStatus::Streaming)
+                    {
+                        vm.turn_clean = None;
+                        vm.turn_check_state = Some(vm.check_state.clone());
+                    }
+                    if matches!(&status, SessionStatus::Error(_)) {
+                        vm.turn_clean = Some(false);
+                    }
                     if status == SessionStatus::Streaming && !was_busy {
                         vm.local_check_error = None;
                         vm.worktree_error = None;
@@ -767,6 +777,20 @@ impl App {
                     }
                     if let Some(anchor) = vm.messages.last().map(|m| m.id) {
                         changes.drop_others();
+                        let turn_clean = vm.turn_clean;
+                        let turn_check_state = vm.turn_check_state.clone();
+                        crate::app::auto_check::maybe_start(
+                            &self.home.workspaces,
+                            &self.tree_print_timeouts,
+                            &self.throwaways,
+                            &self.bridge,
+                            id,
+                            anchor,
+                            turn_clean,
+                            turn_check_state,
+                            vm,
+                            &changes,
+                        );
                         if !changes.files.is_empty() {
                             vm.turn_files.insert(anchor, changes);
                         }
@@ -984,6 +1008,7 @@ impl App {
                 for sid in member_ids {
                     self.load_rewind_log(sid);
                     self.load_local_check_runs(sid);
+                    self.load_turn_checks(sid);
                     self.load_turn_models(sid);
                 }
                 self.media.refresh_files();
@@ -1494,7 +1519,23 @@ impl App {
                     }
                 }
             }
-            ProviderEvent::TurnComplete { usage, .. } => {
+            ProviderEvent::TurnComplete {
+                usage,
+                is_error,
+                interrupted,
+            } => {
+                let throwaway = vm
+                    .session
+                    .provider_session_id
+                    .as_deref()
+                    .is_some_and(|id| self.throwaways.contains(id));
+                let review = vm
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == Role::Assistant)
+                    .is_some_and(crate::chat::conversation::is_diff_review);
+                vm.turn_clean = Some(!is_error && !interrupted && !throwaway && !review);
                 vm.pending_turn_start = false;
                 vm.clear_prints();
                 // The turn may have redrawn a picture the chat shows.
@@ -1529,6 +1570,7 @@ impl App {
                 refresh_cards = true;
             }
             ProviderEvent::Error(e) => {
+                vm.turn_clean = Some(false);
                 vm.status_text = None;
                 vm.hold_metrics_at_turn_end();
                 vm.error = Some(e);
