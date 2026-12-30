@@ -385,6 +385,13 @@ pub struct Strings {
     pub sm_configure_ai: &'static str,
     /// Settings window: why the Configure with AI button is disabled while edits are unsaved.
     pub sm_configure_ai_unsaved_tip: &'static str,
+    /// Settings window: the Worktrees maintenance row.
+    pub sm_worktrees: &'static str,
+    pub sm_worktrees_desc: &'static str,
+    pub sm_worktrees_clean: &'static str,
+    pub sm_worktrees_none: &'static str,
+    pub sm_worktrees_removed: fn(usize) -> String,
+    pub sm_worktrees_removed_kept: fn(usize, usize) -> String,
 }
 
 pub const EN: Strings = Strings {
@@ -697,6 +704,12 @@ pub const EN: Strings = Strings {
     ai_error_reply: "The model's answer could not be used. Try rephrasing.",
     sm_configure_ai: "Configure with AI",
     sm_configure_ai_unsaved_tip: "Save or discard your changes first.",
+    sm_worktrees: "Worktrees",
+    sm_worktrees_desc: "Builders' own copies of your projects. Removes the ones with nothing left to land.",
+    sm_worktrees_clean: "Clean up worktrees",
+    sm_worktrees_none: "Nothing to clean up.",
+    sm_worktrees_removed: |n| format!("Removed {n}."),
+    sm_worktrees_removed_kept: |removed, kept| format!("Removed {removed}. Kept {kept}:"),
 };
 
 /// `1 session`, `2 sessions`: the English plural rule.

@@ -569,6 +569,46 @@ impl App {
             .map_or(&self.config, |p| &p.config)
     }
 
+    /// The `<data folder>/worktrees` folder the Settings row measures and cleans.
+    pub(crate) fn worktrees_path(&self) -> PathBuf {
+        self.memory_dir
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("worktrees")
+    }
+
+    /// Counts the bytes under `<data>/worktrees` off the UI thread, one count at a time.
+    pub(crate) fn refresh_worktrees_size(&mut self) {
+        if self.worktrees_size_running {
+            self.worktrees_size_pending = true;
+            return;
+        }
+        self.worktrees_size_running = true;
+        self.worktrees_size_gen += 1;
+        let generation = self.worktrees_size_gen;
+        let dir = self.worktrees_path();
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            let bytes = xade_runtime::worktree::size(&dir);
+            bridge.send(UiMsg::WorktreesSize { generation, bytes });
+        });
+    }
+
+    pub(crate) fn on_worktrees_size(&mut self, generation: u64, bytes: u64) {
+        if generation != self.worktrees_size_gen {
+            return;
+        }
+        self.worktrees_size_running = false;
+        if self.settings_modal.is_some() {
+            self.worktrees_size = Some(bytes);
+            if std::mem::take(&mut self.worktrees_size_pending) {
+                self.refresh_worktrees_size();
+            }
+        } else {
+            self.worktrees_size_pending = false;
+        }
+    }
+
     /// Opens the Settings window on the settings in effect; one already open keeps its edits.
     /// With active AI Settings patches or a request/save running, focuses the AI panel instead.
     pub fn open_settings(&mut self) {
@@ -589,6 +629,80 @@ impl App {
             .as_ref()
             .map_or(&self.config, |p| &p.config);
         self.settings_modal = Some(settings_modal::State::from_config(latest));
+        self.worktrees_cleaned = None;
+        self.refresh_worktrees_size();
+    }
+
+    /// Starts archive cleanup of the worktrees of `target`'s members, loading a closed chat's
+    /// members from the store first.
+    pub(crate) fn archive_worktree_sessions(&mut self, target: xade_store::CardTarget) {
+        match target {
+            xade_store::CardTarget::Session(id) => {
+                if let Some(vm) = self.sessions.get(&id) {
+                    if vm.session.worktree_path.is_some() {
+                        self.start_archive_worktree_sweep(vec![id]);
+                    }
+                } else {
+                    let reader = self.reader.clone();
+                    let bridge = self.bridge.clone();
+                    self.rt.spawn(async move {
+                        if let Ok((session, _)) = reader.load_session(id).await {
+                            if session.worktree_path.is_some() {
+                                bridge.send(UiMsg::ArchiveWorktreeSessions(vec![id]));
+                            }
+                        }
+                    });
+                }
+            }
+            xade_store::CardTarget::Multi(mid) => {
+                if let Some(vm) = self.multi_sessions.get(&mid) {
+                    let ids: Vec<SessionId> = vm
+                        .member_ids
+                        .iter()
+                        .copied()
+                        .filter(|sid| {
+                            self.sessions
+                                .get(sid)
+                                .is_some_and(|m| m.session.worktree_path.is_some())
+                        })
+                        .collect();
+                    if !ids.is_empty() {
+                        self.start_archive_worktree_sweep(ids);
+                    }
+                } else {
+                    let reader = self.reader.clone();
+                    let bridge = self.bridge.clone();
+                    self.rt.spawn(async move {
+                        if let Ok(loaded) = reader.load_multi_session(mid).await {
+                            let ids: Vec<SessionId> = loaded
+                                .members
+                                .into_iter()
+                                .filter_map(|(m, _)| m.worktree_path.is_some().then_some(m.id))
+                                .collect();
+                            if !ids.is_empty() {
+                                bridge.send(UiMsg::ArchiveWorktreeSessions(ids));
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Sends `RemoveWorktree` for each member and collects what stayed for one note.
+    pub(crate) fn start_archive_worktree_sweep(&mut self, sessions: Vec<SessionId>) {
+        if sessions.is_empty() {
+            return;
+        }
+        let sweep = self.archive_sweep.get_or_insert_with(|| ArchiveSweep {
+            pending: HashSet::new(),
+            kept: Vec::new(),
+        });
+        for session_id in sessions {
+            if sweep.pending.insert(session_id) {
+                let _ = self.cmd_tx.send(ManagerCmd::RemoveWorktree { session_id });
+            }
+        }
     }
 
     /// Applies the config the Settings window saved and writes it to `settings.json` off the UI

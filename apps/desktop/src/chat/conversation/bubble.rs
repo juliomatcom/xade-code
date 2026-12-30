@@ -289,6 +289,10 @@ pub(super) fn render_multi_assistant(
     for (idx, seg) in segs.iter().enumerate() {
         let seg_id = segment_id(id, idx);
         let seg_clicked = match seg {
+            xade_core::TextSegment::Plain(body) if body.contains("<land>") => {
+                let body = xade_core::format_land_tags(body);
+                card::message(ui, view, chat, seg_id, &body)
+            }
             xade_core::TextSegment::Plain(body) => card::message(ui, view, chat, seg_id, body),
             xade_core::TextSegment::Broadcast {
                 targets,

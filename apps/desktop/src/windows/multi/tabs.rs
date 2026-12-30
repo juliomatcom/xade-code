@@ -96,6 +96,26 @@ fn tab_label_width(ui: &egui::Ui, text: &str) -> f32 {
         .x
 }
 
+/// The member tabs in the order shown: the Lead's first, then the others in roster order.
+pub(super) fn tab_order(
+    vm: &MultiSessionVm,
+    members: &HashMap<SessionId, SessionVm>,
+) -> (Vec<SessionId>, Option<SessionId>) {
+    let mut ids = vm.member_ids.clone();
+    let lead = vm.multi.leader().and_then(|lead| {
+        ids.iter().position(|sid| {
+            members
+                .get(sid)
+                .is_some_and(|m| m.session.agent_handle.as_deref() == Some(lead))
+        })
+    });
+    if let Some(at) = lead {
+        ids[..=at].rotate_right(1);
+    }
+    let lead = lead.map(|_| ids[0]);
+    (ids, lead)
+}
+
 pub(super) fn tab_bar(
     ui: &mut egui::Ui,
     vm: &mut MultiSessionVm,
@@ -103,6 +123,7 @@ pub(super) fn tab_bar(
     env: &Env,
 ) {
     let tw = &crate::i18n::t().windows;
+    let (ids, _) = tab_order(vm, members);
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -110,7 +131,7 @@ pub(super) fn tab_bar(
             ui.set_width(width);
             // Right-align the whole pill row inside the pane, keeping token order.
             let mut widths = vec![16.0 + tab_label_width(ui, tw.multi_tab_team)];
-            for &sid in &vm.member_ids {
+            for &sid in &ids {
                 let Some(m) = members.get(&sid) else {
                     continue;
                 };
@@ -152,7 +173,6 @@ pub(super) fn tab_bar(
                 ) {
                     vm.active_tab = MultiTab::Team;
                 }
-                let ids = vm.member_ids.clone();
                 for sid in ids {
                     let Some(m) = members.get(&sid) else {
                         continue;

@@ -5,6 +5,7 @@ pub mod errors;
 pub mod voice;
 
 mod ai_settings;
+pub(crate) mod auto_check;
 mod changes_review;
 mod database;
 mod events;
@@ -164,6 +165,12 @@ struct PendingPicture {
     loaded: Option<Result<egui::ColorImage, String>>,
 }
 
+/// Worktree removals started by archiving a chat, waiting for their answers.
+struct ArchiveSweep {
+    pending: HashSet<SessionId>,
+    kept: Vec<(PathBuf, String)>,
+}
+
 pub struct App {
     pub view: View,
     pub home: HomeState,
@@ -313,6 +320,22 @@ pub struct App {
     pub keymaps_open: bool,
     /// The Settings window, while it is open.
     pub settings_modal: Option<settings_modal::State>,
+    /// Last `CleanWorktrees` result: folders removed and folders kept with their reasons.
+    pub(crate) worktrees_cleaned: Option<(usize, Vec<(PathBuf, String)>)>,
+    /// A `CleanWorktrees` command is running.
+    pub(crate) worktrees_cleaning: bool,
+    /// Bytes under `<data>/worktrees`, counted off the UI thread; `None` until the first answer.
+    pub(crate) worktrees_size: Option<u64>,
+    /// One worktree size count is running; a second is never started at once.
+    worktrees_size_running: bool,
+    /// A refresh was asked while one was running; start again when it ends.
+    worktrees_size_pending: bool,
+    /// Bumped per count so a late answer after a new one is dropped.
+    worktrees_size_gen: u64,
+    /// Archive cleanup waiting for `RemoveWorktree` answers, so one note can list what stayed.
+    archive_sweep: Option<ArchiveSweep>,
+    /// A Start is preparing worktrees; the loading overlay says so until MultiCreated or an error.
+    pub(crate) preparing_worktrees: bool,
     pub about_open: bool,
     /// The Update dialog and how far the update has got.
     pub update_modal: crate::app::dialogs::update::UpdateModal,
@@ -452,6 +475,16 @@ pub(crate) fn workspace_root_for(
         .iter()
         .find(|w| w.id == workspace_id)
         .map_or_else(|| fallback.to_path_buf(), |w| w.root_path.clone())
+}
+
+/// Where a session's checks, edits and tree prints live: its worktree folder for a Builder in
+/// one, else the workspace root.
+pub(crate) fn check_root(workspaces: &[Workspace], vm: &SessionVm) -> PathBuf {
+    if vm.session.worktree_path.is_some() {
+        vm.cwd.clone()
+    } else {
+        workspace_root_for(workspaces, vm.session.workspace_id, &vm.cwd)
+    }
 }
 
 /// The workspace root containing `path`, else a session folder holding it.
@@ -652,6 +685,11 @@ impl App {
         }
     }
 
+    /// The root a session's checks and edits belong to: its worktree or the workspace root.
+    pub(crate) fn check_root(&self, vm: &SessionVm) -> PathBuf {
+        check_root(&self.home.workspaces, vm)
+    }
+
     /// The newest edit seen in `workspace_id`'s root (or the session folder when absent).
     pub(crate) fn workspace_last_edit_for(
         &self,
@@ -662,9 +700,14 @@ impl App {
         self.workspace_last_edit.get(&root).copied()
     }
 
+    /// The newest edit seen in `vm`'s own check root.
+    pub(crate) fn check_last_edit_for(&self, vm: &SessionVm) -> Option<LastEdit> {
+        self.workspace_last_edit.get(&self.check_root(vm)).copied()
+    }
+
     /// Whether `root`'s first tree print has not finished yet, so restored printed passes show
     /// as loading instead of out of date.
-    fn tree_print_loading(&self, root: &Path) -> bool {
+    pub(crate) fn tree_print_loading(&self, root: &Path) -> bool {
         !self
             .workspace_last_edit
             .get(root)
@@ -677,6 +720,11 @@ impl App {
     pub(crate) fn checks_loading_for(&self, workspace_id: WorkspaceId, cwd: &Path) -> bool {
         let root = workspace_root_for(&self.home.workspaces, workspace_id, cwd);
         self.tree_print_loading(&root)
+    }
+
+    /// Whether `vm`'s own check root is still waiting on its first tree print.
+    pub(crate) fn check_loading_for(&self, vm: &SessionVm) -> bool {
+        self.tree_print_loading(&self.check_root(vm))
     }
 
     /// Points shader views at the binary re-run as the sandbox child (tests).
@@ -851,6 +899,14 @@ impl App {
             sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
+            worktrees_cleaned: None,
+            worktrees_cleaning: false,
+            worktrees_size: None,
+            worktrees_size_running: false,
+            worktrees_size_pending: false,
+            worktrees_size_gen: 0,
+            archive_sweep: None,
+            preparing_worktrees: false,
             about_open: false,
             update_modal: Default::default(),
             support_open: false,
@@ -1056,6 +1112,14 @@ impl App {
             sidebar_width: home::SIDEBAR_DEFAULT,
             keymaps_open: false,
             settings_modal: None,
+            worktrees_cleaned: None,
+            worktrees_cleaning: false,
+            worktrees_size: None,
+            worktrees_size_running: false,
+            worktrees_size_pending: false,
+            worktrees_size_gen: 0,
+            archive_sweep: None,
+            preparing_worktrees: false,
             about_open: false,
             update_modal: Default::default(),
             support_open: false,
@@ -1433,16 +1497,29 @@ impl App {
                 changes,
                 stored,
                 next_base,
+                turn_clean,
+                turn_check_state,
             } => {
                 let ide = self.editors.ide_context();
                 if let Some(vm) = self.sessions.get_mut(&session) {
-                    let root =
-                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    let root = check_root(&self.home.workspaces, vm);
                     spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
                     vm.rewind.settling = false;
                     vm.rewind.log.extend(stored);
                     let mut changes = changes;
                     changes.drop_others();
+                    crate::app::auto_check::maybe_start(
+                        &self.home.workspaces,
+                        &self.tree_print_timeouts,
+                        &self.throwaways,
+                        &self.bridge,
+                        session,
+                        anchor,
+                        turn_clean,
+                        turn_check_state,
+                        vm,
+                        &changes,
+                    );
                     if !changes.files.is_empty() {
                         vm.turn_files.insert(anchor, changes);
                     }
@@ -1476,6 +1553,13 @@ impl App {
                 }
             }
             UiMsg::LocalCheckRuns { session, runs } => self.on_local_check_runs(session, runs),
+            UiMsg::TurnChecks { session, runs } => self.on_turn_checks(session, runs),
+            UiMsg::AutoCheckDone {
+                session,
+                anchor,
+                run,
+                timed_out,
+            } => self.on_auto_check_done(session, anchor, run, timed_out),
             UiMsg::TurnModels { session, models } => self.on_turn_models(session, models),
             UiMsg::LocalCheckDone {
                 session,
@@ -1743,6 +1827,12 @@ impl App {
             }
             UiMsg::OpenWorkspaceFailed => {
                 self.opening_initial_workspace = false;
+            }
+            UiMsg::WorktreesSize { generation, bytes } => {
+                self.on_worktrees_size(generation, bytes);
+            }
+            UiMsg::ArchiveWorktreeSessions(sessions) => {
+                self.start_archive_worktree_sweep(sessions);
             }
             UiMsg::Preflight(id, result) => {
                 match &result {

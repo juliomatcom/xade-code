@@ -1,10 +1,10 @@
 //! Observing shell commands in a turn.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
-use xade_core::{LocalCheckRun, Message, ProviderId, Role, TaskEnd};
+use xade_core::{LocalCheckRun, Message, ProviderId, Role, TaskEnd, TurnCheckRun};
 
 use crate::detect::{
     classify_check, classify_check_structured, detect_command, ends_in_its_only_check,
@@ -266,27 +266,60 @@ fn is_plain_xade_check(command: &str) -> bool {
 }
 
 fn observe_local_run(run: &LocalCheckRun, scope: &Scope) -> ObservedCheck {
-    let call_id = format!("local:{}", run.id);
-    let tree = run.tree_print.as_deref().and_then(TreePrint::parse);
-    let command = unwrap_shell(&run.command).into_owned();
-    if is_plain_xade_check(&command) {
-        let outcome = xade_check_outcome(&run.output, false).unwrap_or(CheckOutcome::Ran);
-        let mut obs = observe_xade_check(
-            command,
-            outcome,
-            run.started_at,
-            run.ended_at,
-            &call_id,
-            None,
-        );
+    observe_stored_run(
+        &run.command,
+        &run.output,
+        run.exit_code,
+        run.started_at,
+        run.ended_at,
+        run.tree_print.as_deref(),
+        run.output_cut,
+        run.branch.as_deref(),
+        format!("local:{}", run.id),
+        scope,
+    )
+}
+
+pub(crate) fn observe_turn_check(run: &TurnCheckRun, scope: &Scope) -> ObservedCheck {
+    observe_stored_run(
+        &run.command,
+        &run.output,
+        run.exit_code,
+        run.started_at,
+        run.ended_at,
+        run.tree_print.as_deref(),
+        run.output_cut,
+        run.branch.as_deref(),
+        format!("local:{}", run.id),
+        scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_stored_run(
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    started_at: OffsetDateTime,
+    ended_at: OffsetDateTime,
+    tree_print: Option<&str>,
+    output_cut: bool,
+    branch: Option<&str>,
+    call_id: String,
+    scope: &Scope,
+) -> ObservedCheck {
+    let tree = tree_print.and_then(TreePrint::parse);
+    let unwrapped = unwrap_shell(command).into_owned();
+    if is_plain_xade_check(&unwrapped) {
+        let outcome = xade_check_outcome(output, false).unwrap_or(CheckOutcome::Ran);
+        let mut obs = observe_xade_check(unwrapped, outcome, started_at, ended_at, &call_id, None);
         finish_observed(&mut obs, scope, scope.session_dir());
         obs.tree = tree;
-        obs.branch = run.branch.clone();
+        obs.branch = branch.map(str::to_string);
         return obs;
     }
-    let payload = serde_json::json!({"command": run.command}).to_string();
-    let structured = run
-        .exit_code
+    let payload = serde_json::json!({"command": command}).to_string();
+    let structured = exit_code
         .map(|code| serde_json::json!({ xade_core::SHELL_EXIT_CODE_KEY: code }).to_string());
     // A local run has no provider: OpenCode's rule trusts only an explicit exit code 0, and
     // `unmasked` still gates that trust, so a masked pipe never passes by exit code alone.
@@ -294,22 +327,130 @@ fn observe_local_run(run: &LocalCheckRun, scope: &Scope) -> ObservedCheck {
         ProviderId::OpenCode,
         "Bash",
         &payload,
-        command,
+        unwrapped,
         false,
-        &run.output,
-        run.exit_code.is_none(),
+        output,
+        exit_code.is_none(),
         structured.as_deref(),
-        run.started_at,
-        Some(run.ended_at),
+        started_at,
+        Some(ended_at),
         &call_id,
         false,
-        run.output_cut,
+        output_cut,
         Some(call_id.clone()),
     );
     finish_observed(&mut obs, scope, scope.session_dir());
     obs.tree = tree;
-    obs.branch = run.branch.clone();
+    obs.branch = branch.map(str::to_string);
     obs
+}
+
+/// Paths a `xade check` segment names, skipping `--` and options; `None` when the segment is not
+/// a plain `xade check` command.
+fn xade_check_segment_paths(segment: &[String]) -> Option<Vec<String>> {
+    let first = segment.first()?;
+    if !program_name(first).eq_ignore_ascii_case("xade")
+        || segment.get(1).map(String::as_str) != Some("check")
+    {
+        return None;
+    }
+    let mut options_done = false;
+    let mut paths = Vec::new();
+    for token in &segment[2..] {
+        if !options_done {
+            if token == "--" {
+                options_done = true;
+                continue;
+            }
+            if token == "-h" || token == "--help" {
+                return None;
+            }
+            if token != "-" && token.starts_with('-') {
+                return None;
+            }
+        }
+        paths.push(token.clone());
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// Changed-file paths that a turn already freshly checked with `xade_check` or a plain `xade
+/// check ...` shell run in the session folder, with the latest run's start time.
+pub fn checked_xade_paths(
+    turn: &[Message],
+    provider: ProviderId,
+    session_cwd: &Path,
+    state: &mut CheckState,
+) -> Vec<(PathBuf, OffsetDateTime)> {
+    let home = xade_core::proc::home_dir();
+    let scope = Scope::new(session_cwd, home.as_deref());
+    let observed = observed_shell_checks(turn, provider, &HashSet::new(), state, &scope);
+    let mut mcp_paths: HashMap<&str, Vec<String>> = HashMap::new();
+    for call in turn.iter().filter(|m| m.role == Role::ToolCall) {
+        let (Some(tool), Some(id)) = (call.tool_name.as_deref(), call.tool_use_id.as_deref())
+        else {
+            continue;
+        };
+        if !xade_core::is_check_tool(tool) {
+            continue;
+        }
+        let Some(payload) = call.tool_payload_json.as_deref() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+            continue;
+        };
+        let Some(paths) = value.get("paths").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let paths = paths
+            .iter()
+            .filter_map(|path| path.as_str().map(str::to_string))
+            .collect();
+        mcp_paths.insert(id, paths);
+    }
+    let mut latest: HashMap<PathBuf, OffsetDateTime> = HashMap::new();
+    let mut record = |raw: &str, started_at: OffsetDateTime| {
+        let CheckDir::Known(path) = scope.resolve(&scope.session_dir(), raw) else {
+            return;
+        };
+        let entry = latest.entry(path).or_insert(started_at);
+        if started_at > *entry {
+            *entry = started_at;
+        }
+    };
+    for obs in &observed {
+        if !scope.is_root_check(&obs.dir) {
+            continue;
+        }
+        if let Some(call_id) = obs.call_id.as_deref() {
+            if let Some(paths) = mcp_paths.get(call_id) {
+                if matches!(obs.outcome, CheckOutcome::Passed | CheckOutcome::Failed) {
+                    for raw in paths {
+                        record(raw, obs.started_at);
+                    }
+                }
+                continue;
+            }
+        }
+        for (i, segment) in obs.segments.iter().enumerate() {
+            let Some(outcome) = obs.segment_outcomes.get(i) else {
+                continue;
+            };
+            if !matches!(outcome, CheckOutcome::Passed | CheckOutcome::Failed) {
+                continue;
+            }
+            let Some(paths) = xade_check_segment_paths(segment) else {
+                continue;
+            };
+            for raw in paths {
+                record(&raw, obs.started_at);
+            }
+        }
+    }
+    let mut out: Vec<(PathBuf, OffsetDateTime)> = latest.into_iter().collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// The checked result of a `xade_check` MCP call, decided by its last non-empty sentinel line.

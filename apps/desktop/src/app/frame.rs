@@ -118,17 +118,16 @@ impl App {
     pub(super) fn shown_tree_print_root(&self) -> Option<PathBuf> {
         if let Some(id) = self.focused_session() {
             let vm = self.sessions.get(&id)?;
-            return vm.has_tree_print.then(|| {
-                workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd)
-            });
+            return vm.has_tree_print.then(|| self.check_root(vm));
         }
         let mid = self.focused_multi_session()?;
         let vm = self.multi_sessions.get(&mid)?;
-        let printed = vm
-            .member_ids
-            .iter()
-            .any(|sid| self.sessions.get(sid).is_some_and(|vm| vm.has_tree_print));
-        printed.then(|| workspace_root_for(&self.home.workspaces, vm.multi.workspace_id, &vm.cwd))
+        vm.member_ids.iter().find_map(|sid| {
+            self.sessions
+                .get(sid)
+                .filter(|m| m.has_tree_print)
+                .map(|m| self.check_root(m))
+        })
     }
 
     /// The first root still waiting on its first tree print, the focused root first, then the
@@ -142,7 +141,7 @@ impl App {
             if !vm.has_tree_print {
                 continue;
             }
-            let root = workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+            let root = self.check_root(vm);
             if !roots.contains(&root) {
                 roots.push(root);
             }
@@ -704,6 +703,9 @@ impl App {
             self.rt.spawn_blocking(move || {
                 bridge.send(UiMsg::CanvasOpened(job.run()));
             });
+        }
+        for save in self.media.take_saves() {
+            self.save_image(save);
         }
         for job in self.media.take_jobs() {
             let bridge = self.bridge.clone();

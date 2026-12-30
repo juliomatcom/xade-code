@@ -37,6 +37,7 @@ fn saved_team(data: &Path) -> SavedTeam {
         effort: Effort::High,
         name: String::new(),
         lead: false,
+        role: String::new(),
     };
     let team = SavedTeam {
         id: TeamId::new(),
@@ -46,6 +47,9 @@ fn saved_team(data: &Path) -> SavedTeam {
             member(ProviderId::Claude, OPUS),
             member(ProviderId::OpenCode, FLASH),
         ],
+        style: None,
+        builders_use_worktrees: false,
+        bare_handles: false,
     };
     TeamStore::new(data)
         .save(&team)

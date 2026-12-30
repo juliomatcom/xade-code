@@ -1380,6 +1380,10 @@ mod tests {
             updated_at: now,
             team_id: None,
             archived: false,
+            roles: Vec::new(),
+            style: None,
+
+            inline_instructions: None,
         };
         let team_msgs = vec![
             xade_core::TeamMessage {
@@ -1402,6 +1406,7 @@ mod tests {
                     sender_provider: xade_core::ProviderId::Claude,
                     targets: vec![],
                     delivery: None,
+                    requested: Vec::new(),
                 },
                 content_text: "needle in broadcast".into(),
                 created_at: now + time::Duration::seconds(3),

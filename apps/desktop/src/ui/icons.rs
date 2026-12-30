@@ -109,6 +109,7 @@ pub const CUT: &str = "\u{10EAE0}"; // scissors
 pub const PASTE: &str = "\u{10E196}"; // clipboard
 pub const RENAME: &str = "\u{10E3B4}"; // pencil-simple
 pub const LINK: &str = "\u{10E2E2}"; // link
+pub const DOWNLOAD: &str = "\u{10E20C}"; // download-simple
 
 /// The glyph for a file by its name or path: its extension (any case) or a few exact names pick
 /// the type, and anything unknown gets the plain `FILE`. A leading dot alone is not an extension.
@@ -331,6 +332,7 @@ mod tests {
             PASTE,
             RENAME,
             LINK,
+            DOWNLOAD,
             FILE_ARCHIVE,
             FILE_AUDIO,
             FILE_C,

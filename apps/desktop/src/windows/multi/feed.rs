@@ -1,5 +1,7 @@
 //! The combined team feed.
 
+use std::path::Path;
+
 use super::*;
 use crate::chat::media::MediaCache;
 use crate::chat::rich::path_links::ChatLink;
@@ -26,6 +28,10 @@ pub(crate) enum CombinedKind {
         targets: Vec<String>,
         /// How the broadcast reached members that were mid-turn.
         delivery: Option<xade_core::Delivery>,
+        /// Teammates named when the message was rerouted to the Lead.
+        requested: Vec<String>,
+        /// The Lead named no teammate, so this chat has a Lead and targets == [sender].
+        undelivered: bool,
     },
 }
 
@@ -125,15 +131,25 @@ pub(super) fn collect_combined_feed(
                 sender_provider,
                 targets,
                 delivery,
-            } => (
-                2,
-                CombinedKind::Broadcast {
-                    sender_handle: sender_handle.clone(),
-                    sender_provider: *sender_provider,
-                    targets: targets.clone(),
-                    delivery: *delivery,
-                },
-            ),
+                requested,
+            } => {
+                let undelivered = vm.multi.leader().is_some_and(|lead| {
+                    lead.eq_ignore_ascii_case(sender_handle)
+                        && targets.len() == 1
+                        && targets[0].eq_ignore_ascii_case(sender_handle)
+                });
+                (
+                    2,
+                    CombinedKind::Broadcast {
+                        sender_handle: sender_handle.clone(),
+                        sender_provider: *sender_provider,
+                        targets: targets.clone(),
+                        delivery: *delivery,
+                        requested: requested.clone(),
+                        undelivered,
+                    },
+                )
+            }
         };
         entries.push(CombinedEntry {
             id: tm.id,
@@ -182,7 +198,11 @@ pub(super) fn collect_combined_feed(
                             member: *sid,
                             message: (at, msg.id),
                         },
-                        text: body,
+                        text: if body.contains("<land>") {
+                            xade_core::format_land_tags(&body)
+                        } else {
+                            body
+                        },
                     });
                 }
             }
@@ -231,6 +251,7 @@ impl FeedCards {
                     changes: &mut m.changes,
                     result_cards: &mut m.result_cards,
                     turn_files: &m.turn_files,
+                    turn_checks: &m.turn_checks,
                     running: &m.background_checks,
                 },
             );
@@ -282,6 +303,11 @@ impl FeedCards {
             .cloned()
             .chain(local_check_name.iter().cloned())
             .collect();
+        let (last_edit, checks_loading) = env.checks_for_member(id);
+        let latest = self.plans.get(&id)?.latest_card_end();
+        let worktree_handle = m.session.agent_handle.clone().unwrap_or_default();
+        let is_worktree = m.session.worktree_path.is_some();
+        let worktree_landed_at = m.session.worktree_landed_at;
         let turn = conversation::TurnView {
             messages: &m.messages,
             plan: self.plans.get(&id)?.ending_at(end)?,
@@ -299,14 +325,25 @@ impl FeedCards {
             local_check_error: m.local_check_error.as_ref(),
             can_ask_agent,
             local_runs: &m.local_check_runs,
-            checks_loading: env.checks_loading,
-            workspace_last_edit: env.workspace_last_edit,
+            checks_loading,
+            workspace_last_edit: last_edit,
             app_started_at: env.app_started_at,
+            worktree: is_worktree.then(|| conversation::WorktreeCard {
+                handle: &worktree_handle,
+                landed_at: worktree_landed_at,
+                exists: m.worktree_exists,
+                latest: latest == Some(end),
+                idle: m.status == SessionStatus::Idle,
+                landing: m.worktree_landing,
+                removing: m.worktree_removing,
+                error: m.worktree_error.as_deref(),
+            }),
         };
         let caches = conversation::TurnCaches {
             changes: &mut m.changes,
             result_cards: &mut m.result_cards,
             turn_files: &m.turn_files,
+            turn_checks: &m.turn_checks,
             running: &m.background_checks,
         };
         let click = turn.show(ui, rows, env.media, caches)?;
@@ -351,6 +388,7 @@ pub(super) fn team_feed(
     let place = Place {
         workspace_id: vm.multi.workspace_id,
         cwd: vm.cwd.clone(),
+        worktree: None,
         team: vm.saved_team.clone(),
     };
     let any_live = vm.member_ids.iter().any(|sid| {
@@ -381,6 +419,8 @@ pub(super) fn team_feed(
     let feed_id = ("team_feed", vm.multi.id);
     let nav_id = ui.make_persistent_id(feed_id);
     let nav = scroll_nav::take(ui, nav_id);
+    let (ids, lead) = super::tabs::tab_order(vm, members);
+    let feed_cwd = vm.cwd.clone();
     let out = nav.show_viewport(ui, feed_id, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
@@ -393,13 +433,43 @@ pub(super) fn team_feed(
                     let width = ui.available_width();
                     let mut rows = vm.row_heights.begin(ui, content_top.y, viewport);
                     if entries.is_empty() && !any_live {
-                        let clis: Vec<_> = vm
-                            .member_ids
+                        let ta = &crate::i18n::t().agents;
+                        let member_roles: Vec<(xade_core::ProviderId, Option<String>)> = ids
                             .iter()
                             .filter_map(|id| members.get(id))
-                            .map(|m| m.session.provider_id)
+                            .map(|m| {
+                                let role = m
+                                    .session
+                                    .agent_handle
+                                    .as_deref()
+                                    .and_then(|handle| {
+                                        vm.multi.roles.iter().find(|r| {
+                                            r.handle.eq_ignore_ascii_case(handle)
+                                                && !r.role.trim().is_empty()
+                                        })
+                                    })
+                                    .map(|r| {
+                                        crate::agents::teams::modal::role_display(&r.role, ta)
+                                    });
+                                (m.session.provider_id, role)
+                            })
                             .collect();
-                        crate::chat::welcome::show(ui, &clis, tw.multi_team_ready);
+                        let clis: Vec<crate::chat::welcome::Item<'_>> = member_roles
+                            .iter()
+                            .map(|(cli, role)| crate::chat::welcome::Item {
+                                cli: *cli,
+                                role: role.as_deref(),
+                            })
+                            .collect();
+                        crate::chat::welcome::show(
+                            ui,
+                            &clis,
+                            crate::chat::welcome::Row {
+                                large: true,
+                                lead: lead.is_some(),
+                            },
+                            tw.multi_team_ready,
+                        );
                     }
                     for (i, entry) in entries.iter().enumerate() {
                         while let Some(at) = cards.next(Some(entry.created_at)) {
@@ -431,7 +501,7 @@ pub(super) fn team_feed(
                                 links: &mut vm.path_links,
                                 blocks: &mut vm.rich_blocks,
                                 media,
-                                cwd: &vm.cwd,
+                                cwd: entry_cwd(entry, &feed_cwd, members),
                                 find: chat_find.as_mut(),
                                 shader_owner: ShaderOwner::Multi(vm.multi.id),
                                 skip_media: plan.map_or(&[], |plan| &plan.suppress_media),
@@ -521,7 +591,7 @@ pub(super) fn team_feed(
                                         links: &mut vm.path_links,
                                         blocks: &mut vm.rich_blocks,
                                         media,
-                                        cwd: &vm.cwd,
+                                        cwd: &member.cwd,
                                         find: None,
                                         shader_owner: ShaderOwner::Multi(vm.multi.id),
                                         skip_media: &[],
@@ -673,6 +743,8 @@ pub(super) fn combined_entry_row(
             sender_provider,
             targets,
             delivery,
+            requested,
+            undelivered,
         } => {
             // Subtle bluish bubble on the left, so model-to-model messages stand out from the
             // user's (right) while blending with the window background.
@@ -688,16 +760,20 @@ pub(super) fn combined_entry_row(
                                 egui::Image::new(&tex).fit_to_exact_size(egui::vec2(17.0, 17.0)),
                             );
                         }
-                        ui.label(
-                            RichText::new(if targets.is_empty() {
-                                (tw.multi_to_team)(sender_handle)
-                            } else {
-                                (tw.multi_to_members)(sender_handle, &handles_label(targets))
-                            })
-                            .small()
-                            .strong()
-                            .color(theme::text()),
-                        );
+                        let label = if *undelivered {
+                            (tw.multi_not_delivered)(sender_handle)
+                        } else if !requested.is_empty() {
+                            (tw.multi_rerouted)(
+                                sender_handle,
+                                &handles_label(targets),
+                                &handles_label(requested),
+                            )
+                        } else if targets.is_empty() {
+                            (tw.multi_to_team)(sender_handle)
+                        } else {
+                            (tw.multi_to_members)(sender_handle, &handles_label(targets))
+                        };
+                        ui.label(RichText::new(label).small().strong().color(theme::text()));
                         crate::ui::controls::badge(
                             ui,
                             tw.multi_model_to_model,
@@ -728,6 +804,28 @@ pub(super) fn combined_entry_row(
             )
         }
     })
+}
+
+/// The folder a Team feed entry's links and file mentions resolve in: a member's own folder.
+fn entry_cwd<'a>(
+    entry: &CombinedEntry,
+    fallback: &'a Path,
+    members: &'a HashMap<SessionId, SessionVm>,
+) -> &'a Path {
+    match &entry.kind {
+        CombinedKind::MemberReply { member, .. } => {
+            members.get(member).map_or(fallback, |m| m.cwd.as_path())
+        }
+        CombinedKind::Broadcast { sender_handle, .. } => members
+            .values()
+            .find(|m| {
+                m.session.agent_handle.as_deref().is_some_and(|handle| {
+                    handle.eq_ignore_ascii_case(sender_handle.trim_start_matches('@'))
+                })
+            })
+            .map_or(fallback, |m| m.cwd.as_path()),
+        CombinedKind::User { .. } => fallback,
+    }
 }
 
 /// `@a, @b` for a directed broadcast's targets.

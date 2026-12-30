@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
     ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
-    TeamMessageKind, TurnModel, UsageTotals, Workspace, WorkspaceId,
+    TeamMessageKind, TeamStyle, TurnCheckRun, TurnModel, UsageTotals, Workspace, WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -150,6 +150,19 @@ impl StoreReader {
         self.with_conn(move |c| load_session(c, id)).await
     }
 
+    /// Every stored session that has a worktree folder, open or archived.
+    pub async fn worktree_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {SESSION_COLS} FROM sessions WHERE worktree_path IS NOT NULL"
+            ))?;
+            let rows = stmt.query_map([], session_from_row)?;
+            let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(sessions)
+        })
+        .await
+    }
+
     pub async fn load_multi_session(
         &self,
         id: MultiSessionId,
@@ -232,6 +245,23 @@ impl StoreReader {
                     branch: r.get(9)?,
                 })
             })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Automatic complementary check runs stored for a session, oldest first.
+    pub async fn turn_checks(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<TurnCheckRun>, StoreError> {
+        self.with_conn(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT id, session_id, anchor_id, command, exit_code, output, started_at,
+                        ended_at, tree_print, output_cut, branch
+                 FROM turn_checks WHERE session_id = ?1 ORDER BY started_at ASC",
+            )?;
+            let rows = stmt.query_map([session_id.0.to_string()], turn_check_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
         .await
@@ -486,7 +516,8 @@ const SESSION_COLS: &str = "id, workspace_id, provider_id, provider_session_id, 
     preview_snippet, model_id, effort, auto_mode, context_tokens_used, context_window_max,
     input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at, updated_at,
     origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status,
-    archived, checks_enabled, checks_announced, instructed_session";
+    archived, checks_enabled, checks_announced, instructed_session, worktree_path,
+    worktree_landed_at";
 
 fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -525,6 +556,11 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
         checks_enabled: r.get(24)?,
         checks_announced: r.get(25)?,
         instructed_session: r.get(26)?,
+        worktree_path: r.get::<_, Option<String>>(27)?.map(PathBuf::from),
+        worktree_landed_at: r
+            .get::<_, Option<String>>(28)?
+            .map(|ts| schema::parse_ts(28, &ts))
+            .transpose()?,
     })
 }
 
@@ -553,6 +589,22 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
     })
 }
 
+fn turn_check_from_row(r: &Row) -> rusqlite::Result<TurnCheckRun> {
+    Ok(TurnCheckRun {
+        id: r.get(0)?,
+        session_id: schema::session_id(1, &r.get::<_, String>(1)?)?,
+        anchor_id: schema::parse_uuid(2, &r.get::<_, String>(2)?)?,
+        command: r.get(3)?,
+        exit_code: r.get(4)?,
+        output: r.get(5)?,
+        started_at: schema::parse_ts(6, &r.get::<_, String>(6)?)?,
+        ended_at: schema::parse_ts(7, &r.get::<_, String>(7)?)?,
+        tree_print: r.get(8)?,
+        output_cut: r.get(9)?,
+        branch: r.get(10)?,
+    })
+}
+
 fn load_messages(conn: &Connection, session_key: &str) -> Result<Vec<Message>, StoreError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {MESSAGE_COLS} FROM messages WHERE session_id = ?1 ORDER BY seq"
@@ -577,8 +629,8 @@ fn load_session(conn: &Connection, id: SessionId) -> Result<(Session, Vec<Messag
     Ok((session, messages))
 }
 
-const MULTI_COLS: &str =
-    "id, workspace_id, title, preview_snippet, created_at, updated_at, team_id, archived";
+const MULTI_COLS: &str = "id, workspace_id, title, preview_snippet, created_at, updated_at, \
+    team_id, archived, roles, style, instructions";
 
 fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
     Ok(MultiSession {
@@ -591,11 +643,22 @@ fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
         // An unreadable id is no team, like one deleted since.
         team_id: r.get::<_, Option<String>>(6)?.and_then(|t| t.parse().ok()),
         archived: r.get(7)?,
+        // Unreadable roles read as none, like an unreadable team id.
+        roles: r
+            .get::<_, Option<String>>(8)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
+        // An unknown style reads as none.
+        style: r
+            .get::<_, Option<String>>(9)?
+            .as_deref()
+            .and_then(TeamStyle::from_key),
+        inline_instructions: r.get(10)?,
     })
 }
 
 const TEAM_MESSAGE_COLS: &str = "id, multi_session_id, seq, kind, target_handle, sender_handle,
-    sender_provider, content_text, created_at, delivery, targets";
+    sender_provider, content_text, created_at, delivery, targets, requested";
 
 fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
     let kind_str: String = r.get(3)?;
@@ -614,6 +677,15 @@ fn team_message_from_row(r: &Row) -> rusqlite::Result<TeamMessage> {
                 .and_then(|tag| Delivery::from_tag(&tag)),
             targets: r
                 .get::<_, Option<String>>(10)?
+                .map(|t| {
+                    t.split(',')
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            requested: r
+                .get::<_, Option<String>>(11)?
                 .map(|t| {
                     t.split(',')
                         .filter(|h| !h.is_empty())
@@ -670,6 +742,14 @@ fn export_backup(conn: &Connection) -> Result<StoreBackup, StoreError> {
             Ok((schema::session_id(0, &r.get::<_, String>(0)?)?, r.get(1)?))
         })?
         .collect::<Result<_, _>>()?;
+    let turn_checks = tx
+        .prepare(
+            "SELECT id, session_id, anchor_id, command, exit_code, output, started_at,
+                    ended_at, tree_print, output_cut, branch
+             FROM turn_checks ORDER BY session_id, started_at",
+        )?
+        .query_map([], turn_check_from_row)?
+        .collect::<Result<_, _>>()?;
     Ok(StoreBackup {
         workspaces,
         sessions,
@@ -678,6 +758,7 @@ fn export_backup(conn: &Connection) -> Result<StoreBackup, StoreError> {
         team_messages,
         parked: parked(&tx, None)?,
         handoffs,
+        turn_checks,
     })
 }
 

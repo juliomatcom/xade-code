@@ -1015,6 +1015,8 @@ impl App {
             if self.pending_theme_ready() && frame > shown && !ctx.will_discard() {
                 self.apply_pending_theme(ctx);
             }
+        } else if self.preparing_worktrees {
+            loading::show(ctx, crate::i18n::t().windows.mm_preparing_worktrees);
         } else {
             return;
         }

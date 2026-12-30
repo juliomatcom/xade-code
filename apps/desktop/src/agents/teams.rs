@@ -5,7 +5,9 @@ pub mod modal;
 
 use std::collections::HashMap;
 
-use xade_core::{MultiMemberSpec, MultiSessionId, SavedTeam, SavedTeamMember, SessionId, TeamId};
+use xade_core::{
+    MemberRole, MultiMemberSpec, MultiSessionId, SavedTeam, SavedTeamMember, SessionId, TeamId,
+};
 use xade_runtime::{ManagerCmd, TeamRef};
 
 use crate::app::{App, SessionVm};
@@ -24,8 +26,13 @@ pub fn live_roster(
     member_ids: &[SessionId],
     members: &HashMap<SessionId, SessionVm>,
     saved: Option<&[SavedTeamMember]>,
+    roles: &[MemberRole],
+    bare: bool,
 ) -> Vec<SavedTeamMember> {
     let vms: Vec<&SessionVm> = member_ids.iter().filter_map(|id| members.get(id)).collect();
+    let saved_handles = saved
+        .map(|saved| member_handles_for(saved, bare))
+        .unwrap_or_default();
     let mut roster: Vec<SavedTeamMember> = vms
         .iter()
         .enumerate()
@@ -35,19 +42,34 @@ pub fn live_roster(
                 .and_then(|s| s.get(i))
                 .map(|m| m.name.as_str())
                 .filter(|n| xade_core::sanitize_handle(n).as_deref() == live);
+            let saved_role = saved.and_then(|s| {
+                s.iter()
+                    .zip(&saved_handles)
+                    .find(|(_, handle)| Some(handle.as_str()) == live)
+                    .map(|(m, _)| m.role.clone())
+            });
+            let role = saved_role
+                .or_else(|| {
+                    roles
+                        .iter()
+                        .find(|r| Some(r.handle.as_str()) == live)
+                        .map(|r| r.role.clone())
+                })
+                .unwrap_or_default();
             SavedTeamMember {
                 provider_id: vm.session.provider_id,
                 model_id: vm.session.model_id.clone(),
                 effort: vm.session.effort,
                 name: chosen.unwrap_or_default().to_string(),
                 lead: saved.and_then(|s| s.get(i)).is_some_and(|m| m.lead),
+                role,
             }
         })
         .collect();
     // Naming a member can shift the numbers of the others, so repeat until the roster gives
     // every member the handle it has.
     for _ in 0..=roster.len() {
-        let handles = member_handles(&roster);
+        let handles = member_handles_for(&roster, bare);
         let mut named = false;
         for ((member, handle), vm) in roster.iter_mut().zip(handles).zip(&vms) {
             match vm.session.agent_handle.as_deref() {
@@ -67,13 +89,13 @@ pub fn live_roster(
 
 /// Whether two rosters start the same members: provider, model, effort, lead and resulting
 /// handle. A blank name and the handle it generates are the same.
-pub fn same_roster(a: &[SavedTeamMember], b: &[SavedTeamMember]) -> bool {
+pub fn same_roster(a: &[SavedTeamMember], b: &[SavedTeamMember], bare: bool) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
-            (x.provider_id, &x.model_id, x.effort, x.lead)
-                == (y.provider_id, &y.model_id, y.effort, y.lead)
+            (x.provider_id, &x.model_id, x.effort, x.lead, &x.role)
+                == (y.provider_id, &y.model_id, y.effort, y.lead, &y.role)
         })
-        && member_handles(a) == member_handles(b)
+        && member_handles_for(a, bare) == member_handles_for(b, bare)
 }
 
 /// A saved team's roster as new members start it. Auto mode is not part of a team: members
@@ -87,28 +109,47 @@ pub fn team_specs(team: &SavedTeam) -> Vec<MultiMemberSpec> {
             effort: m.effort,
             auto_mode: true,
             name: m.name.clone(),
+            role: m.role.clone(),
         })
         .collect()
 }
 
-/// The handles a roster gets, chosen names first.
+/// The handles a roster gets, chosen names first (bare handles for new teams).
+#[cfg(test)]
 pub fn member_handles(members: &[SavedTeamMember]) -> Vec<String> {
+    member_handles_for(members, true)
+}
+
+/// The handles a saved team gets, respecting whether it uses bare handles or legacy `-1` numbering.
+pub fn team_handles(team: &SavedTeam) -> Vec<String> {
+    member_handles_for(&team.members, team.bare_handles)
+}
+
+pub fn member_handles_for(members: &[SavedTeamMember], bare: bool) -> Vec<String> {
     let named: Vec<(&str, &str)> = members
         .iter()
         .map(|m| (m.model_id.as_str(), m.name.as_str()))
         .collect();
-    xade_core::assign_named_handles(&named)
+    xade_core::assign_team_handles(&named, bare)
 }
 
 /// The handle of the roster's first lead member, if any.
-pub fn lead_handle(members: &[SavedTeamMember]) -> Option<String> {
+pub fn lead_handle(members: &[SavedTeamMember], bare: bool) -> Option<String> {
     let index = members.iter().position(|m| m.lead)?;
-    member_handles(members).into_iter().nth(index)
+    member_handles_for(members, bare).into_iter().nth(index)
 }
 
-/// `@opus-1 · @neon-1`: the handles a roster gets.
-pub fn handle_list(members: &[SavedTeamMember]) -> String {
-    let handles = member_handles(members);
+/// `@opus · @neon`: the handles a roster gets.
+pub fn handle_list(members: &[SavedTeamMember], bare: bool) -> String {
+    format_handle_list(&member_handles_for(members, bare))
+}
+
+/// `@opus · @neon` (or `@opus-1 · @neon-1` for legacy teams).
+pub fn team_handle_list(team: &SavedTeam) -> String {
+    format_handle_list(&team_handles(team))
+}
+
+fn format_handle_list(handles: &[String]) -> String {
     let tagged: Vec<String> = handles.iter().map(|h| format!("@{h}")).collect();
     tagged.join(" \u{b7} ")
 }
@@ -160,7 +201,7 @@ impl App {
         }
         for multi in self.multi_sessions.values_mut() {
             if multi.multi.team_id == Some(team.id) {
-                multi.confirm_team_saved(&team.members);
+                multi.confirm_team_saved(&team.members, team.bare_handles);
             }
         }
         self.saved_teams.retain(|t| t.id != team.id);
@@ -222,6 +263,9 @@ impl App {
                 name: saved.name.clone(),
             });
             vm.saved_roster = saved.map(|t| t.members.clone()).unwrap_or_default();
+            vm.saved_style = saved.and_then(|t| t.style);
+            vm.saved_builders_use_worktrees = saved.is_some_and(|t| t.builders_use_worktrees);
+            vm.saved_bare_handles = saved.is_some_and(|t| t.bare_handles);
             if let Some(team) = &vm.saved_team {
                 links.insert(*id, team.clone());
             }
@@ -264,11 +308,14 @@ mod tests {
             effort: Effort::Default,
             name: String::new(),
             lead: false,
+            role: String::new(),
         };
         let mut roster = [member("claude-opus-4-6"), member("claude-opus-4-6")];
-        assert_eq!(handle_list(&roster), "@opus-1 \u{b7} @opus-2");
+        assert_eq!(handle_list(&roster, true), "@opus \u{b7} @opus-2");
+        assert_eq!(handle_list(&roster, false), "@opus-1 \u{b7} @opus-2");
         roster[0].name = "Ada".into();
-        assert_eq!(handle_list(&roster), "@Ada \u{b7} @opus-1");
+        assert_eq!(handle_list(&roster, true), "@Ada \u{b7} @opus");
+        assert_eq!(handle_list(&roster, false), "@Ada \u{b7} @opus-1");
     }
 
     fn live(model: &str, handle: &str) -> SessionVm {
@@ -282,7 +329,7 @@ mod tests {
     fn roster_of(vms: Vec<SessionVm>, saved: Option<&[SavedTeamMember]>) -> Vec<SavedTeamMember> {
         let ids: Vec<SessionId> = vms.iter().map(|v| v.session.id).collect();
         let map = vms.into_iter().map(|v| (v.session.id, v)).collect();
-        live_roster(&ids, &map, saved)
+        live_roster(&ids, &map, saved, &[], true)
     }
 
     fn member(model: &str, name: &str) -> SavedTeamMember {
@@ -292,6 +339,7 @@ mod tests {
             effort: Effort::Default,
             name: name.into(),
             lead: false,
+            role: String::new(),
         }
     }
 
@@ -299,17 +347,17 @@ mod tests {
     fn a_chosen_name_equal_to_the_generated_handle_is_kept() {
         let vms = || {
             vec![
-                live("claude-opus-4-6", "opus-1"),
+                live("claude-opus-4-6", "opus"),
                 live("claude-opus-4-6", "opus-2"),
             ]
         };
         let saved = [
-            member("claude-opus-4-6", "opus-1"),
+            member("claude-opus-4-6", "opus"),
             member("claude-opus-4-6", ""),
         ];
         let roster = roster_of(vms(), Some(&saved));
         let names: Vec<&str> = roster.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["opus-1", ""]);
+        assert_eq!(names, ["opus", ""]);
         // Without the saved roster a generated handle is not a name.
         let roster = roster_of(vms(), None);
         assert!(roster.iter().all(|m| m.name.is_empty()));
@@ -317,24 +365,59 @@ mod tests {
 
     #[test]
     fn a_handle_shifted_by_a_collision_is_not_saved_as_a_chosen_name() {
-        // A sonnet named "opus-1" pushes the opus member to `opus-2`.
+        // A sonnet named "opus" pushes the opus member to `opus-2`.
         let live_pair = || {
             vec![
-                live("claude-sonnet-4-6", "opus-1"),
+                live("claude-sonnet-4-6", "opus"),
                 live("claude-opus-4-6", "opus-2"),
             ]
         };
         let saved = [
-            member("claude-sonnet-4-6", "opus-1"),
+            member("claude-sonnet-4-6", "opus"),
             member("claude-opus-4-6", ""),
         ];
         let roster = roster_of(live_pair(), Some(&saved));
         let names: Vec<&str> = roster.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["opus-1", ""]);
-        assert_eq!(member_handles(&roster), ["opus-1", "opus-2"]);
+        assert_eq!(names, ["opus", ""]);
+        assert_eq!(member_handles(&roster), ["opus", "opus-2"]);
         // With nothing saved, the roster still reproduces the live handles.
         let roster = roster_of(live_pair(), None);
-        assert_eq!(member_handles(&roster), ["opus-1", "opus-2"]);
+        assert_eq!(member_handles(&roster), ["opus", "opus-2"]);
+    }
+
+    #[test]
+    fn a_legacy_team_keeps_its_numbered_handles_without_chosen_names() {
+        let vms = vec![
+            live("claude-opus-4-6", "opus-1"),
+            live("claude-opus-4-6", "opus-2"),
+        ];
+        let ids: Vec<SessionId> = vms.iter().map(|v| v.session.id).collect();
+        let map: HashMap<SessionId, SessionVm> =
+            vms.into_iter().map(|v| (v.session.id, v)).collect();
+        let saved = [member("claude-opus-4-6", ""), member("claude-opus-4-6", "")];
+        let roster = live_roster(&ids, &map, Some(&saved), &[], false);
+        assert!(roster.iter().all(|m| m.name.is_empty()), "{roster:?}");
+        assert_eq!(handle_list(&roster, false), "@opus-1 \u{b7} @opus-2");
+        assert!(same_roster(&roster, &saved, false));
+        // Under bare handles the same live chat would look edited (`opus-1` differs from `opus`).
+        let bare = live_roster(&ids, &map, Some(&saved), &[], true);
+        assert_eq!(bare[0].name, "opus-1");
+        assert!(!same_roster(&bare, &saved, true));
+        let mut led = saved.clone();
+        led[1].lead = true;
+        assert_eq!(lead_handle(&led, false).as_deref(), Some("opus-2"));
+        assert_eq!(lead_handle(&led, true).as_deref(), Some("opus-2"));
+        let only_one = [
+            member("claude-opus-4-6", ""),
+            member("claude-sonnet-4-6", ""),
+        ];
+        let mut only_one_led = only_one.clone();
+        only_one_led[1].lead = true;
+        assert_eq!(
+            lead_handle(&only_one_led, false).as_deref(),
+            Some("sonnet-1")
+        );
+        assert_eq!(lead_handle(&only_one_led, true).as_deref(), Some("sonnet"));
     }
 
     #[test]
@@ -344,14 +427,14 @@ mod tests {
             member("claude-opus-4-6", ""),
             member("claude-opus-4-6", ""),
         ];
-        assert_eq!(lead_handle(&roster), None);
+        assert_eq!(lead_handle(&roster, true), None);
         roster[2].lead = true;
-        assert_eq!(lead_handle(&roster).as_deref(), Some("opus-2"));
+        assert_eq!(lead_handle(&roster, true).as_deref(), Some("opus-2"));
         roster[0].lead = true;
-        assert_eq!(lead_handle(&roster).as_deref(), Some("boss"));
+        assert_eq!(lead_handle(&roster, true).as_deref(), Some("boss"));
         let vms = vec![
             live("claude-sonnet-4-6", "boss"),
-            live("claude-opus-4-6", "opus-1"),
+            live("claude-opus-4-6", "opus"),
             live("claude-opus-4-6", "opus-2"),
         ];
         let roster = roster_of(vms, Some(&roster));
@@ -363,19 +446,86 @@ mod tests {
     fn rosters_are_the_same_when_members_and_handles_match() {
         let blank = [member("claude-opus-4-6", ""), member("claude-opus-4-6", "")];
         let named = [
-            member("claude-opus-4-6", "opus-1"),
+            member("claude-opus-4-6", "opus"),
             member("claude-opus-4-6", ""),
         ];
-        assert!(same_roster(&blank, &named));
+        assert!(same_roster(&blank, &named, true));
         let renamed = [
             member("claude-opus-4-6", "ada"),
             member("claude-opus-4-6", ""),
         ];
-        assert!(!same_roster(&blank, &renamed));
+        assert!(!same_roster(&blank, &renamed, true));
         let mut effort = blank.clone();
         effort[1].effort = Effort::High;
-        assert!(!same_roster(&blank, &effort));
-        assert!(!same_roster(&blank, &blank[..1]));
+        assert!(!same_roster(&blank, &effort, true));
+        let mut roled = blank.clone();
+        roled[1].role = "Builder".into();
+        assert!(!same_roster(&blank, &roled, true));
+        assert!(!same_roster(&blank, &blank[..1], true));
+        // Legacy numbering treats a chosen `opus-1` equal to the generated one.
+        let legacy_saved = [member("claude-opus-4-6", ""), member("claude-opus-4-6", "")];
+        let legacy_named = [
+            member("claude-opus-4-6", "opus-1"),
+            member("claude-opus-4-6", ""),
+        ];
+        assert!(same_roster(&legacy_saved, &legacy_named, false));
+        assert!(!same_roster(&legacy_saved, &legacy_named, true));
+    }
+
+    #[test]
+    fn live_roster_keeps_saved_roles_and_uses_chat_roles_for_a_one_off() {
+        let vms = vec![
+            live("claude-opus-4-6", "opus"),
+            live("claude-sonnet-4-6", "sonnet"),
+        ];
+        let ids: Vec<SessionId> = vms.iter().map(|v| v.session.id).collect();
+        let map: HashMap<SessionId, SessionVm> =
+            vms.into_iter().map(|v| (v.session.id, v)).collect();
+        let mut saved = [
+            member("claude-opus-4-6", ""),
+            member("claude-sonnet-4-6", ""),
+        ];
+        saved[0].role = "Lead".into();
+        saved[1].role = "Builder".into();
+        let from_saved = live_roster(&ids, &map, Some(&saved), &[], true);
+        let roles: Vec<&str> = from_saved.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "Builder"]);
+
+        let chat_roles = vec![
+            MemberRole {
+                handle: "opus".into(),
+                role: "Reviewer".into(),
+            },
+            MemberRole {
+                handle: "sonnet".into(),
+                role: "Researcher".into(),
+            },
+        ];
+        let one_off = live_roster(&ids, &map, None, &chat_roles, true);
+        let roles: Vec<&str> = one_off.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Reviewer", "Researcher"]);
+
+        // An old chat's empty roles do not erase the saved team's roles.
+        let old_chat = live_roster(&ids, &map, Some(&saved), &[], true);
+        let roles: Vec<&str> = old_chat.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["Lead", "Builder"]);
+    }
+
+    #[test]
+    fn team_specs_copy_roles() {
+        let saved = SavedTeam {
+            id: TeamId::new(),
+            name: "Crew".into(),
+            members: vec![SavedTeamMember {
+                role: "Lead".into(),
+                ..member("claude-opus-4-6", "")
+            }],
+            style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
+        };
+        let specs = team_specs(&saved);
+        assert_eq!(specs[0].role, "Lead");
     }
 
     #[test]
@@ -389,6 +539,9 @@ mod tests {
             id: TeamId::new(),
             name: name.into(),
             members: Vec::new(),
+            style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         };
         let (b, a, mut c) = (team("beta"), team("Alpha"), team("gamma"));
         for t in [&b, &a, &c] {
@@ -434,10 +587,17 @@ mod tests {
                 effort: Effort::Default,
                 name: String::new(),
                 lead: false,
+                role: "Lead".into(),
             }],
+            style: Some(xade_core::TeamStyle::LeadDirects),
+            builders_use_worktrees: false,
+            bare_handles: true,
         };
         let mut after = before.clone();
         after.members[0].model_id = "new".into();
+        after.members[0].role = "Builder".into();
+        after.style = Some(xade_core::TeamStyle::OpenDiscussion);
+        after.builders_use_worktrees = true;
         for edited in [false, true] {
             app.saved_teams = vec![before.clone()];
             let mut dialog = crate::windows::multi::modal::MultiCreateState {
@@ -449,6 +609,11 @@ mod tests {
                 save_as: String::new(),
                 source_session: None,
                 lead: None,
+                style: before.style,
+                builders_use_worktrees: before.builders_use_worktrees,
+                worktree_choice: None,
+                template: None,
+                instructions: String::new(),
             };
             if edited {
                 dialog.rows[0].model_id = "mine".into();
@@ -460,6 +625,11 @@ mod tests {
                 parked.rows[0].model_id == after.members[0].model_id,
                 !edited
             );
+            if !edited {
+                assert_eq!(parked.rows[0].role, "Builder");
+                assert_eq!(parked.style, Some(xade_core::TeamStyle::OpenDiscussion));
+                assert!(parked.builders_use_worktrees);
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

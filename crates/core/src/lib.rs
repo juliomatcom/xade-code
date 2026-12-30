@@ -35,13 +35,15 @@ pub use memory::{
 pub use model::{
     cache_expired, Delivery, Effort, ImportedMessage, ImportedSession, LocalCheckRun, Message,
     ModelOption, QuotaGroup, QuotaKind, QuotaWindow, Role, RunState, RunningSession, Session,
-    SessionOrigin, SessionStatus, SpawnConfig, TurnModel, UsageTotals, Workspace, CACHE_TTL_SECS,
+    SessionOrigin, SessionStatus, SpawnConfig, TurnCheckRun, TurnModel, UsageTotals, Workspace,
+    CACHE_TTL_SECS,
 };
 pub use multi::{
-    assign_handles, assign_named_handles, extract_broadcasts, is_handle_char, parse_user_target,
-    resolve_targets, sanitize_handle, short_model_slug, split_broadcast_segments, BroadcastPayload,
-    MultiMemberBadge, MultiMemberSpec, MultiSession, TargetResolution, TeamMessage,
-    TeamMessageKind, TextSegment,
+    assign_handles, assign_named_handles, assign_numbered_handles, assign_team_handles,
+    extract_broadcasts, extract_land_tags, extract_lands, format_land_tags, is_handle_char,
+    parse_user_target, resolve_targets, route_broadcast, sanitize_handle, short_model_slug,
+    split_broadcast_segments, BroadcastPayload, MemberRole, MultiMemberBadge, MultiMemberSpec,
+    MultiSession, Route, TargetResolution, TeamMessage, TeamMessageKind, TextSegment,
 };
 pub use provider::{AgentProvider, SessionHandle};
 pub use schedule::{
@@ -49,8 +51,11 @@ pub use schedule::{
     ScheduleValidationError, ScheduledTask, ALL_DAYS, MIN_INTERVAL_MINUTES, SCHEDULED_PREAMBLE,
 };
 pub use team::{
-    format_team_instructions, join_team_instructions, split_team_instructions, validate_team,
-    SavedTeam, SavedTeamMember, TeamInstructions, TeamValidationError,
+    clean_role, format_team_instructions, format_team_roles, format_team_roles_with_worktrees,
+    join_team_instructions, lead_rule, resolve_style, role_snapshot, split_team_instructions,
+    unknown_handles, validate_team, worktree_member_identity, worktree_rule, SavedTeam,
+    SavedTeamMember, TeamInstructions, TeamSetup, TeamStyle, TeamValidationError, BUILT_IN_ROLES,
+    LEAD_ROLE, MAX_ROLE_LEN, WORKTREE_PREVIEW_PATH,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
 pub use tools::{

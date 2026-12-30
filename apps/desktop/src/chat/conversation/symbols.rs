@@ -110,6 +110,89 @@ pub(crate) fn cli_symbol(ctx: &egui::Context, provider: ProviderId) -> Option<eg
     outlined_symbol(ctx, name, png)
 }
 
+/// [`cli_symbol`] sharp at larger sizes: drawn from the SVG where there is one.
+pub(crate) fn cli_symbol_large(
+    ctx: &egui::Context,
+    provider: ProviderId,
+) -> Option<egui::TextureHandle> {
+    let (name, svg): (_, &[u8]) = match provider {
+        ProviderId::Claude => (
+            "claude_code_symbol_large",
+            include_bytes!("../../../../../assets/claude-code-symbol.svg"),
+        ),
+        ProviderId::Antigravity => (
+            "antigravity_symbol_large",
+            include_bytes!("../../../../../assets/antigravity-symbol.svg"),
+        ),
+        ProviderId::Codex => (
+            "openai_symbol_large",
+            include_bytes!("../../../../../assets/openai-symbol.svg"),
+        ),
+        ProviderId::OpenCode => (
+            "opencode_symbol_large",
+            include_bytes!("../../../../../assets/opencode-symbol.svg"),
+        ),
+        ProviderId::Grok => (
+            "grok_symbol_large",
+            include_bytes!("../../../../../assets/grok-symbol.svg"),
+        ),
+        ProviderId::Local => (
+            "local_symbol_large",
+            include_bytes!("../../../../../assets/local-symbol.svg"),
+        ),
+        ProviderId::Copilot => return cli_symbol(ctx, provider),
+    };
+    let id = egui::Id::unique(("symbol_outlined", name));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let Some(image) = large_image(provider, svg) else {
+        return cli_symbol(ctx, provider);
+    };
+    let image = outlined(&image, egui::Color32::BLACK, LARGE);
+    let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+fn large_image(provider: ProviderId, svg: &[u8]) -> Option<egui::ColorImage> {
+    let mut image = render_svg(svg, 80 * LARGE)?;
+    // Its SVG is black; the symbol is white, like the PNG.
+    if provider == ProviderId::Grok {
+        for pixel in &mut image.pixels {
+            *pixel = egui::Color32::from_white_alpha(pixel.a());
+        }
+    }
+    Some(image)
+}
+
+/// How many times the size of a normal symbol a large one is.
+const LARGE: usize = 2;
+
+/// An SVG centered in a square image of `side` pixels.
+fn render_svg(svg: &[u8], side: usize) -> Option<egui::ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default())
+        .map_err(|e| tracing::warn!("symbol not drawn: {e}"))
+        .ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(side as u32, side as u32)?;
+    let (w, h, side_f) = (tree.size().width(), tree.size().height(), side as f32);
+    let scale = side_f / w.max(h);
+    let at = tiny_skia::Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (side_f - w * scale) / 2.0,
+        (side_f - h * scale) / 2.0,
+    );
+    resvg::render(&tree, at, &mut pixmap.as_mut());
+    Some(egui::ColorImage::from_rgba_premultiplied(
+        [side, side],
+        pixmap.data(),
+    ))
+}
+
 /// Xade's own mark, outlined like a CLI's: the checker's avatar.
 pub(crate) fn xade_symbol(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     outlined_symbol(ctx, "xade_symbol", XADE_SYMBOL)
@@ -124,7 +207,7 @@ fn outlined_symbol(
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(tex);
     }
-    let image = outlined(&decode(name, png)?, egui::Color32::BLACK);
+    let image = outlined(&decode(name, png)?, egui::Color32::BLACK, 1);
     let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     Some(tex)
@@ -135,18 +218,18 @@ fn outlined_symbol(
 const OUTLINE: f32 = 4.0;
 const OUTLINE_MARGIN: usize = 5;
 
-/// `symbol` with a `fill` outline that follows its shape; the holes inside it are filled too.
-fn outlined(symbol: &egui::ColorImage, fill: egui::Color32) -> egui::ColorImage {
-    let [w, h] = [
-        symbol.width() + 2 * OUTLINE_MARGIN,
-        symbol.height() + 2 * OUTLINE_MARGIN,
-    ];
+/// `symbol`, `scale` times the normal size, with a `fill` outline that follows its shape; the
+/// holes inside it are filled too.
+fn outlined(symbol: &egui::ColorImage, fill: egui::Color32, scale: usize) -> egui::ColorImage {
+    let margin = OUTLINE_MARGIN * scale;
+    let [w, h] = [symbol.width() + 2 * margin, symbol.height() + 2 * margin];
     // How much of each pixel the outline covers: the symbol's own shape, grown by a round brush.
     let mut cover = vec![0.0_f32; w * h];
-    let reach = OUTLINE_MARGIN as isize;
+    let reach = margin as isize;
     for dy in -reach..=reach {
         for dx in -reach..=reach {
-            let brush = (OUTLINE + 0.5 - (dx as f32).hypot(dy as f32)).clamp(0.0, 1.0);
+            let brush =
+                (OUTLINE * scale as f32 + 0.5 - (dx as f32).hypot(dy as f32)).clamp(0.0, 1.0);
             if brush == 0.0 {
                 continue;
             }
@@ -179,7 +262,7 @@ fn outlined(symbol: &egui::ColorImage, fill: egui::Color32) -> egui::ColorImage 
     }
     for y in 0..symbol.height() {
         for x in 0..symbol.width() {
-            let at = (x + OUTLINE_MARGIN, y + OUTLINE_MARGIN);
+            let at = (x + margin, y + margin);
             image[at] = image[at].blend(symbol[(x, y)]);
         }
     }
@@ -302,12 +385,48 @@ mod symbol_tests {
             }
         }
         for fill in [Color32::BLACK, Color32::WHITE] {
-            let image = super::outlined(&symbol, fill);
+            let image = super::outlined(&symbol, fill, 1);
             assert_eq!(image.size, [90, 90]);
             assert_eq!(image[(10, 45)], Color32::RED);
             assert_eq!(image[(27, 20)], fill, "beside the column");
             assert_eq!(image[(60, 20)], Color32::TRANSPARENT, "the open corner");
             assert_eq!(image[(45, 65)], fill, "the hole");
+        }
+    }
+
+    #[test]
+    fn a_large_symbol_looks_like_the_normal_one() {
+        let mean = |image: &egui::ColorImage| {
+            let mut sum = [0.0_f32; 4];
+            for pixel in &image.pixels {
+                for (total, part) in sum.iter_mut().zip(pixel.to_array()) {
+                    *total += f32::from(part);
+                }
+            }
+            sum.map(|total| total / image.pixels.len() as f32)
+        };
+        let svg = |name: &str| {
+            let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+            std::fs::read(format!("{assets}/{name}-symbol.svg")).unwrap()
+        };
+        for (provider, name, png) in [
+            (ProviderId::Claude, "claude-code", super::CLAUDE_CODE_SYMBOL),
+            (
+                ProviderId::Antigravity,
+                "antigravity",
+                super::ANTIGRAVITY_SYMBOL,
+            ),
+            (ProviderId::Codex, "openai", super::OPENAI_SYMBOL),
+            (ProviderId::OpenCode, "opencode", super::OPENCODE_SYMBOL),
+            (ProviderId::Grok, "grok", super::GROK_SYMBOL),
+            (ProviderId::Local, "local", super::LOCAL_SYMBOL),
+        ] {
+            let large = mean(&super::large_image(provider, &svg(name)).unwrap());
+            let normal = mean(&super::decode(name, png).unwrap());
+            for (a, b) in large.iter().zip(normal) {
+                // OpenCode and Local are #EEE in their SVG and white in their PNG.
+                assert!((a - b).abs() < 12.0, "{name}: {large:?} {normal:?}");
+            }
         }
     }
 

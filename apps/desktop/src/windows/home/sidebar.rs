@@ -525,6 +525,7 @@ fn project_header(
                 let place = crate::agents::memory::Place {
                     workspace_id: id,
                     cwd: root.to_path_buf(),
+                    worktree: None,
                     team: None,
                 };
                 app.open_memory(MemoryScope::Workspace, Some(place));

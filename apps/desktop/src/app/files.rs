@@ -45,6 +45,7 @@ impl App {
             let place = memory::Place {
                 workspace_id: team.multi.workspace_id,
                 cwd: team.cwd.clone(),
+                worktree: None,
                 team: team.saved_team.clone(),
             };
             return Some((WindowKind::MultiSession(id), place));
@@ -53,6 +54,7 @@ impl App {
         let place = memory::Place {
             workspace_id: vm.session.workspace_id,
             cwd: vm.cwd.clone(),
+            worktree: None,
             team: None,
         };
         Some((WindowKind::Session(vm.session.id), place))
@@ -75,6 +77,7 @@ impl App {
             Some(memory::Place {
                 workspace_id: id,
                 cwd: ws.root_path.clone(),
+                worktree: None,
                 team: None,
             })
         })
@@ -86,6 +89,7 @@ impl App {
         let place = place.unwrap_or_else(|| memory::Place {
             workspace_id: WorkspaceId::new(),
             cwd: PathBuf::new(),
+            worktree: None,
             team: None,
         });
         let (store, bridge) = (
@@ -149,6 +153,7 @@ impl App {
             let place = memory::Place {
                 workspace_id,
                 cwd,
+                worktree: None,
                 team: None,
             };
             let _ = self.cmd_tx.send(ManagerCmd::ReadMemorySnapshot { place });
@@ -159,6 +164,7 @@ impl App {
                 let place = memory::Place {
                     workspace_id: multi.multi.workspace_id,
                     cwd: multi.cwd.clone(),
+                    worktree: None,
                     team: multi.saved_team.clone(),
                 };
                 let _ = self.cmd_tx.send(ManagerCmd::ReadMemorySnapshot { place });
@@ -846,6 +852,39 @@ impl App {
             };
             let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
             bridge.send(UiMsg::Attached { target, paths });
+        });
+    }
+
+    /// Saves a chat picture where the user picks, all off the UI thread.
+    pub(super) fn save_image(&self, save: crate::chat::media::SaveImage) {
+        let bridge = self.bridge.clone();
+        self.rt.spawn(async move {
+            let t = &crate::i18n::t().chat;
+            let read = tokio::task::spawn_blocking(move || save.read()).await;
+            let (name, bytes) = match read.map_err(|e| e.to_string()).and_then(|read| read) {
+                Ok(read) => read,
+                Err(e) => {
+                    bridge.send(UiMsg::Warn((t.rich_image_not_saved)(&e)));
+                    return;
+                }
+            };
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_title(t.rich_save_image)
+                .set_file_name(name);
+            if let Some(dir) = dirs::download_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(file) = dialog.save_file().await else {
+                return;
+            };
+            let path = file.path().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let message = match std::fs::write(&path, bytes) {
+                    Ok(()) => (t.rich_image_saved)(&path.display().to_string()),
+                    Err(e) => (t.rich_image_not_saved)(&e.to_string()),
+                };
+                bridge.send(UiMsg::Warn(message));
+            });
         });
     }
 

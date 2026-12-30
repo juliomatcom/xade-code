@@ -334,6 +334,32 @@ fn background_checks_report_on_the_turns_card() {
     });
 }
 
+/// A clean turn that edits Markdown through Bash without checking it gets an automatic
+/// `xade check` row on its card; the model is not sent another turn.
+#[test]
+fn a_bash_markdown_edit_is_auto_checked_on_the_card() {
+    use crate::fake_provider::{AUTO_CHECK_DOC_PROMPT, AUTO_CHECK_DOC_REPLIED};
+    let t = &xade::i18n::EN.chat;
+    let passed = (t.checks_count_passed)(1);
+    let mut x = Xade::start(&[("README.md", "# Old\n")], [1280.0, 800.0]);
+    assert!(
+        x.git(&["init", "-q"]) && x.git(&["add", "-A"]) && x.git(&["commit", "-q", "-m", "init"]),
+        "git is needed for a tracked Bash edit"
+    );
+    x.write(AUTO_CHECK_DOC_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the automatic check on the card", |ui| {
+        ui.query_by_label(&passed).is_some()
+            && ui.query_by_label_contains(AUTO_CHECK_DOC_REPLIED).is_some()
+    });
+    x.ui.get_by_label(t.result_show_checks_files).click();
+    x.settle();
+    x.wait_for("the automatic check command", |ui| {
+        ui.query_by_label_contains("xade check README.md").is_some()
+    });
+    assert_eq!(x.prompts().len(), 1, "the model is never asked to run it");
+}
+
 /// A turn running `xade_check` shows Passed on its card, turns Out of date after a later edit,
 /// and a model-reported pass with no matching call stays Not confirmed.
 #[test]

@@ -598,6 +598,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            member_checks: None,
             workspace_last_edit: None,
             app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,
@@ -663,6 +664,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            member_checks: None,
             workspace_last_edit: None,
             app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,
@@ -868,6 +870,7 @@ mod tests {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let env = Env {
                 presnap: None,
+                member_checks: None,
                 workspace_last_edit: None,
                 app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                 checks_loading: false,
@@ -973,6 +976,7 @@ mod tests {
                     let media = Default::default();
                     let env = Env {
                         presnap: None,
+                        member_checks: None,
                         workspace_last_edit: None,
                         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
                         checks_loading: false,
@@ -1094,6 +1098,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let env = Env {
             presnap: None,
+            member_checks: None,
             workspace_last_edit: None,
             app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,

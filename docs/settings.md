@@ -58,6 +58,10 @@ Describe the settings you want changed in plain language and let a model edit `s
 
 Voice input is 100% local: audio is recorded on the device, transcribed by whisper-cli and never leaves the computer; models download only when you press Download in the Voice input dialog.
 
+## Worktrees
+
+**Settings > General** has a **Worktrees** row showing the disk space used by `<Xade data folder>/worktrees` and a **Clean up worktrees** button. Cleanup removes worktrees with nothing left to land, including orphaned folders whose chat is gone; a worktree with unlanded work, one in use, or one whose project cannot be checked is kept and listed with its path and reason. Nothing is checked with git until you click the button. See [Builder worktrees](teams.md#builder-worktrees) and [Work folders](multi-session.md#work-folders).
+
 ## Local AI prompt size
 
 A local model reads the whole prompt itself before it answers, and the agent behind Local AI (OpenCode) describes every tool it has in each request. Left alone, that baseline is about 6k tokens in an empty folder, so every message starts with a long "Reading prompt…" wait. `local_ai.disabled_tools` removes the tools a coding chat rarely needs: subagents, web search and fetch, skills, and the catalog of automation, image and video generation and OpenCode's own session tools. That cuts the baseline by more than half. The agent keeps reading, editing, searching and shell tools.
