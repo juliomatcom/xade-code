@@ -572,6 +572,12 @@ fn a_lead_role_routes_the_team() {
         ui.query_by_label(label.as_str()).is_some()
             && ui.query_by_label_contains("Direct plan for two").is_some()
     });
+    // Closing a team with a turn still running asks first, so wait for the Lead's reply to end.
+    x.wait_for("the Lead's reply", |ui| {
+        ui.query_by_label_contains("Received direct message!")
+            .is_some()
+    });
+    x.settle();
 
     x.press(Modifiers::COMMAND, Key::W);
     x.wait_for("the window to close", |ui| {
