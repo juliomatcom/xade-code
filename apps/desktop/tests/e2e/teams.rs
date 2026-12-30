@@ -577,7 +577,8 @@ fn a_lead_role_routes_the_team() {
         ui.query_by_label_contains("Received direct message!")
             .is_some()
     });
-    x.settle();
+    // The text shows before the turn ends, and `settle` does not wait for that.
+    x.wait_until("the team to go idle", |x| x.ui.state().busy_sessions() == 0);
 
     x.press(Modifiers::COMMAND, Key::W);
     x.wait_for("the window to close", |ui| {
