@@ -34,6 +34,8 @@ fn session() -> Session {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     }
 }
 
@@ -100,7 +102,14 @@ fn log(n: usize) -> String {
 fn vm(messages: Vec<Message>) -> SessionVm {
     SessionVm {
         session: session(),
+        main_cwd: "/tmp".into(),
         cwd: "/tmp".into(),
+        worktree_exists: false,
+        worktree_landing: false,
+        worktree_removing: false,
+        worktree_error: None,
+        request_land: false,
+        request_remove_worktree: false,
         active_repo: None,
         status: SessionStatus::Idle,
         pending_turn_start: false,
@@ -3770,6 +3779,12 @@ fn picture_controls_do_not_open_zoom_and_clicking_the_picture_still_does() {
         "Open in window does not also open Zoom"
     );
     assert_eq!(h.state().media.take_preview_requests().len(), 1);
+    h.get_by_label("Save image").click();
+    h.run_steps(2);
+    assert!(h.state().media.zoomed().is_none());
+    let (name, bytes) = h.state().media.take_saves().remove(0).read().unwrap();
+    assert_eq!(name, "shot.png");
+    assert_eq!(bytes, std::fs::read(&shot).unwrap());
 
     let mut h = card_harness(vm(edited_turn(
         "first",
@@ -4735,6 +4750,7 @@ fn flush_env<'a>(
     let bridge: &'static crate::app::Bridge = Box::leak(Box::new(crate::app::Bridge::for_test()));
     crate::workspace::Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,

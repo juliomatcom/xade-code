@@ -1,17 +1,19 @@
 //! Multi-session team state, preambles, and broadcast queueing/routing helpers.
 
-use std::collections::VecDeque;
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use time::OffsetDateTime;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{watch, OnceCell};
 use xade_core::{
-    format_team_roles, lead_rule, Delivery, MemberRole, MultiSession, MultiSessionId, ProviderId,
-    SessionId, SessionStatus, TeamStyle, UsageTotals, LEAD_ROLE,
+    format_team_roles_with_worktrees, lead_rule, worktree_rule, Delivery, MemberRole, MultiSession,
+    MultiSessionId, ProviderId, SessionId, SessionStatus, TeamStyle, UsageTotals, LEAD_ROLE,
 };
 
 use crate::turn_files::Snapshot;
+use crate::worktree::LandedFile;
 
 /// One working-tree snapshot shared by every member woken by the same send or wave.
 pub(crate) type WaveSnapshot = Arc<OnceCell<Option<Arc<Snapshot>>>>;
@@ -78,6 +80,122 @@ pub(crate) enum MemberSignal {
         session_id: SessionId,
         digest: String,
     },
+    /// The Lead was answered for its land note; `waking` is true for Landed/Conflict, and false
+    /// sets the `lead_noticed` guard.
+    LandAnswered {
+        multi_id: MultiSessionId,
+        generation: u64,
+        waking: bool,
+    },
+    /// A landing ended, on whatever path: the Builder takes the commands it was sent meanwhile.
+    LandingReleased { session_id: SessionId },
+}
+
+/// Builders whose worktree is being landed right now.
+pub(crate) type Landings = Arc<Mutex<HashSet<SessionId>>>;
+
+pub(crate) fn is_landing(landings: &Landings, session_id: SessionId) -> bool {
+    landings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&session_id)
+}
+
+/// Keeps a Builder from starting a turn while its worktree is landed. Released on drop, so a
+/// note that is interrupted, lost or closed never leaves the Builder held.
+#[derive(Debug)]
+pub(crate) struct LandingHold {
+    session_id: SessionId,
+    landings: Landings,
+    tx: UnboundedSender<MemberSignal>,
+}
+
+impl LandingHold {
+    pub(crate) fn new(
+        landings: &Landings,
+        session_id: SessionId,
+        tx: UnboundedSender<MemberSignal>,
+    ) -> Arc<Self> {
+        landings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session_id);
+        Arc::new(Self {
+            session_id,
+            landings: landings.clone(),
+            tx,
+        })
+    }
+}
+
+impl Drop for LandingHold {
+    fn drop(&mut self) {
+        self.landings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.session_id);
+        let _ = self.tx.send(MemberSignal::LandingReleased {
+            session_id: self.session_id,
+        });
+    }
+}
+
+/// One Builder named by the Lead's `<land>` tag.
+#[derive(Debug, Clone)]
+pub(crate) enum LandRequest {
+    Land {
+        session_id: SessionId,
+        handle: String,
+        /// The worktree root holding the Builder's workspace folder.
+        root: PathBuf,
+        /// Set when the note is dispatched, never while it waits in the Lead's queue.
+        hold: Option<Arc<LandingHold>>,
+    },
+    /// The Builder is still working, has a queued message, or is being landed.
+    Busy { handle: String },
+    /// The name matched no Builder with a worktree.
+    NoWorktree { name: String },
+}
+
+pub(crate) fn land_landed_text(handle: &str, files: &[LandedFile]) -> String {
+    let listed = files
+        .iter()
+        .map(|f| format!("{} {}", f.status, f.path))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Landed @{handle}'s work in the main folder: {listed}. Run the checks here before you report to the user."
+    )
+}
+
+pub(crate) fn land_conflict_text(handle: &str, files: &[String]) -> String {
+    let location = if files.is_empty() {
+        "the main folder".to_string()
+    } else {
+        format!("the main folder in {}", files.join(", "))
+    };
+    format!(
+        "@{handle}'s work conflicts with {location}. Nothing was landed. Its worktree now has the latest files with conflict markers: ask @{handle} to fix them, then land again."
+    )
+}
+
+pub(crate) fn land_nothing_text(handle: &str) -> String {
+    format!("@{handle} has nothing to land.")
+}
+
+pub(crate) fn land_busy_text(handle: &str) -> String {
+    format!("@{handle} is still working. Land it after it reports.")
+}
+
+pub(crate) fn land_no_worktree_text(name: &str) -> String {
+    format!(
+        "@{} is not a Builder with a worktree, so nothing was landed.",
+        name.trim_start_matches('@')
+    )
+}
+
+pub(crate) fn land_error_text(handle: &str, error: &str) -> String {
+    format!("@{handle}'s work could not be landed: {error}")
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +212,10 @@ pub(crate) struct PendingBroadcast {
     pub digest: Option<String>,
     /// A system note from Xade Code rather than a teammate's message.
     pub notice: bool,
+    /// Builder landings processed when the Lead starts this note's turn.
+    pub land: Vec<LandRequest>,
+    /// Whether a non-waking land result may wake the Lead (the `lead_noticed` guard).
+    pub land_allowed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +290,19 @@ pub(crate) struct TeamMember {
     pub refresh_failed: bool,
     /// Old provider conversation to delete after the refreshed session's first output.
     pub stale_provider_session: Option<String>,
+    /// Raw `<land>` names the Lead wrote this turn; flushed into one note at turn end.
+    pub pending_lands: Vec<String>,
+}
+
+impl TeamMember {
+    /// Working, or about to: its worktree must not be landed or removed.
+    pub(crate) fn busy(&self) -> bool {
+        self.status != SessionStatus::Idle
+            || !self.queued_user.is_empty()
+            || !self.queued_broadcasts.is_empty()
+            || self.refresh.is_some()
+            || self.background > 0
+    }
 }
 
 pub(crate) struct TeamState {
@@ -183,6 +318,8 @@ pub(crate) struct TeamState {
     pub lead_noticed: bool,
     /// Last set of waiting Team feed message ids sent to the UI; `None` before the first sync.
     pub last_pending_ids: Option<Vec<uuid::Uuid>>,
+    /// Inline team instructions supplied when starting a one-off session.
+    pub inline_instructions: Option<String>,
 }
 
 impl TeamState {
@@ -225,6 +362,7 @@ pub(crate) fn team_preamble(
     steer: bool,
     roles: &[MemberRole],
     style: Option<TeamStyle>,
+    worktrees: &[(String, String)],
 ) -> String {
     let members = roster
         .iter()
@@ -265,9 +403,13 @@ pub(crate) fn team_preamble(
         Some(lead) => format!("2. {}", lead_rule(lead, open)),
         None => "2. To send a message to all teammates, wrap it in <broadcast>...</broadcast>. To send it only to specific teammates, add their handles: <broadcast to=\"@handle\">...</broadcast> (several: to=\"@a, @b\"). Teammates are separate sessions, reachable only this way: never use your own sub-agent or messaging tools to contact, imitate or replace one.".to_string(),
     };
-    let roles_block = format_team_roles(roles, style)
+    let roles_block = format_team_roles_with_worktrees(roles, style, !worktrees.is_empty())
         .map(|block| format!("\n\n{block}"))
         .unwrap_or_default();
+    let rule_five = match worktree_rule(worktrees, lead) {
+        Some(rule) => rule,
+        None => "All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.".to_string(),
+    };
     format!(
         "[Team Session Instructions]\n\
          Team roster:\n\
@@ -279,7 +421,7 @@ pub(crate) fn team_preamble(
          3. Only use <broadcast> when teammates need to act on or know something (e.g. a plan hand-off, completed deliverable, API contract, blocking question, or review findings).\n\
          This holds even when the user asked you directly: when you review a teammate's work or find something they must fix, broadcast the findings, because they cannot read your reply.\n\
          4. NEVER use <broadcast> for acknowledgments (\"Got it\", \"Starting\"), status chatter, or messages meant only for the user.\n\
-         5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.{scratch}\n\
+         5. {rule_five}{scratch}\n\
          {broadcast_rule}. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.{steer_rule}\n\
          [End Team Session Instructions]{roles_block}"
     )
@@ -424,8 +566,11 @@ mod tests {
              5. All teammates share the same working directory: coordinate file ownership and git operations (branch, commit, push) so teammates do not overwrite each other's work. Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.\n\
              6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
              [End Team Session Instructions]";
-        assert_eq!(team_preamble(&roster, None, false, &[], None), expected);
-        let steered = team_preamble(&roster, None, true, &[], None);
+        assert_eq!(
+            team_preamble(&roster, None, false, &[], None, &[]),
+            expected
+        );
+        let steered = team_preamble(&roster, None, true, &[], None, &[]);
         assert!(steered.contains("Exception: <broadcast to=\"@handle\" steer=\"true\">"));
         assert!(steered.contains("never for reports, reviews, hand-offs or acknowledgments."));
 
@@ -437,6 +582,8 @@ mod tests {
             content: "hello".into(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let main_prompt = "[Team broadcast | status: @opus-1 working | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>]\n\nBroadcast from @opus-1 (whole team):\nhello";
         let (sender, display, prompt) =
@@ -482,21 +629,21 @@ mod tests {
                 role: "Builder".into(),
             },
         ];
-        let with_lead = team_preamble(&roster, None, false, &roles, None);
+        let with_lead = team_preamble(&roster, None, false, &roles, None, &[]);
         let lead_rule = xade_core::lead_rule("opus-1", false);
         assert!(with_lead.contains(&format!("2. {lead_rule}\n3. Only use")));
         assert!(with_lead.ends_with(&format!(
             "[End Team Session Instructions]\n\n{}",
             xade_core::format_team_roles(&roles, None).unwrap()
         )));
-        let no_roles = team_preamble(&roster, None, false, &[], None);
+        let no_roles = team_preamble(&roster, None, false, &[], None, &[]);
         assert!(!no_roles.contains("[Team Roles]"));
         assert!(no_roles.contains("2. To send a message to all teammates"));
         let builder_only = vec![MemberRole {
             handle: "sonnet-1".into(),
             role: "Builder".into(),
         }];
-        let roles_no_lead = team_preamble(&roster, None, false, &builder_only, None);
+        let roles_no_lead = team_preamble(&roster, None, false, &builder_only, None, &[]);
         assert!(roles_no_lead.starts_with(&no_roles[..no_roles.len()]));
         assert!(roles_no_lead.contains("2. To send a message to all teammates"));
         assert!(roles_no_lead.contains("[Team Roles]\n- @sonnet-1: Builder."));
@@ -509,6 +656,8 @@ mod tests {
             content: "done".into(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let (_, _, member_prompt) = format_broadcast_prompt(
             &batch,
@@ -555,6 +704,8 @@ mod tests {
             content: "for haiku".into(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let (_, display, rerouted_prompt) = format_broadcast_prompt(
             &rerouted,
@@ -577,6 +728,8 @@ mod tests {
             content: "Your message was not delivered: it named no teammate.".into(),
             digest: None,
             notice: true,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let (_, display, notice_prompt) = format_broadcast_prompt(
             &notice,
@@ -618,7 +771,7 @@ This holds even when the user asked you directly: when you review a teammate's w
 6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn.\n\
 [End Team Session Instructions]";
         assert_eq!(
-            team_preamble(&roster, None, false, &[], None),
+            team_preamble(&roster, None, false, &[], None, &[]),
             preamble_without_steer
         );
         let preamble_with_steer = "[Team Session Instructions]\n\
@@ -635,7 +788,7 @@ This holds even when the user asked you directly: when you review a teammate's w
 6. Broadcasts are delivered when your turn ends; do not wait for a reply in the same turn. Exception: <broadcast to=\"@handle\" steer=\"true\"> reaches a working teammate at once. Use it only to stop or correct work in progress (changed requirement, wrong approach, file conflict), never for reports, reviews, hand-offs or acknowledgments.\n\
 [End Team Session Instructions]";
         assert_eq!(
-            team_preamble(&roster, None, true, &[], None),
+            team_preamble(&roster, None, true, &[], None, &[]),
             preamble_with_steer
         );
 
@@ -647,6 +800,8 @@ This holds even when the user asked you directly: when you review a teammate's w
             content: "hello".into(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let body = "\n\nBroadcast from @opus-1 (whole team):\nhello";
         let broadcast_header = "[Team broadcast | status: @opus-1 working | normal text is for the user only; wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>";

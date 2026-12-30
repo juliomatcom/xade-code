@@ -527,6 +527,24 @@ pub async fn since_owned(base: &Snapshot, dir: &Path, session: SessionId) -> Tur
 
 /// `[Changed in the workspace during @handle's turn: M path, A path]`, capped at ~15 paths.
 pub fn format_change_digest(handle: &str, entries: &[(char, String)]) -> Option<String> {
+    listed_change_digest(handle, entries, |handle, listed| {
+        format!("[Changed in the workspace during @{handle}'s turn: {listed}]")
+    })
+}
+
+/// `[Changed in @handle's worktree, not in the main folder yet: M path, A path]`, capped at ~15
+/// paths.
+pub fn format_worktree_change_digest(handle: &str, entries: &[(char, String)]) -> Option<String> {
+    listed_change_digest(handle, entries, |handle, listed| {
+        format!("[Changed in @{handle}'s worktree, not in the main folder yet: {listed}]")
+    })
+}
+
+fn listed_change_digest(
+    handle: &str,
+    entries: &[(char, String)],
+    format_line: impl FnOnce(&str, String) -> String,
+) -> Option<String> {
     if entries.is_empty() {
         return None;
     }
@@ -539,10 +557,7 @@ pub fn format_change_digest(handle: &str, entries: &[(char, String)]) -> Option<
     if entries.len() > MAX_PATHS {
         listed.push(format!("… (+{} more)", entries.len() - MAX_PATHS));
     }
-    Some(format!(
-        "[Changed in the workspace during @{handle}'s turn: {}]",
-        listed.join(", ")
-    ))
+    Some(format_line(handle, listed.join(", ")))
 }
 
 /// A workspace-relative path with forward slashes for a digest.

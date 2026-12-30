@@ -150,6 +150,19 @@ impl StoreReader {
         self.with_conn(move |c| load_session(c, id)).await
     }
 
+    /// Every stored session that has a worktree folder, open or archived.
+    pub async fn worktree_sessions(&self) -> Result<Vec<Session>, StoreError> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {SESSION_COLS} FROM sessions WHERE worktree_path IS NOT NULL"
+            ))?;
+            let rows = stmt.query_map([], session_from_row)?;
+            let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(sessions)
+        })
+        .await
+    }
+
     pub async fn load_multi_session(
         &self,
         id: MultiSessionId,
@@ -486,7 +499,8 @@ const SESSION_COLS: &str = "id, workspace_id, provider_id, provider_session_id, 
     preview_snippet, model_id, effort, auto_mode, context_tokens_used, context_window_max,
     input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at, updated_at,
     origin, sent_model_id, sent_effort, multi_session_id, agent_handle, schedule_status,
-    archived, checks_enabled, checks_announced, instructed_session";
+    archived, checks_enabled, checks_announced, instructed_session, worktree_path,
+    worktree_landed_at";
 
 fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -525,6 +539,11 @@ fn session_from_row(r: &Row) -> rusqlite::Result<Session> {
         checks_enabled: r.get(24)?,
         checks_announced: r.get(25)?,
         instructed_session: r.get(26)?,
+        worktree_path: r.get::<_, Option<String>>(27)?.map(PathBuf::from),
+        worktree_landed_at: r
+            .get::<_, Option<String>>(28)?
+            .map(|ts| schema::parse_ts(28, &ts))
+            .transpose()?,
     })
 }
 
@@ -578,7 +597,7 @@ fn load_session(conn: &Connection, id: SessionId) -> Result<(Session, Vec<Messag
 }
 
 const MULTI_COLS: &str = "id, workspace_id, title, preview_snippet, created_at, updated_at, \
-    team_id, archived, roles, style";
+    team_id, archived, roles, style, instructions";
 
 fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
     Ok(MultiSession {
@@ -601,6 +620,7 @@ fn multi_from_row(r: &Row) -> rusqlite::Result<MultiSession> {
             .get::<_, Option<String>>(9)?
             .as_deref()
             .and_then(TeamStyle::from_key),
+        inline_instructions: r.get(10)?,
     })
 }
 

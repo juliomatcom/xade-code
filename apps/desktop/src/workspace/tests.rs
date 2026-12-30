@@ -55,12 +55,21 @@ fn vm() -> SessionVm {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let edit = r#"{"file_path":"/tmp/nope/a.rs","old_string":"a","new_string":"b"}"#;
     let patch = r#"{"structuredPatch":[{"oldStart":3,"newStart":3,"lines":["-a","+b"]}]}"#;
     SessionVm {
         session,
+        main_cwd: "/tmp/nope".into(),
         cwd: "/tmp/nope".into(),
+        worktree_exists: false,
+        worktree_landing: false,
+        worktree_removing: false,
+        worktree_error: None,
+        request_land: false,
+        request_remove_worktree: false,
         active_repo: None,
         status: SessionStatus::NeedsApproval,
         pending_turn_start: false,
@@ -185,6 +194,7 @@ fn tiled_windows_land_on_their_tiles_and_stay_there() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -259,6 +269,7 @@ fn session_view_renders_banner_modal_and_a_collapsed_window() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -777,6 +788,7 @@ fn header_badges_share_one_muted_color_and_sit_right_of_the_title() {
         v.session.origin = origin;
         let env = Env {
             presnap: None,
+            member_checks: None,
             workspace_last_edit: None,
             app_started_at: time::OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,
@@ -852,6 +864,7 @@ fn rename_run(
     v.session.origin = origin;
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -1396,6 +1409,8 @@ fn dropping_a_sidebar_file_on_a_multi_session_pane_appends_a_mention() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     app.multi_sessions.insert(
         mid,

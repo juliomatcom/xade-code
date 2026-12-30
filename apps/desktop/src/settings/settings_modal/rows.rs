@@ -159,11 +159,19 @@ fn count(state: &State, tab: Tab, query: &str) -> usize {
             .iter()
             .filter(|r| keep(shortcut_matches(state, r, query)))
             .count(),
-        _ => Setting::ALL
-            .iter()
-            .filter(|s| s.tab() == tab && keep(items::setting_matches(**s, query)))
-            .count(),
+        _ => {
+            Setting::ALL
+                .iter()
+                .filter(|s| s.tab() == tab && keep(items::setting_matches(**s, query)))
+                .count()
+                + usize::from(tab == Tab::General && keep(worktrees_match(query)))
+        }
     }
+}
+
+fn worktrees_match(query: &str) -> bool {
+    let t = &crate::i18n::t().settings;
+    items::matches(query, &[t.sm_worktrees, t.sm_worktrees_desc, "worktrees"])
 }
 
 fn shortcut_matches(state: &State, r: &super::ShortcutRow, query: &str) -> bool {
@@ -232,6 +240,9 @@ fn tab_rows(
                     setting(ui, state, s, act);
                 }
             }
+            if tab == Tab::General {
+                worktrees_row(ui, app, query);
+            }
             let button = match tab {
                 Tab::Remote => Some((t.sm_open_remote, Act::OpenRemote)),
                 _ => None,
@@ -243,6 +254,99 @@ fn tab_rows(
             }
         }
     }
+}
+
+/// The Worktrees maintenance row: cleanup button, disk size and the last kept-folder list.
+fn worktrees_row(ui: &mut egui::Ui, app: &mut App, query: &str) {
+    let t = &crate::i18n::t().settings;
+    if !(query.is_empty() || worktrees_match(query)) {
+        return;
+    }
+    let left = (ui.available_width() * 0.46).clamp(170.0, 340.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(left, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(left);
+                ui.label(RichText::new(t.sm_worktrees).strong());
+                ui.label(
+                    RichText::new(t.sm_worktrees_desc)
+                        .small()
+                        .color(theme::text_muted()),
+                );
+            },
+        );
+        ui.add_space(12.0);
+        // Nothing to reset here: it only keeps the control under the other rows' controls.
+        reset_button(ui, false);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let button = ui.add_enabled(
+                    !app.worktrees_cleaning,
+                    egui::Button::new(t.sm_worktrees_clean),
+                );
+                if button.clicked() && !app.worktrees_cleaning {
+                    app.worktrees_cleaning = true;
+                    let _ = app.cmd_tx.send(xade_runtime::ManagerCmd::CleanWorktrees);
+                }
+                let size = app
+                    .worktrees_size
+                    .map(|b| {
+                        crate::chat::rich::blocks::format_bytes(b.min(usize::MAX as u64) as usize)
+                    })
+                    .unwrap_or_else(|| "\u{2026}".to_string());
+                ui.label(RichText::new(size).small().color(theme::text_muted()));
+            });
+            if let Some((removed, kept)) = &app.worktrees_cleaned {
+                if *removed == 0 && kept.is_empty() {
+                    ui.label(
+                        RichText::new(t.sm_worktrees_none)
+                            .small()
+                            .color(theme::text_muted()),
+                    );
+                } else {
+                    let header = if kept.is_empty() {
+                        (t.sm_worktrees_removed)(*removed)
+                    } else {
+                        (t.sm_worktrees_removed_kept)(*removed, kept.len())
+                    };
+                    ui.label(RichText::new(header).small().color(theme::text_muted()));
+                    for (path, reason) in kept {
+                        // The chat and the Builder tell it apart; the tooltip has the full path.
+                        let names: Vec<_> = path.iter().rev().take(2).collect();
+                        let short = names
+                            .iter()
+                            .rev()
+                            .map(|name| name.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        ui.horizontal(|ui| {
+                            let link = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(short).small().color(theme::accent()),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(path.display().to_string());
+                            if link.clicked() {
+                                crate::logging::open_dir(path);
+                            }
+                            ui.label(
+                                RichText::new(format!("\u{00b7} {reason}"))
+                                    .small()
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                    }
+                }
+            }
+        });
+    });
+    ui.add_space(2.0);
+    ui.separator();
 }
 
 /// The 3D animations toggle: off and disabled when this window has no usable GPU for them,

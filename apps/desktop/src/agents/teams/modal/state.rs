@@ -4,13 +4,10 @@ use super::*;
 
 pub(super) const LIST_WIDTH: f32 = 240.0;
 
-pub(super) const DETAIL_WIDTH: f32 = 812.0;
+pub(super) const DETAIL_WIDTH: f32 = 840.0;
 
 /// The dialog keeps one size whatever it shows.
 pub(super) const BODY_HEIGHT: f32 = 520.0;
-
-/// The Members tab's style strip: picker and team picture, with its muted line.
-pub(super) const STRIP_HEIGHT: f32 = super::flow::HEIGHT + 34.0;
 
 pub(super) const MODEL_WIDTH: f32 = 190.0;
 
@@ -218,7 +215,7 @@ pub(super) fn has_lead_role(members: &[SavedTeamMember]) -> bool {
         .any(|member| member.role.eq_ignore_ascii_case(LEAD_ROLE))
 }
 
-pub(super) fn has_any_role(members: &[SavedTeamMember]) -> bool {
+pub(crate) fn has_any_role(members: &[SavedTeamMember]) -> bool {
     members.iter().any(|member| !member.role.trim().is_empty())
 }
 
@@ -226,7 +223,7 @@ pub(super) fn style_needs_lead(style: TeamStyle) -> bool {
     matches!(style, TeamStyle::LeadDirects | TeamStyle::PlanTogetherFirst)
 }
 
-pub(super) fn style_name(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
+pub(crate) fn style_name(style: TeamStyle, t: &crate::i18n::agents::Strings) -> &'static str {
     match style {
         TeamStyle::LeadDirects => t.teams_style_lead_directs,
         TeamStyle::PlanTogetherFirst => t.teams_style_plan_first,
@@ -244,14 +241,14 @@ pub(super) fn style_meaning(style: TeamStyle, t: &crate::i18n::agents::Strings) 
 
 /// The style a team form would get as a new chat: resolved, or the raw choice when a style still
 /// waits for a Lead.
-pub(super) fn form_style(form: &SavedTeam) -> Option<TeamStyle> {
+pub(crate) fn form_style(form: &SavedTeam) -> Option<TeamStyle> {
     let has_lead = has_lead_role(&form.members);
     resolve_style(form.style, has_lead).or(form.style)
 }
 
-/// The muted line of the style strip: the saved style needing a Lead, the no-Lead hint, or the
-/// picked style's meaning.
-pub(super) fn style_strip_line(
+/// The muted line under the style picker: the saved style needing a Lead, the no-Lead hint, or
+/// the picked style's meaning.
+pub(crate) fn style_strip_line(
     form: &SavedTeam,
     t: &crate::i18n::agents::Strings,
 ) -> Option<&'static str> {
@@ -266,17 +263,44 @@ pub(super) fn style_strip_line(
     }
 }
 
-/// Picks `style`, or clears it when it is already the saved choice.
-pub(super) fn choose_style(form: &mut SavedTeam, style: TeamStyle) {
-    if form.style == Some(style) {
-        form.style = None;
-    } else {
-        form.style = Some(style);
-    }
+/// Picks `style`; clicking the already-picked style keeps it.
+pub(crate) fn choose_style(form: &mut SavedTeam, style: TeamStyle) {
+    form.style = Some(style);
+}
+
+/// How many members have the Builder role.
+pub(crate) fn builder_count(members: &[SavedTeamMember]) -> usize {
+    members
+        .iter()
+        .filter(|m| m.role.trim().eq_ignore_ascii_case("Builder"))
+        .count()
+}
+
+/// The Builder-worktree flag after a roster edit. The automatic value is "two or more
+/// Builders"; an explicit user choice stays instead.
+pub(crate) fn next_worktree_flag(choice: Option<bool>, builders: usize) -> bool {
+    choice.unwrap_or(builders >= 2)
+}
+
+/// The user's explicit worktree choice a loaded team carries: its value when it differs from
+/// the automatic rule, otherwise the automatic rule still applies.
+pub(crate) fn loaded_worktree_choice(form: &SavedTeam) -> Option<bool> {
+    let auto = builder_count(&form.members) >= 2;
+    (form.builders_use_worktrees != auto).then_some(form.builders_use_worktrees)
+}
+
+/// Brings `form.builders_use_worktrees` in line with a roster edit.
+pub(crate) fn sync_worktree_flag(form: &mut SavedTeam, choice: Option<bool>) {
+    form.builders_use_worktrees = next_worktree_flag(choice, builder_count(&form.members));
 }
 
 /// Changes one row's role; choosing Lead clears every other row's Lead.
-pub(super) fn apply_role_choice(form: &mut SavedTeam, row: usize, role: String) {
+pub(crate) fn apply_role_choice(
+    form: &mut SavedTeam,
+    choice: Option<bool>,
+    row: usize,
+    role: String,
+) {
     if row >= form.members.len() {
         return;
     }
@@ -290,6 +314,7 @@ pub(super) fn apply_role_choice(form: &mut SavedTeam, row: usize, role: String) 
     } else {
         form.members[row].role = role;
     }
+    sync_worktree_flag(form, choice);
 }
 
 /// The name a duplicated member gets: blank stays blank; otherwise a trailing `-N` is replaced
@@ -325,7 +350,7 @@ pub(super) fn duplicate_row(
     let Some(source) = form.members.get(row).cloned() else {
         return;
     };
-    let handles = teams::member_handles(&form.members);
+    let handles = teams::team_handles(form);
     let name = duplicate_name(&source.name, &handles);
     let role = if source.role.eq_ignore_ascii_case(LEAD_ROLE) {
         String::new()
@@ -374,15 +399,31 @@ pub(super) fn preview_text(
         .iter()
         .any(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE));
     let style = resolve_style(form.style, has_lead);
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(lead) = roles
+    let lead_handle = roles
         .iter()
         .find(|role| role.role.eq_ignore_ascii_case(LEAD_ROLE))
-        .map(|role| role.handle.as_str())
-    {
+        .map(|role| role.handle.as_str());
+    let worktrees: Vec<(String, String)> =
+        if form.builders_use_worktrees && builder_count(&form.members) >= 1 {
+            handles
+                .iter()
+                .zip(form.members.iter())
+                .filter(|(_, member)| member.role.trim().eq_ignore_ascii_case("Builder"))
+                .map(|(handle, _)| (handle.clone(), xade_core::WORKTREE_PREVIEW_PATH.to_string()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(lead) = lead_handle {
         parts.push(lead_rule(lead, style == Some(TeamStyle::OpenDiscussion)));
     }
-    if let Some(block) = format_team_roles(&roles, style) {
+    if let Some(rule) = xade_core::worktree_rule(&worktrees, lead_handle) {
+        parts.push(rule);
+    }
+    if let Some(block) =
+        xade_core::format_team_roles_with_worktrees(&roles, style, !worktrees.is_empty())
+    {
         parts.push(block);
     }
     let raw = doc.text(handles);
@@ -393,6 +434,16 @@ pub(super) fn preview_text(
     let (common, own) = format_team_instructions(&raw, handle);
     if let Some(common) = common {
         parts.push(common);
+    }
+    if let Some(handle) = handle {
+        let builder = matches!(part, Part::Member(row) if form.members.get(row)
+            .is_some_and(|m| m.role.trim().eq_ignore_ascii_case("Builder")));
+        if form.builders_use_worktrees && builder {
+            parts.push(xade_core::worktree_member_identity(
+                handle,
+                xade_core::WORKTREE_PREVIEW_PATH,
+            ));
+        }
     }
     if let Some(own) = own {
         parts.push(own);
@@ -480,6 +531,8 @@ pub struct TeamsModal {
     pub(super) leaving: Option<Leave>,
     /// Copy was clicked: the copy gets selected when it arrives.
     pub(super) awaiting_copy: bool,
+    /// The user's explicit worktree checkbox choice, if they made one.
+    pub(super) worktree_choice: Option<bool>,
 }
 
 impl TeamsModal {
@@ -495,7 +548,11 @@ impl TeamsModal {
     /// Whether the roster or style differs from the saved one; a new team always does.
     pub(super) fn team_dirty(&self, teams: &[SavedTeam]) -> bool {
         match (&self.form, self.saved(teams)) {
-            (Some(form), Some(saved)) => form.members != saved.members || form.style != saved.style,
+            (Some(form), Some(saved)) => {
+                form.members != saved.members
+                    || form.style != saved.style
+                    || form.builders_use_worktrees != saved.builders_use_worktrees
+            }
             (Some(_), None) => self.selected.is_none(),
             (None, _) => false,
         }
@@ -505,7 +562,7 @@ impl TeamsModal {
     pub(super) fn handles(&self) -> Vec<String> {
         self.form
             .as_ref()
-            .map(|f| teams::member_handles(&f.members))
+            .map(teams::team_handles)
             .unwrap_or_default()
     }
 
@@ -536,6 +593,17 @@ impl TeamsModal {
         }
     }
 
+    /// Whether the footer Save button can save the active tab now.
+    pub(super) fn save_enabled(&self, teams: &[SavedTeam]) -> bool {
+        match self.tab() {
+            Tab::Memory => self
+                .memory
+                .as_ref()
+                .is_some_and(|doc| doc.dirty() && doc.saving.is_none() && !doc.conflict),
+            Tab::Members | Tab::Instructions => self.can_save(teams),
+        }
+    }
+
     pub(super) fn clear_detail(&mut self) {
         self.instructions = None;
         self.memory = None;
@@ -547,6 +615,7 @@ impl TeamsModal {
         self.selected = Some(team.id);
         self.name.clone_from(&team.name);
         self.form = Some(team.clone());
+        self.worktree_choice = loaded_worktree_choice(team);
         self.clear_detail();
         cmd(ManagerCmd::ReadTeamDetail(team.id));
     }
@@ -639,6 +708,10 @@ impl TeamsModal {
         }
         if before.is_none_or(|b| b.style == form.style) {
             form.style = saved.style;
+        }
+        if before.is_none_or(|b| b.builders_use_worktrees == form.builders_use_worktrees) {
+            form.builders_use_worktrees = saved.builders_use_worktrees;
+            self.worktree_choice = loaded_worktree_choice(form);
         }
         if before.is_none_or(|b| b.name == self.name) {
             self.name.clone_from(&saved.name);
@@ -858,8 +931,9 @@ impl App {
                 modal.clear_detail();
                 modal.name.clear();
                 modal.tab = Some(Tab::Members);
-                let handles = teams::member_handles(&form.members);
+                let handles = teams::team_handles(&form);
                 modal.instructions = Some(InstructionsDoc::from_loaded("", 0, &handles));
+                modal.worktree_choice = loaded_worktree_choice(&form);
                 modal.form = Some(form);
             }
         }
@@ -901,6 +975,7 @@ impl App {
                 modal.selected = None;
                 modal.form = None;
                 modal.name.clear();
+                modal.worktree_choice = None;
                 modal.clear_detail();
             }
         }

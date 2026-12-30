@@ -461,7 +461,22 @@ impl App {
             (Some(id), AppEventKind::Error(msg)) if self.abandoned.remove(&Saved::Session(id)) => {
                 tracing::warn!(session = %id.0, error = %msg, "a session closed while loading failed to open");
             }
+            (Some(id), AppEventKind::Error(msg))
+                if self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|vm| vm.worktree_landing || vm.worktree_removing) =>
+            {
+                // A user Land or Remove result other than success: keep it under the card and
+                // let the button respond again.
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.worktree_landing = false;
+                    vm.worktree_removing = false;
+                    vm.worktree_error = Some(msg);
+                }
+            }
             (id, AppEventKind::Error(msg)) => {
+                self.preparing_worktrees = false;
                 match id {
                     Some(id) => {
                         if let Some(vm) = self.sessions.get_mut(&id) {
@@ -634,6 +649,7 @@ impl App {
                     );
                     if status == SessionStatus::Streaming && !was_busy {
                         vm.local_check_error = None;
+                        vm.worktree_error = None;
                     }
                     if vm.status == SessionStatus::Idle
                         && status == SessionStatus::Streaming
@@ -643,6 +659,20 @@ impl App {
                         vm.token_rate = None;
                     }
                     vm.status = status;
+                    if vm.session.worktree_path.is_some()
+                        && matches!(
+                            vm.status,
+                            SessionStatus::Starting
+                                | SessionStatus::Streaming
+                                | SessionStatus::Idle
+                        )
+                    {
+                        vm.worktree_exists = vm
+                            .session
+                            .worktree_path
+                            .as_ref()
+                            .is_some_and(|path| path.exists());
+                    }
                     if matches!(vm.status, SessionStatus::Error(_))
                         || (vm.status == SessionStatus::Idle
                             && matches!(
@@ -712,8 +742,7 @@ impl App {
                     if vm.session.multi_session_id.is_some() {
                         vm.turn_base = None;
                     }
-                    let root =
-                        workspace_root_for(&self.home.workspaces, vm.session.workspace_id, &vm.cwd);
+                    let root = check_root(&self.home.workspaces, vm);
                     spawn_turn_edit_scan(&self.rt, &self.bridge, root, &changes);
                     let prompt_id = vm
                         .messages
@@ -845,7 +874,77 @@ impl App {
                     vm.session.auto_mode = on;
                 }
             }
+            (Some(id), AppEventKind::WorktreeLanded { at, files, .. }) => {
+                let main_cwd = self.sessions.get_mut(&id).map(|vm| {
+                    vm.session.worktree_landed_at = Some(at);
+                    vm.worktree_landing = false;
+                    vm.worktree_removing = false;
+                    vm.worktree_error = None;
+                    vm.worktree_exists = true;
+                    vm.main_cwd.clone()
+                });
+                if let Some(root) = main_cwd.filter(|_| !files.is_empty()) {
+                    self.note_workspace_edit(root, at);
+                }
+            }
+            (
+                _,
+                AppEventKind::WorktreeRemoved {
+                    session_id,
+                    path,
+                    kept,
+                },
+            ) => {
+                if let Some(vm) = self.sessions.get_mut(&session_id) {
+                    vm.worktree_removing = false;
+                    if kept.is_none() {
+                        vm.worktree_exists = false;
+                        vm.worktree_error = None;
+                    } else {
+                        vm.worktree_exists = true;
+                        vm.worktree_error =
+                            kept.as_deref().map(crate::i18n::t().chat.worktree_kept);
+                    }
+                }
+                let sweep_done = if let Some(sweep) = self.archive_sweep.as_mut() {
+                    if sweep.pending.remove(&session_id) {
+                        if let Some(reason) = kept {
+                            sweep.kept.push((path, reason));
+                        }
+                        sweep.pending.is_empty()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if sweep_done {
+                    if let Some(sweep) = self.archive_sweep.take() {
+                        if !sweep.kept.is_empty() {
+                            let list = sweep
+                                .kept
+                                .iter()
+                                .map(|(path, reason)| format!("{}: {reason}", path.display()))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            let msg = (crate::i18n::t().app.archive_worktrees_kept)(&list);
+                            self.warn(msg);
+                        }
+                    }
+                }
+            }
+            (_, AppEventKind::WorktreesCleaned { removed, kept }) => {
+                self.worktrees_cleaning = false;
+                self.worktrees_cleaned = Some((removed, kept));
+                for vm in self.sessions.values_mut() {
+                    if let Some(path) = &vm.session.worktree_path {
+                        vm.worktree_exists = path.exists();
+                    }
+                }
+                self.refresh_worktrees_size();
+            }
             (_, AppEventKind::MultiCreated { multi, members }) => {
+                self.preparing_worktrees = false;
                 let pairs = members.into_iter().map(|s| (s, Vec::new())).collect();
                 self.insert_multi_vm(multi, pairs, Vec::new());
                 self.refresh_workspaces();
@@ -860,6 +959,7 @@ impl App {
                     team_messages,
                 },
             ) => {
+                self.preparing_worktrees = false;
                 self.insert_multi_vm(multi, members, team_messages);
                 self.close_session(source_session_id);
                 self.refresh_workspaces();
@@ -890,6 +990,7 @@ impl App {
                 self.refresh_workspaces();
             }
             (_, AppEventKind::MultiOpenFailed { multi_id, message }) => {
+                self.preparing_worktrees = false;
                 let was_restoring = self.restoring.remove(&Saved::MultiSession(multi_id));
                 let details = self.multi_details(multi_id);
                 self.drop_multi_session(multi_id);
@@ -1074,7 +1175,7 @@ impl App {
         let dir = vm.cwd.clone();
         let active_repo = vm.active_repo.clone();
         let workspace_id = vm.session.workspace_id;
-        let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
+        let root = check_root(&self.home.workspaces, vm);
         let mut touched = None;
         let mut refresh_git = false;
         let mut refresh_cards = false;
@@ -1455,8 +1556,7 @@ impl App {
             }
         }
         if let Some(at) = note_edit {
-            let root = workspace_root_for(&self.home.workspaces, workspace_id, &dir);
-            self.note_workspace_edit(root, at);
+            self.note_workspace_edit(root.clone(), at);
         }
         if let Some(path) = touched {
             // The path may be in a nested repo or submodule: look it up, never above `dir`.

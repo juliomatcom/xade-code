@@ -1322,6 +1322,7 @@ struct PictureOut {
     zoom: Option<PictureSpec>,
     point: Option<PictureSpec>,
     open_window: Option<PictureSpec>,
+    save: Option<PictureSpec>,
     toggle_choice: Option<usize>,
 }
 
@@ -1379,6 +1380,36 @@ fn overlay_icon_button(
         .on_hover_text(label)
 }
 
+/// The save button at the top right of a picture that has no other controls there. It shows
+/// while the pointer is over the picture or it has the focus. True when clicked.
+pub(crate) fn save_picture_button(ui: &mut egui::Ui, image: egui::Rect, id: egui::Id) -> bool {
+    let size = egui::Vec2::splat(PICTURE_CONTROL);
+    // Closer to the edge on a thumbnail, and never outside a tiny picture's own corner.
+    let inset = (PICTURE_CONTROL_INSET / 2.0).min((image.height() - size.y).max(0.0) / 2.0);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(image.right() - inset - size.x, image.top() + inset),
+        size,
+    );
+    let button = overlay_icon_button(ui, rect, id, crate::i18n::t().chat.rich_save_image);
+    let hovered = ui.rect_contains_pointer(image.union(rect));
+    if hovered || button.has_focus() {
+        let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+        ui.painter()
+            .rect_filled(rect, radius, theme::overlay_fill());
+        if button.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(2.0),
+                egui::CornerRadius::same(theme::BUTTON_RADIUS.saturating_sub(2)),
+                egui::Stroke::new(1.5, theme::overlay_text()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let size = egui::TextStyle::Button.resolve(ui.style()).size;
+        controls::paint_centered_glyph(ui, rect, icons::DOWNLOAD, size, theme::overlay_text());
+    }
+    overlay_activated(ui, &button)
+}
+
 fn overlay_activated(ui: &mut egui::Ui, response: &egui::Response) -> bool {
     let keyboard = response.has_focus()
         && ui.input_mut(|i| {
@@ -1403,7 +1434,7 @@ fn picture_controls(
 ) -> Vec<egui::Rect> {
     let t = &crate::i18n::t().chat;
     let size = egui::vec2(PICTURE_CONTROL, PICTURE_CONTROL);
-    let group_w = size.x * 3.0;
+    let group_w = size.x * 4.0;
     let group_rect = egui::Rect::from_min_size(
         egui::pos2(
             img_rect.right() - PICTURE_CONTROL_INSET - group_w,
@@ -1414,6 +1445,7 @@ fn picture_controls(
     let zoom_rect = egui::Rect::from_min_size(group_rect.min, size);
     let point_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x, 0.0), size);
     let open_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x * 2.0, 0.0), size);
+    let save_rect = egui::Rect::from_min_size(group_rect.min + egui::vec2(size.x * 3.0, 0.0), size);
     let zoom = overlay_icon_button(
         ui,
         zoom_rect,
@@ -1431,6 +1463,12 @@ fn picture_controls(
         open_rect,
         egui::Id::unique(("result_picture_open", id)),
         t.rich_canvas_open_window,
+    );
+    let save = overlay_icon_button(
+        ui,
+        save_rect,
+        egui::Id::unique(("result_picture_save", id)),
+        t.rich_save_image,
     );
 
     let mut toggle_info = None;
@@ -1505,7 +1543,7 @@ fn picture_controls(
     let pointer_inside = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|pos| img_rect.contains(pos));
-    let focused = zoom.has_focus() || point.has_focus() || open.has_focus();
+    let focused = zoom.has_focus() || point.has_focus() || open.has_focus() || save.has_focus();
     let visible = pointer_inside || focused;
 
     let mut controls_rects = vec![group_rect];
@@ -1568,6 +1606,7 @@ fn picture_controls(
             (zoom_rect, icons::ZOOM, zoom.has_focus()),
             (point_rect, icons::COMPUTER, point.has_focus()),
             (open_rect, icons::EXTERNAL_LINK, open.has_focus()),
+            (save_rect, icons::DOWNLOAD, save.has_focus()),
         ] {
             if focused {
                 painter.rect_stroke(
@@ -1589,6 +1628,9 @@ fn picture_controls(
     }
     if overlay_activated(ui, &open) {
         out.open_window = Some(spec.clone());
+    }
+    if overlay_activated(ui, &save) {
+        out.save = Some(spec.clone());
     }
     controls_rects
 }
@@ -2900,6 +2942,9 @@ fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardO
         if !media.points.is_active(point_id) {
             media.points.toggle(point_id);
         }
+    }
+    if let Some(spec) = pic_out.save {
+        media.save(&spec.key, &spec.title, spec.source.as_deref());
     }
     if let Some(spec) = pic_out.open_window {
         media.open_preview(PreviewContent::Picture {

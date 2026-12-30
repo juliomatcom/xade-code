@@ -30,7 +30,6 @@ pub const ZH_TW: Strings = Strings {
         teams_member_unavailable: "此處無法使用：在你替換之前，會保留已儲存的設定。",
         teams_add_model: "新增模型",
         teams_save: "儲存",
-        teams_handles_note: "輸入代號即可為成員命名（例如 @leader）；留空則保留自動產生的代號。自動模式會為每個工作階段個別選擇，且不會被儲存。",
         teams_member_lead: |handle| format!("團隊領導 @{handle}"),
         teams_member_lead_tip: "團隊領導：新訊息會預設指向此成員的「收件人」標籤。再按一次即可清除。",
         teams_role_col: "角色",
@@ -87,6 +86,7 @@ pub const ZH_TW: Strings = Strings {
         teams_start: "開始工作階段",
         teams_start_tip: |workspace| format!("立即在 {workspace} 啟動此團隊"),
         teams_instructions_note: "會附在每位成員第一則提示詞的開頭：僅適用於新工作階段。",
+        teams_instructions_override_note: "在此加入的指令會覆蓋範本的角色與風格規則；廣播與系統規則始終保留。",
         teams_memory_conflict: "團隊記憶自在此開啟後已變更。",
         teams_memory_over: |used, cap| format!("{used:.1} / {cap:.0} KB · 超過 4 KB 上限，第 1 回合會截斷 4 KB 之後的內容"),
         teams_memory_status: |used, cap| {
@@ -164,6 +164,9 @@ pub const ZH_TW: Strings = Strings {
         local_confirm: "確認",
         local_delete: "刪除",
         local_new_chat: "新對話",
+        teams_builders_worktrees: "建構者使用自己的複本（git worktree）",
+        teams_builders_worktrees_note: "他們無法互相覆寫。像 .env 和 node_modules 這類被忽略的檔案不會被複製。",
+        teams_builders_worktrees_no_builder: "新增具有建構者角色的成員即可使用 worktree。",
         ..agents::EN
     },
     app: app::Strings {
@@ -328,6 +331,7 @@ pub const ZH_TW: Strings = Strings {
         backup_imported_partial: "已匯入備份，但部分檔案未寫入",
         theme_not_saved: |e| format!("無法儲存主題：{e}"),
         font_size_not_saved: |e| format!("無法儲存文字大小：{e}"),
+        archive_worktrees_kept: |list| format!("已封存。保留的 worktree：{list}"),
         ..app::EN
     },
     chat: chat::Strings {
@@ -424,6 +428,9 @@ pub const ZH_TW: Strings = Strings {
         rich_rendering_svg: "正在轉譯 SVG…",
         rich_retry: "重試",
         rich_show_source: "顯示原始碼",
+        rich_save_image: "儲存圖片",
+        rich_image_saved: |path| format!("已儲存圖片：{path}"),
+        rich_image_not_saved: |reason| format!("未儲存圖片：{reason}"),
         rich_zoom: "縮放",
         point_and_fix: "標記看起來有問題的地方",
         subagent_close_tip: "關閉子代理視窗",
@@ -435,6 +442,13 @@ pub const ZH_TW: Strings = Strings {
         tool_question: "問題",
         tool_no_answer: "未回答",
         tool_show_all: "顯示全部",
+        worktree_in: |handle| format!("在 @{handle} 的 worktree 中 \u{00b7} 尚未進入主資料夾"),
+        worktree_landed: "已在主資料夾中",
+        worktree_landed_tip: "它的檢查是在此 worktree 中執行，而不是主資料夾。",
+        worktree_land_button: "套用",
+        worktree_kept: |reason| format!("未移除 worktree：{reason}"),
+        worktree_remove_label: "移除 worktree",
+        worktree_remove_tip: "移除 worktree。釋放磁碟空間。刪除其建置檔案和其他被忽略的檔案；對話會保留，若此建構者再次工作，資料夾會重新建立。",
         ..chat::EN
     },
     schedules: schedules::EN,
@@ -534,6 +548,12 @@ pub const ZH_TW: Strings = Strings {
         backup_import_failed: |e| format!("匯入失敗，未變更任何內容（{e}）。"),
         backup_settings_not_kept: |bak, e| format!("未匯入設定：無法保留 {bak}（{e}）"),
         backup_settings_not_imported: |e| format!("未匯入設定（{e}）"),
+        sm_worktrees: "Worktrees",
+        sm_worktrees_desc: "建構者專屬的專案複本。移除已沒有待併入內容的複本。",
+        sm_worktrees_clean: "清理 worktree",
+        sm_worktrees_none: "沒有可清理的項目。",
+        sm_worktrees_removed: |n| format!("已移除 {n} 個。"),
+        sm_worktrees_removed_kept: |removed, kept| format!("已移除 {removed} 個。保留 {kept} 個："),
         ..settings::EN
     },
     ui: ui::Strings {
@@ -1026,12 +1046,14 @@ pub const ZH_TW: Strings = Strings {
         mm_title_hint: "選填（若留空，會從第一則訊息衍生）",
         mm_members: "團隊成員",
         mm_col_handle: "代號",
+        mm_handle_tip: "重新命名此成員：即其代號，用於 @代號 訊息與廣播。留空則保留自動產生的代號。自動模式會為每個工作階段個別選擇，且不會被儲存。",
         mm_col_provider: "供應商",
         mm_col_model: "模型",
         mm_col_thinking: "思考",
         mm_col_auto: "自動",
         mm_unavailable: "此處無法使用：請改選其他供應商或模型。",
         mm_add_model: "新增模型",
+        mm_templates: "起始範本",
         mm_save_as_team: "另存為團隊：",
         mm_save_as_hint: "名稱（留空則維持為一次性）",
         mm_update_team: "更新團隊",
@@ -1091,6 +1113,7 @@ pub const ZH_TW: Strings = Strings {
         multi_queue: "排隊",
         multi_steer_now_tip: |other| format!("立即傳送至執行中的回合（{other}）"),
         multi_queue_later_tip: |other| format!("排隊直到執行中的回合結束（{other}）"),
+        mm_preparing_worktrees: "正在準備 worktree…",
         ..windows::EN
     },
     workspace: workspace::Strings {

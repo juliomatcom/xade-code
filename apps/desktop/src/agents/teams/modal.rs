@@ -5,12 +5,14 @@
 use std::path::PathBuf;
 
 use egui::RichText;
+#[cfg(test)]
+use xade_core::format_team_roles;
 use xade_core::memory::MAX_SCOPE_BYTES;
 use xade_core::{
-    clean_role, format_team_instructions, format_team_roles, join_team_instructions, lead_rule,
-    resolve_style, role_snapshot, split_team_instructions, unknown_handles, validate_team, Effort,
-    MemberRole, MemoryScope, SavedTeam, SavedTeamMember, TeamId, TeamInstructions, TeamStyle,
-    WorkspaceId, BUILT_IN_ROLES, LEAD_ROLE,
+    clean_role, format_team_instructions, join_team_instructions, lead_rule, resolve_style,
+    role_snapshot, split_team_instructions, unknown_handles, validate_team, Effort, MemberRole,
+    MemoryScope, SavedTeam, SavedTeamMember, TeamId, TeamInstructions, TeamStyle, WorkspaceId,
+    BUILT_IN_ROLES, LEAD_ROLE,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
@@ -30,7 +32,8 @@ mod templates;
 #[cfg(test)]
 mod tests;
 mod view;
+pub(crate) mod workflow;
 
 pub use state::*;
-use templates::Template;
+pub(crate) use templates::Template;
 pub use view::*;

@@ -40,7 +40,6 @@ pub const PL: Strings = Strings {
         teams_member_unavailable: "Niedostępne tutaj: pozostaje zapisane, dopóki nie zostanie zastąpione.",
         teams_add_model: "Dodaj model",
         teams_save: "Zapisz",
-        teams_handles_note: "Wpisz uchwyt, aby nazwać członka (na przykład @leader); puste pole zachowuje wygenerowany. Tryb Auto jest wybierany dla każdej sesji i nie jest zapisywany.",
         teams_member_lead: |handle| format!("Lider zespołu @{handle}"),
         teams_member_lead_tip: "Lider zespołu: nowe wiadomości zaczynają od przycisku Do: tego członka. Kliknij ponownie, aby usunąć.",
         teams_role_col: "Rola",
@@ -97,6 +96,7 @@ pub const PL: Strings = Strings {
         teams_start: "Rozpocznij sesję",
         teams_start_tip: |workspace| format!("Uruchom ten zespół teraz w {workspace}"),
         teams_instructions_note: "Wysyłane na początku pierwszego promptu każdego członka: tylko w nowych sesjach.",
+        teams_instructions_override_note: "Instrukcje dodane tutaj mają pierwszeństwo przed regułami ról i stylu szablonu; reguły rozgłaszania i systemowe zawsze pozostają.",
         teams_memory_conflict: "Pamięć zespołu zmieniono od chwili otwarcia tutaj.",
         teams_memory_over: |used, cap| format!("{used:.1} / {cap:.0} KB \u{b7} przekroczono limit 4 KB — tekst powyżej 4 KB zostanie obcięty w pierwszej turze"),
         teams_memory_status: |used, cap| {
@@ -178,6 +178,9 @@ pub const PL: Strings = Strings {
         local_confirm: "Potwierdź",
         local_delete: "Usuń",
         local_new_chat: "Nowy chat",
+        teams_builders_worktrees: "Budowniczowie używają własnej kopii (git worktree)",
+        teams_builders_worktrees_note: "Nie mogą się nawzajem nadpisywać. Ignorowane pliki, takie jak .env i node_modules, nie są kopiowane.",
+        teams_builders_worktrees_no_builder: "Dodaj członka z rolą Budowniczy, aby używać worktree.",
         ..agents::EN
     },
     app: app::Strings {
@@ -350,6 +353,7 @@ pub const PL: Strings = Strings {
         backup_imported_partial: "Kopia zapasowa zaimportowana, ale niektórych plików nie zapisano",
         theme_not_saved: |e| format!("Nie zapisano motywu: {e}"),
         font_size_not_saved: |e| format!("Nie zapisano rozmiaru tekstu: {e}"),
+        archive_worktrees_kept: |list| format!("Zarchiwizowano. Zachowane worktrees: {list}"),
         ..app::EN
     },
     chat: chat::Strings {
@@ -446,6 +450,9 @@ pub const PL: Strings = Strings {
         rich_rendering_svg: "Renderowanie SVG…",
         rich_retry: "Ponów",
         rich_show_source: "Pokaż źródło",
+        rich_save_image: "Zapisz obraz",
+        rich_image_saved: |path| format!("Zapisano obraz: {path}"),
+        rich_image_not_saved: |reason| format!("Nie zapisano obrazu: {reason}"),
         rich_zoom: "Powiększ",
         point_and_fix: "Oznacz, co wygląda źle",
         subagent_close_tip: "Zamknij okno subagenta",
@@ -461,6 +468,13 @@ pub const PL: Strings = Strings {
         tool_question: "Pytanie",
         tool_no_answer: "Brak odpowiedzi",
         tool_show_all: "Pokaż wszystko",
+        worktree_in: |handle| format!("W worktree @{handle} \u{00b7} jeszcze nie ma w głównym folderze"),
+        worktree_landed: "Połączono w głównym folderze",
+        worktree_landed_tip: "Jej sprawdzenia uruchomiono w tym worktree, nie w głównym folderze.",
+        worktree_land_button: "Połącz",
+        worktree_kept: |reason| format!("Nie usunięto worktree: {reason}"),
+        worktree_remove_label: "Usuń worktree",
+        worktree_remove_tip: "Usuń worktree. Zwalnia miejsce na dysku. Usuwa pliki budowania i inne ignorowane pliki; czat zostaje, a folder powstaje ponownie, gdy ten Budowniczy znów zacznie pracować.",
         ..chat::EN
     },
     schedules: schedules::EN,
@@ -570,6 +584,12 @@ pub const PL: Strings = Strings {
         backup_import_failed: |e| format!("Import się nie powiódł i nic nie zmieniono ({e})."),
         backup_settings_not_kept: |bak, e| format!("Nie zaimportowano ustawień: nie można zachować {bak} ({e})"),
         backup_settings_not_imported: |e| format!("Nie zaimportowano ustawień ({e})"),
+        sm_worktrees: "Worktrees",
+        sm_worktrees_desc: "Własne kopie projektów Budowniczych. Usuwa te, w których nie ma już nic do połączenia.",
+        sm_worktrees_clean: "Oczyść worktrees",
+        sm_worktrees_none: "Nie ma nic do wyczyszczenia.",
+        sm_worktrees_removed: |n| format!("Usunięto {n}."),
+        sm_worktrees_removed_kept: |removed, kept| format!("Usunięto {removed}. Zachowano {kept}:"),
         ..settings::EN
     },
     ui: ui::Strings {
@@ -1070,12 +1090,14 @@ pub const PL: Strings = Strings {
         mm_title_hint: "Opcjonalnie (przy pustym polu wyprowadzany z pierwszej wiadomości)",
         mm_members: "Członkowie zespołu",
         mm_col_handle: "Uchwyt",
+        mm_handle_tip: "Zmień nazwę tego członka: to jego uchwyt do wiadomości @uchwyt i rozgłoszeń. Puste pole zachowuje wygenerowany. Tryb Auto jest wybierany dla każdej sesji i nie jest zapisywany.",
         mm_col_provider: "Dostawca",
         mm_col_model: "Model",
         mm_col_thinking: "Myślenie",
         mm_col_auto: "Auto",
         mm_unavailable: "Niedostępne tutaj: wybierz innego dostawcę lub model.",
         mm_add_model: "Dodaj model",
+        mm_templates: "Szablony startowe",
         mm_save_as_team: "Zapisz jako zespół:",
         mm_save_as_hint: "Nazwa (puste pole zostawia jednorazowy)",
         mm_update_team: "Zaktualizuj zespół",
@@ -1135,6 +1157,7 @@ pub const PL: Strings = Strings {
         multi_queue: "Kolejka",
         multi_steer_now_tip: |other| format!("Wyślij od razu do działającej tury ({other})"),
         multi_queue_later_tip: |other| format!("Dodaj do kolejki do końca działającej tury ({other})"),
+        mm_preparing_worktrees: "Przygotowywanie worktrees…",
         ..windows::EN
     },
     workspace: workspace::Strings {

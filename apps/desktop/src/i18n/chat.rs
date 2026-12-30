@@ -293,6 +293,12 @@ pub struct Strings {
     pub rich_retry: &'static str,
     /// Shows the source of a canvas or SVG.
     pub rich_show_source: &'static str,
+    /// Saves an image where the user picks.
+    pub rich_save_image: &'static str,
+    /// Status bar: an image was saved here.
+    pub rich_image_saved: fn(&str) -> String,
+    /// Status bar: why an image was not saved.
+    pub rich_image_not_saved: fn(&str) -> String,
     /// Opens an image in the lightbox.
     pub rich_zoom: &'static str,
     /// Toggle for picking a point or area on a picture to draft a fix.
@@ -455,6 +461,20 @@ pub struct Strings {
     pub model_search_hint: &'static str,
     /// Shown inside the model picker when no model matches.
     pub model_search_empty: &'static str,
+    /// Builder result card: the turn's work is in the Builder's worktree (handle).
+    pub worktree_in: fn(&str) -> String,
+    /// Builder result card: the turn's work was landed in the main folder.
+    pub worktree_landed: &'static str,
+    /// Tooltip of the landed worktree line.
+    pub worktree_landed_tip: &'static str,
+    /// Button on the latest unlanded Builder card.
+    pub worktree_land_button: &'static str,
+    /// Under the card: why the worktree was not removed.
+    pub worktree_kept: fn(&str) -> String,
+    /// Accessible name of the remove-worktree trash button.
+    pub worktree_remove_label: &'static str,
+    /// Tooltip of the remove-worktree trash button.
+    pub worktree_remove_tip: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -637,6 +657,9 @@ pub const EN: Strings = Strings {
     rich_rendering_svg: "Rendering SVG\u{2026}",
     rich_retry: "Retry",
     rich_show_source: "Show source",
+    rich_save_image: "Save image",
+    rich_image_saved: |path| format!("Image saved: {path}"),
+    rich_image_not_saved: |reason| format!("Image not saved: {reason}"),
     rich_zoom: "Zoom",
     point_and_fix: "Mark what looks wrong",
     point_picking_hint: "Click to pin or drag a box (Esc to cancel)",
@@ -744,4 +767,11 @@ pub const EN: Strings = Strings {
     model_picker_tip: "model and thinking",
     model_search_hint: "Search models",
     model_search_empty: "No matching models",
+    worktree_in: |handle| format!("In @{handle}'s worktree \u{00b7} not in the main folder yet"),
+    worktree_landed: "Landed in the main folder",
+    worktree_landed_tip: "Its checks ran in this worktree, not in the main folder.",
+    worktree_land_button: "Land",
+    worktree_kept: |reason| format!("Worktree not removed: {reason}"),
+    worktree_remove_label: "Remove worktree",
+    worktree_remove_tip: "Remove worktree. Frees disk space. Deletes its build files and other ignored files; the chat stays, and the folder is made again if this Builder works again.",
 };

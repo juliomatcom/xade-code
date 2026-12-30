@@ -33,8 +33,17 @@ pub(crate) fn vm(input: String) -> SessionVm {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         },
+        main_cwd: "/tmp".into(),
         cwd: "/tmp".into(),
+        worktree_exists: false,
+        worktree_landing: false,
+        worktree_removing: false,
+        worktree_error: None,
+        request_land: false,
+        request_remove_worktree: false,
         active_repo: None,
         status: SessionStatus::Idle,
         pending_turn_start: false,
@@ -109,6 +118,7 @@ pub(super) fn height_with_note(note: Option<(String, std::time::Instant)>) -> f3
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -154,6 +164,7 @@ pub(super) fn render(input: String) -> egui::Rect {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -194,6 +205,7 @@ pub(super) fn box_rect(status: SessionStatus) -> egui::Rect {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,
@@ -260,6 +272,7 @@ pub(super) fn frame(
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let env = Env {
         presnap: None,
+        member_checks: None,
         workspace_last_edit: None,
         app_started_at: time::OffsetDateTime::UNIX_EPOCH,
         checks_loading: false,

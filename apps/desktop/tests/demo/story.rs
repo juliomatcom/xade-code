@@ -48,6 +48,8 @@ fn saved_team(data: &Path) -> SavedTeam {
             member(ProviderId::OpenCode, FLASH),
         ],
         style: None,
+        builders_use_worktrees: false,
+        bare_handles: false,
     };
     TeamStore::new(data)
         .save(&team)

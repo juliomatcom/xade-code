@@ -60,6 +60,8 @@ fn new_session_row() -> Session {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     }
 }
 

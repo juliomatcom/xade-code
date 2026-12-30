@@ -284,6 +284,8 @@ impl Rig {
                 title: "team".into(),
                 members,
                 team_id,
+
+                setup: None,
             })
             .unwrap();
         let seen = self
@@ -341,6 +343,7 @@ impl Rig {
         MemoryPlace {
             workspace_id: self.h.workspace_id,
             cwd: self.h.cwd.clone(),
+            worktree: None,
             team: None,
         }
     }

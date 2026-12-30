@@ -48,6 +48,15 @@ impl TeamStyle {
     }
 }
 
+/// A chat's style, Builder worktree choice and optional inline instructions chosen by the
+/// caller instead of read from a saved team.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamSetup {
+    pub style: Option<TeamStyle>,
+    pub builders_use_worktrees: bool,
+    pub instructions: Option<String>,
+}
+
 /// The style a chat really gets: styles that need a Lead disappear without one.
 pub fn resolve_style(style: Option<TeamStyle>, has_lead: bool) -> Option<TeamStyle> {
     match style {
@@ -186,6 +195,15 @@ fn style_line(style: TeamStyle) -> &'static str {
 /// The roles block appended to the shared team preamble; `None` when there are no roles and no
 /// style.
 pub fn format_team_roles(roles: &[MemberRole], style: Option<TeamStyle>) -> Option<String> {
+    format_team_roles_with_worktrees(roles, style, false)
+}
+
+/// Like [`format_team_roles`], with the Builder note for teams whose Builders work in worktrees.
+pub fn format_team_roles_with_worktrees(
+    roles: &[MemberRole],
+    style: Option<TeamStyle>,
+    worktrees: bool,
+) -> Option<String> {
     let present: Vec<&MemberRole> = roles.iter().filter(|r| !r.role.trim().is_empty()).collect();
     if present.is_empty() && style.is_none() {
         return None;
@@ -208,7 +226,12 @@ pub fn format_team_roles(roles: &[MemberRole], style: Option<TeamStyle>) -> Opti
         };
         lines.push(line);
     }
-    if builders >= 2 {
+    if worktrees && builders >= 1 {
+        lines.push(
+            "Each Builder has its own copy of the project: finish your task there and report; do not edit the main folder."
+                .to_string(),
+        );
+    } else if builders >= 2 {
         lines.push(
             "Builders share one folder: each changes only the files of its own task.".to_string(),
         );
@@ -218,6 +241,45 @@ pub fn format_team_roles(roles: &[MemberRole], style: Option<TeamStyle>) -> Opti
     );
     lines.push("[End Team Roles]".to_string());
     Some(lines.join("\n"))
+}
+
+/// The placeholder path the Teams dialog preview shows for a Builder's worktree.
+pub const WORKTREE_PREVIEW_PATH: &str = "<its own folder>";
+
+/// Rule 5 of the shared team preamble when Builders work in worktrees; `None` when none do.
+/// `worktrees` lists `(handle, path)` in roster order.
+pub fn worktree_rule(worktrees: &[(String, String)], lead: Option<&str>) -> Option<String> {
+    if worktrees.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = worktrees
+        .iter()
+        .map(|(handle, path)| format!("@{} in {path}", handle.trim_start_matches('@')))
+        .collect();
+    let first = worktrees[0].0.trim_start_matches('@');
+    let mut text = format!(
+        "Each Builder works in its own copy of the project (a git worktree): {}. Everyone else works in the main folder. A Builder's changes are not in the main folder until they are landed. Coordinate commits, branches and pushes: only do them in the main folder, after landing.",
+        listed.join(", ")
+    );
+    match lead {
+        Some(lead) => text.push_str(&format!(
+            " Only the Lead lands: after a Builder reports, @{} checks its work and writes <land>@{first}</land>. Xade Code copies the changes into the main folder and answers with the result.",
+            lead.trim_start_matches('@')
+        )),
+        None => text.push_str(" The user lands a Builder's work with a button."),
+    }
+    text.push_str(
+        " Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name.",
+    );
+    Some(text)
+}
+
+/// The first prompt identity of a Builder working in its own worktree copy.
+pub fn worktree_member_identity(handle: &str, path: &str) -> String {
+    format!(
+        "You are @{}, part of a multi-model team. You work in your own copy of the project: {path}. Files git ignores, such as .env, node_modules and build output, are not in it: install or build what you need. Do not commit.",
+        handle.trim_start_matches('@')
+    )
 }
 
 /// Handles `text` mentions that are not in `handles`, first-seen order, no repeats, each with the
@@ -329,6 +391,14 @@ pub struct SavedTeam {
         deserialize_with = "lenient_style"
     )]
     pub style: Option<TeamStyle>,
+    /// Whether the team's Builders each start in their own git worktree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builders_use_worktrees: bool,
+    /// Whether unnamed members use bare handles (`@opus`) instead of legacy `-1` numbering
+    /// (`@opus-1`). Old `team.json` files without this field deserialize as `false` so existing
+    /// saved teams keep their handles and instructions untouched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bare_handles: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -542,6 +612,8 @@ mod tests {
                 })
                 .collect(),
             style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         }
     }
 
@@ -564,15 +636,18 @@ mod tests {
         assert_eq!(
             json,
             "{\"id\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"name\":\"Review\",\
-             \"members\":[{\"provider_id\":\"opencode\",\"model_id\":\"m\",\"effort\":\"xhigh\"}]}"
+             \"members\":[{\"provider_id\":\"opencode\",\"model_id\":\"m\",\"effort\":\"xhigh\"}],\
+             \"bare_handles\":true}"
         );
         assert_eq!(serde_json::from_str::<SavedTeam>(&json).unwrap(), saved);
-        // Unknown fields are skipped and a missing effort is the default.
+        // Unknown fields are skipped, a missing effort is the default, and old files without
+        // `bare_handles` deserialize as false so existing teams keep their `-1` handles untouched.
         let edited = "{\"id\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"name\":\"n\",\"x\":1,\
              \"members\":[{\"provider_id\":\"claude\",\"model_id\":\"m\",\"auto_mode\":true}]}";
         let read: SavedTeam = serde_json::from_str(edited).unwrap();
         assert_eq!(read.members[0].effort, Effort::Default);
         assert!(!read.members[0].lead);
+        assert!(!read.bare_handles);
         let mut led = team("Review", &["m"]);
         led.members[0].lead = true;
         let json = serde_json::to_string(&led).unwrap();
@@ -967,6 +1042,89 @@ mod tests {
         let read: SavedTeam = serde_json::from_str(unknown).unwrap();
         assert_eq!(read.name, "n");
         assert_eq!(read.style, None);
+    }
+
+    #[test]
+    fn builders_use_worktrees_is_omitted_when_false_and_round_trips() {
+        let plain = team("Review", &["m"]);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("builders_use_worktrees"), "{json}");
+        assert!(
+            !serde_json::from_str::<SavedTeam>(&json)
+                .unwrap()
+                .builders_use_worktrees
+        );
+
+        let mut working = plain.clone();
+        working.builders_use_worktrees = true;
+        let json = serde_json::to_string(&working).unwrap();
+        assert!(json.contains("\"builders_use_worktrees\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<SavedTeam>(&json).unwrap(), working);
+    }
+
+    #[test]
+    fn worktree_prompts_explain_own_copies_and_landing() {
+        let two = vec![
+            MemberRole {
+                handle: "lead".into(),
+                role: "Lead".into(),
+            },
+            MemberRole {
+                handle: "b1".into(),
+                role: "Builder".into(),
+            },
+            MemberRole {
+                handle: "b2".into(),
+                role: "Builder".into(),
+            },
+        ];
+        let off = format_team_roles(&two, None).unwrap();
+        assert!(off.contains("Builders share one folder"));
+        assert_eq!(
+            format_team_roles_with_worktrees(&two, None, false),
+            Some(off)
+        );
+
+        let on = format_team_roles_with_worktrees(&two, None, true).unwrap();
+        assert!(on.contains(
+            "Each Builder has its own copy of the project: finish your task there and report; do not edit the main folder."
+        ));
+        assert!(!on.contains("Builders share one folder"));
+        let one = format_team_roles_with_worktrees(&two[..2], None, true).unwrap();
+        assert!(one.contains("Each Builder has its own copy of the project"));
+        assert!(!format_team_roles(&two[..2], None)
+            .unwrap()
+            .contains("Each Builder has its own copy"));
+
+        let worktrees = vec![
+            ("b1".to_string(), "/tmp/wt/b1".to_string()),
+            ("b2".to_string(), "/tmp/wt/b2".to_string()),
+        ];
+        assert_eq!(worktree_rule(&[], Some("lead")), None);
+        let with_lead = worktree_rule(&worktrees, Some("lead")).unwrap();
+        assert!(with_lead.starts_with(
+            "Each Builder works in its own copy of the project (a git worktree): @b1 in /tmp/wt/b1, @b2 in /tmp/wt/b2. Everyone else works in the main folder. A Builder's changes are not in the main folder until they are landed. Coordinate commits, branches and pushes: only do them in the main folder, after landing."
+        ));
+        assert!(with_lead.contains(
+            "Only the Lead lands: after a Builder reports, @lead checks its work and writes <land>@b1</land>. Xade Code copies the changes into the main folder and answers with the result."
+        ));
+        assert!(with_lead.ends_with(
+            "Never write teammates' @handles in commits, pull requests or issues: GitHub would notify a stranger with that name."
+        ));
+        let no_lead = worktree_rule(&worktrees, None).unwrap();
+        assert!(no_lead.contains("The user lands a Builder's work with a button."));
+        assert!(!no_lead.contains("Only the Lead lands"));
+
+        let preview = worktree_rule(
+            &[("b1".to_string(), WORKTREE_PREVIEW_PATH.to_string())],
+            Some("lead"),
+        )
+        .unwrap();
+        assert!(preview.contains("@b1 in <its own folder>"));
+        assert_eq!(
+            worktree_member_identity("b1", WORKTREE_PREVIEW_PATH),
+            "You are @b1, part of a multi-model team. You work in your own copy of the project: <its own folder>. Files git ignores, such as .env, node_modules and build output, are not in it: install or build what you need. Do not commit."
+        );
     }
 
     #[test]

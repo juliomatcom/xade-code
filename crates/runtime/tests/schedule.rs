@@ -544,6 +544,8 @@ async fn a_session_left_running_by_a_crash_is_failed_at_start() {
         agent_handle: None,
         schedule_status: Some(ScheduleStatus::Running),
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     };
     let id = stale.id;
     h.writer.send(WriteOp::InsertSession(stale)).unwrap();

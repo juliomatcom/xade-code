@@ -120,6 +120,8 @@ fn session(ws: WorkspaceId, title: &str, at: OffsetDateTime) -> Session {
         agent_handle: None,
         schedule_status: None,
         archived: false,
+        worktree_path: None,
+        worktree_landed_at: None,
     }
 }
 
@@ -210,6 +212,8 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          ALTER TABLE sessions DROP COLUMN archived;
          ALTER TABLE sessions DROP COLUMN checks_announced;
          ALTER TABLE sessions DROP COLUMN instructed_session;
+         ALTER TABLE sessions DROP COLUMN worktree_path;
+         ALTER TABLE sessions DROP COLUMN worktree_landed_at;
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
@@ -634,8 +638,11 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
     conn.execute_batch(
         "DROP TABLE check_runs; DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
+         ALTER TABLE sessions DROP COLUMN worktree_path;
+         ALTER TABLE sessions DROP COLUMN worktree_landed_at;
          ALTER TABLE multi_sessions DROP COLUMN roles;
          ALTER TABLE multi_sessions DROP COLUMN style;
+         ALTER TABLE multi_sessions DROP COLUMN instructions;
          ALTER TABLE team_messages DROP COLUMN requested;
          PRAGMA user_version = 16;",
     )
@@ -674,8 +681,11 @@ fn check_runs_branch_migration_and_round_trip() {
         "DROP TABLE check_runs;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
+         ALTER TABLE sessions DROP COLUMN worktree_path;
+         ALTER TABLE sessions DROP COLUMN worktree_landed_at;
          ALTER TABLE multi_sessions DROP COLUMN roles;
          ALTER TABLE multi_sessions DROP COLUMN style;
+         ALTER TABLE multi_sessions DROP COLUMN instructions;
          ALTER TABLE team_messages DROP COLUMN requested;
          CREATE TABLE check_runs (
             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1884,6 +1894,8 @@ fn multi_session_roundtrip_order_search_and_cascade_delete() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let saved_team = multi.team_id;
     let mut m1 = session(f.ws, "opus-1", now);
@@ -2157,6 +2169,7 @@ fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
         archived: false,
         roles: roles.clone(),
         style: None,
+        inline_instructions: Some("be brief".into()),
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2191,6 +2204,10 @@ fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
 
     let loaded = block_on(f.reader.load_multi_session(mid)).unwrap();
     assert_eq!(loaded.multi.roles, roles);
+    assert_eq!(
+        loaded.multi.inline_instructions.as_deref(),
+        Some("be brief")
+    );
     assert_eq!(loaded.team_messages.len(), 1);
     assert!(matches!(
         &loaded.team_messages[0].kind,
@@ -2199,6 +2216,10 @@ fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
 
     let backup = block_on(f.reader.export_backup()).unwrap();
     assert_eq!(backup.multi_sessions[0].roles, roles);
+    assert_eq!(
+        backup.multi_sessions[0].inline_instructions.as_deref(),
+        Some("be brief")
+    );
     assert!(matches!(
         &backup.team_messages[0].kind,
         TeamMessageKind::Broadcast { requested: got, .. } if got == &requested
@@ -2209,23 +2230,26 @@ fn member_roles_and_requested_teammates_round_trip_through_store_and_backup() {
     dest.writer.flush().unwrap();
     let got = block_on(dest.reader.load_multi_session(mid)).unwrap();
     assert_eq!(got.multi.roles, roles);
+    assert_eq!(got.multi.inline_instructions.as_deref(), Some("be brief"));
     assert!(matches!(
         &got.team_messages[0].kind,
         TeamMessageKind::Broadcast { requested: got, .. } if got == &requested
     ));
-    let raw: (Option<String>, Option<String>) = {
+    let raw: (Option<String>, Option<String>, Option<String>) = {
         let path = dest.path.clone();
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.query_row(
             "SELECT
                 (SELECT roles FROM multi_sessions WHERE id = ?1),
-                (SELECT requested FROM team_messages WHERE multi_session_id = ?1)",
+                (SELECT requested FROM team_messages WHERE multi_session_id = ?1),
+                (SELECT instructions FROM multi_sessions WHERE id = ?1)",
             [mid.0.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap()
     };
     assert!(raw.0.is_some());
+    assert_eq!(raw.2.as_deref(), Some("be brief"));
     assert_eq!(raw.1, Some("neon-1,sonnet-1".into()));
 }
 
@@ -2247,6 +2271,8 @@ fn empty_roles_and_requested_are_stored_as_null() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2288,6 +2314,55 @@ fn empty_roles_and_requested_are_stored_as_null() {
 }
 
 #[test]
+fn session_worktree_fields_round_trip_update_and_backup() {
+    let f = Fixture::new();
+    let now = OffsetDateTime::now_utc();
+    let mut s = session(f.ws, "Builder", now);
+    let sid = s.id;
+    let path = PathBuf::from("/data/worktrees/chat-1234/builder-1");
+    s.worktree_path = Some(path.clone());
+    s.worktree_landed_at = None;
+    f.writer.send(WriteOp::InsertSession(s)).unwrap();
+    f.writer.flush().unwrap();
+
+    let (loaded, _) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(loaded.worktree_path, Some(path.clone()));
+    assert_eq!(loaded.worktree_landed_at, None);
+
+    let at = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1_234);
+    f.writer
+        .send(WriteOp::SetWorktreeLandedAt {
+            session_id: sid,
+            at: Some(at),
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (loaded, _) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(loaded.worktree_landed_at, Some(at));
+
+    let backup = block_on(f.reader.export_backup()).unwrap();
+    assert_eq!(backup.sessions[0].worktree_path, Some(path.clone()));
+    assert_eq!(backup.sessions[0].worktree_landed_at, Some(at));
+
+    let dest = Fixture::new();
+    import_backup(&dest, &backup).unwrap();
+    dest.writer.flush().unwrap();
+    let (got, _) = block_on(dest.reader.load_session(sid)).unwrap();
+    assert_eq!(got.worktree_path, Some(path));
+    assert_eq!(got.worktree_landed_at, Some(at));
+
+    f.writer
+        .send(WriteOp::SetWorktreeLandedAt {
+            session_id: sid,
+            at: None,
+        })
+        .unwrap();
+    f.writer.flush().unwrap();
+    let (loaded, _) = block_on(f.reader.load_session(sid)).unwrap();
+    assert_eq!(loaded.worktree_landed_at, None);
+}
+
+#[test]
 fn team_style_round_trips_and_unknown_text_reads_as_none() {
     use xade_core::{MultiSession, MultiSessionId, TeamStyle};
 
@@ -2305,6 +2380,8 @@ fn team_style_round_trips_and_unknown_text_reads_as_none() {
         archived: false,
         roles: Vec::new(),
         style: Some(TeamStyle::PlanTogetherFirst),
+
+        inline_instructions: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2360,6 +2437,8 @@ fn steered_broadcast_delivery_round_trips() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2413,6 +2492,8 @@ fn update_team_message_delivery_persists_steered_broadcast() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = session(f.ws, "opus-1", now);
     member.multi_session_id = Some(mid);
@@ -2481,6 +2562,8 @@ fn insert_multi_session_with_history_stores_seeded_messages_and_preview() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -2578,6 +2661,8 @@ fn backup_source() -> (Fixture, xade_store::StoreBackup) {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut m1 = session(f.ws, "opus-1", now);
     m1.multi_session_id = Some(mid);
@@ -3018,6 +3103,8 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE sessions DROP COLUMN archived;
          ALTER TABLE sessions DROP COLUMN checks_announced;
          ALTER TABLE sessions DROP COLUMN instructed_session;
+         ALTER TABLE sessions DROP COLUMN worktree_path;
+         ALTER TABLE sessions DROP COLUMN worktree_landed_at;
          ALTER TABLE sessions DROP COLUMN checks_enabled;
          ALTER TABLE messages DROP COLUMN starts_turn;
          ALTER TABLE multi_sessions DROP COLUMN archived;
@@ -3027,6 +3114,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;
          ALTER TABLE multi_sessions DROP COLUMN style;
+         ALTER TABLE multi_sessions DROP COLUMN instructions;
          ALTER TABLE team_messages DROP COLUMN requested;
          PRAGMA user_version = 9;",
     )
@@ -3230,6 +3318,8 @@ fn archived_sessions_and_multi_sessions_hide_from_listings_but_stay_searchable()
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     f.writer
         .send(WriteOp::InsertMultiSession {

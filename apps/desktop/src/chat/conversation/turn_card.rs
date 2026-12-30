@@ -15,7 +15,9 @@ use crate::chat::media::{MediaCache, MediaKey};
 use crate::chat::result_card::{self, CardMode, CardView, ResultCardAction, ResultCardCache};
 use crate::chat::shader::ShaderOwner;
 use crate::chat::turn_files::TurnChanges;
+use crate::settings::theme;
 use crate::ui::scroll_list::{self, RowSpec, Rows};
+use crate::ui::{controls, icons};
 use crate::workspace::changes_review::risk::is_docs_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +309,28 @@ impl TurnPlans {
     pub fn cards(&self) -> impl Iterator<Item = &TurnPlan> {
         self.0.iter().filter(|turn| turn.kind.is_some())
     }
+
+    /// The end message of the newest turn that has a card.
+    pub fn latest_card_end(&self) -> Option<usize> {
+        self.0
+            .iter()
+            .rev()
+            .find(|turn| turn.kind.is_some())
+            .map(|turn| turn.end)
+    }
+}
+
+/// The worktree line and controls of a Builder's card.
+#[derive(Clone, Copy)]
+pub(crate) struct WorktreeCard<'a> {
+    pub handle: &'a str,
+    pub landed_at: Option<OffsetDateTime>,
+    pub exists: bool,
+    pub latest: bool,
+    pub idle: bool,
+    pub landing: bool,
+    pub removing: bool,
+    pub error: Option<&'a str>,
 }
 
 /// Everything a turn's card reads.
@@ -337,6 +361,8 @@ pub(crate) struct TurnView<'a> {
     pub checks_loading: bool,
     pub workspace_last_edit: Option<LastEdit>,
     pub app_started_at: OffsetDateTime,
+    /// The Builder's worktree line, when this card belongs to a Builder with one.
+    pub worktree: Option<WorktreeCard<'a>>,
 }
 
 /// What the user clicked in a card.
@@ -348,6 +374,9 @@ pub(crate) struct CardClick {
     /// The edit calls of a file.
     edits: Option<Vec<String>>,
     action: Option<ResultCardAction>,
+    /// The Builder's worktree line asked to land or remove it.
+    land: bool,
+    remove_worktree: bool,
 }
 
 impl CardClick {
@@ -437,6 +466,12 @@ impl CardClick {
         if let Some(calls) = self.edits {
             vm.open_changes(&calls);
         }
+        if self.land {
+            vm.request_land = true;
+        }
+        if self.remove_worktree {
+            vm.request_remove_worktree = true;
+        }
     }
 
     fn is_some(&self) -> bool {
@@ -444,6 +479,153 @@ impl CardClick {
             || self.tree_file.is_some()
             || self.edits.is_some()
             || self.action.is_some()
+            || self.land
+            || self.remove_worktree
+    }
+}
+
+/// Height of the Builder's one-line worktree note under its card row.
+const WORKTREE_LINE_HEIGHT: f32 = 22.0;
+/// One wrapped line of a land/remove result under it.
+const WORKTREE_ERROR_LINE_HEIGHT: f32 = 17.0;
+
+fn worktree_error_height(error: Option<&str>, width: f32) -> f32 {
+    let Some(error) = error else {
+        return 0.0;
+    };
+    let per_line = (width / 7.0).max(20.0);
+    let lines = (error.chars().count() as f32 / per_line).ceil().max(1.0);
+    4.0 + lines * WORKTREE_ERROR_LINE_HEIGHT
+}
+
+/// The trash button at the right end of a landed worktree line.
+fn worktree_trash_button(ui: &mut egui::Ui, id: Uuid, label: &str, tip: &str) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("worktree_remove", id)),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
+    let active = response.hovered() || response.is_pointer_button_down_on() || response.has_focus();
+    if active {
+        ui.painter()
+            .rect_filled(rect, radius, theme::glass(theme::bg_hover()));
+    }
+    // Not `border_strong`: it fades into the chat in the dark, custom and sunset themes.
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, theme::text_muted().gamma_multiply(0.75)),
+        egui::StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let glyph_color = if active {
+        theme::text()
+    } else {
+        theme::text_muted()
+    };
+    controls::paint_centered_glyph(ui, rect, icons::TRASH, 13.0, glyph_color);
+    let keyboard = response.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard;
+    if clicked {
+        response.request_focus();
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let _ = response;
+    clicked
+}
+
+fn show_worktree_line(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    end_at: OffsetDateTime,
+    worktree: &WorktreeCard<'_>,
+    click: &mut CardClick,
+) {
+    let tc = &crate::i18n::t().chat;
+    let unlanded = worktree.landed_at.is_none_or(|landed| end_at > landed);
+    let color = if unlanded {
+        theme::warn()
+    } else {
+        theme::text_muted()
+    };
+    let width = ui.available_width().min(changes_summary::CARD_MAX_WIDTH);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, WORKTREE_LINE_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.add_space(changes_summary::CARD_ROW_PAD);
+            let (icon_rect, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
+            controls::paint_centered_glyph(ui, icon_rect, icons::FOLDER, 12.0, color);
+            let text = if unlanded {
+                (tc.worktree_in)(worktree.handle)
+            } else {
+                tc.worktree_landed.to_string()
+            };
+            let label = ui.add(
+                egui::Label::new(egui::RichText::new(text).small().color(color)).selectable(false),
+            );
+            if !unlanded {
+                let _ = label.on_hover_text(tc.worktree_landed_tip);
+            }
+            if worktree.latest && worktree.idle {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if unlanded {
+                        let button = ui
+                            .add_enabled(
+                                !worktree.landing,
+                                egui::Button::new(
+                                    egui::RichText::new(tc.worktree_land_button).small(),
+                                )
+                                .corner_radius(theme::BUTTON_RADIUS),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if button.clicked() {
+                            click.land = true;
+                        }
+                    } else if worktree.exists
+                        && !worktree.removing
+                        && worktree_trash_button(
+                            ui,
+                            id,
+                            tc.worktree_remove_label,
+                            tc.worktree_remove_tip,
+                        )
+                    {
+                        click.remove_worktree = true;
+                    }
+                });
+            }
+        },
+    );
+    if worktree.latest {
+        if let Some(error) = worktree.error {
+            ui.horizontal(|ui| {
+                ui.set_max_width(width);
+                ui.add_space(changes_summary::CARD_ROW_PAD);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error).small().color(theme::danger()))
+                        .wrap(),
+                );
+            });
+        }
     }
 }
 
@@ -541,24 +723,40 @@ impl TurnView<'_> {
                 .map(|(provider, model, at)| (*provider, model.as_str(), *at)),
             _ => None,
         };
+        let end_at = self.messages[self.plan.end].created_at;
+        let worktree = self
+            .worktree
+            .filter(|_| kind != TurnCardKind::PictureOnly || file_count > 0);
+        let mut estimate = match result {
+            Some((mode, data)) => result_card::row_estimate_with_error(
+                Some(ui.ctx()),
+                data,
+                file_count,
+                open,
+                show_all,
+                mode,
+                media,
+                local_check_error,
+                self.can_ask_agent,
+                triggered_by.is_some(),
+                ui.available_width(),
+            ),
+            None => changes_summary::row_estimate(file_count, open, show_all),
+        };
+        if let Some(worktree) = worktree {
+            estimate += WORKTREE_LINE_HEIGHT
+                + if worktree.latest {
+                    worktree_error_height(
+                        worktree.error,
+                        ui.available_width().min(changes_summary::CARD_MAX_WIDTH),
+                    )
+                } else {
+                    0.0
+                };
+        }
         let spec = RowSpec {
             key: scroll_list::key((id, "changes")),
-            estimate: match result {
-                Some((mode, data)) => result_card::row_estimate_with_error(
-                    Some(ui.ctx()),
-                    data,
-                    file_count,
-                    open,
-                    show_all,
-                    mode,
-                    media,
-                    local_check_error,
-                    self.can_ask_agent,
-                    triggered_by.is_some(),
-                    ui.available_width(),
-                ),
-                None => changes_summary::row_estimate(file_count, open, show_all),
-            },
+            estimate,
             force: false,
         };
         let mut click = CardClick::default();
@@ -647,6 +845,11 @@ impl TurnView<'_> {
                     (Some(n), Some((anchor, _))) => click.tree_file = Some((anchor, n)),
                     (Some(n), None) => click.edits = files.get(n).map(|f| f.calls.clone()),
                     (None, _) => {}
+                }
+                if let Some(worktree) = worktree {
+                    result_card::unmarked(ui, |ui| {
+                        show_worktree_line(ui, id, end_at, &worktree, &mut click);
+                    });
                 }
             })
         });

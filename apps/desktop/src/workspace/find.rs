@@ -1382,6 +1382,8 @@ mod tests {
             archived: false,
             roles: Vec::new(),
             style: None,
+
+            inline_instructions: None,
         };
         let team_msgs = vec![
             xade_core::TeamMessage {

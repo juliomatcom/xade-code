@@ -17,6 +17,7 @@ use crate::StoreError;
 /// Migrations in order; `PRAGMA user_version` is the count already applied.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22, V23,
 ];
 
 /// Team roles on multi-sessions and requested teammates on rerouted broadcasts.
@@ -28,6 +29,17 @@ ALTER TABLE team_messages ADD COLUMN requested TEXT;
 /// The resolved team style on multi-sessions (`TeamStyle::key()`), nullable.
 const V21: &str = "
 ALTER TABLE multi_sessions ADD COLUMN style TEXT;
+";
+
+/// A Builder's worktree working folder and when it was last landed, both nullable.
+const V22: &str = "
+ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+ALTER TABLE sessions ADD COLUMN worktree_landed_at TEXT;
+";
+
+/// Inline instructions typed for a one-off chat (not a saved team's file), nullable.
+const V23: &str = "
+ALTER TABLE multi_sessions ADD COLUMN instructions TEXT;
 ";
 
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -753,6 +765,57 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn v22_adds_worktree_columns_without_changing_existing_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..21] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 21).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO sessions (id, workspace_id, provider_id, provider_session_id, title,
+                model_id, effort, created_at, updated_at)
+             VALUES ('s', 'w', 'claude', 'c1', 'title', 'm', 'default', 't', 't');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let row: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title, worktree_path, worktree_landed_at FROM sessions WHERE id = 's'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("title".into(), None, None));
+    }
+
+    #[test]
+    fn v23_adds_inline_instructions_without_changing_existing_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..22] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 22).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces VALUES ('w', '/p', 'p', 't', 0);
+             INSERT INTO multi_sessions (id, workspace_id, title, preview_snippet,
+                created_at, updated_at, team_id, archived, roles, style)
+             VALUES ('m', 'w', 'team', 'preview', '2026-01-01T00:00:00Z',
+                '2026-01-02T00:00:00Z', NULL, 0, '[]', 'lead_directs');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let row: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title, style, instructions FROM multi_sessions WHERE id = 'm'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("team".into(), Some("lead_directs".into()), None));
     }
 
     #[test]

@@ -104,8 +104,19 @@ pub fn show(
                     .iter()
                     .find(|p| p.id() == vm.session.provider_id)
                     .map_or(t.session_agent_fallback, |p| p.display_name());
-                let clis = [vm.session.provider_id];
-                crate::chat::welcome::show(ui, &clis, &(t.welcome_single)(name));
+                let clis = [crate::chat::welcome::Item {
+                    cli: vm.session.provider_id,
+                    role: None,
+                }];
+                crate::chat::welcome::show(
+                    ui,
+                    &clis,
+                    crate::chat::welcome::Row {
+                        large: false,
+                        lead: false,
+                    },
+                    &(t.welcome_single)(name),
+                );
             } else {
                 out.open_file = conversation::show(
                     ui,
@@ -146,6 +157,20 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
             on,
         });
     }
+    if std::mem::take(&mut vm.request_land) && !vm.worktree_landing {
+        vm.worktree_landing = true;
+        vm.worktree_error = None;
+        let _ = env.cmd_tx.send(ManagerCmd::LandWorktree {
+            session_id: vm.session.id,
+        });
+    }
+    if std::mem::take(&mut vm.request_remove_worktree) && !vm.worktree_removing {
+        vm.worktree_removing = true;
+        vm.worktree_error = None;
+        let _ = env.cmd_tx.send(ManagerCmd::RemoveWorktree {
+            session_id: vm.session.id,
+        });
+    }
     if std::mem::take(&mut vm.run_checks) {
         let _ = env.cmd_tx.send(ManagerCmd::RunChecks {
             session_id: vm.session.id,
@@ -163,7 +188,7 @@ pub(crate) fn flush_checks_actions(vm: &mut SessionVm, env: &Env) {
                 env.bridge.clone(),
                 vm.session.id,
                 vm.cwd.clone(),
-                env.take_local_prints,
+                env.take_prints_for(vm),
                 request,
             );
             vm.local_check = Some(running);
@@ -931,6 +956,7 @@ mod tests {
             Box::leak(Box::new(crate::app::Bridge::for_test()));
         Env {
             presnap: None,
+            member_checks: None,
             workspace_last_edit: None,
             app_started_at: OffsetDateTime::UNIX_EPOCH,
             checks_loading: false,

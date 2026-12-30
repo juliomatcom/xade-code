@@ -55,6 +55,9 @@ pub struct MultiSession {
         deserialize_with = "crate::team::lenient_style"
     )]
     pub style: Option<TeamStyle>,
+    /// Inline instructions typed for a one-off chat (not a saved team's file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_instructions: Option<String>,
 }
 
 /// One member requested when creating a multi-session.
@@ -191,12 +194,13 @@ pub fn sanitize_handle(raw: &str) -> Option<String> {
     (!cut.is_empty()).then(|| cut.to_string())
 }
 
-/// Assigns unique handles in roster order: a member's own name (`sanitize_handle`) when it has
-/// one, else `<slug>-<n>` from its model. Names are taken first, so a generated handle never
-/// takes a chosen one; a repeated name (compared ignoring case) gets `-2`, `-3`, ...
-pub fn assign_named_handles<M: AsRef<str>, N: AsRef<str>>(members: &[(M, N)]) -> Vec<String> {
+/// The chosen names of `members`, already sanitized and made unique; returns the handles filled
+/// so far and which members still need a generated slug.
+fn assign_chosen_names<M: AsRef<str>, N: AsRef<str>>(
+    members: &[(M, N)],
+) -> (Vec<String>, Vec<Option<String>>) {
     let mut taken: Vec<String> = Vec::new();
-    let mut handles: Vec<Option<String>> = members
+    let handles: Vec<Option<String>> = members
         .iter()
         .map(|(_, name)| {
             let base = sanitize_handle(name.as_ref())?;
@@ -210,6 +214,36 @@ pub fn assign_named_handles<M: AsRef<str>, N: AsRef<str>>(members: &[(M, N)]) ->
             Some(handle)
         })
         .collect();
+    (taken, handles)
+}
+
+/// Assigns unique handles in roster order: a member's own name (`sanitize_handle`) when it has
+/// one, else `<slug>` from its model. Names are taken first, so a generated handle never takes a
+/// chosen one; any repeat (compared ignoring case) gets `-2`, `-3`, ...
+pub fn assign_named_handles<M: AsRef<str>, N: AsRef<str>>(members: &[(M, N)]) -> Vec<String> {
+    let (mut taken, mut handles) = assign_chosen_names(members);
+    for ((model, _), slot) in members.iter().zip(handles.iter_mut()) {
+        if slot.is_some() {
+            continue;
+        }
+        let slug = short_model_slug(model.as_ref());
+        let mut handle = slug.clone();
+        let mut n = 1;
+        while taken.iter().any(|t| t.eq_ignore_ascii_case(&handle)) {
+            n += 1;
+            handle = format!("{slug}-{n}");
+        }
+        taken.push(handle.clone());
+        *slot = Some(handle);
+    }
+    handles.into_iter().flatten().collect()
+}
+
+/// Assigns unique handles in roster order using legacy `<slug>-1`, `<slug>-2`, ... numbering for
+/// unnamed members (kept for saved teams created before bare handles so their instructions stay
+/// untouched).
+pub fn assign_numbered_handles<M: AsRef<str>, N: AsRef<str>>(members: &[(M, N)]) -> Vec<String> {
+    let (mut taken, mut handles) = assign_chosen_names(members);
     let mut counts: HashMap<String, usize> = HashMap::new();
     for ((model, _), slot) in members.iter().zip(handles.iter_mut()) {
         if slot.is_some() {
@@ -230,7 +264,19 @@ pub fn assign_named_handles<M: AsRef<str>, N: AsRef<str>>(members: &[(M, N)]) ->
     handles.into_iter().flatten().collect()
 }
 
-/// Assigns deterministic, unique handles `<slug>-<n>` (1-based per slug) in roster order.
+/// Assigns handles using bare slugs when `bare` is true, or legacy `-1` numbering when false.
+pub fn assign_team_handles<M: AsRef<str>, N: AsRef<str>>(
+    members: &[(M, N)],
+    bare: bool,
+) -> Vec<String> {
+    if bare {
+        assign_named_handles(members)
+    } else {
+        assign_numbered_handles(members)
+    }
+}
+
+/// Assigns deterministic, unique handles `<slug>` (with `-2`, `-3`, ... on repeats) in roster order.
 pub fn assign_handles<S: AsRef<str>>(model_ids: &[S]) -> Vec<String> {
     let members: Vec<(&str, &str)> = model_ids.iter().map(|m| (m.as_ref(), "")).collect();
     assign_named_handles(&members)
@@ -551,6 +597,20 @@ pub(crate) fn match_one<'a>(want: &str, handles: &'a [String]) -> Option<&'a str
     if !exact.is_empty() {
         return None;
     }
+    // A numbered target (`base-3`) never guesses inside a numbered family: if two or more
+    // handles are `base` or `base-<digits>`, no prefix or edit-distance match is allowed.
+    if let Some(base) = numbered_base(&want_lower) {
+        let family = handles
+            .iter()
+            .filter(|handle| {
+                let hl = handle.to_lowercase();
+                hl == base || numbered_base(&hl).is_some_and(|b| b == base)
+            })
+            .count();
+        if family >= 2 {
+            return None;
+        }
+    }
     let prefix: Vec<&String> = handles
         .iter()
         .filter(|h| {
@@ -573,6 +633,13 @@ pub(crate) fn match_one<'a>(want: &str, handles: &'a [String]) -> Option<&'a str
     } else {
         None
     }
+}
+
+/// `base` of a lowercase handle shaped `base-<digits>` (non-empty base and digits).
+fn numbered_base(handle: &str) -> Option<&str> {
+    let (base, digits) = handle.rsplit_once('-')?;
+    (!base.is_empty() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+        .then_some(base)
 }
 
 fn within_one_edit(a: &str, b: &str) -> bool {
@@ -722,6 +789,166 @@ pub fn extract_broadcasts(text: &str) -> Vec<BroadcastPayload> {
         .collect()
 }
 
+enum LandSegment {
+    Text(String),
+    Land(String),
+}
+
+/// Splits text into plain pieces and `<land>...</land>` tag contents, with the same fenced and
+/// inline code skipping as [`split_broadcast_segments`].
+fn split_land_segments(text: &str) -> Vec<LandSegment> {
+    let mut segments = Vec::new();
+    let mut plain = String::new();
+    let mut land = String::new();
+    let mut in_land = false;
+    let mut open_raw = String::new();
+    let mut fence: Option<(char, usize)> = None;
+
+    for raw_line in text.split_inclusive('\n') {
+        let trimmed_start = raw_line.trim_start();
+        if let Some((fch, flen)) = fence {
+            if in_land {
+                land.push_str(raw_line);
+            } else {
+                plain.push_str(raw_line);
+            }
+            if is_closing_fence(trimmed_start, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((fch, flen)) = opening_fence(trimmed_start) {
+            if in_land {
+                land.push_str(raw_line);
+            } else {
+                plain.push_str(raw_line);
+            }
+            fence = Some((fch, flen));
+            continue;
+        }
+
+        let bytes = raw_line.as_bytes();
+        let mut i = 0;
+        let mut inline_ticks: Option<usize> = None;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let run_len = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                let chunk = &raw_line[i..i + run_len];
+                if in_land {
+                    land.push_str(chunk);
+                } else {
+                    plain.push_str(chunk);
+                }
+                match inline_ticks {
+                    None => inline_ticks = Some(run_len),
+                    Some(n) if n == run_len => inline_ticks = None,
+                    Some(_) => {}
+                }
+                i += run_len;
+                continue;
+            }
+            if inline_ticks.is_none() {
+                if in_land {
+                    if starts_with_ci(&raw_line[i..], "</land>") {
+                        segments.push(LandSegment::Land(std::mem::take(&mut land)));
+                        in_land = false;
+                        open_raw.clear();
+                        i += "</land>".len();
+                        continue;
+                    }
+                } else if starts_with_ci(&raw_line[i..], "<land>") {
+                    if !plain.is_empty() {
+                        segments.push(LandSegment::Text(std::mem::take(&mut plain)));
+                    }
+                    in_land = true;
+                    open_raw = raw_line[i..i + "<land>".len()].to_string();
+                    i += "<land>".len();
+                    continue;
+                }
+            }
+            let ch = raw_line[i..].chars().next().unwrap_or('\0');
+            let clen = ch.len_utf8();
+            if in_land {
+                land.push(ch);
+            } else {
+                plain.push(ch);
+            }
+            i += clen;
+        }
+    }
+    if in_land {
+        plain.push_str(&open_raw);
+        plain.push_str(&land);
+    }
+    if !plain.is_empty() {
+        segments.push(LandSegment::Text(plain));
+    }
+    segments
+}
+
+/// Raw target names inside each `<land>...</land>` tag. A tag in code or inside a broadcast is only
+/// a mention, and one holding another tag was never closed: none of them land anything.
+pub fn extract_land_tags(text: &str) -> Vec<Vec<String>> {
+    split_broadcast_segments(text)
+        .iter()
+        .filter_map(|seg| match seg {
+            TextSegment::Plain(plain) => Some(split_land_segments(plain)),
+            TextSegment::Broadcast { .. } => None,
+        })
+        .flatten()
+        .filter_map(|seg| match seg {
+            LandSegment::Land(raw) if !raw.contains('<') => {
+                let names = split_to_targets(&raw);
+                (!names.is_empty()).then_some(names)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Canonical handles the Lead's `<land>` tags name, resolved like broadcast targets with
+/// [`match_one`]; unknown or ambiguous names are skipped and order is kept without repeats.
+pub fn extract_lands(text: &str, handles: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in extract_land_tags(text) {
+        for name in tag {
+            if let Some(handle) = match_one(&name, handles) {
+                if !out.iter().any(|seen| seen.eq_ignore_ascii_case(handle)) {
+                    out.push(handle.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Replaces each `<land>...</land>` tag with the display line `Landing @handle's work`, keeping
+/// code blocks and inline code untouched.
+pub fn format_land_tags(text: &str) -> String {
+    let mut out = String::new();
+    for seg in split_land_segments(text) {
+        match seg {
+            LandSegment::Text(raw) => out.push_str(&raw),
+            // Never closed, so it lands nothing: shown as it was written.
+            LandSegment::Land(raw) if raw.contains('<') => {
+                out.push_str(&format!("<land>{raw}</land>"));
+            }
+            LandSegment::Land(raw) => {
+                let names = split_to_targets(&raw);
+                if !names.is_empty() {
+                    let list = names
+                        .iter()
+                        .map(|name| format!("@{}", name.trim_start_matches('@')))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!("Landing {list}'s work"));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Parses an optional leading `@<handle>: <message>` prefix against the active team `handles`.
 /// Requires no whitespace between `@` and the handle (so `@ handle:` is not a target).
 /// Returns `(Some(canonical_handle), trimmed_body)` when the handle matches (even if `body` is
@@ -824,13 +1051,13 @@ mod tests {
         assert_eq!(sanitize_handle("\u{200b}Ada\u{3164}"), Some("Ada".into()));
         assert_eq!(sanitize_handle(&"x".repeat(40)).map(|h| h.len()), Some(24));
         let named = assign_named_handles(&[
-            ("claude-opus-4-7", "opus-1"),
+            ("claude-opus-4-7", "opus"),
             ("claude-opus-4-7", ""),
             ("claude-sonnet-4-6", "Ada"),
             ("claude-sonnet-4-6", "ada"),
             ("claude-sonnet-4-6", ""),
         ]);
-        assert_eq!(named, ["opus-1", "opus-2", "Ada", "ada-2", "sonnet-1"]);
+        assert_eq!(named, ["opus", "opus-2", "Ada", "ada-2", "sonnet"]);
         let plain = assign_named_handles(&[("claude-opus-4-7", ""), ("claude-opus-4-7", "")]);
         assert_eq!(
             plain,
@@ -846,7 +1073,7 @@ mod tests {
             "claude-sonnet-4-6",
             "gemini-4-neon",
         ]);
-        assert_eq!(handles, ["opus-1", "sonnet-1", "sonnet-2", "neon-1"]);
+        assert_eq!(handles, ["opus", "sonnet", "sonnet-2", "neon"]);
     }
 
     #[test]
@@ -998,6 +1225,43 @@ mod tests {
         assert_eq!(
             resolve_targets(&req(&["sonnet-3"]), &near, "opus-1"),
             TargetResolution::All
+        );
+    }
+
+    #[test]
+    fn a_numbered_family_does_not_match_a_sibling_by_prefix_or_typo() {
+        let handles: Vec<String> = ["lead", "opus", "opus-2"].map(String::from).to_vec();
+        let req = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_targets(&req(&["opus-3"]), &handles, "lead"),
+            TargetResolution::All
+        );
+        assert_eq!(
+            route_broadcast(&req(&["opus-3"]), &handles, "lead", Some("lead"), false),
+            Route::Undelivered
+        );
+        assert_eq!(
+            route_broadcast(&req(&["opus-2"]), &handles, "lead", Some("lead"), false),
+            Route::To {
+                targets: vec!["opus-2".into()],
+                requested: Vec::new(),
+            }
+        );
+        assert!(extract_lands("<land>@opus-3</land>", &handles).is_empty());
+        assert_eq!(extract_lands("<land>@opus</land>", &handles), ["opus"]);
+        assert_eq!(extract_lands("<land>@opus-2</land>", &handles), ["opus-2"]);
+        // A numbered request never prefix- or typo-matches a numbered sibling.
+        let numbered: Vec<String> = ["opus-1", "opus-2"].map(String::from).to_vec();
+        assert!(extract_lands("<land>@opus-3</land>", &numbered).is_empty());
+        assert_eq!(
+            resolve_targets(&req(&["opus-3"]), &numbered, "lead"),
+            TargetResolution::All
+        );
+        // An exact member of a numbered family still matches.
+        let three = ["opus".to_string(), "opus-2".into(), "opus-3".into()];
+        assert_eq!(
+            resolve_targets(&req(&["opus-3"]), &three, "lead"),
+            TargetResolution::Only(vec!["opus-3".into()])
         );
     }
 
@@ -1347,6 +1611,8 @@ mod tests {
             archived: false,
             roles: vec![],
             style: None,
+
+            inline_instructions: None,
         };
         assert_eq!(multi.leader(), None);
         multi.roles = vec![
@@ -1372,6 +1638,72 @@ mod tests {
         assert!(old.roles.is_empty());
         assert_eq!(old.style, None);
         assert_eq!(old.leader(), None);
+    }
+
+    #[test]
+    fn land_tags_parse_names_skip_code_and_match_close_handles() {
+        let handles: Vec<String> = ["builder-1", "builder-2", "reviewer-1"]
+            .map(String::from)
+            .to_vec();
+        for (text, expected) in [
+            ("<land>@builder-1</land>", vec!["builder-1"]),
+            (
+                "<land>@builder-1, @builder-2</land>",
+                vec!["builder-1", "builder-2"],
+            ),
+            (
+                "<LAND>@builder-2</LAND>\n<land>@builder-1</land>",
+                vec!["builder-2", "builder-1"],
+            ),
+            (
+                "<land>@ghost, @builder-1, @builder-1</land>",
+                vec!["builder-1"],
+            ),
+            ("<land>@builder</land>", vec![]),
+            ("<land>@review</land>", vec!["reviewer-1"]),
+            (
+                "`<land>@builder-1</land>`\n```\n<land>@builder-2</land>\n```",
+                vec![],
+            ),
+            ("<land>@builder-1</land", vec![]),
+            (
+                "<broadcast to=\"@builder-1\">I will write <land>@builder-1</land> later</broadcast>\n\
+                 <land>@builder-2</land>",
+                vec!["builder-2"],
+            ),
+            (
+                "Do not write <land> yet, review first.\n<land>@builder-2</land>",
+                vec![],
+            ),
+        ] {
+            assert_eq!(extract_lands(text, &handles), expected, "{text}");
+        }
+        assert_eq!(
+            extract_land_tags("Before <land>@a, @b</land> after"),
+            [vec!["a".to_string(), "b".to_string()]]
+        );
+        assert!(extract_lands("Use `<land>@builder-1</land>`.", &handles).is_empty());
+        assert!(extract_lands("```\n<land>@builder-1</land>\n```", &handles).is_empty());
+    }
+
+    #[test]
+    fn land_tags_format_as_a_landing_line_and_keep_code_untouched() {
+        assert_eq!(
+            format_land_tags("Working.\n<land>@builder-1</land>"),
+            "Working.\nLanding @builder-1's work"
+        );
+        assert_eq!(
+            format_land_tags("<land>@a, @b</land> done"),
+            "Landing @a, @b's work done"
+        );
+        assert_eq!(
+            format_land_tags("Use `<land>@a</land>` and\n```\n<land>@b</land>\n```"),
+            "Use `<land>@a</land>` and\n```\n<land>@b</land>\n```"
+        );
+        assert_eq!(
+            format_land_tags("before <land></land> after"),
+            "before  after"
+        );
     }
 
     #[test]

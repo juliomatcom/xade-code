@@ -21,6 +21,13 @@ pub enum UiMsg {
     OpenWorkspace(u64, WorkspaceId, Vec<Workspace>),
     /// `open_folder` at startup failed before `OpenWorkspace` could be sent.
     OpenWorkspaceFailed,
+    /// Disk bytes under `<data>/worktrees`, counted off the UI thread.
+    WorktreesSize {
+        generation: u64,
+        bytes: u64,
+    },
+    /// Sessions of an archived chat that had worktrees, found in the store off the UI thread.
+    ArchiveWorktreeSessions(Vec<SessionId>),
     /// One provider's preflight (startup, or its Retry).
     Preflight(ProviderId, Result<(), ProviderError>),
     /// A provider's CLI update finished, with the reason if it failed.

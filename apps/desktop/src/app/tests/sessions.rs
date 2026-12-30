@@ -49,6 +49,8 @@ fn multi_events_only_scroll_to_end_on_user_prompts() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -147,6 +149,8 @@ fn multi_pending_and_delivery_events_update_the_team_feed() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -412,6 +416,8 @@ fn a_pasted_image_counts_while_in_flight_and_never_underflows() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     app.insert_multi_vm(multi, Vec::new(), Vec::new());
 
@@ -494,6 +500,8 @@ fn an_attached_image_focuses_the_end_of_a_pick_draft() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     app.insert_multi_vm(multi, Vec::new(), Vec::new());
     let path = dir.join("pasted2.png");
@@ -1095,6 +1103,8 @@ fn team_fixture(app: &mut App, handles: &[&str]) -> (MultiSessionId, Vec<Session
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let members: Vec<_> = handles
         .iter()
@@ -2032,6 +2042,8 @@ fn live_assistant_reply_sorts_before_its_broadcast_despite_ui_delay() {
         archived: false,
         roles: Vec::new(),
         style: None,
+
+        inline_instructions: None,
     };
     let mut member = crate::chat::composer::test_support::vm(String::new()).session;
     member.id = member_id;
@@ -2576,6 +2588,202 @@ fn turn_files_events_update_workspace_last_edit() {
             .and_then(|edit| edit.files)
             .is_some_and(|at| at > earlier),
         "an untracked TurnFiles event must not leave the workspace unedited"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn builder_checks_live_in_its_worktree_and_landing_marks_the_main_root_stale() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let ws = WorkspaceId::new();
+    let root = dir.join("repo");
+    let worktree = dir.join("worktrees").join("chat").join("builder-1");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    app.home.workspaces = vec![Workspace {
+        id: ws,
+        root_path: root.clone(),
+        display_name: "repo".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    }];
+    // A Builder's SessionVm works in its worktree and remembers the main folder.
+    let mut session = new_session_row();
+    session.id = SessionId::new();
+    session.workspace_id = ws;
+    session.agent_handle = Some("builder-1".into());
+    session.worktree_path = Some(worktree.clone());
+    let vm = app.build_session_vm(session.clone(), Vec::new(), SessionStatus::Idle);
+    assert_eq!(vm.cwd, worktree);
+    assert_eq!(vm.main_cwd, root);
+    assert_eq!(app.check_root(&vm), worktree);
+    let sid = session.id;
+    app.sessions.insert(sid, vm);
+
+    // A Builder's edit marks its worktree check root, never the main workspace root.
+    let file = worktree.join("a.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::TurnFiles(crate::chat::turn_files::TurnChanges {
+            files: vec![crate::chat::turn_files::TurnFile {
+                path: file,
+                added: 1,
+                removed: 0,
+                old: String::new(),
+                new: "fn main() {}\n".into(),
+                old_state: crate::chat::turn_files::FileState::Missing,
+                new_state: crate::chat::turn_files::FileState::Text("fn main() {}\n".into()),
+                committed: false,
+                owner: Default::default(),
+            }],
+            ..Default::default()
+        }),
+    });
+    for _ in 0..100 {
+        if app.check_last_edit_for(&app.sessions[&sid]).is_some() {
+            break;
+        }
+        pump(&mut app);
+    }
+    assert!(app.check_last_edit_for(&app.sessions[&sid]).is_some());
+    assert!(
+        app.workspace_last_edit_for(ws, &root).is_none(),
+        "a Builder's edit must leave the main folder's checks fresh"
+    );
+
+    // Nothing was left to land: the card says landed, and the main folder did not change.
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::WorktreeLanded {
+            session_id: sid,
+            at: OffsetDateTime::now_utc(),
+            files: Vec::new(),
+        },
+    });
+    assert!(app.sessions[&sid].session.worktree_landed_at.is_some());
+    assert!(app.workspace_last_edit_for(ws, &root).is_none());
+
+    // Landing records the edit on the main root, so checks there become out of date.
+    let at = OffsetDateTime::now_utc() + time::Duration::seconds(5);
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::WorktreeLanded {
+            session_id: sid,
+            at,
+            files: vec![xade_runtime::worktree::LandedFile {
+                status: 'A',
+                path: "a.rs".into(),
+            }],
+        },
+    });
+    assert_eq!(app.sessions[&sid].session.worktree_landed_at, Some(at));
+    assert_eq!(
+        app.workspace_last_edit_for(ws, &root)
+            .and_then(|edit| edit.files),
+        Some(at)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn worktree_events_update_the_card_state_and_results() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let sid = SessionId::new();
+    let path = dir.join("worktrees/chat/builder-1");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut vm = crate::chat::composer::test_support::vm(String::new());
+    vm.session.id = sid;
+    vm.session.agent_handle = Some("builder-1".into());
+    vm.session.worktree_path = Some(path.clone());
+    vm.worktree_exists = true;
+    vm.worktree_landing = true;
+    vm.worktree_error = Some("old".into());
+    app.sessions.insert(sid, vm);
+
+    // A kept removal keeps the folder and shows its reason; a removal clears both.
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::WorktreeRemoved {
+            session_id: sid,
+            path: path.clone(),
+            kept: Some("work not landed".into()),
+        },
+    });
+    let vm = &app.sessions[&sid];
+    assert!(
+        vm.worktree_exists
+            && vm.worktree_error.as_deref() == Some("Worktree not removed: work not landed")
+    );
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::WorktreeRemoved {
+            session_id: sid,
+            path: path.clone(),
+            kept: None,
+        },
+    });
+    let vm = &app.sessions[&sid];
+    assert!(!vm.worktree_exists && vm.worktree_error.is_none());
+
+    // Landing answers a pending button and records the main root edit.
+    let at = OffsetDateTime::now_utc();
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::WorktreeLanded {
+            session_id: sid,
+            at,
+            files: vec![xade_runtime::worktree::LandedFile {
+                status: 'A',
+                path: "a.rs".into(),
+            }],
+        },
+    });
+    let vm = &app.sessions[&sid];
+    assert!(!vm.worktree_landing && vm.worktree_exists);
+    assert_eq!(vm.session.worktree_landed_at, Some(at));
+    assert_eq!(
+        app.workspace_last_edit_for(vm.session.workspace_id, &vm.main_cwd)
+            .and_then(|edit| edit.files),
+        Some(at)
+    );
+
+    // A failed user action clears the pending state and keeps the error text under the card.
+    app.sessions.get_mut(&sid).unwrap().worktree_landing = true;
+    app.on_app_event(AppEvent {
+        session_id: Some(sid),
+        kind: AppEventKind::Error(
+            "@builder-1's work conflicts with the main folder in a.rs".into(),
+        ),
+    });
+    let vm = &app.sessions[&sid];
+    assert!(!vm.worktree_landing);
+    assert!(vm
+        .worktree_error
+        .as_deref()
+        .is_some_and(|e| e.contains("conflicts with the main folder in a.rs")));
+
+    // A cleanup result clears the running flag and is recorded for Settings.
+    app.worktrees_cleaning = true;
+    app.on_app_event(AppEvent {
+        session_id: None,
+        kind: AppEventKind::WorktreesCleaned {
+            removed: 0,
+            kept: vec![(path, "work not landed".into())],
+        },
+    });
+    assert!(!app.worktrees_cleaning);
+    assert_eq!(
+        app.worktrees_cleaned,
+        Some((
+            0,
+            vec![(
+                dir.join("worktrees/chat/builder-1"),
+                "work not landed".into()
+            )]
+        ))
     );
     let _ = std::fs::remove_dir_all(dir);
 }

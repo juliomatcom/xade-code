@@ -175,6 +175,12 @@ pub struct Session {
     /// Hidden from default session listings while remaining searchable.
     #[serde(default)]
     pub archived: bool,
+    /// The Builder's worktree working folder, when this member works in its own copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<PathBuf>,
+    /// When this Builder's worktree was last landed into the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_landed_at: Option<OffsetDateTime>,
 }
 
 fn checks_default() -> bool {

@@ -123,7 +123,7 @@ pub(super) fn tab_bar(
     env: &Env,
 ) {
     let tw = &crate::i18n::t().windows;
-    let (ids, lead) = tab_order(vm, members);
+    let (ids, _) = tab_order(vm, members);
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -151,11 +151,6 @@ pub(super) fn tab_bar(
                 widths.push(
                     16.0 + indicator_w
                         + if has_icon { 15.0 + 5.0 } else { 0.0 }
-                        + if lead == Some(sid) {
-                            tab_label_width(ui, icons::STAR) + 5.0
-                        } else {
-                            0.0
-                        }
                         + 5.0
                         + DOTS_WIDTH
                         + tab_label_width(ui, &label),
@@ -220,11 +215,6 @@ pub(super) fn tab_bar(
                             ui.add(
                                 egui::Image::new(&tex).fit_to_exact_size(egui::vec2(15.0, 15.0)),
                             );
-                        }
-                        if lead == Some(sid) {
-                            let tip = crate::i18n::t().agents.teams_role_lead;
-                            ui.label(RichText::new(icons::STAR).color(theme::accent()))
-                                .on_hover_text(tip);
                         }
                         ui.label(label);
                         let size = egui::vec2(DOTS_WIDTH, ui.spacing().interact_size.y);

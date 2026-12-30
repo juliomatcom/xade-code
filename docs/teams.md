@@ -16,17 +16,17 @@ Two teams may share a name. Each team has its own id, so the name is only a labe
 
 ## Use a team
 
-Open the New Multi-Session dialog and pick the team in the **Team:** dropdown. Its members fill the rows, and any roles show read-only in a **Role** column. You can still change the models, names and thinking levels before you start, but not roles or style; edit those in the Teams dialog. The dialog has no style picker: a new chat uses the team's saved style.
+Open the New Multi-Session dialog and pick the team in the **Team:** dropdown. Its members fill the rows. You can still change the models, names, roles, thinking levels and style before you start.
 
 Or click **Start a session** at the bottom right of the Teams dialog: the selected team starts at once in the selected workspace (its name shows on hover).
 
-Starting with changes keeps the link to the team, but does not change the saved team. To save your changes, use **Save session changes to team** in the session's header menu.
+Starting with changes keeps the link to the team, but does not change the saved team. To save your changes, click **Update team** in the dialog, or later use **Save session changes to team** in the session's header menu.
 
 A member whose provider or model is no longer available is kept as saved and marked. **Start** stays off until you replace it.
 
 ## Handles
 
-Each member gets a handle made from its model and its place in the saved order, such as `@opus-1`, `@sonnet-1` or `@opus-2`. The dialogs show each member's handle, and you rename it in the Teams dialog only: click the handle field at the start of a row in the **Members** tab (a boxed field after an `@`, with a pencil while it is blank) and type a name (for example `ada`; blank keeps the generated one, shown in grey). Names use letters, digits, `-` and `_`, up to 24 characters, and a repeated name gets a number. The New Multi-Session dialog shows the saved names but does not edit them. A running team keeps the handles it started with. Use it to address a member in a message (`@opus-1: plan this`), and in instructions (`@opus-1 leads`). Members can also message each other directly with `<broadcast to="@handle">`, so instructions can say who talks to whom; see [Multi-Session](multi-session.md#how-the-models-talk).
+Each member gets a handle made from its model, such as `@opus` or `@sonnet`; a repeated model gets a number in the saved order (`@opus-2`). Teams saved before this naming keep their numbered handles (`@opus-1`). To rename a member, click the handle field at the start of its row, in the Teams dialog or the New Multi-Session dialog, and type a name (for example `ada`; blank keeps the generated one, shown in grey). Names use letters, digits, `-` and `_`, up to 24 characters, and a repeated name gets a number. Renaming a member also updates its `@handle` in the instructions open in the dialog. A running team keeps the handles it started with. Use it to address a member in a message (`@opus: plan this`), and in instructions (`@opus leads`). Members can also message each other directly with `<broadcast to="@handle">`, so instructions can say who talks to whom; see [Multi-Session](multi-session.md#how-the-models-talk).
 
 ## Roles and the Lead
 
@@ -55,6 +55,14 @@ Each saved team can have a style, picked in the **Members** tab below the rows a
 
 A style that needs a Lead but has none shows a **Needs a Lead** line until a member gets the Lead role; **Save** stays available. Otherwise the line under the picker explains the picked style. The style is copied into a chat when it starts, resolved from the saved team and its roles (a Lead-dependent style without a Lead falls back to no style); opening or editing the saved team later does not change an open chat.
 
+## Builder worktrees
+
+When a team has at least one **Builder**, the **Members** tab also shows **Builders use their own copy (git worktree)** below the style strip. It turns on by itself when the team has two or more Builders and turns off when it has fewer; clicking it keeps your choice. It is disabled until a member has the Builder role. **Parallel Builders** starts with it on.
+
+With it on, each Builder works in its own git worktree under `<Xade data folder>/worktrees/<chat>/<handle>` instead of the main folder. Together with the roles, the first prompt tells each Builder its own folder and tells the Lead to land its work. Shared memory always belongs to the main folder, and everyone else works there. Ignored files such as `.env` and `node_modules` are not copied into a worktree, so a Builder installs or builds what it needs in its own copy. If the project is not a git repository, or git cannot make the copies, Xade Code says so and the Builders share the main folder.
+
+Landing copies a Builder's changes into the main folder uncommitted: it never commits and never changes your HEAD, index or branches. A conflicting landing changes nothing in the main folder and puts the latest files with conflict markers in the Builder's worktree, so the Builder can fix them and land again. See [Multi-Session](multi-session.md#work-folders) for landing from the chat and removing worktrees.
+
 ## The Teams dialog
 
 The Teams dialog lists your teams on the left, with **New**, **Copy** and **Delete** buttons. The selected team's name is editable. Three tabs show the selected team:
@@ -72,7 +80,7 @@ Unsaved changes are asked about before you leave.
 - The chips above the editor pick what you edit: **Everyone** for the part all members read, or a member's handle for a block only that member reads, after the part for everyone. In the file, a line that is exactly `[@handle]` starts that member's block (older `[#handle]` files still work), and the text before the first such line is for everyone; a file without one is all for everyone. A `[@handle]` line inside a code block is plain text.
 - A block follows its member: renaming, duplicating or removing a member in **Members** moves, copies or removes its block, and **Save** writes the members and the instructions together. A block whose handle no member has shows in the warning color and is sent to nobody.
 - If the instructions mention a handle that is not in the team, a warning line under the chips lists it and suggests a close match when there is one. It does not block saving.
-- **What the team is told** switches the editor to a read-only preview of what the selected chip sends, built from the current unsaved members, roles, style and instructions: the Lead rule when there is a Lead (using Open discussion wording when that style applies), the roles block with the style line, then the instructions block (and the member's own block). The preview updates as you edit; an orphan shows its warning instead.
+- **What the team is told** switches the editor to a read-only preview of what the selected chip sends, built from the current unsaved members, roles, style and instructions: the Lead rule when there is a Lead (using Open discussion wording when that style applies), the worktree rule and roles block (with `<its own folder>` for a Builder's path) when Builders use their own copy, then the instructions block (and the member's own block). The preview updates as you edit; an orphan shows its warning instead.
 - Generated handles depend on a member's place in the roster, so name a member that has a block of its own.
 - Edits apply only to team sessions started afterwards. Running and resumed sessions are never sent anything new, which keeps provider prompt caches intact.
 - Save with **Save** or Cmd+S (Ctrl+S off macOS). **Open in editor** opens the file in your editor.
@@ -91,9 +99,9 @@ Team memory is part of [Shared Memory](settings.md#shared-memory). It uses the s
 ## Update, copy and rename
 
 - **Edit team** (session header menu) opens the Teams dialog on that team.
-- **Save session changes to team** (session header menu) saves this session's models, names, thinking levels and roles to the team, and the header says **Team saved** for a few seconds. It keeps the saved roles when the session has none of its own, and keeps the team's saved style. It is off (hover says "No changes to save") while the session matches the team; a blank name and the handle it generates count as the same.
+- **Save session changes to team** (session header menu) saves this session's models, names, thinking levels and roles to the team, and the header says **Team saved** for a few seconds. It keeps the saved roles when the session has none of its own, and keeps the team's saved style and Builder worktree setting. It is off (hover says "No changes to save") while the session matches the team; a blank name and the handle it generates count as the same.
 - **Copy as new team** (session header menu) makes a new team from this session's roster, with the team's style, instructions and memory. The session stays linked to the original.
-- **Copy** in the Teams dialog makes a copy of the selected team, style included.
+- **Copy** in the Teams dialog makes a copy of the selected team, style and Builder worktree setting included.
 - Naming and saving a running chat as a team uses the chat's style.
 - To rename a team, edit its name in the Teams dialog.
 

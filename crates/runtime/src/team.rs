@@ -222,6 +222,8 @@ impl TeamStore {
             name: format!("{} copy", original.name),
             members: members_override.unwrap_or(original.members),
             style: original.style,
+            builders_use_worktrees: original.builders_use_worktrees,
+            bare_handles: original.bare_handles,
         };
         validate_team(&team)?;
         let folder = self.teams_dir.join(team_dir_name(&team.name, team.id));
@@ -395,6 +397,8 @@ mod tests {
                 role: String::new(),
             }],
             style: None,
+            builders_use_worktrees: false,
+            bare_handles: true,
         }
     }
 
@@ -402,6 +406,7 @@ mod tests {
         Place {
             workspace_id: WorkspaceId::new(),
             cwd: cwd.to_path_buf(),
+            worktree: None,
             team: Some(TeamRef {
                 id: team.id,
                 name: team.name.clone(),
@@ -498,6 +503,7 @@ mod tests {
         let memory = MemoryStore::new(root.path().join("memory"));
         let mut source_team = team("QA");
         source_team.style = Some(xade_core::TeamStyle::PlanTogetherFirst);
+        source_team.builders_use_worktrees = true;
         let source = store.save(&source_team).unwrap();
         store
             .write_instructions(source.id, "@opus-1 leads", None)
@@ -509,6 +515,7 @@ mod tests {
         assert_eq!(copy.name, "QA copy");
         assert_eq!(copy.members, source.members);
         assert_eq!(copy.style, source.style);
+        assert_eq!(copy.builders_use_worktrees, source.builders_use_worktrees);
         assert_eq!(store.read_instructions(copy.id).unwrap().0, "@opus-1 leads");
         let entries = |team: &SavedTeam| {
             memory

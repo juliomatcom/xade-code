@@ -117,6 +117,13 @@ fn pr_file_reply(prompt: &str) -> String {
 /// A prompt with `CALC[text]` makes the model write `text` to `calc.txt` and say so.
 pub const CALC_PROMPT: &str = "CALC[";
 
+/// A Builder prompt that writes a file into the folder it runs in (its worktree).
+pub const WORKTREE_WRITE_PROMPT: &str = "WRITE_IN_WORKTREE";
+/// The file the worktree Builder writes.
+pub const WORKTREE_WRITE_FILE: &str = "builder.rs";
+/// A Lead prompt answered by landing the first Builder's work.
+pub const WORKTREE_LAND_PROMPT: &str = "LAND_BUILDER_WORK";
+
 /// A prompt with this is answered with a `<broadcast>` to the second teammate only.
 pub const DIRECT_PROMPT: &str = "TRIGGER_DIRECT";
 
@@ -866,6 +873,13 @@ impl AgentProvider for FakeProvider {
                             let _ = std::fs::write(cwd.join("calc.txt"), format!("{value}\n"));
                             Some(value.to_string())
                         });
+                        let worktree_write = text.contains(WORKTREE_WRITE_PROMPT);
+                        if worktree_write {
+                            let _ = std::fs::write(
+                                cwd.join(WORKTREE_WRITE_FILE),
+                                "pub fn from_builder() {}\n",
+                            );
+                        }
                         let reply = if text
                             .contains("You are the settings assistant inside Xade Code")
                         {
@@ -880,6 +894,10 @@ impl AgentProvider for FakeProvider {
                             format!("permission allowed: {allow}")
                         } else if let Some(value) = calc {
                             format!("calc written: {value}")
+                        } else if text.contains(WORKTREE_LAND_PROMPT) {
+                            "<land>@fake-model-2</land>".to_string()
+                        } else if worktree_write {
+                            "Wrote the file in my worktree.".to_string()
                         } else if text.contains(RICH_PROMPT) {
                             for chunk in RICH_CHUNKS {
                                 let _ = ev_tx.send(ProviderEvent::TextDelta(chunk.into()));

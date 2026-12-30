@@ -169,9 +169,10 @@ pub(super) fn team_controls(
                 members,
                 Some(&vm.saved_roster),
                 &vm.multi.roles,
+                vm.saved_bare_handles,
             );
             ui.label(
-                RichText::new(teams::handle_list(&roster))
+                RichText::new(teams::handle_list(&roster, vm.saved_bare_handles))
                     .small()
                     .color(theme::text_muted()),
             );
@@ -184,7 +185,7 @@ pub(super) fn team_controls(
                 ui.close();
             }
             // Saving is for a roster that differs from the team's.
-            let changed = !teams::same_roster(&roster, &vm.saved_roster);
+            let changed = !teams::same_roster(&roster, &vm.saved_roster, vm.saved_bare_handles);
             if ui
                 .add_enabled(changed, egui::Button::new(tw.multi_save_to_team))
                 .on_hover_text(tw.multi_save_to_team_tip)
@@ -196,6 +197,8 @@ pub(super) fn team_controls(
                     name: team.name.clone(),
                     members: roster.clone(),
                     style: vm.saved_style,
+                    builders_use_worktrees: vm.saved_builders_use_worktrees,
+                    bare_handles: vm.saved_bare_handles,
                 }));
                 sent = Some(roster.clone());
                 ui.close();
@@ -261,8 +264,14 @@ pub(super) fn team_controls(
         let team = SavedTeam {
             id: TeamId::new(),
             name: name.trim().to_string(),
-            members: teams::live_roster(&vm.member_ids, members, None, &vm.multi.roles),
+            members: teams::live_roster(&vm.member_ids, members, None, &vm.multi.roles, true),
             style: vm.multi.style,
+            builders_use_worktrees: vm.member_ids.iter().any(|id| {
+                members
+                    .get(id)
+                    .is_some_and(|m| m.session.worktree_path.is_some())
+            }),
+            bare_handles: true,
         };
         let team_id = team.id;
         let _ = env.cmd_tx.send(ManagerCmd::SaveTeam(team));

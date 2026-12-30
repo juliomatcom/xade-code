@@ -4,7 +4,7 @@ use super::*;
 use xade_core::{ProviderId, TeamStyle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Template {
+pub(crate) enum Template {
     LeadBuilder,
     LeadReviewerBuilder,
     ParallelBuilders,
@@ -13,7 +13,7 @@ pub(super) enum Template {
 }
 
 impl Template {
-    pub(super) const ALL: [Template; 5] = [
+    pub(crate) const ALL: [Template; 5] = [
         Template::LeadBuilder,
         Template::LeadReviewerBuilder,
         Template::ParallelBuilders,
@@ -22,7 +22,7 @@ impl Template {
     ];
 
     /// The template's roles, in member order; a blank role is a member with no role.
-    pub(super) fn roles(self) -> &'static [&'static str] {
+    pub(crate) fn roles(self) -> &'static [&'static str] {
         match self {
             Template::LeadBuilder => &["Lead", "Builder"],
             Template::LeadReviewerBuilder => &["Lead", "Reviewer", "Builder"],
@@ -32,7 +32,7 @@ impl Template {
         }
     }
 
-    pub(super) fn style(self) -> Option<TeamStyle> {
+    pub(crate) fn style(self) -> Option<TeamStyle> {
         match self {
             Template::LeadBuilder | Template::ParallelBuilders => Some(TeamStyle::LeadDirects),
             Template::LeadReviewerBuilder => Some(TeamStyle::PlanTogetherFirst),
@@ -41,7 +41,12 @@ impl Template {
         }
     }
 
-    pub(super) fn name(self, t: &crate::i18n::agents::Strings) -> &'static str {
+    /// The template's initial Builder-worktree choice.
+    pub(crate) fn builders_use_worktrees(self) -> bool {
+        self == Template::ParallelBuilders
+    }
+
+    pub(crate) fn name(self, t: &crate::i18n::agents::Strings) -> &'static str {
         match self {
             Template::LeadBuilder => t.teams_template_lead_builder,
             Template::LeadReviewerBuilder => t.teams_template_lead_reviewer_builder,
@@ -89,6 +94,8 @@ pub(super) fn draft(template: Template, name: &str, choices: &[(ProviderId, Stri
         name: name.to_string(),
         members,
         style: template.style(),
+        builders_use_worktrees: template.builders_use_worktrees(),
+        bare_handles: true,
     }
 }
 
@@ -107,7 +114,11 @@ fn template_flow(template: Template) -> flow::Flow {
             (label, raw)
         })
         .collect();
-    flow::flow(&members, template.style())
+    flow::flow_with_worktrees(
+        &members,
+        template.style(),
+        template.builders_use_worktrees(),
+    )
 }
 
 fn card(ui: &mut egui::Ui, template: Template, width: f32, height: f32, actions: &mut Vec<Action>) {
@@ -157,7 +168,7 @@ fn card(ui: &mut egui::Ui, template: Template, width: f32, height: f32, actions:
                     .max_rect(picture)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            flow::draw(&mut child, picture.size(), &f);
+            flow::draw(&mut child, picture.size(), &f, flow::Metrics::THUMBNAIL);
         }
         let name_pos = egui::pos2(rect.left() + pad, picture.bottom() + 8.0);
         let name_font = egui::TextStyle::Button.resolve(ui.style());
@@ -231,6 +242,10 @@ mod tests {
                 let team = draft(template, name, &choices);
                 assert_eq!(team.name, name);
                 assert_eq!(team.style, template.style());
+                assert_eq!(
+                    team.builders_use_worktrees,
+                    template == Template::ParallelBuilders
+                );
                 assert_eq!(team.members.len(), template.roles().len());
                 for (i, member) in team.members.iter().enumerate() {
                     assert_eq!(member.provider_id, choices[i % count].0);

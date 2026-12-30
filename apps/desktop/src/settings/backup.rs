@@ -815,6 +815,8 @@ mod tests {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         }
     }
 
@@ -877,6 +879,8 @@ mod tests {
                     archived: false,
                     roles: Vec::new(),
                     style: None,
+
+                    inline_instructions: None,
                 },
                 members: vec![m],
             })

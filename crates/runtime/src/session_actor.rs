@@ -23,8 +23,8 @@ use crate::git;
 use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    format_broadcast_prompt, MemberSignal, MemberSnapshot, PendingBroadcast, PendingUserMsg,
-    WaveSnapshot,
+    format_broadcast_prompt, LandRequest, MemberSignal, MemberSnapshot, PendingBroadcast,
+    PendingUserMsg, WaveSnapshot,
 };
 use crate::review::{
     call_paths, edit_call_paths, guest_message, guest_review_context, GuestReview,
@@ -128,6 +128,13 @@ struct SentPrompt {
     sent: String,
 }
 
+#[derive(Default)]
+struct LandTurn {
+    had: bool,
+    waking: bool,
+    allowed: bool,
+}
+
 /// Where a team member turn's starting snapshot came from (or why it has none).
 enum TurnBase {
     /// Inside a git repo; the snapshot is `None` when its 300ms cap timed out or git failed.
@@ -138,7 +145,12 @@ enum TurnBase {
 
 pub(crate) struct Actor {
     session: Session,
+    /// Where the provider works: the Builder's worktree folder or the main folder.
     cwd: PathBuf,
+    /// The main workspace folder, used for Shared Memory only.
+    main_cwd: PathBuf,
+    /// The root of the Builder's worktree, which holds `cwd`.
+    worktree_root: Option<PathBuf>,
     /// The repo root around `cwd`, once a turn has started.
     repo: Option<PathBuf>,
     provider: Arc<dyn AgentProvider>,
@@ -270,9 +282,11 @@ pub(crate) struct Actor {
 }
 
 impl Actor {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         session: Session,
         cwd: PathBuf,
+        main_cwd: PathBuf,
         provider: Arc<dyn AgentProvider>,
         writer: WriterHandle,
         out: UnboundedSender<AppEvent>,
@@ -288,6 +302,8 @@ impl Actor {
         Self {
             session,
             cwd,
+            main_cwd,
+            worktree_root: None,
             repo: None,
             provider,
             meter,
@@ -446,6 +462,12 @@ impl Actor {
         self
     }
 
+    /// The Builder's worktree, brought up to date before each turn.
+    pub(crate) fn with_worktree_root(mut self, root: Option<PathBuf>) -> Self {
+        self.worktree_root = root;
+        self
+    }
+
     /// The saved team of a multi-session member, and where teams are kept.
     pub(crate) fn with_saved_team(
         mut self,
@@ -517,7 +539,8 @@ impl Actor {
     fn place(&self) -> Place {
         Place {
             workspace_id: self.session.workspace_id,
-            cwd: self.cwd.clone(),
+            cwd: self.main_cwd.clone(),
+            worktree: self.session.worktree_path.clone(),
             team: self.saved_team.clone(),
         }
     }
@@ -764,13 +787,16 @@ impl Actor {
                 }
                 if self.session.multi_session_id.is_some()
                     && matches!(self.status, SessionStatus::Idle)
+                    && !self
+                        .start_team_turn(snapshot, Duration::from_millis(300))
+                        .await
                 {
-                    self.start_team_turn(snapshot).await;
+                    return false;
                 }
                 self.dispatch_user_send(text, delivery, context, None).await;
             }
             ActorCmd::SendBroadcast {
-                batch,
+                mut batch,
                 status_summary,
                 dispatch_seq,
                 epoch,
@@ -828,7 +854,29 @@ impl Actor {
                 }
                 self.ttft_start = Some(tokio::time::Instant::now());
                 self.emit(AppEventKind::Ttft(TtftEvent::Started));
-                self.start_team_turn(snapshot).await;
+                let land_note = batch.iter().any(|b| !b.land.is_empty());
+                let wait = Duration::from_millis(if land_note { 5000 } else { 300 });
+                if !self.start_team_turn(snapshot, wait).await {
+                    if self.ttft_start.take().is_some() {
+                        self.emit(AppEventKind::Ttft(TtftEvent::Cancelled));
+                    }
+                    return false;
+                }
+                // Teammates' messages in the same batch still reach the Lead.
+                let only_land = batch.iter().all(|b| !b.land.is_empty());
+                let land = self.process_land_requests(&mut batch).await;
+                if land.had {
+                    let suppress = only_land && !land.waking && !land.allowed;
+                    if suppress {
+                        self.clear_team_turn();
+                        if self.ttft_start.take().is_some() {
+                            self.emit(AppEventKind::Ttft(TtftEvent::Cancelled));
+                        }
+                        self.set_status(SessionStatus::Idle);
+                        return true;
+                    }
+                    self.send_land_answered(land.waking);
+                }
                 let (sender_handle, display_text, prompt_text) = format_broadcast_prompt(
                     &batch,
                     &status_summary,
@@ -1143,14 +1191,151 @@ impl Actor {
         self.turn_edit_calls.clear();
     }
 
+    /// Processes any `<land>` note in `batch`: lands each Builder in order and replaces the note's
+    /// text with the results. `waking` is true for Landed/Conflict; `allowed` is the guard value.
+    async fn process_land_requests(&mut self, batch: &mut [PendingBroadcast]) -> LandTurn {
+        let mut out = LandTurn::default();
+        for b in batch.iter_mut() {
+            if b.land.is_empty() {
+                continue;
+            }
+            out.had = true;
+            if b.land_allowed {
+                out.allowed = true;
+            }
+            let requests = std::mem::take(&mut b.land);
+            let mut lines = Vec::new();
+            for req in requests {
+                match req {
+                    LandRequest::Busy { handle } => {
+                        lines.push(crate::multi::land_busy_text(&handle));
+                    }
+                    LandRequest::NoWorktree { name } => {
+                        lines.push(crate::multi::land_no_worktree_text(&name));
+                    }
+                    LandRequest::Land {
+                        session_id,
+                        handle,
+                        root,
+                        hold: _hold,
+                    } => {
+                        let (waking, text) = self.land_one(session_id, &handle, &root).await;
+                        out.waking |= waking;
+                        lines.push(text);
+                    }
+                }
+            }
+            b.content = lines.join("\n");
+        }
+        out
+    }
+
+    async fn land_one(
+        &mut self,
+        session_id: SessionId,
+        handle: &str,
+        root: &std::path::Path,
+    ) -> (bool, String) {
+        let started = SystemTime::now();
+        let result = crate::worktree::land(&self.main_cwd, root).await;
+        match result {
+            Ok(crate::worktree::Land::Landed { files }) => {
+                let main_root =
+                    crate::git::repo_root(&self.main_cwd).unwrap_or_else(|| self.main_cwd.clone());
+                let paths: Vec<PathBuf> = files.iter().map(|f| main_root.join(&f.path)).collect();
+                let call_id = format!("land-{}", Uuid::new_v4());
+                ledger().begin_call(self.session.id, &main_root, &call_id, paths, None, started);
+                ledger().end_call(self.session.id, &call_id, true, SystemTime::now());
+                self.mark_landed(session_id, files.clone()).await;
+                (true, crate::multi::land_landed_text(handle, &files))
+            }
+            Ok(crate::worktree::Land::Nothing) => {
+                self.mark_landed(session_id, Vec::new()).await;
+                (false, crate::multi::land_nothing_text(handle))
+            }
+            Ok(crate::worktree::Land::Conflict { files }) => {
+                (true, crate::multi::land_conflict_text(handle, &files))
+            }
+            Ok(crate::worktree::Land::MainChanged) => (
+                false,
+                "The main folder changed while landing. Land again.".to_string(),
+            ),
+            Err(e) => (false, crate::multi::land_error_text(handle, &e.to_string())),
+        }
+    }
+
+    /// Everything the Builder has is in the main folder now: stores it and tells the UI.
+    async fn mark_landed(&self, session_id: SessionId, files: Vec<crate::worktree::LandedFile>) {
+        let at = OffsetDateTime::now_utc();
+        self.write(WriteOp::SetWorktreeLandedAt {
+            session_id,
+            at: Some(at),
+        });
+        crate::flush(&self.writer).await;
+        let _ = self.out.send(AppEvent {
+            session_id: Some(session_id),
+            kind: AppEventKind::WorktreeLanded {
+                session_id,
+                at,
+                files,
+            },
+        });
+    }
+
+    fn send_land_answered(&self, waking: bool) {
+        if let (Some((tx, generation)), Some(multi_id)) =
+            (&self.team, self.session.multi_session_id)
+        {
+            let _ = tx.send(MemberSignal::LandAnswered {
+                multi_id,
+                generation: *generation,
+                waking,
+            });
+        }
+    }
+
+    /// Makes sure a Builder's worktree folder exists, recreating it at the same path when it is
+    /// one of this app's own worktrees. A missing folder outside our data folder fails.
+    async fn ensure_worktree_ready(&self) -> Result<(), String> {
+        let Some(working) = self.session.worktree_path.as_deref() else {
+            return Ok(());
+        };
+        crate::manager::ensure_worktree(&self.main_cwd, working, self.worktree_root.as_deref())
+            .await
+    }
+
     /// Starts a team member's turn from the shared wave snapshot (the first actor populates it
     /// before its prompt goes out; the snapshot wait is capped at 300ms inside the cell so a
-    /// late snapshot is never taken).
-    async fn start_team_turn(&mut self, snapshot: WaveSnapshot) {
+    /// late snapshot is never taken). Returns false, with the member in Error, when its worktree
+    /// cannot be recreated.
+    async fn start_team_turn(&mut self, snapshot: WaveSnapshot, wait: Duration) -> bool {
+        if self.session.worktree_path.is_some() {
+            if !self
+                .session
+                .worktree_path
+                .as_deref()
+                .is_some_and(|p| p.is_dir())
+            {
+                if let Err(reason) = self.ensure_worktree_ready().await {
+                    self.set_status(SessionStatus::Error(format!(
+                        "Could not recreate the Builder's worktree: {reason}"
+                    )));
+                    return false;
+                }
+            } else if let Some(root) = self.worktree_root.clone() {
+                if let Err(e) = crate::worktree::refresh(&self.main_cwd, &root).await {
+                    tracing::warn!(
+                        error = %e,
+                        session_id = ?self.session.id,
+                        "worktree refresh failed; using it as it is"
+                    );
+                }
+            }
+        }
         let cwd = self.cwd.clone();
         let base = snapshot
             .get_or_init(|| async move {
-                timeout(Duration::from_millis(300), turn_files::snapshot(&cwd))
+                timeout(wait, turn_files::snapshot(&cwd))
                     .await
                     .ok()
                     .flatten()
@@ -1173,6 +1358,7 @@ impl Actor {
         self.turn_used_bash = false;
         self.turn_edits.clear();
         self.turn_edit_calls.clear();
+        true
     }
 
     /// Runs at a team member's turn end, before `Status(Idle)`: records working-tree changes for
@@ -1210,7 +1396,11 @@ impl Actor {
                                     )
                                 })
                                 .collect();
-                            turn_files::format_change_digest(&handle, &entries)
+                            if self.session.worktree_path.is_some() {
+                                turn_files::format_worktree_change_digest(&handle, &entries)
+                            } else {
+                                turn_files::format_change_digest(&handle, &entries)
+                            }
                         } else {
                             None
                         };
@@ -1301,6 +1491,12 @@ impl Actor {
     /// Respawns the fresh process with the current top instructions after a first-prompt
     /// gather changed them through the channel.
     async fn respawn_with_instructions(&mut self) {
+        if let Err(reason) = self.ensure_worktree_ready().await {
+            let message = format!("Could not recreate the Builder's worktree: {reason}");
+            self.set_status(SessionStatus::Error(message.clone()));
+            self.emit(AppEventKind::Error(message));
+            return;
+        }
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let instructions = self.spawn_instructions();
@@ -1782,7 +1978,7 @@ impl Actor {
                         "provider exited before any output; retrying without top instructions in the channel"
                     );
                     self.skip_instruction_channel = true;
-                    if self.respawn_after_exit().is_ok() {
+                    if self.respawn_after_exit().await.is_ok() {
                         self.resend_pending_prompts();
                         return true;
                     }
@@ -1949,6 +2145,12 @@ impl Actor {
         if self.status != SessionStatus::Idle || !pending || self.background > 0 {
             return true;
         }
+        if let Err(reason) = self.ensure_worktree_ready().await {
+            self.set_status(SessionStatus::Error(format!(
+                "Could not recreate the Builder's worktree: {reason}"
+            )));
+            return false;
+        }
         // The new child takes the Auto mode the session has now.
         self.pending_auto = false;
         let model_id = self
@@ -2042,7 +2244,10 @@ impl Actor {
 
     /// Starts one replacement process on the session's current conversation after a child died
     /// before any output.
-    fn respawn_after_exit(&mut self) -> Result<(), String> {
+    async fn respawn_after_exit(&mut self) -> Result<(), String> {
+        self.ensure_worktree_ready()
+            .await
+            .map_err(|reason| format!("Could not recreate the Builder's worktree: {reason}"))?;
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let cfg = SpawnConfig {
@@ -2099,7 +2304,7 @@ impl Actor {
     async fn restart_conversation(&mut self) -> Result<(), String> {
         let gone = self.session.provider_session_id.take();
         self.skip_instruction_channel = false;
-        if let Err(e) = self.respawn_after_exit() {
+        if let Err(e) = self.respawn_after_exit().await {
             self.session.provider_session_id = gone;
             return Err(e);
         }
@@ -2283,6 +2488,8 @@ mod tests {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         };
         let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -2294,6 +2501,7 @@ mod tests {
         };
         let mut actor = Actor::new(
             session,
+            dir.clone(),
             dir.clone(),
             Arc::new(DummyProvider),
             writer.clone(),
@@ -2382,6 +2590,8 @@ mod tests {
             requested: Vec::new(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2454,6 +2664,8 @@ mod tests {
             requested: Vec::new(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2508,6 +2720,8 @@ mod tests {
             requested: Vec::new(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         actor
             .on_cmd(ActorCmd::SendBroadcast {
@@ -2670,11 +2884,14 @@ mod tests {
             agent_handle: None,
             schedule_status: None,
             archived: false,
+            worktree_path: None,
+            worktree_landed_at: None,
         };
         let provider = Arc::new(FakeProvider::new());
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let actor = Actor::new(
             session,
+            dir.clone(),
             dir.clone(),
             provider.clone(),
             writer,
@@ -3828,6 +4045,8 @@ mod tests {
             requested: Vec::new(),
             digest: None,
             notice: false,
+            land: Vec::new(),
+            land_allowed: true,
         }];
         let snapshot = crate::multi::wave_snapshot();
         snapshot.set(None).unwrap();

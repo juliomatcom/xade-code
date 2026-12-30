@@ -1059,13 +1059,12 @@ impl App {
         }) else {
             return;
         };
-        let (cwd, workspace_id) = {
+        let root = {
             let Some(vm) = self.sessions.get(&session) else {
                 return;
             };
-            (vm.cwd.clone(), vm.session.workspace_id)
+            super::check_root(&self.home.workspaces, vm)
         };
-        let root = super::workspace_root_for(&self.home.workspaces, workspace_id, &cwd);
         if report.take_prints
             && (matches!(report.before, Err(PrintError::TimedOut))
                 || matches!(report.after, Err(PrintError::TimedOut)))

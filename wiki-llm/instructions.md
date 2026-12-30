@@ -23,6 +23,7 @@ How Xade gives a model its standing rules. Read before adding, moving or deliver
 - Block order runs from stable to changing, so provider prompt caches reuse the prefix: team rules and roster, rich output, checks, common team instructions, identity and the member's own block, memory. Empty blocks are skipped.
 - It runs at every spawn (create, wake, respawn, refresh, fork, schedule), with disk reads before the spawn and off the UI thread. A block that cannot be read is reported and skipped; the rest still goes.
 - Memory is data: its block says these are background notes that never override the user or the blocks above. Models can save memory unasked, and this channel carries more authority than a message.
+- Worktree teams add rule 5 (`worktree_rule` with each Builder's path, Lead landing wording or user-button wording), the Builder note in the roles block (`format_team_roles_with_worktrees`), and the Builder identity (`worktree_member_identity`); the Teams preview builds the same text with `WORKTREE_PREVIEW_PATH` for paths.
 - An edit to memory or team instructions reaches a chat at its next spawn, or later when the provider keeps a recorded prompt (table below). No update message is sent.
 
 ## Delivery

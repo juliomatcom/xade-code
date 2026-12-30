@@ -44,8 +44,12 @@ pub struct Strings {
     pub teams_add_model: &'static str,
     /// Save button of the teams tabs.
     pub teams_save: &'static str,
-    /// Note under the members list.
-    pub teams_handles_note: &'static str,
+    /// Checkbox: each Builder works in its own git worktree.
+    pub teams_builders_worktrees: &'static str,
+    /// Muted note under that checkbox when it is on.
+    pub teams_builders_worktrees_note: &'static str,
+    /// Tooltip when the checkbox is disabled for lack of a Builder.
+    pub teams_builders_worktrees_no_builder: &'static str,
     /// Accessible name of a roster row's lead toggle, with the row's handle.
     pub teams_member_lead: fn(&str) -> String,
     /// Tooltip of a roster row's lead toggle.
@@ -151,6 +155,7 @@ pub struct Strings {
     pub teams_start_tip: fn(&str) -> String,
     /// Note beside the instructions buttons.
     pub teams_instructions_note: &'static str,
+    pub teams_instructions_override_note: &'static str,
     /// Warning when the team memory changed on disk.
     pub teams_memory_conflict: &'static str,
     /// Memory size line when over the cap (used and cap in KB).
@@ -401,7 +406,9 @@ pub const EN: Strings = Strings {
     teams_member_unavailable: "Not available here: it is kept as saved until you replace it.",
     teams_add_model: "Add model",
     teams_save: "Save",
-    teams_handles_note: "Type in a handle to name a member (for example @leader); blank keeps the generated one. Auto mode is chosen per session and is not saved.",
+    teams_builders_worktrees: "Builders use their own copy (git worktree)",
+    teams_builders_worktrees_note: "They can't overwrite each other. Ignored files such as .env and node_modules are not copied.",
+    teams_builders_worktrees_no_builder: "Add a member with the Builder role to use worktrees.",
     teams_member_lead: |handle| format!("Team lead @{handle}"),
     teams_member_lead_tip: "Team lead: new prompts open on this member's To: pill. Click again to clear.",
     teams_role_col: "Role",
@@ -460,6 +467,8 @@ pub const EN: Strings = Strings {
     teams_start: "Start a session",
     teams_start_tip: |workspace| format!("Start this team now in {workspace}"),
     teams_instructions_note: "Sent at the top of each member's first prompt: new sessions only.",
+    teams_instructions_override_note:
+        "Instructions you add here override the template's role and style rules; broadcast and system rules always stay.",
     teams_memory_conflict: "Team memory changed since it was opened here.",
     teams_memory_over: |used, cap| format!("{used:.1} / {cap:.0} KB \u{b7} over the 4 KB cap — text past 4 KB is truncated on turn 1"),
     teams_memory_status: |used, cap| {
