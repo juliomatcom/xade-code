@@ -26,7 +26,7 @@ use crate::workspace::file_tree::{self, TreeAction};
 use crate::workspace::WindowKind;
 
 mod cards;
-mod quota;
+pub(crate) mod quota;
 mod sidebar;
 #[cfg(test)]
 mod tests;
@@ -34,6 +34,7 @@ mod top_bar;
 
 pub use cards::*;
 pub(crate) use quota::providers_at_work;
+#[cfg(test)]
 use quota::*;
 pub use sidebar::*;
 pub use top_bar::*;

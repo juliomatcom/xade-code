@@ -511,7 +511,7 @@ pub const EN: Strings = Strings {
     sm_background_desc: "A picture behind chats and other windows, dimmed so text stays readable. Files and diffs stay plain. Configure with AI can find or draw one.",
     sm_background_hint: "File or web address",
     sm_effect: "Effect",
-    sm_effect_desc: "What the theme draws behind the text of the whole app, the quota charts, tabs, chats, the message box, the sidebar and its sessions: builtin:blood, builtin:circuit, builtin:embers, builtin:stars or a shader file of your own. Configure with AI can write or change one for you. Empty for none.",
+    sm_effect_desc: "What the theme draws behind the text of the whole app, the switch in the top bar, tabs, chats, the message box, the sidebar and its sessions: builtin:blood, builtin:circuit, builtin:embers, builtin:stars or a shader file of your own. Configure with AI can write or change one for you. Empty for none.",
     sm_effect_hint: "builtin:embers or a .wgsl file",
     sm_containers: "Message containers",
     sm_containers_desc: "The boxes behind the messages of a chat. Without them only the text shows, with yours on the right in a color of its own, and a moving background is dimmed softly around it. Off by default.",

@@ -210,7 +210,7 @@ struct Engine {
     fade: f32,
     /// The app's bottom bar, drawn before the surfaces and outside them.
     status_bar: Option<Surface>,
-    /// The quota charts in the top bar with the number each has, and those of the last frame,
+    /// The places in the top bar that `mark_quota` named, with the number each has, and those of the last frame,
     /// whose clocks go on in this one.
     charts: Vec<(u8, Surface)>,
     ticking: Vec<u8>,
@@ -617,7 +617,8 @@ pub fn mark(ui: &egui::Ui, kind: Kind, rect: Rect, radius: u8, active: bool) {
     });
 }
 
-/// Tells the effect where the quota chart `number` is. Each chart is a surface of its own to draw
+/// Tells the effect where `number` of the places in the top bar is that things fall from. An effect
+/// calls it `quota`: the quota charts were there before they moved to the bottom bar. Each chart is a surface of its own to draw
 /// on, with its own clock; the number is what that clock belongs to.
 pub fn mark_quota(ui: &egui::Ui, number: u8, rect: Rect, radius: u8) {
     ENGINE.with_borrow_mut(|e| {

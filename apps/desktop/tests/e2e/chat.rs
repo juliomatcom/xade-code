@@ -25,6 +25,26 @@ fn a_prompt_is_sent_and_the_reply_comes_back() {
     );
 }
 
+/// What a provider reports of its quota shows beside its mark in the bottom bar.
+#[test]
+fn the_quota_a_turn_reports_shows_in_the_bottom_bar() {
+    use egui::accesskit::Role;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    let shown = |ui: &egui_kittest::Harness<'static, xade::App>| {
+        ui.query_by_role_and_label(Role::Button, "Provider status: Fake 40%")
+            .map(|n| n.rect())
+    };
+    assert!(shown(&x.ui).is_none());
+    x.write(crate::fake_provider::QUOTA_PROMPT);
+    x.press(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the quota in the bar", |ui| shown(ui).is_some());
+    let at = shown(&x.ui).expect("just seen");
+    assert!(
+        at.top() > 760.0 && at.left() > 640.0,
+        "bottom right: {at:?}"
+    );
+}
+
 /// One button under the chat box holds the model and how hard it thinks: picking another model
 /// leaves the popup open for its thinking level, and the next prompt runs with both.
 #[test]

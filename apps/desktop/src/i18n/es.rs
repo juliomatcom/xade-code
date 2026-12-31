@@ -872,7 +872,6 @@ pub const ES: Strings = Strings {
         guide_step_install: "Instalar",
         guide_step_sign_in: "Iniciar sesión",
         guide_copy: "Copiar",
-        quota_no_data_yet: "Todavía no hay datos de uso.",
         quota_five_hour: "Sesión de 5 h",
         quota_weekly: "Semanal",
         quota_used: |label, pct| format!("{label}: {pct:.0}% usado"),
