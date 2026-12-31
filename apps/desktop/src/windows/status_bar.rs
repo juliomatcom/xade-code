@@ -11,6 +11,9 @@ use crate::app::App;
 use crate::settings::{background, keymap, theme, update};
 use crate::ui::controls;
 
+mod usage;
+use usage::Detail;
+
 /// Side of the GitHub mark at the right edge.
 const GITHUB_SIZE: f32 = 18.0;
 
@@ -20,9 +23,6 @@ const FPS_SLOT_WIDTH: f32 = 64.0;
 const CHIP_PAD_X: f32 = 8.0;
 const CHIP_GAP: f32 = 6.0;
 const DOT_GAP: f32 = 5.0;
-const PROVIDER_ICON: f32 = 14.0;
-const PROVIDER_NAME_GAP: f32 = 6.0;
-const PROVIDER_GAP: f32 = 12.0;
 const RIGHT_GAP: f32 = 8.0;
 const LEFT_GAP: f32 = 8.0;
 const CLUSTER_GAP: f32 = 12.0;
@@ -167,19 +167,8 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
         format!("{first} \u{2026}")
     });
     let warning = app.warning_text().map(str::to_string);
-    let providers = provider_views(app);
+    let providers = usage::views(app);
     let dot_w = dot_width(ui);
-    let provider_name_gaps: f32 = providers
-        .iter()
-        .map(|p| PROVIDER_NAME_GAP + small_width(ui, &p.name))
-        .sum();
-    let provider_group_width = if providers.is_empty() {
-        0.0
-    } else {
-        providers.len() as f32 * PROVIDER_ICON
-            + PROVIDER_GAP * (providers.len() - 1) as f32
-            + provider_name_gaps
-    };
     let update = app
         .update_status
         .as_ref()
@@ -231,19 +220,19 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
         right_width += RIGHT_GAP + update_width;
     }
     if !providers.is_empty() {
-        right_width += RIGHT_GAP + provider_group_width;
+        right_width += RIGHT_GAP;
     }
 
-    // Narrow widths give way in order: provider names go first (icons and dots stay), then the
-    // change text truncates.
-    let mut excess = (left_width + CLUSTER_GAP + right_width - width).max(0.0);
-    let mut show_provider_names = true;
-    let mut provider_group_width = provider_group_width;
-    if excess > 0.5 && !providers.is_empty() {
-        show_provider_names = false;
-        provider_group_width = (provider_group_width - provider_name_gaps).max(0.0);
-        excess = (excess - provider_name_gaps).max(0.0);
-    }
+    // Narrow widths give way in order: the times until a reset go first, then the quota bars
+    // (icons and dots stay), then the change text truncates.
+    let room = width - left_width - CLUSTER_GAP - right_width;
+    let widths = [Detail::Reset, Detail::Used, Detail::Mark]
+        .map(|detail| (detail, usage::width(ui, &providers, detail)));
+    let (detail, providers_width) = widths
+        .into_iter()
+        .find(|(_, w)| *w <= room + 0.5)
+        .unwrap_or(widths[2]);
+    let mut excess = (providers_width - room).max(0.0);
     let mut change_cap = None;
     if excess > 0.5 && change_text_width > 0.0 {
         let budget = (change_text_width - excess).max(0.0);
@@ -310,11 +299,10 @@ pub fn show(app: &App, ui: &mut egui::Ui) -> Click {
                         ui.add_space(RIGHT_GAP);
                         let row_h = ui.spacing().interact_size.y;
                         ui.allocate_ui_with_layout(
-                            egui::vec2(provider_group_width, row_h),
+                            egui::vec2(providers_width, row_h),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                if providers_with(ui, &providers, show_provider_names) {
+                                if usage::show(ui, &providers, detail) {
                                     clicked = Click::Status;
                                 }
                             },
@@ -362,47 +350,6 @@ fn update_badge(ui: &mut egui::Ui, version: &str, restart: bool) -> bool {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text((t.bar_update_tip)(version))
         .clicked()
-}
-
-/// One available provider in the status bar: its visible display name, its hover tooltip
-/// (which alone may carry the account label), and its health dot color.
-struct ProviderView {
-    id: xade_core::ProviderId,
-    name: String,
-    tip: String,
-    health: egui::Color32,
-}
-
-fn provider_health(app: &App, id: xade_core::ProviderId) -> egui::Color32 {
-    if app.home.pending.contains(&id) {
-        return theme::indicator_warn();
-    }
-    match app.home.preflight.get(&id) {
-        Some(Err(xade_core::ProviderError::NotLoggedIn)) => theme::indicator_warn(),
-        Some(Err(_)) => theme::indicator_danger(),
-        _ => theme::indicator_ok(),
-    }
-}
-
-fn provider_views(app: &App) -> Vec<ProviderView> {
-    let t = &crate::i18n::t().windows;
-    app.providers
-        .iter()
-        .filter(|p| app.available(p.id()))
-        .map(|p| {
-            let name = p.display_name().to_string();
-            let tip = match p.account_label() {
-                Some(label) => format!("{}\n{} ({label})", t.bar_provider_status, name),
-                None => t.bar_provider_status.to_string(),
-            };
-            ProviderView {
-                id: p.id(),
-                name,
-                tip,
-                health: provider_health(app, p.id()),
-            }
-        })
-        .collect()
 }
 
 fn dot_font(ui: &egui::Ui) -> egui::FontId {
@@ -685,79 +632,6 @@ fn repo_chip(ui: &mut egui::Ui, view: &RepoView, change_cap: Option<f32>) -> boo
     resp.is_some_and(|r| r.clicked())
 }
 
-/// Monochrome provider icon + display name, with a health dot on the icon's corner.
-fn providers_with(ui: &mut egui::Ui, views: &[ProviderView], show_names: bool) -> bool {
-    if views.is_empty() {
-        return false;
-    }
-    let row_h = ui.spacing().interact_size.y;
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    let mut clicked = false;
-    ui.spacing_mut().item_spacing.x = 0.0;
-    for (i, view) in views.iter().enumerate() {
-        if i > 0 {
-            ui.add_space(PROVIDER_GAP);
-        }
-        let name_w = if show_names {
-            small_width(ui, &view.name)
-        } else {
-            0.0
-        };
-        let width = PROVIDER_ICON
-            + if show_names {
-                PROVIDER_NAME_GAP + name_w
-            } else {
-                0.0
-            };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, row_h), egui::Sense::click());
-        let color = if resp.hovered() {
-            theme::text()
-        } else {
-            theme::text_muted()
-        };
-        if ui.is_rect_visible(rect) {
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + PROVIDER_ICON / 2.0, rect.center().y),
-                egui::Vec2::splat(PROVIDER_ICON),
-            );
-            let painter = ui.painter();
-            if let Some(tex) = crate::chat::conversation::company_symbol_mono(ui.ctx(), view.id) {
-                painter.image(
-                    tex.id(),
-                    icon_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    color,
-                );
-            }
-            let corner = icon_rect.right_bottom();
-            painter.circle_filled(corner, 3.0, theme::bg_status());
-            painter.circle_filled(corner, 2.5, view.health);
-            if show_names {
-                let galley = painter.layout_no_wrap(view.name.clone(), font.clone(), color);
-                let pos = egui::pos2(
-                    icon_rect.right() + PROVIDER_NAME_GAP,
-                    rect.center().y - galley.size().y / 2.0,
-                );
-                painter.galley(pos, galley, color);
-            }
-        }
-        if resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(view.tip.clone())
-            .clicked()
-        {
-            clicked = true;
-        }
-    }
-    clicked
-}
-
-#[cfg(test)]
-fn providers(app: &App, ui: &mut egui::Ui) -> bool {
-    let views = provider_views(app);
-    providers_with(ui, &views, true)
-}
-
 /// A provider that reports a fixed account label, for tests.
 #[cfg(test)]
 pub(crate) struct LabelledProvider(pub &'static str);
@@ -850,6 +724,7 @@ mod tests {
             app.providers = vec![std::sync::Arc::new(LabelledProvider(
                 "a-long-account-label",
             ))];
+            app.quota = vec![(xade_core::ProviderId::Claude, session_quota())];
         }
         if let Some(w) = warning {
             app.warn(w);
@@ -1015,29 +890,36 @@ mod tests {
         assert!(w <= FPS_SLOT_WIDTH, "{w} > {FPS_SLOT_WIDTH}");
     }
 
-    #[test]
-    fn the_provider_icon_and_name_sit_in_the_right_cluster() {
-        let w = crate::MIN_WINDOW_SIZE[0];
-        let texts = bar_with("# branch.oid x\n# branch.head main\n", "w", w, None, true);
-        let (_, name) = texts
-            .iter()
-            .find(|(t, _)| t == "Claude")
-            .expect("provider name drawn");
-        assert!(name.min.x > w / 2.0, "{name:?}");
-        assert!(name.max.x <= w - 12.0, "{name:?}");
-        assert!(
-            !texts
-                .iter()
-                .any(|(t, _)| t.contains("a-long-account-label")),
-            "account label leaked into bar text: {texts:?}"
-        );
+    /// Claude at 25% of its session, which starts again in 3h 52m.
+    fn session_quota() -> xade_core::QuotaWindow {
+        // Half a minute more, so the minutes shown do not change while the test runs.
+        let left = time::Duration::seconds(3 * 3600 + 52 * 60 + 30);
+        xade_core::QuotaWindow {
+            kind: xade_core::QuotaKind::FiveHour,
+            utilization_pct: 25.0,
+            resets_at: Some(time::OffsetDateTime::now_utc() + left),
+        }
     }
 
-    /// The provider names and dot colours the bar draws, with `agy` as Antigravity's preflight.
+    #[test]
+    fn a_provider_shows_its_use_and_reset_in_the_right_cluster_and_no_name() {
+        let w = crate::MIN_WINDOW_SIZE[0];
+        let texts = bar_with("# branch.oid x\n# branch.head main\n", "w", w, None, true);
+        for shown in ["25%", "3h 52m"] {
+            let (_, at) = texts.iter().find(|(t, _)| t == shown).expect(shown);
+            assert!(at.min.x > w / 2.0 && at.max.x <= w - 12.0, "{shown} {at:?}");
+        }
+        for hidden in ["Claude", "a-long-account-label"] {
+            assert!(
+                !texts.iter().any(|(t, _)| t.contains(hidden)),
+                "{hidden} belongs in the tooltip: {texts:?}"
+            );
+        }
+    }
+
+    /// The health dots of the providers in the bar, with `agy` as Antigravity's preflight.
     #[allow(clippy::unwrap_used)]
-    fn provider_bar(
-        agy: Option<Result<(), xade_core::ProviderError>>,
-    ) -> (Vec<String>, Vec<egui::Color32>) {
+    fn provider_bar(agy: Option<Result<(), xade_core::ProviderError>>) -> Vec<egui::Color32> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -1054,35 +936,29 @@ mod tests {
                 .insert(xade_core::ProviderId::Antigravity, r);
         }
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            providers(&app, ui);
+            usage::show(ui, &usage::views(&app), Detail::Reset);
         });
         out.textures_delta.clear();
         let _ = std::fs::remove_dir_all(&dir);
-        let (mut names, mut dots) = (Vec::new(), Vec::new());
-        fn walk(s: &egui::Shape, n: &mut Vec<String>, d: &mut Vec<egui::Color32>) {
+        let mut dots = Vec::new();
+        fn walk(s: &egui::Shape, d: &mut Vec<egui::Color32>) {
             match s {
-                egui::Shape::Text(t) => n.push(t.galley.text().to_string()),
                 egui::Shape::Circle(c) if (c.radius - 2.5).abs() < 0.01 => d.push(c.fill),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, n, d)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, d)),
                 _ => {}
             }
         }
-        out.shapes
-            .iter()
-            .for_each(|c| walk(&c.shape, &mut names, &mut dots));
-        (names, dots)
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut dots));
+        dots
     }
 
     #[test]
     fn only_available_providers_show_a_green_dot() {
         use xade_core::ProviderError;
-        let (names, dots) = provider_bar(None);
-        assert_eq!(names, vec!["Claude", "Antigravity"]);
-        assert_eq!(dots, vec![theme::indicator_ok(), theme::indicator_ok()]);
+        let ok = theme::indicator_ok();
+        assert_eq!(provider_bar(None), [ok, ok]);
         for err in [ProviderError::NotLoggedIn, ProviderError::NotInstalled] {
-            let (names, dots) = provider_bar(Some(Err(err)));
-            assert_eq!(names, vec!["Claude"], "only available providers show");
-            assert_eq!(dots, vec![theme::indicator_ok()]);
+            assert_eq!(provider_bar(Some(Err(err))), [ok], "only Claude shows");
         }
     }
 
@@ -1098,10 +974,7 @@ mod tests {
             Some("settings.json: invalid value on line 12"),
             true,
         );
-        let provider = texts
-            .iter()
-            .find(|(t, _)| t == "Claude")
-            .expect("provider name drawn");
+        let provider = texts.iter().find(|(t, _)| t == "25%").expect("quota drawn");
         assert!(
             !texts
                 .iter()
@@ -1126,7 +999,7 @@ mod tests {
         let at = |what: &dyn Fn(&str) -> bool| rects.iter().position(|(t, _)| what(t)).unwrap();
         let (name, git) = (at(&|t| t == long), at(&|t| *t == branch));
         assert!(name < git, "the branch follows the workspace name");
-        let provider_at = at(&|t| t == "Claude");
+        let provider_at = at(&|t| t == "25%");
         assert!(git < provider_at, "providers sit in the right cluster");
         let last = rects.last().unwrap();
         assert!(last.1.max.x <= w, "{last:?}");
@@ -1134,36 +1007,37 @@ mod tests {
     }
 
     #[test]
-    fn narrow_bar_drops_provider_names_before_truncating_the_change_text() {
+    fn a_narrow_bar_drops_the_reset_then_the_quota_and_only_then_cuts_the_changes() {
         let long = "a-rather-long-workspace-directory-name-for-a-checkout";
         let porcelain = "# branch.oid x\n# branch.head feat/some-branch\n? a\n? b\n";
-        let wide = bar_with(porcelain, long, crate::MIN_WINDOW_SIZE[0], None, true);
-        let wide_change = wide
+        // What is left at each width, from wide to narrow: reset, quota, whole change text.
+        let mut seen = Vec::new();
+        let whole = bar_with(porcelain, long, 1200.0, None, true)
             .iter()
             .find(|(t, _)| t == "2 untracked")
-            .expect("change label drawn");
-        let texts = bar_with(porcelain, long, 630.0, None, true);
-        assert!(
-            !texts.iter().any(|(t, _)| t.starts_with("Claude")),
-            "provider names should drop before the change text: {texts:?}"
-        );
-        let change = texts
-            .iter()
-            .find(|(t, _)| t == "2 untracked")
-            .expect("change text still shown with provider names dropped");
-        assert!(
-            (change.1.width() - wide_change.1.width()).abs() < 0.5,
-            "change text truncated before provider names dropped: {change:?} vs {wide_change:?}"
-        );
-        let narrower = bar_with(porcelain, long, 600.0, None, true);
-        assert!(!narrower.iter().any(|(t, _)| t.starts_with("Claude")));
-        let change = narrower
-            .iter()
-            .find(|(t, _)| t == "2 untracked")
-            .expect("truncated change label drawn");
-        assert!(
-            change.1.width() < wide_change.1.width(),
-            "change text should truncate after names are gone: {change:?} vs {wide_change:?}"
+            .expect("change label drawn")
+            .1
+            .width();
+        for width in (560..=1200).rev().step_by(10) {
+            let texts = bar_with(porcelain, long, width as f32, None, true);
+            let has = |what: &str| texts.iter().any(|(t, _)| t == what);
+            let change = texts
+                .iter()
+                .find(|(t, _)| t == "2 untracked")
+                .is_some_and(|(_, r)| (r.width() - whole).abs() < 0.5);
+            let state = (has("3h 52m"), has("25%"), change);
+            if seen.last() != Some(&state) {
+                seen.push(state);
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, true, true),
+                (false, true, true),
+                (false, false, true),
+                (false, false, false)
+            ]
         );
     }
 

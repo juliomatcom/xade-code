@@ -825,7 +825,6 @@ pub const ZH_TW: Strings = Strings {
         guide_step_install: "安裝",
         guide_step_sign_in: "登入",
         guide_copy: "複製",
-        quota_no_data_yet: "尚無用量資料。",
         quota_five_hour: "5 小時工作階段",
         quota_weekly: "每週",
         quota_used: |label, pct| format!("{label}：已使用 {pct:.0}%"),

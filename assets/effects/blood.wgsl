@@ -1,4 +1,4 @@
-// Blood gathers under the quota charts and the selected session until drops are too heavy to hang.
+// Blood gathers under the switch in the top bar and the selected session until drops are too heavy to hang.
 // The charts' fall behind the chat under them and splash on its message box, where they gather in a
 // puddle that runs off over its nearer side; with no box there, they splash on the bottom bar. The
 // session's always do.

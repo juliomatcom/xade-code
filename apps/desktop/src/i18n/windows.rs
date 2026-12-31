@@ -238,8 +238,6 @@ pub struct Strings {
     pub guide_step_sign_in: &'static str,
     /// Tooltip of a command's copy button.
     pub guide_copy: &'static str,
-    /// Quota tooltip: nothing reported yet.
-    pub quota_no_data_yet: &'static str,
     /// Quota window name: the 5 hour session.
     pub quota_five_hour: &'static str,
     /// Quota window name: the weekly window.
@@ -1118,7 +1116,6 @@ pub const EN: Strings = Strings {
     guide_step_install: "Install",
     guide_step_sign_in: "Sign in",
     guide_copy: "Copy",
-    quota_no_data_yet: "No usage data yet.",
     quota_five_hour: "5h session",
     quota_weekly: "Weekly",
     quota_used: |label, pct| format!("{label}: {pct:.0}% used"),

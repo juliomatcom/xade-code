@@ -21,7 +21,7 @@ use crate::voice::{Mic, WORDS_PER_SEC};
 use crate::{cursor, lens};
 
 pub const FPS: u32 = 30;
-/// Logical window size, wide enough for the top bar to show all three quotas. Frames are
+/// Logical window size, wide enough for the bottom bar to show all three quotas. Frames are
 /// rendered at `SCALE` times this, which the lens downscales to the video's size.
 pub const SIZE: [f32; 2] = [1920.0, 1050.0];
 pub const SCALE: f32 = 3.0;

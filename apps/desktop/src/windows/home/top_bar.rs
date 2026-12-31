@@ -41,6 +41,9 @@ pub(super) fn view_toggle(app: &mut App, ui: &mut egui::Ui, area: egui::Rect) {
             let selected = if app.view == View::Home { 0 } else { 1 };
             let toggle = ui.scope(|ui| controls::segmented(ui, &labels, selected));
             let picked = toggle.inner;
+            // What an effect lets fall from the top, it lets fall from here.
+            let place = toggle.response.rect;
+            crate::ui::effects::mark_quota(ui, 0, place, theme::BUTTON_RADIUS);
             toggle
                 .response
                 .on_hover_text((t.top_toggle_tip)(&keymap::shortcut_text(
@@ -246,33 +249,6 @@ pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.data_mut(|d| {
                         d.insert_temp(egui::Id::unique("top_bar_buttons_width"), buttons)
                     });
-                    // The meters give way when the centered toggle would not fit beside them.
-                    let toggle = ui
-                        .data(|d| d.get_temp::<f32>(egui::Id::unique("view_toggle_width")))
-                        .unwrap_or(230.0);
-                    let room = ui.min_rect().left() - left_end;
-                    // Only providers that reported quota groups get a chip; Local AI runs on
-                    // this machine, so it has no quota to chart.
-                    let shown: Vec<(ProviderId, Vec<QuotaGroup>)> = app
-                        .selectable_providers()
-                        .into_iter()
-                        .filter(|p| *p != ProviderId::Local)
-                        .map(|p| (p, quota_groups(app, p)))
-                        .filter(|(_, groups)| !groups.is_empty())
-                        .collect();
-                    let widths: Vec<f32> = shown
-                        .iter()
-                        .map(|(_, g)| quota_slot_width(ui, g.len()))
-                        .collect();
-                    let fit = quota_groups_that_fit(room, toggle, &widths);
-                    // Right to left: the last provider is drawn first, so the first ends up
-                    // leftmost.
-                    for (p, groups) in shown.iter().take(fit).rev() {
-                        let chart = quota_group(ui, *p, app.provider_name(*p), groups);
-                        let radius = theme::CHIP_RADIUS;
-                        crate::ui::effects::mark_quota(ui, *p as u8, chart, radius);
-                        ui.add_space(8.0);
-                    }
                     let right_start = ui.min_rect().left();
                     ui.data_mut(|d| {
                         d.insert_temp(egui::Id::unique("top_bar_gap"), (left_end, right_start))

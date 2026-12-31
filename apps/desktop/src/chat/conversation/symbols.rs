@@ -35,19 +35,6 @@ pub(super) const XADE_SYMBOL: &[u8] = include_bytes!("../../../../../assets/xade
 
 pub(super) const LOCAL_SYMBOL: &[u8] = include_bytes!("../../../../../assets/local-symbol.png");
 
-/// Tint applied when drawing a provider's company symbol: Anomaly's PNG is white on opaque black,
-/// so only the white-on-transparent marks (OpenAI, xAI, GitHub) are tinted, and on the light theme Anthropic's
-/// off-white one.
-pub(crate) fn company_symbol_tint(provider: ProviderId) -> egui::Color32 {
-    match provider {
-        ProviderId::Codex | ProviderId::Grok | ProviderId::Copilot | ProviderId::Local => {
-            theme::text()
-        }
-        ProviderId::Claude if theme::mode() == theme::Mode::Light => theme::text(),
-        ProviderId::Claude | ProviderId::Antigravity | ProviderId::OpenCode => egui::Color32::WHITE,
-    }
-}
-
 fn company_source(provider: ProviderId) -> (&'static str, &'static str, &'static [u8]) {
     match provider {
         ProviderId::Claude => (
@@ -65,7 +52,7 @@ fn company_source(provider: ProviderId) -> (&'static str, &'static str, &'static
     }
 }
 
-/// The logo of the company behind a provider, for window headers and the top bar.
+/// The logo of the company behind a provider, in its own colors.
 pub(crate) fn company_symbol(
     ctx: &egui::Context,
     provider: ProviderId,
@@ -456,25 +443,5 @@ mod symbol_tests {
         }
         // One company mark and one CLI mark each.
         assert_eq!(ids.len(), 14);
-        assert_eq!(
-            super::company_symbol_tint(ProviderId::Copilot),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
-            super::company_symbol_tint(ProviderId::Grok),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
-            super::company_symbol_tint(ProviderId::OpenCode),
-            egui::Color32::WHITE
-        );
-        assert_eq!(
-            super::company_symbol_tint(ProviderId::Local),
-            crate::settings::theme::text()
-        );
-        assert_eq!(
-            super::company_symbol_tint(ProviderId::Codex),
-            crate::settings::theme::text()
-        );
     }
 }

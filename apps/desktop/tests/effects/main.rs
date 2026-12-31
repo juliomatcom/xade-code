@@ -79,7 +79,7 @@ fn animate(x: &Xade, on: bool) {
 }
 
 #[test]
-fn blood_drips_from_the_quota_chart_onto_the_message_box() {
+fn blood_drips_from_the_top_bar_onto_the_message_box() {
     let _shared = GPU.read().unwrap_or_else(PoisonError::into_inner);
     // Without the heart, which is as red and behind all of it.
     let blood = include_str!("../../../../assets/effects/blood.wgsl");
@@ -136,9 +136,10 @@ fn blood_drips_from_the_quota_chart_onto_the_message_box() {
             fell = true;
             save(&moving, "app-falling");
         }
-        // Down the right side of the box, the nearer one, which is a little wider than the text in it.
+        // Down the nearer side of the box, which is a little wider than the text in it.
         let beside = |(px, py): &(u32, u32)| {
-            (*px as f32) > input.right() + 13.0 && *py as f32 > input.top() + 10.0
+            let outside = *px as f32 > input.right() + 13.0 || (*px as f32) < input.left() - 13.0;
+            outside && *py as f32 > input.top() + 10.0
         };
         if !ran_off && red.iter().filter(|at| beside(at)).count() > 8 {
             ran_off = true;
