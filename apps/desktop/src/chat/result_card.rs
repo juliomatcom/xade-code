@@ -1405,16 +1405,61 @@ fn overlay_icon_button(
 /// The save button at the top right of a picture that has no other controls there. It shows
 /// while the pointer is over the picture or it has the focus. True when clicked.
 pub(crate) fn save_picture_button(ui: &mut egui::Ui, image: egui::Rect, id: egui::Id) -> bool {
+    let label = crate::i18n::t().chat.rich_save_image;
+    let corner = egui::Align2::RIGHT_TOP;
+    corner_button(ui, image, corner, id, icons::DOWNLOAD, label, false)
+}
+
+/// Over a GIF that has stopped: its play icon, at the bottom left. A click on that or anywhere
+/// on `picture` plays it again, in place of what the picture does when clicked.
+pub(crate) fn replay_control(
+    ui: &mut egui::Ui,
+    media: &MediaCache,
+    key: &MediaKey,
+    zoomed: bool,
+    picture: &egui::Response,
+) {
+    if !media.can_replay(key, zoomed) {
+        return;
+    }
+    // Only for the pointer: the keyboard has the icon.
+    let over = ui
+        .interact(
+            picture.rect,
+            picture.id.with("replay_over"),
+            egui::Sense::CLICK,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = crate::i18n::t().chat.rich_replay;
+    let corner = egui::Align2::LEFT_BOTTOM;
+    let id = picture.id.with("replay");
+    // On a tiny one it would hide the picture, so there it waits for the pointer.
+    let shown = picture.rect.size().min_elem() >= 2.0 * PICTURE_CONTROL;
+    let icon = corner_button(ui, picture.rect, corner, id, icons::PLAY, label, shown);
+    if icon || over.clicked() {
+        media.replay(key, zoomed);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A button in a corner of a picture. It is drawn if `shown`, and always while the pointer is
+/// over the picture or it has the focus. True when clicked.
+fn corner_button(
+    ui: &mut egui::Ui,
+    image: egui::Rect,
+    corner: egui::Align2,
+    id: egui::Id,
+    glyph: &str,
+    label: &str,
+    shown: bool,
+) -> bool {
     let size = egui::Vec2::splat(PICTURE_CONTROL);
     // Closer to the edge on a thumbnail, and never outside a tiny picture's own corner.
     let inset = (PICTURE_CONTROL_INSET / 2.0).min((image.height() - size.y).max(0.0) / 2.0);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(image.right() - inset - size.x, image.top() + inset),
-        size,
-    );
-    let button = overlay_icon_button(ui, rect, id, crate::i18n::t().chat.rich_save_image);
+    let rect = corner.align_size_within_rect(size, image.shrink(inset));
+    let button = overlay_icon_button(ui, rect, id, label);
     let hovered = ui.rect_contains_pointer(image.union(rect));
-    if hovered || button.has_focus() {
+    if shown || hovered || button.has_focus() {
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         ui.painter()
             .rect_filled(rect, radius, theme::overlay_fill());
@@ -1427,7 +1472,7 @@ pub(crate) fn save_picture_button(ui: &mut egui::Ui, image: egui::Rect, id: egui
             );
         }
         let size = egui::TextStyle::Button.resolve(ui.style()).size;
-        controls::paint_centered_glyph(ui, rect, icons::DOWNLOAD, size, theme::overlay_text());
+        controls::paint_centered_glyph(ui, rect, glyph, size, theme::overlay_text());
     }
     overlay_activated(ui, &button)
 }
@@ -1696,11 +1741,16 @@ fn show_picture_content(
         )
     };
     let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn);
+    replay_control(ui, media, &spec.key, false, &response);
     let controls = picture_controls(ui, area, id, spec, pair, out);
     let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
     let over_controls = pointer.is_some_and(|pos| controls.iter().any(|rect| rect.contains(pos)));
     if response.clicked() && !over_controls {
         out.zoom = Some(spec.clone());
+    }
+    // Last, and not once a spot is to be picked: that is done on the frame that was clicked.
+    if out.point.is_none() && ui.is_rect_visible(img_rect) {
+        media.play(ui.ctx(), &spec.key, false);
     }
 }
 
@@ -2953,17 +3003,12 @@ fn show_card(ui: &mut egui::Ui, media: &MediaCache, view: CardView<'_>) -> CardO
         });
     }
     if let Some(spec) = pic_out.point {
-        let key = spec.key.clone();
-        media.zoom(Zoom {
-            key: key.clone(),
+        media.zoom_to_point(Zoom {
+            key: spec.key,
             title: spec.title,
             source: spec.source.map(Into::into),
             owner: view.owner,
         });
-        let point_id = crate::chat::rich::message::lightbox_point_id(&key);
-        if !media.points.is_active(point_id) {
-            media.points.toggle(point_id);
-        }
     }
     if let Some(spec) = pic_out.save {
         media.save(&spec.key, &spec.title, spec.source.as_deref());

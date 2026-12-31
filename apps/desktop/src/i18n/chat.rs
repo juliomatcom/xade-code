@@ -301,6 +301,8 @@ pub struct Strings {
     pub rich_image_not_saved: fn(&str) -> String,
     /// Opens an image in the lightbox.
     pub rich_zoom: &'static str,
+    /// On a GIF that has stopped: plays it once more.
+    pub rich_replay: &'static str,
     /// Toggle for picking a point or area on a picture to draft a fix.
     pub point_and_fix: &'static str,
     /// Hint shown while Point & Fix is active.
@@ -661,6 +663,7 @@ pub const EN: Strings = Strings {
     rich_image_saved: |path| format!("Image saved: {path}"),
     rich_image_not_saved: |reason| format!("Image not saved: {reason}"),
     rich_zoom: "Zoom",
+    rich_replay: "Play again",
     point_and_fix: "Mark what looks wrong",
     point_picking_hint: "Click to pin or drag a box (Esc to cancel)",
     result_review_with: "Review with another model",

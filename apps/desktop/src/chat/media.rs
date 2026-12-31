@@ -7,15 +7,18 @@ use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::{SizeHint, Vec2};
 use image::{DynamicImage, ImageDecoder};
 use resvg::usvg;
 
 use crate::chat::canvas::{Canvases, SnapshotKey};
+use crate::chat::media::animation::Gif;
 use crate::chat::shader::ShaderOwner;
 use crate::settings::config;
+
+mod animation;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -103,11 +106,20 @@ struct Slot {
     zoomed: bool,
 }
 
+impl Slot {
+    fn new(key: &MediaKey, zoomed: bool) -> Slot {
+        Slot {
+            key: key.clone(),
+            zoomed,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum MediaState {
     Loading,
     Ready {
-        /// The decoded pixels, kept for Point & Fix crops.
+        /// The pixels on screen, kept for Point & Fix crops.
         image: Arc<egui::ColorImage>,
         texture: egui::TextureHandle,
         /// Points at 1:1.
@@ -124,6 +136,8 @@ pub struct Decoded {
     image: egui::ColorImage,
     size: Vec2,
     vector: bool,
+    /// Of a GIF, what plays it on from `image`.
+    gif: Option<Gif>,
 }
 
 /// What the window can show, read on the UI thread for the decoder.
@@ -152,9 +166,18 @@ impl Limits {
 #[derive(Debug)]
 enum Source {
     Svg(Arc<str>),
-    Math { tex: Arc<str>, color: [u8; 3] },
+    Math {
+        tex: Arc<str>,
+        color: [u8; 3],
+    },
     File(PathBuf),
     Url(String),
+    /// The file of a GIF already shown inline, for a large copy that opens on the same frame.
+    Gif {
+        file: Arc<[u8]>,
+        frame: usize,
+        mtime: Option<SystemTime>,
+    },
 }
 
 /// One blocking load, made by `MediaCache` and run by the app.
@@ -182,6 +205,7 @@ impl Job {
     pub fn run(self) -> Option<Loaded> {
         let mtime = match &self.source {
             Source::File(path) => crate::workspace::editor::mtime(path),
+            Source::Gif { mtime, .. } => *mtime,
             Source::Svg(_) | Source::Math { .. } | Source::Url(_) => None,
         };
         if self.unless == Some(mtime) {
@@ -204,9 +228,21 @@ impl Job {
 
 fn load(source: &Source, slot: &Slot, limits: Limits) -> Result<Decoded, String> {
     let width = limits.svg_width(slot.zoomed);
+    // The lightbox keeps what the GPU holds; the inline preview only what it can show.
+    let (max_w, max_h) = if slot.zoomed {
+        (limits.max_side, limits.max_side)
+    } else {
+        (
+            limits.inline_side(MAX_INLINE_W),
+            limits.inline_side(MAX_INLINE_H),
+        )
+    };
     let (bytes, svg) = match source {
         Source::Svg(text) => return decode_svg(text.as_bytes(), width, limits),
         Source::Math { tex, color } => return decode_math(tex, *color, limits),
+        Source::Gif { file, frame, .. } => {
+            return decode_gif(Arc::clone(file), *frame, max_w, max_h);
+        }
         Source::File(path) => {
             let svg = path
                 .extension()
@@ -217,16 +253,9 @@ fn load(source: &Source, slot: &Slot, limits: Limits) -> Result<Decoded, String>
     };
     if svg {
         decode_svg(&bytes, width, limits)
+    } else if image::guess_format(&bytes).ok() == Some(image::ImageFormat::Gif) {
+        decode_gif(bytes.into(), 0, max_w, max_h)
     } else {
-        // The lightbox keeps what the GPU holds; the inline preview only what it can show.
-        let (max_w, max_h) = if slot.zoomed {
-            (limits.max_side, limits.max_side)
-        } else {
-            (
-                limits.inline_side(MAX_INLINE_W),
-                limits.inline_side(MAX_INLINE_H),
-            )
-        };
         decode_raster(&bytes, max_w, max_h)
     }
 }
@@ -413,6 +442,7 @@ fn decode_svg(bytes: &[u8], width: u32, limits: Limits) -> Result<Decoded, Strin
         image,
         size,
         vector: true,
+        gif: None,
     })
 }
 
@@ -448,20 +478,35 @@ fn decode_math(tex: &str, color: [u8; 3], limits: Limits) -> Result<Decoded, Str
         image,
         size,
         vector: false,
+        gif: None,
     })
 }
 
-/// A raster image, shrunk to fit `max_w` x `max_h` when larger; `Decoded::size` stays the
-/// image's own size.
-fn decode_raster(bytes: &[u8], max_w: u32, max_h: u32) -> Result<Decoded, String> {
+fn decode_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DECODE_SIDE);
     limits.max_image_height = Some(MAX_DECODE_SIDE);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits
+}
+
+/// The pixels of `image`, shrunk to fit `max_w` x `max_h` when larger.
+fn shrunk(mut image: DynamicImage, max_w: u32, max_h: u32) -> egui::ColorImage {
+    if image.width() > max_w || image.height() > max_h {
+        image = image.resize(max_w, max_h, image::imageops::FilterType::Triangle);
+    }
+    let rgba = image.into_rgba8();
+    let pixels = [rgba.width() as usize, rgba.height() as usize];
+    egui::ColorImage::from_rgba_unmultiplied(pixels, rgba.as_raw())
+}
+
+/// A raster image, shrunk to fit `max_w` x `max_h` when larger; `Decoded::size` stays the
+/// image's own size. Of an animated one, its first frame.
+fn decode_raster(bytes: &[u8], max_w: u32, max_h: u32) -> Result<Decoded, String> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
-    reader.limits(limits);
+    reader.limits(decode_limits());
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     if decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(crate::i18n::t().chat.media_too_many_pixels.into());
@@ -470,25 +515,68 @@ fn decode_raster(bytes: &[u8], max_w: u32, max_h: u32) -> Result<Decoded, String
     let mut image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     image.apply_orientation(orientation);
     let size = Vec2::new(image.width() as f32, image.height() as f32);
-    if image.width() > max_w || image.height() > max_h {
-        image = image.resize(max_w, max_h, image::imageops::FilterType::Triangle);
-    }
-    let rgba = image.into_rgba8();
-    let pixels = [rgba.width() as usize, rgba.height() as usize];
     Ok(Decoded {
-        image: egui::ColorImage::from_rgba_unmultiplied(pixels, rgba.as_raw()),
+        image: shrunk(image, max_w, max_h),
         size,
         vector: false,
+        gif: None,
     })
+}
+
+/// A GIF on its frame `frame`, ready to play on from there; on its first one if it is shorter.
+fn decode_gif(file: Arc<[u8]>, frame: usize, max_w: u32, max_h: u32) -> Result<Decoded, String> {
+    let mut decoded = decode_raster(&file, max_w, max_h)?;
+    let mut gif = Gif::new(file, (max_w, max_h));
+    if frame > 0 {
+        if let Some(image) = gif.open_on(frame) {
+            decoded.image = image;
+        }
+    }
+    decoded.gif = Some(gif);
+    Ok(decoded)
 }
 
 struct Entry {
     state: MediaState,
+    gif: Option<Gif>,
     mtime: Option<SystemTime>,
     limits: Limits,
     /// The last pass that drew it.
     used: u64,
-    bytes: usize,
+}
+
+impl Entry {
+    /// The memory it holds: the pixels and their texture; of a GIF also its file and, only while
+    /// it plays, the frames ahead and the full-size canvas they are drawn on.
+    fn bytes(&self) -> usize {
+        let MediaState::Ready { image, size, .. } = &self.state else {
+            return 0;
+        };
+        let frame = image.pixels().len() * 4;
+        let gif = self.gif.as_ref().map_or(0, |gif| {
+            let canvas = (size.x * size.y) as usize * 4;
+            let ahead = animation::FRAMES_AHEAD * frame + canvas;
+            gif.file().len() + if gif.playing() { ahead } else { 0 }
+        });
+        2 * frame + gif
+    }
+
+    /// Moves a GIF on to the frame due at `now` and asks to be drawn again at the next one.
+    fn play(&mut self, ctx: &egui::Context, now: Instant) {
+        let (Some(gif), MediaState::Ready { image, texture, .. }) =
+            (&mut self.gif, &mut self.state)
+        else {
+            return;
+        };
+        let Some((frame, wait)) = gif.advance(ctx, now) else {
+            return;
+        };
+        if let Some(frame) = frame {
+            *image = Arc::new(frame);
+            texture.set(Arc::clone(image), egui::TextureOptions::LINEAR);
+        }
+        ctx.request_repaint_after(wait);
+    }
 }
 
 /// The media shown in the lightbox.
@@ -615,6 +703,14 @@ struct Inner {
     known: HashMap<MediaKey, (Vec2, bool)>,
 }
 
+impl Inner {
+    /// The inline entry of `key`, when it is a GIF.
+    fn inline_gif(&self, key: &MediaKey) -> Option<(&Entry, &Gif)> {
+        let entry = self.entries.get(&Slot::new(key, false))?;
+        Some((entry, entry.gif.as_ref()?))
+    }
+}
+
 /// Remembered picture sizes; a few floats each.
 const MAX_KNOWN_SIZES: usize = 1024;
 
@@ -640,8 +736,12 @@ impl MediaCache {
         self.canvases.snapshot_pixels()
     }
 
-    /// Asks `App` to open (or focus) the preview window for `content`.
+    /// Asks `App` to open (or focus) the preview window for `content`. A GIF that has stopped
+    /// plays again there.
     pub fn open_preview(&self, content: crate::windows::preview::PreviewContent) {
+        if let crate::windows::preview::PreviewContent::Picture { current, .. } = &content {
+            self.replay(current, false);
+        }
         self.previews.borrow_mut().push(content);
     }
 
@@ -677,14 +777,10 @@ impl MediaCache {
         if let MediaKey::Snapshot(key) = key {
             return self.canvases.snapshot_state(key);
         }
-        let slot = Slot {
-            key: key.clone(),
-            zoomed,
-        };
         self.inner
             .borrow()
             .entries
-            .get(&slot)
+            .get(&Slot::new(key, zoomed))
             .map(|e| e.state.clone())
     }
 
@@ -696,10 +792,7 @@ impl MediaCache {
             return;
         }
         let pass = ctx.cumulative_pass_nr();
-        let slot = Slot {
-            key: key.clone(),
-            zoomed,
-        };
+        let slot = Slot::new(key, zoomed);
         let mut inner = self.inner.borrow_mut();
         if let Some(entry) = inner.entries.get_mut(&slot) {
             entry.used = pass;
@@ -713,10 +806,10 @@ impl MediaCache {
             let reason = crate::i18n::t().chat.media_outside_workspace;
             let entry = Entry {
                 state: MediaState::Failed(reason.into()),
+                gif: None,
                 mtime: None,
                 limits,
                 used: pass,
-                bytes: 0,
             };
             inner.entries.insert(slot, entry);
             return;
@@ -733,14 +826,22 @@ impl MediaCache {
             (MediaKey::Url(url), _) => Source::Url(url.clone()),
             (MediaKey::Outside(_) | MediaKey::Snapshot(_), _) => return,
         };
+        let from = match inner.inline_gif(key) {
+            Some((entry, gif)) if zoomed => Source::Gif {
+                file: gif.file(),
+                frame: gif.frame(),
+                mtime: entry.mtime,
+            },
+            _ => from,
+        };
         inner.entries.insert(
             slot.clone(),
             Entry {
                 state: MediaState::Loading,
+                gif: None,
                 mtime: None,
                 limits,
                 used: pass,
-                bytes: 0,
             },
         );
         inner.jobs.push(Job {
@@ -749,6 +850,46 @@ impl MediaCache {
             limits,
             unless: None,
         });
+    }
+
+    /// Keeps `key` moving when it is a GIF, until it has played once. Only for a picture that can
+    /// be seen: each frame draws the app again.
+    pub fn play(&self, ctx: &egui::Context, key: &MediaKey, zoomed: bool) {
+        let mut inner = self.inner.borrow_mut();
+        // Held still while a spot of it is being picked, or while the large copy that goes on
+        // from the frame shown inline loads.
+        let large = inner.entries.get(&Slot::new(key, true));
+        let enlarging = !zoomed && large.is_some_and(|e| matches!(e.state, MediaState::Loading));
+        if enlarging || self.picking(key) {
+            return;
+        }
+        if let Some(entry) = inner.entries.get_mut(&Slot::new(key, zoomed)) {
+            entry.play(ctx, Instant::now());
+        }
+    }
+
+    fn picking(&self, key: &MediaKey) -> bool {
+        let point = crate::chat::rich::message::lightbox_point_id(key);
+        self.points.is_active(point)
+    }
+
+    /// Whether `key` is a GIF that has stopped, so a click on it plays it again.
+    pub fn can_replay(&self, key: &MediaKey, zoomed: bool) -> bool {
+        let inner = self.inner.borrow();
+        let entry = inner.entries.get(&Slot::new(key, zoomed));
+        let stopped = entry
+            .and_then(|e| e.gif.as_ref())
+            .is_some_and(Gif::can_replay);
+        stopped && !self.picking(key)
+    }
+
+    /// Plays `key` once more when it is a GIF that has stopped.
+    pub fn replay(&self, key: &MediaKey, zoomed: bool) {
+        let mut inner = self.inner.borrow_mut();
+        let entry = inner.entries.get_mut(&Slot::new(key, zoomed));
+        if let Some(gif) = entry.and_then(|e| e.gif.as_mut()) {
+            gif.replay();
+        }
     }
 
     /// Forgets a failed load, so the next frame asks again.
@@ -796,15 +937,14 @@ impl MediaCache {
             result,
             mtime,
         } = loaded;
-        let (state, bytes) = match result {
+        let (state, gif) = match result {
             Ok(Decoded {
                 image,
                 size,
                 vector,
+                gif,
             }) => {
                 let image = Arc::new(image);
-                // The cache accounts for both the CPU pixels and the GPU texture.
-                let bytes = image.pixels().len() * 4 * 2;
                 let texture =
                     ctx.load_texture("media", Arc::clone(&image), egui::TextureOptions::LINEAR);
                 let state = MediaState::Ready {
@@ -813,9 +953,9 @@ impl MediaCache {
                     size,
                     vector,
                 };
-                (state, bytes)
+                (state, gif)
             }
-            Err(e) => (MediaState::Failed(e.into()), 0),
+            Err(e) => (MediaState::Failed(e.into()), None),
         };
         let mut inner = self.inner.borrow_mut();
         // Evicted or retried while it loaded: nothing waits for it.
@@ -838,7 +978,7 @@ impl MediaCache {
         };
         entry.mtime = mtime;
         entry.state = state;
-        entry.bytes = bytes;
+        entry.gif = gif;
         evict(&mut inner, &slot);
     }
 
@@ -847,9 +987,28 @@ impl MediaCache {
         self.inner.borrow().known.get(key).copied()
     }
 
+    /// Opens the large view. A GIF that has stopped plays again there.
     pub fn zoom(&self, zoom: Zoom) {
+        self.replay(&zoom.key, false);
+        self.set_zoom(Some(zoom));
+    }
+
+    /// Opens the large view to pick a spot of the picture, as it is shown now.
+    pub fn zoom_to_point(&self, zoom: Zoom) {
+        let point = crate::chat::rich::message::lightbox_point_id(&zoom.key);
+        self.set_zoom(Some(zoom));
+        self.points.toggle(point);
+    }
+
+    fn set_zoom(&self, zoom: Option<Zoom>) {
         self.points.cancel();
-        self.inner.borrow_mut().zoom = Some(zoom);
+        let mut inner = self.inner.borrow_mut();
+        if let Some(last) = std::mem::replace(&mut inner.zoom, zoom) {
+            // The large copy of a GIF is not kept: the next one opens on the frame shown by then.
+            if inner.inline_gif(&last.key).is_some() {
+                inner.entries.remove(&Slot::new(&last.key, true));
+            }
+        }
     }
 
     pub fn zoomed(&self) -> Option<Zoom> {
@@ -857,8 +1016,7 @@ impl MediaCache {
     }
 
     pub fn close_zoom(&self) {
-        self.points.cancel();
-        self.inner.borrow_mut().zoom = None;
+        self.set_zoom(None);
     }
 }
 
@@ -867,7 +1025,7 @@ impl MediaCache {
 fn evict(inner: &mut Inner, keep: &Slot) {
     let Inner { entries, zoom, .. } = inner;
     let zoomed = zoom.as_ref().map(|z| &z.key);
-    let mut bytes: usize = entries.values().map(|e| e.bytes).sum();
+    let mut bytes: usize = entries.values().map(Entry::bytes).sum();
     while entries.len() > MAX_CACHE_ENTRIES || bytes > MAX_CACHE_BYTES {
         let oldest = entries
             .iter()
@@ -882,7 +1040,7 @@ fn evict(inner: &mut Inner, keep: &Slot) {
             return;
         };
         if let Some(entry) = entries.remove(&oldest) {
-            bytes -= entry.bytes;
+            bytes -= entry.bytes();
         }
     }
 }
@@ -891,6 +1049,8 @@ fn evict(inner: &mut Inner, keep: &Slot) {
 pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    pub(crate) use super::animation::tests::{gif, BLUE, RED};
 
     const LIMITS: Limits = Limits {
         max_side: 2048,
@@ -1162,6 +1322,140 @@ pub(crate) mod tests {
         cache.refresh_files();
         assert_eq!(run_jobs(&cache, &ctx), 1);
         assert_eq!(width(&cache), 8.0);
+    }
+
+    /// Runs `draw` until the GIF of `key` stops; the colors it showed, the one it had included.
+    pub(crate) fn play_out<S>(
+        state: &mut S,
+        media: impl Fn(&S) -> &MediaCache,
+        key: &MediaKey,
+        zoomed: bool,
+        mut draw: impl FnMut(&mut S),
+    ) -> Vec<egui::Color32> {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        let mut colors = Vec::new();
+        loop {
+            let Some(MediaState::Ready { image, .. }) = media(state).state(key, zoomed) else {
+                panic!("not loaded");
+            };
+            if colors.last() != Some(&image.pixels()[0]) {
+                colors.push(image.pixels()[0]);
+            }
+            if media(state).can_replay(key, zoomed) {
+                return colors;
+            }
+            assert!(Instant::now() < give_up, "it still plays: {colors:?}");
+            std::thread::sleep(Duration::from_millis(1));
+            draw(state);
+        }
+    }
+
+    #[test]
+    fn a_gif_plays_once_while_it_is_seen_and_stands_still_while_a_spot_is_picked() {
+        let ctx = egui::Context::default();
+        let mut cache = MediaCache::default();
+        let file = gif([40, 20], &[(RED, 20), (BLUE, 20), (RED, 20), (BLUE, 20)]);
+        let key = MediaKey::File(temp_file("moving.gif", &file));
+        let color = |cache: &MediaCache| match cache.state(&key, false) {
+            Some(MediaState::Ready { image, .. }) => image.pixels()[0],
+            _ => egui::Color32::TRANSPARENT,
+        };
+        let play = |cache: &mut MediaCache| {
+            play_out(cache, |c| c, &key, false, |c| c.play(&ctx, &key, false))
+        };
+        let held = |cache: &MediaCache| -> usize {
+            cache
+                .inner
+                .borrow()
+                .entries
+                .values()
+                .map(Entry::bytes)
+                .sum()
+        };
+        cache.show(&ctx, &key, false, None);
+        run_jobs(&cache, &ctx);
+        assert_eq!(color(&cache), RED, "the first frame shows at once");
+        std::thread::sleep(Duration::from_millis(50));
+        cache.show(&ctx, &key, false, None);
+        assert_eq!(color(&cache), RED, "nobody sees it");
+
+        let point = crate::chat::rich::message::lightbox_point_id(&key);
+        cache.points.toggle(point);
+        for _ in 0..10 {
+            cache.play(&ctx, &key, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(color(&cache), RED, "picking");
+        cache.points.cancel();
+
+        // Its pixels and their texture, two frames ahead and the canvas they are drawn on.
+        cache.play(&ctx, &key, false);
+        let frame = 40 * 20 * 4;
+        assert_eq!(held(&cache), 5 * frame + file.len());
+        assert_eq!(play(&mut cache), [RED, BLUE, RED, BLUE]);
+        assert_eq!(held(&cache), 2 * frame + file.len(), "as a still picture");
+
+        cache.points.toggle(point);
+        assert!(!cache.can_replay(&key, false), "picking");
+        cache.points.cancel();
+        cache.replay(&key, false);
+        assert!(play(&mut cache).ends_with(&[RED, BLUE, RED, BLUE]));
+    }
+
+    fn zoom(key: &MediaKey) -> Zoom {
+        Zoom {
+            key: key.clone(),
+            title: String::new(),
+            source: None,
+            owner: ShaderOwner::None,
+        }
+    }
+
+    #[test]
+    fn a_gif_goes_on_in_its_large_copy_from_the_frame_it_was_on() {
+        let ctx = egui::Context::default();
+        let mut cache = MediaCache::default();
+        let file = gif([40, 20], &[(RED, 20), (BLUE, 20), (RED, 20)]);
+        let key = MediaKey::File(temp_file("moving.gif", &file));
+        let color = |cache: &MediaCache, zoomed| match cache.state(&key, zoomed) {
+            Some(MediaState::Ready { image, .. }) => image.pixels()[0],
+            _ => egui::Color32::TRANSPARENT,
+        };
+        cache.show(&ctx, &key, false, None);
+        run_jobs(&cache, &ctx);
+        while color(&cache, false) != BLUE {
+            cache.play(&ctx, &key, false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        cache.zoom(zoom(&key));
+        cache.show(&ctx, &key, true, None);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(5));
+            cache.play(&ctx, &key, false);
+        }
+        assert_eq!(color(&cache, false), BLUE, "it waits for the large copy");
+        assert_eq!(run_jobs(&cache, &ctx), 1);
+        let play = |c: &mut MediaCache| c.play(&ctx, &key, true);
+        assert_eq!(play_out(&mut cache, |c| c, &key, true, play), [BLUE, RED]);
+    }
+
+    #[test]
+    fn the_large_copy_is_kept_when_closed_except_of_a_gif() {
+        let ctx = egui::Context::default();
+        let moving = gif([40, 20], &[(RED, 20), (BLUE, 20)]);
+        for (name, file, kept) in [("a.png", png(40, 20), true), ("a.gif", moving, false)] {
+            let cache = MediaCache::default();
+            let key = MediaKey::File(temp_file(name, &file));
+            cache.show(&ctx, &key, false, None);
+            run_jobs(&cache, &ctx);
+            cache.zoom(zoom(&key));
+            cache.show(&ctx, &key, true, None);
+            // Closed before it is loaded.
+            cache.close_zoom();
+            assert_eq!(run_jobs(&cache, &ctx), 1);
+            assert_eq!(cache.state(&key, true).is_some(), kept, "{name}");
+            assert!(cache.state(&key, false).is_some());
+        }
     }
 
     #[test]

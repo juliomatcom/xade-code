@@ -432,6 +432,7 @@ pub const ZH_TW: Strings = Strings {
         rich_image_saved: |path| format!("已儲存圖片：{path}"),
         rich_image_not_saved: |reason| format!("未儲存圖片：{reason}"),
         rich_zoom: "縮放",
+        rich_replay: "再播放一次",
         point_and_fix: "標記看起來有問題的地方",
         subagent_close_tip: "關閉子代理視窗",
         subagent_open_tip: "在獨立視窗中開啟子代理對話",

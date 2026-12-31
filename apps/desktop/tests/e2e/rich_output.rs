@@ -1,10 +1,10 @@
 //! Rich chat output: a streamed turn draws its SVG and canvas as soon as their blocks close,
-//! loads a picture from the workspace, and leaves other code as code.
+//! loads a picture from the workspace, and leaves other code as code. A GIF plays once.
 
 #![allow(clippy::unwrap_used)]
 
 use std::io::Cursor;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
@@ -89,4 +89,62 @@ fn a_streamed_turn_draws_its_visuals_as_they_complete() {
     x.ui.run_steps(2);
     assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_open_in_browser), 1);
     assert_eq!(shown(&x.ui, xade::i18n::EN.chat.rich_show_source), 2);
+}
+
+/// A red frame and a blue one.
+fn gif() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+    for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+        let pixels = image::RgbaImage::from_pixel(200, 100, image::Rgba(color));
+        let delay = image::Delay::from_numer_denom_ms(60, 1);
+        encoder
+            .encode_frame(image::Frame::from_parts(pixels, 0, 0, delay))
+            .unwrap();
+    }
+    drop(encoder);
+    bytes
+}
+
+#[test]
+fn a_gif_in_a_reply_plays_once_and_again_when_clicked() {
+    let again = xade::i18n::EN.chat.rich_replay;
+    let mut x = Xade::start_prepared_rendered(&[], [1280.0, 800.0], |_| {});
+    x.write_file("moving.gif", &gif());
+    // Echoed back by the mocked model.
+    x.write("look\n\n![moving](moving.gif)");
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the picture in the reply", |ui| shown(ui, "moving") == 1);
+
+    // The first time by itself, the second one by a click on the picture.
+    for click in [false, true] {
+        if click {
+            x.ui.get_by_label("moving").click();
+            x.ui.step();
+        }
+        let mut frames = String::new();
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(20), "it still plays");
+            std::thread::sleep(Duration::from_millis(5));
+            x.ui.step();
+            // Away from the center, where the harness draws its pointer once it has clicked.
+            let at = x.ui.get_by_label("moving").rect();
+            let at = at.lerp_inside(egui::vec2(0.25, 0.25));
+            let window = x.ui.render().unwrap();
+            let [r, _, b, _] = window.get_pixel(at.x as u32, at.y as u32).0;
+            assert!(r.abs_diff(b) > 200, "neither frame: {r} {b}");
+            let frame = if r > b { 'r' } else { 'b' };
+            if !frames.ends_with(frame) {
+                frames.push(frame);
+            }
+            if shown(&x.ui, again) == 1 {
+                break;
+            }
+        }
+        assert!(
+            frames.ends_with("rb"),
+            "each frame once, in order: {frames}"
+        );
+    }
 }

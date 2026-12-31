@@ -20,7 +20,7 @@ use crate::chat::canvas::live::LiveCardKey;
 use crate::chat::canvas::ui::{self as canvas_ui, CanvasControlCtx};
 use crate::chat::canvas::SnapshotKey;
 use crate::chat::media::{self, MediaCache, MediaKey, MediaState, Zoom};
-use crate::chat::result_card::save_picture_button;
+use crate::chat::result_card::{replay_control, save_picture_button};
 use crate::chat::shader::{self, ShaderOwner};
 use crate::settings::theme;
 use crate::ui::controls;
@@ -908,9 +908,9 @@ impl Picture<'_> {
                             .fit_to_exact_size(fitted)
                             .alt_text(self.title)
                             .sense(egui::Sense::click());
-                        ui.add(image)
-                            .on_hover_cursor(egui::CursorIcon::ZoomIn)
-                            .clicked()
+                        let picture = ui.add(image).on_hover_cursor(egui::CursorIcon::ZoomIn);
+                        replay_control(ui, media, &self.key, false, &picture);
+                        picture.clicked()
                     });
                     let save_id = id.with("save");
                     if save_picture_button(ui, framed.response.rect, save_id) {
@@ -932,16 +932,12 @@ impl Picture<'_> {
                                 .on_hover_text(t.point_and_fix)
                                 .clicked()
                         {
-                            media.zoom(Zoom {
+                            media.zoom_to_point(Zoom {
                                 key: self.key.clone(),
                                 title: self.title.to_string(),
                                 source: self.source.map(Into::into),
                                 owner: self.owner,
                             });
-                            let point_id = lightbox_point_id(&self.key);
-                            if !media.points.is_active(point_id) {
-                                media.points.toggle(point_id);
-                            }
                         }
                         self.actions(ui, &mut open);
                     });
@@ -990,6 +986,7 @@ impl Picture<'_> {
         // Only what is on screen is loaded, and stays cached.
         if ui.is_rect_visible(rect) {
             media.show(ui.ctx(), &self.key, false, self.source);
+            media.play(ui.ctx(), &self.key, false);
         }
         if let (true, Some(source)) = (open, self.source) {
             code(ui, cache, id.with("code"), "xml", source);
@@ -1102,6 +1099,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     media.show(ctx, &zoom.key, false, source);
     let mut shown = media.state(&zoom.key, false);
     let mut upgrading = false;
+    let mut large_shown = false;
     // A small raster already at 1:1 has nothing more to give: no second read or decode.
     let sharper = match &shown {
         Some(MediaState::Ready {
@@ -1118,11 +1116,15 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
     if sharper {
         media.show(ctx, &zoom.key, true, source);
         match media.state(&zoom.key, true) {
-            Some(large @ MediaState::Ready { .. }) => shown = Some(large),
+            Some(large @ MediaState::Ready { .. }) => {
+                shown = Some(large);
+                large_shown = true;
+            }
             Some(MediaState::Failed(_)) => {}
             None | Some(MediaState::Loading) => upgrading = true,
         }
     }
+    media.play(ctx, &zoom.key, large_shown);
     let known = media.known_size(&zoom.key);
     let margins = Vec2::splat(2.0 * f32::from(crate::ui::MODAL_MARGIN));
     let room = ctx.content_rect().size() * LIGHTBOX_SHARE - margins;
@@ -1230,6 +1232,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
                                 .fit_to_exact_size(fitted)
                                 .alt_text(&zoom.title),
                         );
+                        replay_control(ui, media, &zoom.key, large_shown, &response);
                         image_rect = response.rect;
                     });
                     if !upgrading
@@ -1271,6 +1274,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
 mod tests {
     use super::*;
     use crate::chat::canvas::Job;
+    use crate::chat::media::tests::{gif, BLUE, RED};
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
@@ -1324,13 +1328,19 @@ mod tests {
         harness
     }
 
-    /// Runs the pending loads here, as `App` does on a worker, and draws the result.
-    fn load(harness: &mut Harness<'static, Chat>) -> usize {
+    /// Runs the pending loads here, as `App` does on a worker.
+    fn run_jobs(harness: &mut Harness<'static, Chat>) -> usize {
         let jobs = harness.state().media.take_jobs();
         let n = jobs.len();
         for loaded in jobs.into_iter().filter_map(|job| job.run()) {
             harness.state().media.on_loaded(&harness.ctx, loaded);
         }
+        n
+    }
+
+    /// Runs the pending loads and draws the result.
+    fn load(harness: &mut Harness<'static, Chat>) -> usize {
+        let n = run_jobs(harness);
         harness.run_steps(2);
         n
     }
@@ -2263,6 +2273,126 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         h.run_steps(2);
+    }
+
+    /// A message with a GIF of `size` that can be picked, on its first frame, and its key.
+    fn gif_chat(
+        size: [u32; 2],
+        frames: &[(egui::Color32, u32)],
+    ) -> (std::path::PathBuf, Harness<'static, Chat>, MediaKey) {
+        let dir = std::env::temp_dir().join(format!("xade-gif-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.gif");
+        std::fs::write(&path, gif(size, frames)).unwrap();
+        let text: &'static str = Box::leak(format!("![shot]({})", path.display()).into_boxed_str());
+        let mut h = chat_owned(text, ShaderOwner::Session(xade_core::SessionId::new()));
+        assert_eq!(run_jobs(&mut h), 1, "inline preview");
+        (dir, h, MediaKey::File(path))
+    }
+
+    /// Draws until the GIF stops; the colors it showed.
+    fn play_out(h: &mut Harness<'static, Chat>, key: &MediaKey, large: bool) -> Vec<egui::Color32> {
+        media::tests::play_out(h, |h| &h.state().media, key, large, |h| h.step())
+    }
+
+    /// Clicks the large view's picture and draws that once.
+    fn click_lightbox_image(h: &mut Harness<'static, Chat>) {
+        let rect = lightbox_image_rect(h);
+        h.get_all_by_label("shot")
+            .find(|node| node.rect() == rect)
+            .unwrap()
+            .click();
+        h.step();
+    }
+
+    #[test]
+    fn a_gif_plays_once_then_rests_as_a_still_until_a_click_plays_it_again() {
+        let again = crate::i18n::EN.chat.rich_replay;
+        let (dir, mut h, key) = gif_chat([200, 100], &[(RED, 20), (BLUE, 20)]);
+        assert_eq!(play_out(&mut h, &key, false), [RED, BLUE]);
+        h.run_steps(3);
+        assert!(!h.ctx.has_requested_repaint(), "as a still picture");
+
+        // The picture itself, then its icon.
+        for label in ["shot", again] {
+            h.get_by_label(label).click();
+            h.step();
+            assert!(play_out(&mut h, &key, false).ends_with(&[RED, BLUE]));
+            assert!(h.state().media.zoomed().is_none(), "{label}");
+            h.run_steps(3);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let minute = 60_000;
+        let (dir, mut h, key) = gif_chat([200, 100], &[(RED, minute), (BLUE, minute)]);
+        h.run_steps(3);
+        assert!(h.query_by_label(again).is_none(), "it plays");
+        h.get_by_label("shot").click();
+        h.run_steps(2);
+        assert!(h.state().media.zoomed().is_some_and(|zoom| zoom.key == key));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_large_view_plays_a_gif_once_and_a_click_plays_it_again() {
+        // One with a sharper copy of its own, and one already shown in full.
+        for (size, large) in [([1000, 500], true), ([200, 100], false)] {
+            let (dir, mut h, key) = gif_chat(size, &[(RED, 20), (BLUE, 20)]);
+            play_out(&mut h, &key, false);
+            for _ in 0..2 {
+                h.run_steps(2);
+                h.get_by_label("Zoom").click();
+                h.run_steps(usize::from(large) + 1);
+                assert_eq!(run_jobs(&mut h), usize::from(large));
+                assert!(play_out(&mut h, &key, large).ends_with(&[RED, BLUE]));
+
+                h.run_steps(2);
+                click_lightbox_image(&mut h);
+                assert!(play_out(&mut h, &key, large).ends_with(&[RED, BLUE]));
+                assert!(h.state().media.zoomed().is_some(), "still open");
+                play_out(&mut h, &key, false);
+                h.run_steps(3);
+                assert!(!h.ctx.has_requested_repaint(), "as a still picture");
+                click(&mut h, "Close");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn point_and_fix_opens_a_gif_on_the_frame_shown_in_the_chat() {
+        let t = &crate::i18n::EN.chat;
+        let stopped = vec![(RED, 20), (BLUE, 20)];
+        let playing = vec![(RED, 20), (BLUE, 60_000), (RED, 20)];
+        for frames in [stopped, playing] {
+            // Larger than its preview, so the large view decodes a copy of its own.
+            let (dir, mut h, key) = gif_chat([1000, 1000], &frames);
+            let color = |h: &Harness<'static, Chat>, large| match h.state().media.state(&key, large)
+            {
+                Some(MediaState::Ready { image, .. }) => image.pixels()[0],
+                _ => egui::Color32::TRANSPARENT,
+            };
+            if frames.len() == 2 {
+                play_out(&mut h, &key, false);
+            }
+            while color(&h, false) != BLUE {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                h.step();
+            }
+            click(&mut h, t.point_and_fix);
+            assert_eq!(load(&mut h), 1, "sharp decode");
+            assert_eq!(color(&h, true), BLUE);
+            assert!(h.query_by_label(t.rich_replay).is_none(), "a click picks");
+
+            let pos = lightbox_image_rect(&h).center();
+            click_pos(&mut h, pos);
+            let actions = h.state().media.points.take_actions();
+            let [crate::chat::point::PointAction::Draft { crop, .. }] = actions.as_slice() else {
+                panic!("one draft, got {actions:?}");
+            };
+            assert_eq!(crop.pixels()[0], BLUE);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

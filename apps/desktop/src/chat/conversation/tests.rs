@@ -3811,6 +3811,37 @@ fn picture_controls_stay_hidden_until_hover_or_focus_and_do_not_move_layout() {
 }
 
 #[test]
+fn a_gif_that_has_stopped_in_a_card_plays_again_where_it_is_clicked_or_opened() {
+    use crate::chat::media::tests::{gif, play_out, BLUE, RED};
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::temp_dir().join(format!("xade-card-gif-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shot = dir.join("shot.gif");
+    std::fs::write(&shot, gif([400, 200], &[(RED, 20), (BLUE, 20)])).unwrap();
+    let mut h = card_harness(vm(edited_turn(
+        "first",
+        "/tmp/a.rs",
+        "e1",
+        &format!("![shot]({})", shot.display()),
+    )));
+    load_card_media(&mut h);
+    let key = MediaKey::image(&shot.display().to_string(), Path::new("/tmp"));
+    let play = |h: &mut egui_kittest::Harness<'static, CardChat>| {
+        play_out(h, |h| &h.state().media, &key, false, |h| h.step())
+    };
+    play(&mut h);
+    h.run_steps(2);
+    for label in ["shot", "Open in window", "Zoom"] {
+        h.get_by_label(label).click();
+        h.step();
+        assert!(play(&mut h).ends_with(&[RED, BLUE]), "{label}");
+        assert_eq!(h.state().media.zoomed().is_some(), label == "Zoom");
+        h.run_steps(2);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn picture_controls_do_not_open_zoom_and_clicking_the_picture_still_does() {
     use egui_kittest::kittest::Queryable;
     let dir = std::env::temp_dir().join(format!("xade-card-click-{}", uuid::Uuid::new_v4()));

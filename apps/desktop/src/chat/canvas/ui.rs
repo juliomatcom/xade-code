@@ -251,17 +251,12 @@ pub(crate) fn point_and_fix_snapshot(
     owner: ShaderOwner,
     key: SnapshotKey,
 ) {
-    let media_key = MediaKey::Snapshot(key);
-    media.zoom(Zoom {
-        key: media_key.clone(),
+    media.zoom_to_point(Zoom {
+        key: MediaKey::Snapshot(key),
         title: title.to_string(),
         source: None,
         owner,
     });
-    let point_id = crate::chat::rich::message::lightbox_point_id(&media_key);
-    if !media.points.is_active(point_id) {
-        media.points.toggle(point_id);
-    }
     ui.ctx().request_repaint();
 }
 
