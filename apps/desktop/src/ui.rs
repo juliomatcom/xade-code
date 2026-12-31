@@ -71,6 +71,21 @@ pub fn paint_spinner_in(painter: &egui::Painter, rect: egui::Rect, color: egui::
     paint_spinner_arc(painter, rect, stroke_w, radius, color);
 }
 
+/// The bell that marks a chat that wants the user, around `center`.
+pub fn paint_notice_bell(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    notice: crate::app::notices::Notice,
+) {
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        icons::BELL,
+        egui::FontId::proportional(12.0),
+        notice.color(),
+    );
+}
+
 /// Working tab spinner: a little larger than the 9 px sidebar spinner with a wider hole inside,
 /// in `theme::indicator_spinner`.
 pub fn paint_tab_spinner(painter: &egui::Painter, rect: egui::Rect) {

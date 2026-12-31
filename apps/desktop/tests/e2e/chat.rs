@@ -1043,3 +1043,69 @@ fn a_selected_address_can_be_opened() {
         Some("https://example.org/a")
     );
 }
+
+/// A session that finishes while another one is on screen plays the finish sound once; the one
+/// the user is in finishes in silence.
+#[test]
+fn a_session_that_finishes_behind_another_plays_the_finish_sound() {
+    use crate::fake_provider::RICH_PROMPT;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(RICH_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply to start", |ui| {
+        ui.query_all_by_label("Here:").next().is_some()
+    });
+    x.send(Modifiers::COMMAND, Key::T);
+    x.write("hello there");
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply in the new session", |ui| {
+        ui.query_by_label("Echo with rich output note: hello there")
+            .is_some()
+    });
+    let quiet = std::time::Instant::now();
+    x.wait_until("the finish sound's wait to pass", |_| {
+        quiet.elapsed() > std::time::Duration::from_millis(1500)
+    });
+    assert!(x.played.lock().unwrap().is_empty(), "it is on screen");
+
+    let played = x.played.clone();
+    x.wait_until("the finish sound", |x| {
+        x.advance();
+        !played.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        *x.played.lock().unwrap(),
+        [xade::sound::Sound::Bell],
+        "one sound"
+    );
+}
+
+/// A session that waits for an approval behind another one plays the other sound, and its row
+/// says why it calls until it is answered.
+#[test]
+fn a_session_that_needs_the_user_behind_another_says_so() {
+    use crate::fake_provider::{ASK_PERMISSION_PROMPT, RICH_PROMPT};
+    use xade::sound::Sound;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    // The request waits behind a running turn, so the user has left before it comes.
+    x.write(RICH_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply to start", |ui| {
+        ui.query_all_by_label("Here:").next().is_some()
+    });
+    x.write(ASK_PERMISSION_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.send(Modifiers::COMMAND, Key::T);
+    let played = x.played.clone();
+    x.wait_until("the needs-you sound", |x| {
+        x.advance();
+        !played.lock().unwrap().is_empty()
+    });
+    assert_eq!(*played.lock().unwrap(), [Sound::Doorbell]);
+    x.wait_for("the row to say why", |ui| {
+        ui.query_all_by_role(egui::Role::Button).any(|row| {
+            row.accesskit_node().description().as_deref()
+                == Some(xade::i18n::EN.windows.notice_needs_you)
+        })
+    });
+}

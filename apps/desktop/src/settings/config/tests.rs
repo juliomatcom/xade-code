@@ -278,6 +278,29 @@ fn local_ai_disabled_tools_default_when_absent_or_null_and_can_be_emptied() {
 }
 
 #[test]
+fn the_two_sounds_differ_by_default_and_name_a_sound() {
+    let default = Config::default();
+    assert_eq!(default.finish_sound, Sound::Bell);
+    assert_eq!(default.attention_sound, Sound::Doorbell);
+    // A sound of another machine is no error here.
+    let elsewhere = Sound::System("Not On This Machine".into());
+    for sound in Sound::BUILT_IN.into_iter().chain([elsewhere]) {
+        let key = sound.key();
+        let cfg = Config::parse(&format!(r#"{{"finish_sound":"{key}"}}"#)).unwrap();
+        assert_eq!(cfg.finish_sound, sound);
+        assert_eq!(cfg.attention_sound, Sound::Doorbell);
+        let cfg = Config::parse(&format!(r#"{{"attention_sound":"{key}"}}"#)).unwrap();
+        assert_eq!(cfg.attention_sound, sound);
+    }
+    for key in ["finish_sound", "attention_sound"] {
+        for bad in ["true", "null", "\"loud\"", "\"system:../x\""] {
+            let error = Config::parse(&format!(r#"{{"{key}":{bad}}}"#)).unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
+    }
+}
+
+#[test]
 fn restore_windows_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().restore_windows);
     assert!(
@@ -1126,6 +1149,8 @@ fn changed_config() -> Config {
         team_send_while_running: SendMode::Steer,
         send_on_enter: false,
         show_fps: true,
+        finish_sound: Sound::Marimba,
+        attention_sound: Sound::System("Glass".into()),
         show_whitespace: false,
         word_wrap: false,
         insert_spaces: false,

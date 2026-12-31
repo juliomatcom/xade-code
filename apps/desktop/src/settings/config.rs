@@ -14,6 +14,7 @@ use xade_local::DEFAULT_DISABLED_TOOLS;
 use crate::i18n::Locale;
 use crate::settings::keymap::{self, Keymap};
 use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY, GLOW_KEY};
+use crate::sound::Sound;
 use crate::voice::models::DEFAULT_MODEL_ID;
 
 mod file;
@@ -125,6 +126,10 @@ pub struct Config {
     pub send_on_enter: bool,
     /// Whether the status bar shows the frame rate.
     pub show_fps: bool,
+    /// What plays when an agent finishes in a chat the user is not looking at.
+    pub finish_sound: Sound,
+    /// What plays when such a chat waits for an approval or an answer.
+    pub attention_sound: Sound,
     /// Whether file windows mark every space and tab (`theme.whitespace` colors them).
     pub show_whitespace: bool,
     /// Whether file windows wrap long lines instead of scrolling sideways.
@@ -242,6 +247,8 @@ impl Default for Config {
             send_while_running: SendMode::default(),
             send_on_enter: true,
             show_fps: false,
+            finish_sound: Sound::Bell,
+            attention_sound: Sound::Doorbell,
             show_whitespace: true,
             word_wrap: true,
             insert_spaces: true,
@@ -388,6 +395,20 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.input_break_all = *b,
             Some(_) => return Err("input_break_all must be true or false".into()),
+        }
+        for (key, sound) in [
+            ("finish_sound", &mut cfg.finish_sound),
+            ("attention_sound", &mut cfg.attention_sound),
+        ] {
+            if let Some(v) = obj.get(key) {
+                *sound = v.as_str().and_then(Sound::from_key).ok_or_else(|| {
+                    let names = Sound::BUILT_IN.map(|s| format!("\"{}\"", s.key()));
+                    format!(
+                        "{key} must be {} or \"system:\" and the name of a sound of this computer",
+                        names.join(", ")
+                    )
+                })?;
+            }
         }
         match obj.get("restore_windows") {
             None => {}

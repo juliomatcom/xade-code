@@ -9,6 +9,7 @@ mod logging;
 mod metrics;
 pub mod remote;
 mod settings;
+pub mod sound;
 mod ui;
 pub mod voice;
 mod windows;
@@ -347,6 +348,8 @@ pub struct Launch {
     /// Replaces the microphone and the transcriber of voice input: for the e2e tests, which have
     /// neither a microphone nor `whisper-cli`.
     pub voice: Option<voice::VoiceFakes>,
+    /// Plays the app's sounds; `None` keeps it silent, as the tests are.
+    pub sound: Option<sound::Play>,
     writer: xade_store::WriterHandle,
     reader: StoreReader,
     config_path: PathBuf,
@@ -381,6 +384,7 @@ impl Launch {
             app.voice.with_fakes(fakes);
             app.publish_voice_state();
         }
+        app.sound = self.sound;
         // `App::new` applied the settings before the provider was attached.
         if let Some(local) = &app.local {
             local.set_disabled_tools(app.config.local_ai_disabled_tools.clone());
@@ -416,6 +420,7 @@ pub fn backend(
         tools_exe,
     )?;
     launch.local = Some(local);
+    launch.sound = Some(sound::speaker());
     Ok((rt, launch))
 }
 
@@ -462,6 +467,7 @@ fn backend_with_exe(
         local: None,
         computer: None,
         voice: None,
+        sound: None,
         writer,
         reader,
         config_path: settings::config::path(dir),

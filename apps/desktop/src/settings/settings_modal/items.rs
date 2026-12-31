@@ -77,6 +77,8 @@ pub enum Setting {
     RestoreWindows,
     TerminalShell,
     ShowFps,
+    FinishSound,
+    AttentionSound,
     ThemeMode,
     Animations3d,
     FontFamily,
@@ -108,11 +110,13 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 32] = [
+    pub const ALL: [Setting; 34] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
         Setting::ShowFps,
+        Setting::FinishSound,
+        Setting::AttentionSound,
         Setting::ThemeMode,
         Setting::Animations3d,
         Setting::FontFamily,
@@ -151,6 +155,8 @@ impl Setting {
             Setting::RestoreWindows => "restore_windows",
             Setting::TerminalShell => "terminal_shell",
             Setting::ShowFps => "show_fps",
+            Setting::FinishSound => "finish_sound",
+            Setting::AttentionSound => "attention_sound",
             Setting::ThemeMode => "theme_mode",
             Setting::Animations3d => "animations_3d",
             Setting::FontFamily => "font_family",
@@ -197,7 +203,9 @@ impl Setting {
             Setting::Language
             | Setting::RestoreWindows
             | Setting::TerminalShell
-            | Setting::ShowFps => Tab::General,
+            | Setting::ShowFps
+            | Setting::FinishSound
+            | Setting::AttentionSound => Tab::General,
             Setting::ThemeMode
             | Setting::Animations3d
             | Setting::FontFamily
@@ -231,6 +239,8 @@ impl Setting {
             Setting::RestoreWindows => (|t| t.sm_restore_windows, |t| t.sm_restore_windows_desc),
             Setting::TerminalShell => (|t| t.sm_terminal_shell, |t| t.sm_terminal_shell_desc),
             Setting::ShowFps => (|t| t.sm_show_fps, |t| t.sm_show_fps_desc),
+            Setting::FinishSound => (|t| t.sm_finish_sound, |t| t.sm_finish_sound_desc),
+            Setting::AttentionSound => (|t| t.sm_attention_sound, |t| t.sm_attention_sound_desc),
             Setting::ThemeMode => (|t| t.sm_theme_mode, |t| t.sm_theme_mode_desc),
             Setting::Animations3d => (|t| t.sm_animations_3d, |t| t.sm_animations_3d_desc),
             Setting::FontFamily => (|t| t.sm_font_family, |t| t.sm_font_family_desc),

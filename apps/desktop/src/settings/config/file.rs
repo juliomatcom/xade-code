@@ -29,6 +29,8 @@ pub(super) fn defaults_json() -> String {
         ("show_whitespace", value(true)),
         ("word_wrap", value(true)),
         ("show_fps", value(false)),
+        ("finish_sound", value(Sound::Bell.key())),
+        ("attention_sound", value(Sound::Doorbell.key())),
         ("restore_windows", value(true)),
         ("terminal_shell", value(Value::Null)),
         (
@@ -343,6 +345,14 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         ),
         ("word_wrap", Managed::Value(cfg.word_wrap.into())),
         ("show_fps", Managed::Value(cfg.show_fps.into())),
+        (
+            "finish_sound",
+            Managed::Value(cfg.finish_sound.key().into()),
+        ),
+        (
+            "attention_sound",
+            Managed::Value(cfg.attention_sound.key().into()),
+        ),
         (
             "restore_windows",
             Managed::Value(cfg.restore_windows.into()),
