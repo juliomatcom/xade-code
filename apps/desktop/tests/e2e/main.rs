@@ -15,6 +15,7 @@ mod computer_use;
 mod fake_provider;
 mod files;
 mod first_launch;
+mod gallery;
 #[cfg(unix)]
 mod git;
 mod history;

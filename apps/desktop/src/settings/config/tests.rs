@@ -807,7 +807,7 @@ fn atlas_ink(glyph: &str, size: f32, ppp: f32) -> (i64, i64) {
             }
             for delta in deltas {
                 let egui::ImageData::Color(image) = &delta.image;
-                for px in &image.pixels {
+                for px in image.pixels() {
                     // Faint fringe pixels do not read as blur; a half-lit stroke edge does.
                     match px.a() {
                         0..16 => {}
@@ -823,6 +823,47 @@ fn atlas_ink(glyph: &str, size: f32, ppp: f32) -> (i64, i64) {
         out.textures_delta.clear();
     }
     (ink, partial)
+}
+
+#[test]
+fn icons_sit_vertically_centered_beside_text() {
+    let icon_chr = crate::ui::icons::SETTINGS.chars().next().unwrap();
+    let mut failures = Vec::new();
+    for ppp in [1.0, 2.0] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(font_definitions(Some(BUNDLED_FONT), MONO_FONT).0);
+        ctx.set_pixels_per_point(ppp);
+        ctx.run_pass(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &format!("{icon_chr} Settings"),
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(DEFAULT_FONT_SIZE),
+                color: egui::Color32::WHITE,
+                ..Default::default()
+            },
+        );
+        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        let glyphs = &galley.rows[0].row.glyphs;
+        let icon = glyphs
+            .iter()
+            .find(|g| g.chr == icon_chr)
+            .expect("icon glyph");
+        let text = glyphs
+            .iter()
+            .find(|g| g.chr.is_alphabetic())
+            .expect("text glyph");
+        let icon_center = icon.pos.y + icon.uv_rect.offset.y + icon.uv_rect.size.y / 2.0;
+        let text_center = text.logical_rect().center().y;
+        if (icon_center - text_center).abs() > 1.0 {
+            failures.push(format!(
+                "at {ppp}x the icon center {icon_center} is not on the text center {text_center}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

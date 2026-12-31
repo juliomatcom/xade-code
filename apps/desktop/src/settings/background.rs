@@ -167,7 +167,7 @@ fn make_readable(image: &mut ColorImage, window: Color32, texts: [Color32; 2], m
         }
         high
     };
-    for pixel in &mut image.pixels {
+    for pixel in image.pixels_mut() {
         // See-through parts show the window color.
         let solid = if pixel.a() < 255 {
             window.blend(*pixel)
@@ -176,15 +176,15 @@ fn make_readable(image: &mut ColorImage, window: Color32, texts: [Color32; 2], m
         };
         *pixel = blend(solid, window, MIN_VEIL);
     }
-    let step = (image.pixels.len() / 20_000).max(1);
-    let sample = image.pixels.iter().step_by(step);
+    let step = (image.pixels().len() / 20_000).max(1);
+    let sample = image.pixels().iter().step_by(step);
     let mut sample: Vec<f32> = sample.map(|c| needed(*c)).collect();
     sample.sort_by(f32::total_cmp);
     let shared = sample
         .get(sample.len() * 95 / 100)
         .copied()
         .unwrap_or_default();
-    for pixel in &mut image.pixels {
+    for pixel in image.pixels_mut() {
         let exposed = blend(*pixel, end, shared);
         *pixel = blend(exposed, end, needed(exposed));
     }
@@ -446,7 +446,7 @@ fn cover(ui: &egui::Ui, rect: Rect, corner: u8, veil: Option<Color32>) {
         }
         return;
     };
-    let Some(uv) = part(rect, ui.ctx().viewport_rect(), texture.size_vec2()) else {
+    let Some(uv) = part(rect, ui.ctx().viewport_rect(), texture.resolution_vec2()) else {
         return;
     };
     let radius = CornerRadius::same(corner);
@@ -488,7 +488,7 @@ pub fn bar_veil(ctx: &egui::Context, rect: Rect) -> egui::Mesh {
     let whole = rect.union(below);
     let shown = current(ctx).filter(|_| effects::replaced_picture() < 0.5);
     let picture = shown.and_then(|texture| {
-        let uv = part(whole, ctx.viewport_rect(), texture.size_vec2())?;
+        let uv = part(whole, ctx.viewport_rect(), texture.resolution_vec2())?;
         Some((texture.id(), uv, Color32::WHITE))
     });
     let (texture, uv, color) =
@@ -794,7 +794,7 @@ fn download(data_dir: &Path, url: &str) -> Result<String, String> {
         return keep(data_dir, &format!("{}.svg", hash(url)), &bytes);
     }
     let rgb: Vec<u8> = picture
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|c| [c.r(), c.g(), c.b()])
         .collect();
@@ -865,7 +865,7 @@ mod tests {
             let p = Palette::preset(mode);
             let mut image = ColorImage::new([pixels.len(), 1], pixels.clone());
             make_readable(&mut image, p.bg_window, [p.text, p.text_user], p.text_muted);
-            for c in &image.pixels {
+            for c in image.pixels() {
                 assert!(contrast(p.text, *c) >= 4.4, "{mode:?} text on {c:?}");
                 assert!(contrast(p.text_muted, *c) >= 2.9, "{mode:?} muted on {c:?}");
             }
@@ -878,7 +878,7 @@ mod tests {
         let deep = Color32::from_rgb(5, 30, 40);
         let mut image = ColorImage::new([4, 4], vec![deep; 16]);
         make_readable(&mut image, p.bg_window, [p.text, p.text_user], p.text_muted);
-        assert_eq!(image.pixels[0], blend(deep, p.bg_window, MIN_VEIL));
+        assert_eq!(image.pixels()[0], blend(deep, p.bg_window, MIN_VEIL));
     }
 
     #[test]
@@ -892,7 +892,7 @@ mod tests {
             let made = |user, muted| {
                 let mut image = ColorImage::new([2, 1], picture.to_vec());
                 make_readable(&mut image, p.bg_window, [p.text, user], muted);
-                image.pixels
+                image.pixels().to_vec()
             };
             let usual = made(p.text, p.text);
             // The window's own color, and one on its other side.
@@ -962,7 +962,7 @@ mod tests {
             .unwrap();
             assert!(image.width() >= 1600, "{mode:?}");
             // The user's own messages may lie right on it.
-            let least = image.pixels.iter().step_by(7);
+            let least = image.pixels().iter().step_by(7);
             let least = least.map(|c| contrast(p.text_user, *c));
             let least = least.fold(f32::MAX, f32::min);
             assert!(least > TEXT_CONTRAST - 0.2, "{mode:?}: {least}");
@@ -1048,7 +1048,7 @@ mod tests {
             })
             .unwrap();
             if let Some(shots) = std::env::var_os("XADE_SHOT_DIR") {
-                let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let rgba: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
                 let (w, h) = (image.width() as u32, image.height() as u32);
                 image::RgbaImage::from_raw(w, h, rgba)
                     .unwrap()

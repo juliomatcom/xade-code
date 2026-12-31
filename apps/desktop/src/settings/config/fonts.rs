@@ -27,6 +27,8 @@ pub fn font_definitions(family: Option<&str>, code: &str) -> (FontDefinitions, O
     // at 16 px on a 1x one: scale the icons so the default text size lands on that grid.
     let mut icons = FontData::from_static(ICON_FONT_DATA);
     icons.tweak.scale = 16.0 / DEFAULT_FONT_SIZE;
+    // egui puts every face on the baseline of the first one: lower the icons to center them.
+    icons.tweak.y_offset_factor = 0.12;
     add_text_font(&mut defs, ICON_FONT, icons);
     add_text_font(&mut defs, MONO_FONT, FontData::from_static(MONO_FONT_DATA));
     // The installed fonts, scanned only when a family is not bundled.

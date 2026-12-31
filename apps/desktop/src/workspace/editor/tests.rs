@@ -834,7 +834,7 @@ fn read_entry_decodes_raster_formats_and_rejects_bad_or_oversized_images() {
             rgba.save_with_format(&p, format).unwrap();
         }
         match read_entry(&p).unwrap() {
-            FileContent::Image(img) => assert_eq!(img.size, [4, 3], "{name}"),
+            FileContent::Image(img) => assert_eq!(img.resolution(), [4, 3], "{name}"),
             FileContent::Text(_) => panic!("expected image for {name}"),
         }
     }

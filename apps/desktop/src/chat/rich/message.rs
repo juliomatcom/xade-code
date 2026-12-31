@@ -1112,7 +1112,7 @@ pub fn lightbox(ctx: &egui::Context, media: &MediaCache) {
             vector,
             ..
         }) => {
-            let [w, h] = texture.size();
+            let [w, h] = texture.resolution();
             *vector || w < size.x as usize || h < size.y as usize
         }
         _ => false,
@@ -2366,7 +2366,7 @@ mod tests {
                 assert!(*is_pin);
                 assert_eq!((rect.w, rect.h), (0.0, 0.0));
                 assert!((rect.x - 0.5).abs() < 0.03 && (rect.y - 0.5).abs() < 0.03);
-                assert_eq!(crop.size[0], crop.size[1]);
+                assert_eq!(crop.resolution()[0], crop.resolution()[1]);
             }
         }
         assert!(h.state().media.points.take_actions().is_empty());

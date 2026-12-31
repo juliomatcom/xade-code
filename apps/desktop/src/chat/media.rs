@@ -626,9 +626,9 @@ fn image_name(title: &str, ext: &str) -> String {
 }
 
 fn encode_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let pixels: Vec<u8> = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|p| p.to_srgba_unmultiplied())
         .collect();
@@ -865,7 +865,7 @@ impl MediaCache {
                 let image = Arc::new(image);
                 // The cache accounts for both the CPU pixels and the GPU texture.
                 let copies = 2 + animation.as_ref().map_or(0, |_| animation::FRAMES_AHEAD);
-                let bytes = image.pixels.len() * 4 * copies;
+                let bytes = image.pixels().len() * 4 * copies;
                 let texture =
                     ctx.load_texture("media", Arc::clone(&image), egui::TextureOptions::LINEAR);
                 let state = MediaState::Ready {
@@ -1044,9 +1044,9 @@ pub(crate) mod tests {
                  <text x=\"5\" y=\"35\" font-size=\"30\"{family}>Hi</text></svg>"
             );
             let out = decode_svg(svg.as_bytes(), LIMITS.svg_width(false), LIMITS).unwrap();
-            assert_eq!(out.image.size, [560, 280]);
+            assert_eq!(out.image.resolution(), [560, 280]);
             assert!(out.vector);
-            assert!(out.image.pixels.iter().any(|p| p.a() > 0), "{family}");
+            assert!(out.image.pixels().iter().any(|p| p.a() > 0), "{family}");
         }
     }
 
@@ -1054,7 +1054,7 @@ pub(crate) mod tests {
     fn a_tall_svg_is_bounded_before_it_is_drawn() {
         let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 1000\"/>";
         let out = decode_svg(svg, 560, LIMITS).unwrap();
-        assert_eq!(out.image.size, [20, 2048]);
+        assert_eq!(out.image.resolution(), [20, 2048]);
         assert!(decode_svg(b"<svg", 560, LIMITS).is_err());
     }
 
@@ -1062,9 +1062,9 @@ pub(crate) mod tests {
     fn local_images_are_decoded_and_downscaled_to_the_window_limit() {
         let path = temp_file("a.png", &png(40, 20));
         let out = load_path(&path).unwrap();
-        assert_eq!((out.image.size, out.vector), ([40, 20], false));
+        assert_eq!((out.image.resolution(), out.vector), ([40, 20], false));
         let small = decode_raster(&png(400, 100), 200, 200).unwrap();
-        assert_eq!(small.image.size, [200, 50]);
+        assert_eq!(small.image.resolution(), [200, 50]);
         assert_eq!(small.size, Vec2::new(400.0, 100.0), "keeps its own size");
         assert!(decode_raster(b"not an image", 200, 200).is_err());
     }
@@ -1082,10 +1082,18 @@ pub(crate) mod tests {
         let own = Vec2::new(3000.0, 1500.0);
 
         let inline = load_with(false, LIMITS);
-        assert_eq!(inline.image.size, [560, 280], "the frame, in pixels");
+        assert_eq!(
+            inline.image.resolution(),
+            [560, 280],
+            "the frame, in pixels"
+        );
         assert_eq!(inline.size, own);
         let zoomed = load_with(true, LIMITS);
-        assert_eq!(zoomed.image.size, [2048, 1024], "up to the GPU's side");
+        assert_eq!(
+            zoomed.image.resolution(),
+            [2048, 1024],
+            "up to the GPU's side"
+        );
         assert_eq!(zoomed.size, own);
 
         // A sharp screen needs twice the pixels inline.
@@ -1093,7 +1101,7 @@ pub(crate) mod tests {
             pixels_per_point: 2.0,
             ..LIMITS
         };
-        assert_eq!(load_with(false, retina).image.size, [1120, 560]);
+        assert_eq!(load_with(false, retina).image.resolution(), [1120, 560]);
         // A small image is never enlarged.
         let tiny = temp_file("tiny.png", &png(40, 20));
         let slot = Slot {
@@ -1101,7 +1109,7 @@ pub(crate) mod tests {
             zoomed: false,
         };
         let out = load(&Source::File(tiny), &slot, LIMITS).unwrap();
-        assert_eq!(out.image.size, [40, 20]);
+        assert_eq!(out.image.resolution(), [40, 20]);
     }
 
     #[test]
@@ -1226,7 +1234,7 @@ pub(crate) mod tests {
         let path = temp_file("moving.gif", &gif(40, &[RED, BLUE], 20));
         let key = MediaKey::File(path);
         let color = |cache: &MediaCache| match cache.state(&key, false) {
-            Some(MediaState::Ready { image, .. }) => image.pixels[0],
+            Some(MediaState::Ready { image, .. }) => image.pixels()[0],
             _ => egui::Color32::TRANSPARENT,
         };
         // How many times the picture changed in 40 draws of 5 ms.
@@ -1285,8 +1293,8 @@ pub(crate) mod tests {
         let decoded = decode_math(tex, [214, 218, 225], limits).unwrap();
         assert!(!decoded.vector, "math blends transparently into dark chat");
         assert!(decoded.size.x > 40.0 && decoded.size.y > 10.0);
-        let has_ink = decoded.image.pixels.iter().any(|p| p.a() > 0);
-        let has_transparent = decoded.image.pixels.iter().any(|p| p.a() == 0);
+        let has_ink = decoded.image.pixels().iter().any(|p| p.a() > 0);
+        let has_transparent = decoded.image.pixels().iter().any(|p| p.a() == 0);
         assert!(has_ink && has_transparent);
         assert!(decode_math(r"\definitely_not_a_macro_xyz", [255, 255, 255], limits).is_err());
     }

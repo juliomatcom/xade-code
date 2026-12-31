@@ -143,7 +143,11 @@ pub(crate) mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for (ms, color) in [(0, RED), (200, BLUE), (400, RED), (600, BLUE)] {
             let (image, wait) = next(&mut gif, at(ms)).unwrap();
-            assert_eq!((image.size, image.pixels[0]), ([40, 20], color), "{ms}");
+            assert_eq!(
+                (image.resolution(), image.pixels()[0]),
+                ([40, 20], color),
+                "{ms}"
+            );
             assert_eq!(wait, Duration::from_millis(200));
             let early = gif.advance(at(ms + 150)).unwrap();
             assert!(early.0.is_none() && early.1 == Duration::from_millis(50));
@@ -152,7 +156,7 @@ pub(crate) mod tests {
         let (_, wait) = next(&mut gif, at(830)).unwrap();
         assert_eq!(wait, Duration::from_millis(170));
         let (image, wait) = next(&mut gif, at(60_000)).unwrap();
-        assert_eq!(image.pixels[0], BLUE);
+        assert_eq!(image.pixels()[0], BLUE);
         assert_eq!(wait, Duration::from_millis(200));
     }
 
@@ -160,7 +164,7 @@ pub(crate) mod tests {
     fn frames_are_shrunk_and_a_missing_delay_is_the_usual_one() {
         let mut gif = Animation::start(gif(400, &[RED, BLUE], 0), 100, 100).unwrap();
         let (image, wait) = next(&mut gif, Instant::now()).unwrap();
-        assert_eq!((image.size, wait), ([100, 5], DEFAULT_DELAY));
+        assert_eq!((image.resolution(), wait), ([100, 5], DEFAULT_DELAY));
     }
 
     #[test]

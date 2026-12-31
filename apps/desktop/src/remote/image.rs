@@ -313,9 +313,9 @@ fn encode_color(
     limit: usize,
     background: Option<[u8; 4]>,
 ) -> Result<(u32, u32, String, String), String> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let mut rgba = RgbaImage::new(w as u32, h as u32);
-    for (i, pixel) in image.pixels.iter().enumerate() {
+    for (i, pixel) in image.pixels().iter().enumerate() {
         let [mut r, mut g, mut b, mut a] = pixel.to_srgba_unmultiplied();
         if let Some([br, bg, bb, _]) = background {
             let alpha = u32::from(a);

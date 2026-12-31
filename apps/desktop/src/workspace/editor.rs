@@ -71,7 +71,7 @@ pub struct ImageState {
 
 impl ImageState {
     fn new(pixels: egui::ColorImage) -> Self {
-        let size = pixels.size;
+        let size = pixels.resolution();
         ImageState {
             pending: Some(pixels),
             texture: None,
@@ -621,7 +621,7 @@ impl EditorVm {
     /// Replaces the displayed image after an off-thread reload, keeping the zoom choice. The
     /// caller records the file's mtime.
     pub fn set_image(&mut self, pixels: egui::ColorImage) {
-        let size = pixels.size;
+        let size = pixels.resolution();
         if let Some(img) = self.image.as_mut() {
             img.size = size;
             img.pending = Some(pixels);

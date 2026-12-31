@@ -1730,11 +1730,11 @@ mod tests {
             frame_ms: 1.0,
         };
         let image = frame_to_image(&frame).expect("valid frame");
-        assert_eq!(image.size, [2, 1]);
-        assert_eq!(image.pixels[0].a(), 255);
-        assert_eq!(image.pixels[1].a(), 255);
-        assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
-        assert_eq!(image.pixels[1], Color32::from_rgb(40, 50, 60));
+        assert_eq!(image.resolution(), [2, 1]);
+        assert_eq!(image.pixels()[0].a(), 255);
+        assert_eq!(image.pixels()[1].a(), 255);
+        assert_eq!(image.pixels()[0], Color32::from_rgb(10, 20, 30));
+        assert_eq!(image.pixels()[1], Color32::from_rgb(40, 50, 60));
     }
 
     #[test]
@@ -2190,8 +2190,8 @@ mod tests {
                 image,
             }] => {
                 assert_eq!(*got_owner, owner);
-                assert_eq!(image.size, [2, 2]);
-                assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
+                assert_eq!(image.resolution(), [2, 2]);
+                assert_eq!(image.pixels()[0], Color32::from_rgb(10, 20, 30));
             }
             other => panic!("expected one Capture action, got {other:?}"),
         }

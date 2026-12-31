@@ -3,6 +3,8 @@
 use super::*;
 use crate::windows::git::GitWindowVm;
 use crate::workspace::git::discover::{self, Discovery, RepoInfo, RepoKind};
+use std::sync::Mutex;
+use tokio::sync::Semaphore;
 use xade_runtime::git::{find_repo_root, toplevel};
 
 /// How often an open Git window reads the status of the repos it lists again.
@@ -59,18 +61,33 @@ async fn status_rebased(dir: &Path) -> GitState {
     state
 }
 
-fn git_event(dir: PathBuf, state: GitState) -> UiMsg {
+fn git_event(dir: PathBuf, state: GitState, scan: bool) -> UiMsg {
     UiMsg::App(Box::new(AppEvent {
         session_id: None,
-        kind: AppEventKind::Git { dir, state },
+        kind: AppEventKind::Git { dir, state, scan },
     }))
 }
 
+/// Takes `dir` off the queued reads that have not started; `false` if it was not one.
+fn stop_waiting(waiting: &Mutex<HashSet<PathBuf>>, dir: &Path) -> bool {
+    waiting
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dir)
+}
+
+/// `status_rebased` in the background: it waits its turn, so one such git process runs at a time.
+async fn queued_status(queue: &Semaphore, dir: &Path) -> GitState {
+    // The queue is never closed, so a turn always comes.
+    let _turn = queue.acquire().await;
+    status_rebased(dir).await
+}
+
 /// Statuses of `dirs`, strictly one after the other with a pause between them.
-async fn send_statuses(bridge: &Bridge, dirs: Vec<PathBuf>) {
+async fn send_statuses(bridge: &Bridge, queue: &Semaphore, dirs: Vec<PathBuf>) {
     for dir in dirs {
-        let state = status_rebased(&dir).await;
-        bridge.send(git_event(dir, state));
+        let state = queued_status(queue, &dir).await;
+        bridge.send(git_event(dir, state, true));
         tokio::time::sleep(SCAN_YIELD).await;
     }
 }
@@ -96,8 +113,13 @@ impl App {
     /// while a team streams a directory is refreshed at most every `TEAM_REFRESH_MIN`.
     pub(super) fn refresh_git(&mut self, dir: PathBuf) {
         if self.git_inflight.contains(&dir) {
-            self.git_stale.insert(dir);
-            return;
+            // One still waiting in the queue is taken over and read now.
+            if !stop_waiting(&self.git_waiting, &dir) {
+                self.git_stale.insert(dir);
+                return;
+            }
+            self.git_inflight.remove(&dir);
+            self.git_round.remove(&dir);
         }
         if self.any_team_member_streaming() {
             if let Some(t) = self.git_started.get(&dir) {
@@ -117,8 +139,50 @@ impl App {
         let bridge = self.bridge.clone();
         self.rt.spawn(async move {
             let state = status_rebased(&dir).await;
-            bridge.send(git_event(dir, state));
+            bridge.send(git_event(dir, state, false));
         });
+    }
+
+    /// `refresh_git` for a folder nobody is looking at: it goes through the background queue,
+    /// and one already waiting or running is not asked again.
+    pub(super) fn queue_git_refresh(&mut self, dir: PathBuf) {
+        if !self.git_inflight.insert(dir.clone()) {
+            return;
+        }
+        self.git_round.insert(dir.clone());
+        self.git_waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.clone());
+        let (bridge, queue) = (self.bridge.clone(), self.git_queue.clone());
+        let waiting = self.git_waiting.clone();
+        self.rt.spawn(async move {
+            // The queue is never closed, so a turn always comes.
+            let _turn = queue.acquire().await;
+            if stop_waiting(&waiting, &dir) {
+                let state = status_rebased(&dir).await;
+                bridge.send(git_event(dir, state, false));
+            }
+        });
+    }
+
+    /// Folders in an open workspace whose last status still marks files as changed. Read again
+    /// on the git tick: a commit or push made elsewhere (a terminal, another session) would
+    /// otherwise leave their files coloured in the tree.
+    pub(super) fn dirty_cached_repos(&self) -> Vec<PathBuf> {
+        self.git
+            .iter()
+            .filter(
+                |(_, state)| matches!(state, GitState::Repo { changed, .. } if !changed.is_empty()),
+            )
+            .filter(|(dir, _)| {
+                self.home
+                    .workspaces
+                    .iter()
+                    .any(|w| w.is_open && dir.starts_with(&w.root_path))
+            })
+            .map(|(dir, _)| dir.clone())
+            .collect()
     }
 
     /// Marks open editors for a disk check, throttled while a team streams. A trailing check is
@@ -228,7 +292,7 @@ impl App {
         let scan = self.git_scans.entry(id).or_default();
         scan.gen = gen;
         scan.scanning = true;
-        let bridge = self.bridge.clone();
+        let (bridge, queue) = (self.bridge.clone(), self.git_queue.clone());
         self.rt.spawn(async move {
             let walk_root = root.clone();
             let mut found =
@@ -255,7 +319,7 @@ impl App {
                 gen,
                 discovery: found,
             });
-            send_statuses(&bridge, dirs).await;
+            send_statuses(&bridge, &queue, dirs).await;
             bridge.send(UiMsg::GitScanDone {
                 workspace_id: id,
                 gen,
@@ -286,8 +350,9 @@ impl App {
         }
         scan.scanning = true;
         let (gen, bridge) = (scan.gen, self.bridge.clone());
+        let queue = self.git_queue.clone();
         self.rt.spawn(async move {
-            send_statuses(&bridge, dirs).await;
+            send_statuses(&bridge, &queue, dirs).await;
             bridge.send(UiMsg::GitScanDone {
                 workspace_id: id,
                 gen,
@@ -475,7 +540,6 @@ impl App {
         };
         if self.git_dir.as_ref() != Some(&dir) {
             self.git_dir = Some(dir.clone());
-            self.git_checked = Instant::now();
             self.refresh_git(dir);
         }
     }

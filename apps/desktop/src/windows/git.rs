@@ -788,7 +788,7 @@ fn paint_git_status(
             );
             segment_bar(painter, bar, (*staged, *modified, *untracked));
         }
-        Some(GitState::NotARepo | GitState::GitMissing) => {
+        Some(GitState::NotARepo | GitState::GitMissing | GitState::TimedOut) => {
             painter.text(
                 pos2(rect.right() - 6.0, mid),
                 Align2::RIGHT_CENTER,

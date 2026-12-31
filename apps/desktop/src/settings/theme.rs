@@ -1020,7 +1020,9 @@ fn visuals(mode: Mode) -> Visuals {
     v.override_text_color = Some(text());
     v.weak_text_color = Some(text_muted());
     v.hyperlink_color = accent();
-    v.code_bg_color = bg_code_inline();
+    v.code.bg_color = bg_code_inline();
+    v.code.corner_radius = CornerRadius::ZERO;
+    v.code.margin = egui::Margin::ZERO;
     v.window_stroke = Stroke::new(1.0, border());
     v.window_corner_radius = CornerRadius::ZERO;
     v.menu_corner_radius = CornerRadius::ZERO;

@@ -370,6 +370,53 @@ fn a_wide_table_wraps_inside_the_chat_window() {
 }
 
 #[test]
+fn a_long_pasted_path_in_a_list_stays_inside_the_chat_column() {
+    let path = format!("file:///{}", "very-long-folder/".repeat(12));
+    let long = format!("- **Pasted build log from the server:** see {path}");
+    let messages = vec![
+        msg(Role::User, &long, None, None),
+        msg(Role::Assistant, "here is the reply", None, None),
+    ];
+    let control = vec![
+        msg(Role::User, "hi", None, None),
+        msg(Role::Assistant, "ok", None, None),
+    ];
+    let mut failures = Vec::new();
+    for width in [500.0, 560.0, 640.0, 700.0, 760.0] {
+        let control_rows = render_at(&mut vm(control.clone()), Cards::Collapsed, width);
+        let control_left = control_rows
+            .iter()
+            .map(|row| row.painted.min.x)
+            .fold(f32::INFINITY, f32::min);
+        let control_right = control_rows
+            .iter()
+            .map(|row| row.allocated.max.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let rows = render_at(&mut vm(messages.clone()), Cards::Collapsed, width);
+        if rows.len() != 2 {
+            failures.push(format!(
+                "width {width} renders {} rows: {rows:?}",
+                rows.len()
+            ));
+            continue;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            if row.painted.min.x < control_left {
+                failures.push(format!(
+                    "row {i} at width {width} paints left of the control left bound {control_left}: {row:?}"
+                ));
+            }
+            if row.allocated.max.x > control_right {
+                failures.push(format!(
+                    "row {i} at width {width} allocates past the control right bound {control_right}: {row:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn consecutive_tool_calls_group_unless_a_code_change_or_text_splits_them() {
     let call = |name: &str, id: &str| msg(Role::ToolCall, "", Some((name, id)), Some("{}"));
     let result = |name: &str, id: &str| msg(Role::ToolResult, "ok", Some((name, id)), None);

@@ -3320,8 +3320,8 @@ mod tests {
     }
 
     fn pixel(image: &ColorImage, x: usize, y: usize) -> [u8; 4] {
-        let width = image.size[0];
-        image.pixels[y * width + x].to_srgba_unmultiplied()
+        let width = image.resolution()[0];
+        image.pixels()[y * width + x].to_srgba_unmultiplied()
     }
 
     fn pump(canvases: &Canvases, ctx: &egui::Context, card: LiveCardKey) {
@@ -3384,7 +3384,7 @@ mod tests {
             r > 180 && g < 80 && b < 80
         })
         .expect("initial red frame");
-        assert_eq!(image.size, [800, 500]);
+        assert_eq!(image.resolution(), [800, 500]);
 
         canvases.live.send_input_for_test(
             card,
@@ -4213,7 +4213,7 @@ function draw(){if(gl){gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}req
         let LiveUpdate::Frame { image: latest, .. } = &queue[0] else {
             panic!("a Frame");
         };
-        assert_eq!(latest.pixels[0].r(), 99);
+        assert_eq!(latest.pixels()[0].r(), 99);
 
         let mut ordered = VecDeque::new();
         push_update(
@@ -4262,7 +4262,7 @@ function draw(){if(gl){gl.clearColor(0,1,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}req
         let LiveUpdate::Frame { image: kept, .. } = &ordered[1] else {
             panic!("frame after start");
         };
-        assert_eq!(kept.pixels[0].r(), 2);
+        assert_eq!(kept.pixels()[0].r(), 2);
     }
 
     fn element_reply(

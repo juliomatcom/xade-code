@@ -301,17 +301,23 @@ impl App {
                 let changed = self.git_dir.as_ref() != Some(&d);
                 if changed || due {
                     self.git_dir = Some(d.clone());
-                    self.git_checked = Instant::now();
                     if due {
-                        // The repos the workspaces last worked in stay fresh in the tree.
-                        let others: Vec<PathBuf> = self
-                            .workspace_repo
-                            .values()
-                            .filter(|r| **r != d)
-                            .cloned()
-                            .collect();
-                        for r in others {
-                            self.refresh_git(r);
+                        // Only the tick restarts the timer: switching windows must not keep
+                        // postponing the refresh of the other repos.
+                        self.git_checked = Instant::now();
+                        // The repos the workspaces last worked in, and every folder the tree
+                        // still colours, stay fresh: one round at a time.
+                        if self.git_round.is_empty() {
+                            let others: std::collections::BTreeSet<PathBuf> = self
+                                .workspace_repo
+                                .values()
+                                .cloned()
+                                .chain(self.dirty_cached_repos())
+                                .filter(|r| *r != d)
+                                .collect();
+                            for r in others {
+                                self.queue_git_refresh(r);
+                            }
                         }
                         if let Some(root) = self.shown_tree_print_root() {
                             let first = !self.tree_print_tried.contains(&root);

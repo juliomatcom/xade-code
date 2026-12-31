@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.74.2 - 2026-12-30
+
+### Bug Fixes 🐛
+- **Long pasted logs and file paths no longer push chat text past the left edge.**
+
+## 0.74.1 - 2026-12-30
+
+### Bug Fixes 🐛
+- **The file tree no longer stays yellow** after you commit from a terminal, an agent or another session. A slow `git status` also no longer clears the colors of files that are still changed.
+
 ## 0.74.0 - 2026-12-30
 
 ### New ✨
