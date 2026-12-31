@@ -26,6 +26,7 @@ pub(crate) enum CheckOutcome {
 pub(crate) enum Runner {
     Cargo,
     Pytest,
+    Unittest,
     JsTest,
     Go,
     Unknown,
@@ -206,13 +207,13 @@ pub(crate) fn segment_check(words: &[String]) -> Option<(CheckKind, Runner)> {
             return Some((CheckKind::Tests, Runner::JsTest));
         }
         if is(2, "unittest") {
-            return Some((CheckKind::Tests, Runner::Unknown));
+            return Some((CheckKind::Tests, Runner::Unittest));
         }
         if words.len() > 2 {
             return segment_check(&words[2..]);
         }
     } else if program.eq_ignore_ascii_case("unittest") {
-        return Some((CheckKind::Tests, Runner::Unknown));
+        return Some((CheckKind::Tests, Runner::Unittest));
     } else if ["npm", "pnpm", "yarn", "bun"]
         .iter()
         .any(|name| program.eq_ignore_ascii_case(name))
@@ -449,6 +450,9 @@ pub(crate) fn ran_zero_tests(runner: Runner, output: &str) -> bool {
             }
             zero
         }
+        Runner::Unittest => output
+            .lines()
+            .any(|line| line.trim_start().starts_with("Ran 0 tests")),
         Runner::Pytest | Runner::JsTest | Runner::Unknown => false,
     }
 }
