@@ -58,7 +58,6 @@ impl ShellRuntime {
             String::new(),
             String::new(),
             &HostEnv::from_process(),
-            false,
         ) {
             Ok(_) => ShellProxyStatus::Active,
             Err(reason) => ShellProxyStatus::Inactive(reason),
@@ -93,7 +92,6 @@ impl ShellRuntime {
             token,
             session.clone(),
             &HostEnv::from_process(),
-            false,
         ) {
             Ok(wiring) => match wiring.wiring_status(provider) {
                 Ok(()) => (Some(wiring), ShellProxyStatus::Active, Some(registration)),

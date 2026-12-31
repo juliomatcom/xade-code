@@ -115,7 +115,6 @@ pub fn prepare_wiring(
     token: String,
     session_id: String,
     env: &HostEnv,
-    windows_enabled: bool,
 ) -> Result<ShellWiring, ShellProxyInactiveReason> {
     let host_shell_name = host_shell_name(provider, shell_dir, env)?;
     let wiring = ShellWiring {
@@ -130,7 +129,6 @@ pub fn prepare_wiring(
         orig_copilot_bash_path: env.copilot_bash_path.clone(),
         orig_path: env.path.clone(),
         platform: ShellPlatform::HOST,
-        windows_enabled,
     };
     wiring.wiring_status(provider)?;
     Ok(wiring)
@@ -141,7 +139,6 @@ pub fn cheap_proxy_status(
     provider: ProviderId,
     enabled: bool,
     shell_dir_available: bool,
-    windows_enabled: bool,
 ) -> ShellProxyStatus {
     use ShellProxyInactiveReason as Reason;
     if !enabled {
@@ -150,7 +147,7 @@ pub fn cheap_proxy_status(
     if !supports_shell_wiring(provider) {
         return ShellProxyStatus::Inactive(Reason::UnsupportedProvider);
     }
-    if (cfg!(windows) && !windows_enabled) || cfg!(not(any(unix, windows))) {
+    if cfg!(not(any(unix, windows))) {
         return ShellProxyStatus::Inactive(Reason::UnsupportedPlatform);
     }
     if !shell_dir_available {

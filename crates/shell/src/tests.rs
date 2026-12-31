@@ -440,7 +440,6 @@ fn prepare_wiring_builds_provider_originals_and_checks_status() {
             "token".into(),
             "session".into(),
             &env,
-            false,
         )
         .unwrap();
         assert_eq!(wiring.shell_dir, shell_dir);
@@ -453,7 +452,6 @@ fn prepare_wiring_builds_provider_originals_and_checks_status() {
         assert_eq!(wiring.orig_copilot_bash_path, env.copilot_bash_path);
         assert_eq!(wiring.orig_path, env.path);
         assert_eq!(wiring.platform, ShellPlatform::HOST);
-        assert!(!wiring.windows_enabled);
         assert_eq!(
             wiring.host_shell_name,
             if cfg!(windows) { "bash.exe" } else { "bash" }
@@ -468,8 +466,7 @@ fn prepare_wiring_builds_provider_originals_and_checks_status() {
                 1,
                 "token".into(),
                 "session".into(),
-                &env,
-                false
+                &env
             ),
             Err(ShellProxyInactiveReason::UnsupportedProvider)
         );
@@ -483,7 +480,6 @@ fn prepare_wiring_builds_provider_originals_and_checks_status() {
             "token".into(),
             "session".into(),
             &no_path,
-            false
         ),
         Err(ShellProxyInactiveReason::Unavailable)
     );
@@ -502,43 +498,19 @@ fn prepare_wiring_handles_zsh_per_provider() {
     };
     for provider in [ProviderId::Claude, ProviderId::OpenCode, ProviderId::Local] {
         assert_eq!(
-            prepare_wiring(
-                provider,
-                &shell_dir,
-                1,
-                "t".into(),
-                "s".into(),
-                &zsh_env,
-                false,
-            ),
+            prepare_wiring(provider, &shell_dir, 1, "t".into(), "s".into(), &zsh_env),
             Err(ShellProxyInactiveReason::UnsupportedShell),
             "{provider:?}"
         );
     }
     for provider in [ProviderId::Copilot, ProviderId::Antigravity] {
-        let wiring = prepare_wiring(
-            provider,
-            &shell_dir,
-            1,
-            "t".into(),
-            "s".into(),
-            &zsh_env,
-            false,
-        )
-        .unwrap();
+        let wiring =
+            prepare_wiring(provider, &shell_dir, 1, "t".into(), "s".into(), &zsh_env).unwrap();
         assert_eq!(wiring.host_shell_name, "bash", "{provider:?}");
     }
     for provider in [ProviderId::Codex, ProviderId::Grok] {
         assert_eq!(
-            prepare_wiring(
-                provider,
-                &shell_dir,
-                1,
-                "t".into(),
-                "s".into(),
-                &zsh_env,
-                false,
-            ),
+            prepare_wiring(provider, &shell_dir, 1, "t".into(), "s".into(), &zsh_env),
             Err(ShellProxyInactiveReason::UnsupportedProvider),
             "{provider:?}"
         );
@@ -555,7 +527,6 @@ fn prepare_wiring_handles_zsh_per_provider() {
         "t".into(),
         "s".into(),
         &plain_bash_env,
-        false,
     )
     .unwrap();
     assert_eq!(bash.host_shell_name, "bash");
@@ -569,7 +540,6 @@ fn prepare_wiring_handles_zsh_per_provider() {
             "t".into(),
             "s".into(),
             &zsh_env,
-            false,
         ),
         Err(ShellProxyInactiveReason::UnsupportedShell)
     );
@@ -579,29 +549,23 @@ fn prepare_wiring_handles_zsh_per_provider() {
 #[test]
 fn cheap_proxy_status_covers_provider_platform_and_availability() {
     assert_eq!(
-        cheap_proxy_status(ProviderId::Claude, false, true, true),
+        cheap_proxy_status(ProviderId::Claude, false, true),
         ShellProxyStatus::Inactive(ShellProxyInactiveReason::Disabled)
     );
     assert_eq!(
-        cheap_proxy_status(ProviderId::Codex, true, true, true),
+        cheap_proxy_status(ProviderId::Codex, true, true),
         ShellProxyStatus::Inactive(ShellProxyInactiveReason::UnsupportedProvider)
     );
     assert_eq!(
-        cheap_proxy_status(ProviderId::Grok, true, true, true),
+        cheap_proxy_status(ProviderId::Grok, true, true),
         ShellProxyStatus::Inactive(ShellProxyInactiveReason::UnsupportedProvider)
     );
     assert_eq!(
-        cheap_proxy_status(ProviderId::Claude, true, false, true),
+        cheap_proxy_status(ProviderId::Claude, true, false),
         ShellProxyStatus::Inactive(ShellProxyInactiveReason::Unavailable)
     );
     assert_eq!(
-        cheap_proxy_status(ProviderId::Claude, true, true, true),
+        cheap_proxy_status(ProviderId::Claude, true, true),
         ShellProxyStatus::Active
     );
-    if cfg!(windows) {
-        assert_eq!(
-            cheap_proxy_status(ProviderId::Claude, true, true, false),
-            ShellProxyStatus::Inactive(ShellProxyInactiveReason::UnsupportedPlatform)
-        );
-    }
 }

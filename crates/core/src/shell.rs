@@ -221,8 +221,6 @@ pub struct ShellWiring {
     /// Original `PATH`, used only to build Antigravity's prepended `PATH`.
     pub orig_path: Option<OsString>,
     pub platform: ShellPlatform,
-    /// Windows wiring stays off until the live Windows flow passes.
-    pub windows_enabled: bool,
 }
 
 impl fmt::Debug for ShellWiring {
@@ -239,7 +237,6 @@ impl fmt::Debug for ShellWiring {
             .field("orig_copilot_bash_path", &self.orig_copilot_bash_path)
             .field("orig_path", &self.orig_path)
             .field("platform", &self.platform)
-            .field("windows_enabled", &self.windows_enabled)
             .finish()
     }
 }
@@ -250,18 +247,10 @@ impl ShellWiring {
         self
     }
 
-    pub fn with_windows_enabled(mut self, enable: bool) -> Self {
-        self.windows_enabled = enable;
-        self
-    }
-
     /// Whether the wiring can be applied to `provider` right now.
     pub fn wiring_status(&self, provider: ProviderId) -> Result<(), ShellProxyInactiveReason> {
         if !supports_shell_wiring(provider) {
             return Err(ShellProxyInactiveReason::UnsupportedProvider);
-        }
-        if self.platform == ShellPlatform::Windows && !self.windows_enabled {
-            return Err(ShellProxyInactiveReason::UnsupportedPlatform);
         }
         if provider == ProviderId::Antigravity && self.antigravity_path().is_none() {
             return Err(ShellProxyInactiveReason::Unavailable);
@@ -400,7 +389,6 @@ mod tests {
             orig_copilot_bash_path: None,
             orig_path: Some(original_path()),
             platform: ShellPlatform::Unix,
-            windows_enabled: false,
         }
     }
 
@@ -627,10 +615,7 @@ mod tests {
             OsStr::new("/bin/orig-claude")
         );
 
-        let wind = wiring
-            .clone()
-            .with_platform(ShellPlatform::Windows)
-            .with_windows_enabled(true);
+        let wind = wiring.clone().with_platform(ShellPlatform::Windows);
         let claude_windows = map(wind.env_for(ProviderId::Claude));
         assert_eq!(
             get(&claude_windows, XADE_SHELL_OVERRIDE_ENV),
@@ -669,39 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn windows_wiring_is_gated_off_for_every_provider() {
+    fn windows_uses_bash_exe_for_claude_shells_and_copilot() {
         let wiring = wiring().with_platform(ShellPlatform::Windows);
-        for provider in [
-            ProviderId::Claude,
-            ProviderId::OpenCode,
-            ProviderId::Local,
-            ProviderId::Antigravity,
-            ProviderId::Copilot,
-            ProviderId::Codex,
-            ProviderId::Grok,
-        ] {
-            assert!(wiring.env_for(provider).is_empty(), "{provider:?}");
-        }
-        for provider in [
-            ProviderId::Claude,
-            ProviderId::OpenCode,
-            ProviderId::Local,
-            ProviderId::Antigravity,
-            ProviderId::Copilot,
-        ] {
-            assert_eq!(
-                wiring.wiring_status(provider),
-                Err(ShellProxyInactiveReason::UnsupportedPlatform),
-                "{provider:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn windows_enabled_uses_bash_exe_for_claude_shells_and_copilot() {
-        let wiring = wiring()
-            .with_platform(ShellPlatform::Windows)
-            .with_windows_enabled(true);
 
         let claude = map(wiring.env_for(ProviderId::Claude));
         assert_eq!(

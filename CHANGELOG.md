@@ -5,7 +5,7 @@
 ### Improvements 🙌
 - **A team's Lead can steer a working teammate mid-turn**: with `<broadcast to="@handle" steer="true">`, the Lead can stop or correct work in progress or announce a change even when messages between team agents are set to Queue.
 - **Teammates report back to the Lead**: when a teammate finishes a turn from the Lead without broadcasting, it gets one reminder to send its results or blockers to the Lead. The reminder stays out of the Team feed and does not count as a broadcast round.
-- **Checks through pipes report the real result**: a failing test behind `| tail`, `| grep` or another pipe stays red instead of turning green, and a filtered check that ran no tests no longer passes. This works with bash on Linux and macOS; Windows support is not enabled yet. When Xade cannot check pipes for a session (an agent without the shell wrapper, another shell such as zsh, or **Verify piped checks** turned off in Settings), the result card shows a small info icon explaining why.
+- **Checks through pipes report the real result**: a failing test behind `| tail`, `| grep` or another pipe stays red instead of turning green, and a filtered check that ran no tests no longer passes. This works on Linux, macOS (bash), and Windows. When Xade cannot check pipes for a session (an agent without the shell wrapper, another shell such as zsh, or **Verify piped checks** turned off in Settings), the result card shows a small info icon explaining why.
 
 ## 0.74.2 - 2026-12-30
 
