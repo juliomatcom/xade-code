@@ -8,6 +8,7 @@ use crate::chat::canvas::ui::{self as canvas_ui, CanvasControlCtx};
 use crate::chat::canvas::{self, SnapshotKey, SNAPSHOT_H, SNAPSHOT_W};
 use crate::chat::media::{MediaCache, MediaKey, MediaState};
 use crate::chat::point;
+use crate::chat::result_card::replay_control;
 use crate::chat::shader::ShaderOwner;
 use crate::settings::theme;
 use crate::ui::{controls, icons};
@@ -475,6 +476,7 @@ fn show_picture(
                                     .fit_to_exact_size(fitted)
                                     .alt_text(title),
                             );
+                            replay_control(ui, media, &key, false, &response);
                             image_rect = response.rect;
                         },
                     );
@@ -680,6 +682,39 @@ mod tests {
         assert!(!h.state().vm.show_before, "After switches the preview");
         let after_vm = PreviewVm::new(content(after.clone()));
         assert!(!after_vm.show_before, "the selected After side opens first");
+    }
+
+    #[test]
+    fn a_gif_in_a_picture_window_plays_once_and_a_click_plays_it_again() {
+        use crate::chat::media::tests::{gif, play_out, BLUE, RED};
+        let dir = std::env::temp_dir().join(format!("xade-preview-gif-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.gif");
+        std::fs::write(&path, gif([400, 200], &[(RED, 20), (BLUE, 20)])).unwrap();
+        let key = MediaKey::image(&path.display().to_string(), Path::new("/tmp"));
+        let vm = PreviewVm::new(PreviewContent::Picture {
+            owner: ShaderOwner::Session(xade_core::SessionId::new()),
+            title: "shot".into(),
+            current: key.clone(),
+            before_after: None,
+        });
+        let mut h = preview_harness(vm, MediaCache::default());
+        load_media(&mut h, &key);
+        let play = |h: &mut Harness<'static, PreviewState>| {
+            play_out(h, |h| &h.state().media, &key, false, |h| h.step())
+        };
+        play(&mut h);
+        h.run_steps(3);
+        assert!(!h.ctx.has_requested_repaint(), "as a still picture");
+        let icon = h.get_by_label(crate::i18n::EN.chat.rich_replay).rect();
+        let picture = h
+            .get_all_by_label("shot")
+            .find(|node| node.rect().contains_rect(icon))
+            .expect("the picture, with the icon on it");
+        picture.click();
+        h.step();
+        assert!(play(&mut h).ends_with(&[RED, BLUE]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

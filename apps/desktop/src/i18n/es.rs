@@ -453,6 +453,7 @@ pub const ES: Strings = Strings {
         rich_image_saved: |path| format!("Imagen guardada: {path}"),
         rich_image_not_saved: |reason| format!("No se guardó la imagen: {reason}"),
         rich_zoom: "Ampliar",
+        rich_replay: "Reproducir de nuevo",
         point_and_fix: "Marcar lo que está mal",
         subagent_close_tip: "Cerrar la ventana del subagente",
         subagent_open_tip: "Abrir el chat del subagente en su propia ventana",

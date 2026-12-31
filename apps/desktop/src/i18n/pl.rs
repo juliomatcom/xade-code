@@ -454,6 +454,7 @@ pub const PL: Strings = Strings {
         rich_image_saved: |path| format!("Zapisano obraz: {path}"),
         rich_image_not_saved: |reason| format!("Nie zapisano obrazu: {reason}"),
         rich_zoom: "Powiększ",
+        rich_replay: "Odtwórz ponownie",
         point_and_fix: "Oznacz, co wygląda źle",
         subagent_close_tip: "Zamknij okno subagenta",
         subagent_open_tip: "Otwórz czat subagenta w osobnym oknie",
