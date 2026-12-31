@@ -8,7 +8,7 @@ use egui::{
 use xade_core::{Effort, ModelOption, ProviderId};
 
 use super::controls::effort_label;
-use crate::chat::conversation;
+use crate::chat::{conversation, vessel};
 use crate::settings::theme;
 use crate::ui::icons;
 use crate::ui::search_select::{
@@ -36,6 +36,8 @@ const LEVEL_H: f32 = 44.0;
 const INSET: f32 = 6.0;
 /// The slider's rail and handle.
 const LEVEL_RAIL_H: f32 = 14.0;
+/// The slot of the crystal tube that is the rail while 3D animations are on.
+const LEVEL_TUBE_H: f32 = 20.0;
 const HANDLE_H: f32 = 24.0;
 /// Side of a provider's button in the rail, and of the mark inside it.
 const RAIL_BUTTON: f32 = 32.0;
@@ -543,7 +545,8 @@ impl ModelPicker<'_> {
                 let slider = ui
                     .add(egui::Slider::new(&mut stop, 0..=last).show_value(false))
                     .labelled_by(name.id);
-                paint_level(ui, &slider, stop, last, self.efforts[stop]);
+                let tube = self.id.with("level");
+                paint_level(ui, &slider, tube, stop, last, self.efforts[stop]);
                 let shown = names[stop].clone();
                 let y = at.center().y - shown.size().y / 2.0;
                 ui.painter()
@@ -629,22 +632,38 @@ fn level_color(effort: Effort) -> egui::Color32 {
 }
 
 /// Paints the thinking slider over egui's own: a thick rail filled up to a round handle, with a
-/// dot at every level.
-fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize, effort: Effort) {
+/// dot at every level. The rail is the result card's crystal tube, whose green liquid runs to the
+/// handle; without 3D animations it is a flat bar.
+fn paint_level(
+    ui: &egui::Ui,
+    slider: &egui::Response,
+    tube: Id,
+    at: usize,
+    last: usize,
+    effort: Effort,
+) {
     let (rect, painter) = (slider.rect, ui.painter());
     // egui keeps the handle this far from the rail's ends.
     let inset = rect.height() / 2.5;
     let (left, right) = (rect.left() + inset, rect.right() - inset);
     let y = rect.center().y;
     let x = |i: usize| egui::lerp(left..=right, i as f32 / last as f32);
-    let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), LEVEL_RAIL_H));
-    let round = LEVEL_RAIL_H / 2.0;
-    let fill = level_color(effort);
     painter.rect_filled(rect, CornerRadius::ZERO, theme::bg_raised());
-    painter.rect_filled(rail, round, theme::border());
-    if at > 0 {
-        let filled = rail.with_max_x(x(at));
-        painter.rect_filled(filled, round, fill);
+    // Over liquid the dots are faint, so as not to pass for bubbles.
+    let mut dots = 1.0;
+    if vessel::enabled() {
+        dots = 0.45;
+        let slot = Rect::from_center_size(rect.center(), vec2(rect.width(), LEVEL_TUBE_H));
+        let level = tube_level(slot, x(at), at, last);
+        let motion = vessel::motion(ui, tube, rect, vessel::VesselTargets::green(level));
+        vessel::paint(ui, slot, motion);
+    } else {
+        let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), LEVEL_RAIL_H));
+        let round = LEVEL_RAIL_H / 2.0;
+        painter.rect_filled(rail, round, theme::border());
+        if at > 0 {
+            painter.rect_filled(rail.with_max_x(x(at)), round, level_color(effort));
+        }
     }
     for i in (0..=last).filter(|i| *i != at) {
         let color = if i < at {
@@ -652,7 +671,7 @@ fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize, e
         } else {
             theme::text_muted()
         };
-        painter.circle_filled(pos2(x(i), y), 2.0, color);
+        painter.circle_filled(pos2(x(i), y), 2.0, color.gamma_multiply(dots));
     }
     let hot = slider.hovered() || slider.dragged() || slider.has_focus();
     let edge = if at > 0 {
@@ -672,6 +691,15 @@ fn paint_level(ui: &egui::Ui, slider: &egui::Response, at: usize, last: usize, e
         theme::bg_window(),
         Stroke::new(if hot { 2.0 } else { 1.0 }, edge),
     );
+}
+
+/// How full the tube is with the handle at `x`: empty at the first level, whole at the last one.
+fn tube_level(slot: Rect, x: f32, at: usize, last: usize) -> f32 {
+    match at {
+        0 => 0.0,
+        at if at == last => 1.0,
+        _ => vessel::level_at(slot, x),
+    }
 }
 
 #[cfg(test)]
@@ -730,6 +758,8 @@ mod tests {
         ];
         let mut h = Harness::builder()
             .with_size(vec2(500.0, 500.0))
+            // The liquid of the tube takes a few to come to rest.
+            .with_max_steps(16)
             .build_ui_state(
                 move |ui, d: &mut Demo| {
                     crate::settings::theme::apply(ui.ctx());
@@ -858,6 +888,40 @@ mod tests {
         h.event(button(high, false));
         h.run();
         assert_eq!(h.state().picks, [Pick::Effort(Effort::High)]);
+    }
+
+    #[test]
+    fn the_tube_is_the_rail_only_with_3d_animations() {
+        let tubes = |h: &Harness<'static, Demo>| {
+            let shapes = h.output().shapes.iter();
+            shapes
+                .filter(|s| matches!(s.shape, egui::Shape::Callback(_)))
+                .count()
+        };
+        vessel::set_gpu_available(true);
+        vessel::set_enabled(true);
+        let mut h = harness(false);
+        assert_eq!(tubes(&h), 0, "closed");
+        open(&mut h);
+        assert_eq!(tubes(&h), 1);
+        vessel::set_enabled(false);
+        h.run();
+        assert_eq!(tubes(&h), 0, "a flat bar");
+        vessel::set_enabled(true);
+    }
+
+    #[test]
+    fn each_level_fills_the_tube_up_to_the_handle() {
+        let slot = Rect::from_min_size(pos2(50.0, 0.0), vec2(202.0, LEVEL_TUBE_H));
+        let level = |x: f32, at: usize| tube_level(slot, x, at, 5);
+        assert_eq!(level(60.0, 0), 0.0, "nothing under the handle at the start");
+        assert_eq!(level(101.0, 2), 0.25);
+        assert_eq!(level(151.0, 3), 0.5);
+        assert_eq!(
+            level(240.0, 5),
+            1.0,
+            "nor clear liquid behind it at the end"
+        );
     }
 
     #[test]
