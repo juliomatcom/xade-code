@@ -27,12 +27,7 @@ impl App {
         let Some(p) = self.provider(provider) else {
             return;
         };
-        let (model_id, effort) = initial_choice(
-            &p.models(),
-            &p.effort_levels(),
-            p.default_model(),
-            self.review_prefs.get(&provider),
-        );
+        let (model_id, effort) = initial_choice(p.as_ref(), self.review_prefs.get(&provider));
         self.pr_ai_modal = Some(PrAiModal {
             window,
             job,

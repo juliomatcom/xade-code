@@ -67,6 +67,8 @@ pub enum UiMsg {
     SavedQuota(Vec<QuotaWindow>),
     /// A provider's answer to `AgentProvider::quota`.
     ProviderQuota(ProviderId, Result<Vec<QuotaGroup>, ProviderError>),
+    /// An `AgentProvider::load_missing_models` ended; the provider holds what came.
+    ModelLists(ProviderId),
     /// An error from a background task.
     Report(ErrorReport),
     /// A non-fatal problem from a background task, for the status bar.

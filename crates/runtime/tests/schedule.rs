@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ use xade_store::WriteOp;
 /// Answers each prompt with the next scripted reply (else "ok"); with `hold` set it waits for
 /// `gate` first, so a run stays busy until the test lets it end.
 struct Gated {
+    /// Some of its models are still to come.
+    models_missing: AtomicBool,
     hold: bool,
     gate: Arc<Semaphore>,
     replies: Mutex<VecDeque<String>>,
@@ -37,6 +39,7 @@ struct Gated {
 impl Gated {
     fn new(hold: bool, replies: &[&str]) -> Arc<Self> {
         Arc::new(Self {
+            models_missing: AtomicBool::new(false),
             hold,
             gate: Arc::new(Semaphore::new(0)),
             replies: Mutex::new(replies.iter().map(|r| (*r).to_string()).collect()),
@@ -65,6 +68,9 @@ impl AgentProvider for Gated {
             description: String::new(),
             effort_levels: Vec::new(),
         }]
+    }
+    fn models_missing(&self) -> bool {
+        self.models_missing.load(Ordering::SeqCst)
     }
     fn default_model(&self) -> String {
         "m".into()
@@ -462,6 +468,22 @@ async fn a_run_that_cannot_start_records_why_and_starts_no_session() {
     }
     assert!(created(&seen).is_empty());
     assert_eq!(e.provider.spawned.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_run_starts_while_its_model_may_still_come() {
+    let provider = Gated::new(false, &[]);
+    provider.models_missing.store(true, Ordering::SeqCst);
+    let mut e = env(provider).await;
+    let mut late = task(&e.h, "Late model");
+    late.model_id = "not listed yet".into();
+    e.save(&late).await;
+    e.run_now(late.id);
+    let provider = e.provider.clone();
+    eventually("the run to start", || {
+        provider.spawned.load(Ordering::SeqCst) == 1
+    })
+    .await;
 }
 
 #[tokio::test]

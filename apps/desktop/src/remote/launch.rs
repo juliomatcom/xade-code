@@ -15,6 +15,8 @@ pub struct Launch {
     pub workspaces: Vec<Workspace>,
     /// The CLIs that passed their preflight.
     pub providers: Vec<Arc<dyn AgentProvider>>,
+    /// `ModelLists::revision`: another one means that a provider may list more models.
+    pub model_lists: u64,
     pub teams: Vec<SavedTeam>,
 }
 
@@ -35,6 +37,7 @@ impl Launch {
                 .filter(|p| ready.contains(&p.id()))
                 .cloned()
                 .collect(),
+            model_lists: app.model_lists.revision,
             teams: app.saved_teams.clone(),
         }
     }
@@ -51,6 +54,7 @@ impl Launch {
                 .iter()
                 .zip(&other.providers)
                 .all(|(a, b)| a.id() == b.id())
+            && self.model_lists == other.model_lists
             && self.teams == other.teams
     }
 
@@ -92,5 +96,35 @@ impl Launch {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::app::{StubProvider, UiMsg};
+    use xade_core::ProviderId;
+
+    #[test]
+    fn models_that_come_late_are_sent_to_the_phone() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::for_test(&ctx, rt.handle().clone(), &dir.path().join("workspace.db"));
+        let codex = Arc::new(StubProvider::codex().with_late_models(&[&["glm-5.3"]]));
+        app.providers = vec![codex.clone()];
+        let before = Launch::from_app(&app);
+
+        codex.load_missing_models();
+        app.on_msg(UiMsg::ModelLists(ProviderId::Codex));
+        let now = Launch::from_app(&app);
+        assert!(!now.same(&before));
+        assert!(now.same(&Launch::from_app(&app)));
+        let HostMsg::Launchers { providers, .. } = now.wire() else {
+            panic!("not the launch options");
+        };
+        let ids: Vec<_> = providers[0].models.iter().map(|m| &m.id[..]).collect();
+        assert_eq!(ids, ["gpt-6-luna", "glm-5.3"]);
     }
 }

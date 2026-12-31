@@ -1,13 +1,17 @@
 //! A scripted provider for the app's unit tests.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use super::*;
 
 pub(crate) struct StubProvider {
     id: ProviderId,
     name: &'static str,
-    models: Vec<xade_core::ModelOption>,
+    models: Mutex<Vec<xade_core::ModelOption>>,
+    /// What each `load_missing_models` brings; none is a failed one.
+    late: Mutex<VecDeque<Vec<xade_core::ModelOption>>>,
     /// How long `preflight` takes and what it returns.
     preflight: (Duration, Result<(), ProviderError>),
     version: Option<String>,
@@ -23,6 +27,17 @@ impl StubProvider {
         result: Result<(), ProviderError>,
     ) -> Self {
         self.preflight = (delay, result);
+        self
+    }
+
+    pub(crate) fn with_models(mut self, models: Vec<xade_core::ModelOption>) -> Self {
+        self.models = Mutex::new(models);
+        self
+    }
+
+    /// Models the preflight leaves for later: what each ask for them brings, none for a failed one.
+    pub(crate) fn with_late_models(mut self, asks: &[&[&str]]) -> Self {
+        self.late = Mutex::new(asks.iter().map(|ids| options(ids)).collect());
         self
     }
 
@@ -70,24 +85,26 @@ impl StubProvider {
     }
 
     fn new(id: ProviderId, name: &'static str, models: &[&str]) -> Self {
-        let models = models
-            .iter()
-            .map(|m| xade_core::ModelOption {
-                id: (*m).into(),
-                label: (*m).into(),
-                description: String::new(),
-                effort_levels: vec![xade_core::Effort::Low, xade_core::Effort::High],
-            })
-            .collect();
         Self {
             id,
             name,
-            models,
+            models: Mutex::new(options(models)),
+            late: Mutex::default(),
             preflight: (Duration::ZERO, Ok(())),
             version: None,
             update: None,
         }
     }
+}
+
+fn options(ids: &[&str]) -> Vec<xade_core::ModelOption> {
+    let option = |id: &&str| xade_core::ModelOption {
+        id: (*id).into(),
+        label: (*id).into(),
+        description: String::new(),
+        effort_levels: vec![xade_core::Effort::Low, xade_core::Effort::High],
+    };
+    ids.iter().map(option).collect()
 }
 
 impl AgentProvider for StubProvider {
@@ -98,10 +115,19 @@ impl AgentProvider for StubProvider {
         self.name
     }
     fn models(&self) -> Vec<xade_core::ModelOption> {
-        self.models.clone()
+        self.models.lock().unwrap().clone()
+    }
+    fn models_missing(&self) -> bool {
+        !self.late.lock().unwrap().is_empty()
+    }
+    fn load_missing_models(&self) {
+        let mut late = self.late.lock().unwrap();
+        if let Some(came) = late.pop_front() {
+            self.models.lock().unwrap().extend(came);
+        }
     }
     fn default_model(&self) -> String {
-        self.models[0].id.clone()
+        self.models.lock().unwrap()[0].id.clone()
     }
     fn effort_levels(&self) -> Vec<xade_core::Effort> {
         vec![xade_core::Effort::Low, xade_core::Effort::High]

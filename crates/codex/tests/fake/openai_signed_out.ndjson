@@ -1,0 +1,5 @@
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}}
+{"dir":"out","frame":{"id":1,"result":{"userAgent":"xade"}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","method":"initialized"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"account/read","params":{}}}
+{"dir":"out","frame":{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}}

@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::time::timeout;
+use tokio::sync::watch;
+use tokio::time::{sleep_until, timeout, Instant};
 use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
@@ -22,12 +23,15 @@ use xade_core::{
     UsageTotals,
 };
 
+use crate::catalog::{Catalog, ModelRoute};
 use crate::rpc::{self, Incoming, RpcError};
 use crate::translate::Translator;
 
 const STDERR_LINES: usize = 50;
 const STDIN_CLOSE_WAIT: Duration = Duration::from_secs(3);
 const SIGTERM_WAIT: Duration = Duration::from_secs(2);
+/// How long a session with work to do waits for the list that may have its model.
+const LIST_WAIT: Duration = Duration::from_secs(10);
 const NOT_SIGNED_IN: &str = "Codex is not signed in. Run `codex login` in a terminal once.";
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
@@ -37,17 +41,113 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `-c` value making `catalog` the process's model catalog (a JSON string is a valid TOML one).
+pub(crate) fn catalog_override(catalog: &Path) -> String {
+    format!("model_catalog_json={}", json!(catalog.to_string_lossy()))
+}
+
 /// Spawns `codex app-server` and its tasks. Must be called inside a tokio runtime.
 /// For a fresh session (`cfg.resume.is_none()`), only `initialize` + `initialized` run until the
 /// first prompt arrives (lazy `thread/start`). For a resume, `thread/resume` runs right away.
-pub fn spawn_session(
+pub(crate) fn spawn_session(
     binary: &Path,
     cfg: SpawnConfig,
-    supported_efforts: Option<Vec<Effort>>,
+    route: ModelRoute,
+    lists: watch::Receiver<Catalog>,
 ) -> Result<SessionHandle, ProviderError> {
+    let (process, stdin) = start(binary, &cfg, &route)?;
+    let (commands, cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, events) = mpsc::unbounded_channel();
+    let instructions_delivered = cfg.instructions.is_some();
+    let agent = Agent::new(cfg, route, lists, Some(stdin), ev_tx);
+    tokio::spawn(run(agent, process, cmd_rx));
+    Ok(SessionHandle {
+        commands,
+        events,
+        instructions_delivered,
+    })
+}
+
+/// [`spawn_session`] for a model that no list has while some are still to come. A process cannot
+/// change its catalog nor a thread its model provider, so this one starts once the model is
+/// listed, or without that when it has work to do and the lists were asked for.
+pub(crate) fn spawn_when_listed(
+    binary: &Path,
+    cfg: SpawnConfig,
+    lists: watch::Receiver<Catalog>,
+) -> SessionHandle {
+    let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, events) = mpsc::unbounded_channel();
+    let instructions_delivered = cfg.instructions.is_some();
+    let mut agent = Agent::new(cfg, ModelRoute::default(), lists, None, ev_tx);
+    let binary = binary.to_path_buf();
+    tokio::spawn(async move {
+        if !wait_until_listed(&mut agent, &mut cmd_rx).await {
+            agent.emit(ProviderEvent::Exited { code: Some(0) });
+            return;
+        }
+        match start(&binary, &agent.cfg, &agent.route) {
+            Ok((process, stdin)) => {
+                agent.stdin = Some(stdin);
+                run(agent, process, cmd_rx).await;
+            }
+            Err(e) => {
+                agent.fail(e.to_string());
+                agent.emit(ProviderEvent::Exited { code: None });
+            }
+        }
+    });
+    SessionHandle {
+        commands,
+        events,
+        instructions_delivered,
+    }
+}
+
+/// Sets the agent's route once it is settled; false when the session was closed first.
+async fn wait_until_listed(
+    agent: &mut Agent,
+    commands: &mut UnboundedReceiver<SessionCommand>,
+) -> bool {
+    let model = agent.cfg.model_id.clone();
+    let resuming = agent.cfg.resume.is_some();
+    let mut until: Option<Instant> = None;
+    loop {
+        let needed = resuming || !agent.queued.is_empty();
+        until = match needed {
+            true => until.or_else(|| Some(Instant::now() + LIST_WAIT)),
+            false => None,
+        };
+        let settled = agent.lists.borrow_and_update().is_settled(&model, needed);
+        if settled || until.is_some_and(|t| t <= Instant::now()) {
+            break;
+        }
+        tokio::select! {
+            changed = agent.lists.changed() => if changed.is_err() {
+                break;
+            },
+            cmd = commands.recv() => match cmd {
+                None | Some(SessionCommand::Shutdown) => return false,
+                Some(c) => agent.on_command(c).await,
+            },
+            () = sleep_until(until.unwrap_or_else(Instant::now)), if needed => {}
+        }
+    }
+    agent.route = agent.lists.borrow().route(&model, resuming);
+    true
+}
+
+/// Starts the process and its readers.
+fn start(
+    binary: &Path,
+    cfg: &SpawnConfig,
+    route: &ModelRoute,
+) -> Result<(Process, ChildStdin), ProviderError> {
     let mut command = Command::new(binary);
     command.arg("app-server");
-    for value in mcp_overrides(&cfg) {
+    let catalog = route.catalog.as_ref().map(|c| c.file()).transpose()?;
+    let catalog = catalog.as_deref().map(catalog_override);
+    for value in mcp_overrides(cfg).into_iter().chain(catalog) {
         command.arg("-c").arg(value);
     }
     for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
@@ -70,33 +170,17 @@ pub fn spawn_session(
     else {
         return Err(ProviderError::Spawn("child stdio unavailable".into()));
     };
-    let pid = child.id();
-
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let (line_tx, line_rx) = mpsc::unbounded_channel();
     let stderr_tail: StderrTail = Arc::default();
-
-    let instructions_delivered = cfg.instructions.is_some();
-    let reader = tokio::spawn(read_stdout(stdout, line_tx));
-    let err_reader = tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
-    tokio::spawn(run(
-        Agent::new(cfg, supported_efforts, stdin, ev_tx),
-        Process {
-            child,
-            pid,
-            cmd_rx,
-            line_rx,
-            stderr_tail,
-            reader,
-            err_reader,
-        },
-    ));
-    Ok(SessionHandle {
-        commands: cmd_tx,
-        events: ev_rx,
-        instructions_delivered,
-    })
+    let process = Process {
+        pid: child.id(),
+        child,
+        line_rx,
+        reader: tokio::spawn(read_stdout(stdout, line_tx)),
+        err_reader: tokio::spawn(read_stderr(stderr, stderr_tail.clone())),
+        stderr_tail,
+    };
+    Ok((process, stdin))
 }
 
 /// Forwards each stdout line. No length cap (tool outputs and diffs can be large); non-UTF-8 lines
@@ -314,7 +398,10 @@ enum Phase {
 
 struct Agent {
     cfg: SpawnConfig,
-    supported_efforts: Option<Vec<Effort>>,
+    route: ModelRoute,
+    lists: watch::Receiver<Catalog>,
+    /// The one the thread is on.
+    model_provider: Option<String>,
     stdin: Option<ChildStdin>,
     events: Events,
     next_id: u64,
@@ -347,15 +434,18 @@ struct Agent {
 impl Agent {
     fn new(
         cfg: SpawnConfig,
-        supported_efforts: Option<Vec<Effort>>,
-        stdin: ChildStdin,
+        route: ModelRoute,
+        lists: watch::Receiver<Catalog>,
+        stdin: Option<ChildStdin>,
         events: Events,
     ) -> Self {
         Self {
             auto: cfg.auto_mode,
             cfg,
-            supported_efforts,
-            stdin: Some(stdin),
+            route,
+            lists,
+            model_provider: None,
+            stdin,
             events,
             next_id: 1,
             pending: HashMap::new(),
@@ -576,6 +666,9 @@ impl Agent {
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
         }
+        if let Some(provider) = &self.route.provider {
+            params["modelProvider"] = json!(provider);
+        }
         let with_instructions = developer_instructions.is_some();
         if let Some(instructions) = developer_instructions {
             params["developerInstructions"] = json!(instructions);
@@ -638,7 +731,7 @@ impl Agent {
         if !self.cfg.model_id.is_empty() {
             params["model"] = json!(self.cfg.model_id);
         }
-        if let Some(effort) = effective_effort(self.cfg.effort, self.supported_efforts.as_deref()) {
+        if let Some(effort) = effective_effort(self.cfg.effort, self.route.efforts.as_deref()) {
             params["effort"] = json!(effort);
         }
         self.request("turn/start", params, Pending::StartTurn).await;
@@ -667,7 +760,11 @@ impl Agent {
                     }
                 }
                 let evs = self.translator.on_notification(&method, &params);
+                let failed = evs.iter().any(|e| matches!(e, ProviderEvent::Error(_)));
                 self.emit_all(evs);
+                if let Some(advice) = self.model_advice().filter(|_| failed) {
+                    self.emit(ProviderEvent::Error(advice));
+                }
                 if method == "turn/completed" {
                     self.active_turn_id = None;
                     self.turn_starting = false;
@@ -688,6 +785,13 @@ impl Agent {
             }
             None => debug!("skipping an unparsable stdout line"),
         }
+    }
+
+    /// What to add when a turn fails and the model may be the reason, by the lists that are here
+    /// now: some may have come after the session started.
+    fn model_advice(&self) -> Option<String> {
+        let provider = self.model_provider.as_deref()?;
+        self.lists.borrow().advice(&self.cfg.model_id, provider)
     }
 
     async fn on_approval(&mut self, id: Value, method: &str, params: &Value) {
@@ -853,6 +957,8 @@ impl Agent {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| self.cfg.model_id.clone());
+        let provider = result.get("modelProvider").and_then(Value::as_str);
+        self.model_provider = provider.map(String::from);
         self.thread_id = Some(tid.clone());
         self.phase = Phase::Ready;
         self.emit(ProviderEvent::Started {
@@ -870,14 +976,13 @@ impl Agent {
 struct Process {
     child: Child,
     pid: Option<u32>,
-    cmd_rx: UnboundedReceiver<SessionCommand>,
     line_rx: UnboundedReceiver<String>,
     stderr_tail: StderrTail,
     reader: tokio::task::JoinHandle<()>,
     err_reader: tokio::task::JoinHandle<()>,
 }
 
-async fn run(mut agent: Agent, mut p: Process) {
+async fn run(mut agent: Agent, mut p: Process, mut cmd_rx: UnboundedReceiver<SessionCommand>) {
     agent.initialize().await;
     let mut requested = false;
     let mut stdout_open = true;
@@ -887,7 +992,7 @@ async fn run(mut agent: Agent, mut p: Process) {
             break shutdown(&mut p.child, &mut agent.stdin, p.pid).await;
         }
         tokio::select! {
-            cmd = p.cmd_rx.recv() => match cmd {
+            cmd = cmd_rx.recv() => match cmd {
                 None | Some(SessionCommand::Shutdown) => {
                     requested = true;
                     break shutdown(&mut p.child, &mut agent.stdin, p.pid).await;

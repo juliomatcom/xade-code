@@ -249,18 +249,11 @@ impl App {
             .filter(|id| self.available(*id))
             .collect();
         let saved_ok = saved.filter(|(provider, model, effort)| {
+            let saved = (model.clone(), *effort);
             available.contains(provider)
-                && self.provider(*provider).is_some_and(|p| {
-                    let models = p.models();
-                    let fallback_levels = p.effort_levels();
-                    let (picked_model, picked_effort) = initial_choice(
-                        &models,
-                        &fallback_levels,
-                        p.default_model(),
-                        Some(&(model.clone(), *effort)),
-                    );
-                    picked_model == *model && picked_effort == *effort
-                })
+                && self
+                    .provider(*provider)
+                    .is_some_and(|p| initial_choice(p.as_ref(), Some(&saved)) == saved)
         });
         let (provider, choice) = if let Some((provider, model, effort)) = saved_ok {
             (provider, Some((model, effort)))
@@ -278,12 +271,7 @@ impl App {
             self.warn(crate::i18n::t().app.warn_no_provider);
             return false;
         };
-        let (model_id, effort) = initial_choice(
-            &p.models(),
-            &p.effort_levels(),
-            p.default_model(),
-            choice.as_ref(),
-        );
+        let (model_id, effort) = initial_choice(p.as_ref(), choice.as_ref());
         let mut state = AiSettingsState::new(provider, model_id, effort);
         state.focus_input = true;
         state.focus_panel = true;

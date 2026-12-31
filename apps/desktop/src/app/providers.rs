@@ -2,6 +2,56 @@
 
 use super::*;
 
+/// The wait before asking again for the models that did not come; it triples up to
+/// `LISTS_RETRY_MAX`.
+const LISTS_RETRY: Duration = Duration::from_secs(5);
+const LISTS_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// The background asks for the models a preflight left for later, by provider.
+#[derive(Default)]
+pub struct ModelLists {
+    asks: HashMap<ProviderId, ListsAsk>,
+    /// Goes up when an ask ends: a provider may have more models than before.
+    pub revision: u64,
+}
+
+#[derive(Default)]
+struct ListsAsk {
+    running: bool,
+    /// Asks ended since the last preflight.
+    ended: u32,
+    /// When to ask again; `None` is at once.
+    next: Option<Instant>,
+}
+
+impl ModelLists {
+    /// Whether to ask `id` now, which then counts as asked.
+    pub(super) fn start(&mut self, id: ProviderId, now: Instant) -> bool {
+        let ask = self.asks.entry(id).or_default();
+        let start = !ask.running && ask.next.is_none_or(|t| now >= t);
+        ask.running |= start;
+        start
+    }
+
+    /// An ask ended. None is the last one while models are missing: a gateway may be back long
+    /// after.
+    pub(super) fn ended(&mut self, id: ProviderId, now: Instant) {
+        let ask = self.asks.entry(id).or_default();
+        let wait = LISTS_RETRY.saturating_mul(3u32.saturating_pow(ask.ended));
+        ask.next = Some(now + wait.min(LISTS_RETRY_MAX));
+        ask.ended += 1;
+        ask.running = false;
+        self.revision += 1;
+    }
+
+    /// A new preflight leaves its own lists for later: they are asked for at once.
+    pub(super) fn preflighted(&mut self, id: ProviderId) {
+        if let Some(ask) = self.asks.get_mut(&id) {
+            (ask.ended, ask.next) = (0, None);
+        }
+    }
+}
+
 impl App {
     pub(super) fn load_saved_quota(&self) {
         let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
@@ -33,8 +83,30 @@ impl App {
         }
     }
 
+    /// Asks each available provider for the models its preflight left for later, and again, less
+    /// and less often, while some do not come; one ask per provider in flight.
+    pub(super) fn poll_model_lists(&mut self) {
+        let now = Instant::now();
+        for p in &self.providers {
+            let id = p.id();
+            if !self.available(id) || !p.models_missing() || !self.model_lists.start(id, now) {
+                continue;
+            }
+            let (p, bridge) = (p.clone(), self.bridge.clone());
+            self.rt.spawn_blocking(move || {
+                p.load_missing_models();
+                bridge.send(UiMsg::ModelLists(id));
+            });
+        }
+    }
+
     pub fn provider_models(&self, id: ProviderId) -> Vec<ModelOption> {
         self.provider(id).map_or_else(Vec::new, |p| p.models())
+    }
+
+    /// `AgentProvider::offers` of the provider `id`.
+    pub fn offers_model(&self, id: ProviderId, model_id: &str) -> bool {
+        self.provider(id).is_some_and(|p| p.offers(model_id))
     }
 
     pub fn provider_default_model(&self, id: ProviderId) -> String {

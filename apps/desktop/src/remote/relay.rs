@@ -1167,14 +1167,11 @@ impl Relay {
             )];
         };
         // A CLI that lists its models only starts on one of them.
-        if let Some(m) = &model {
-            let models = ready.models();
-            if !models.is_empty() && !models.iter().any(|o| &o.id == m) {
-                return vec![create_failed(
-                    request_id,
-                    "that model is not offered by that CLI",
-                )];
-            }
+        if model.as_ref().is_some_and(|m| !ready.offers(m)) {
+            return vec![create_failed(
+                request_id,
+                "that model is not offered by that CLI",
+            )];
         }
         let (cmd_tx, reader) = (self.deps.cmd_tx.clone(), self.deps.reader.clone());
         if !crate::app::create_session(cmd_tx, reader, ws_id, cwd, ready, model).await {
@@ -2955,7 +2952,8 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
-    /// A relay whose launch offers one open workspace, Claude, and a two-member Claude team.
+    /// A relay whose launch offers one open workspace, Claude, an OpenCode with models still to come,
+    /// and a two-member Claude team.
     fn launching() -> Launching {
         let dir = tempfile::tempdir().expect("dir");
         let db = dir.path().join("xade.db");
@@ -2987,7 +2985,13 @@ mod tests {
                 last_opened_at: time::OffsetDateTime::now_utc(),
                 is_open: true,
             }],
-            providers: vec![std::sync::Arc::new(xade_claude::ClaudeProvider::new())],
+            providers: vec![
+                std::sync::Arc::new(xade_claude::ClaudeProvider::new()),
+                std::sync::Arc::new(
+                    crate::app::StubProvider::opencode().with_late_models(&[&["x"]]),
+                ),
+            ],
+            model_lists: 0,
             teams: vec![team.clone()],
         };
         let (tx, rx) = tokio::sync::watch::channel(launch);
@@ -3265,17 +3269,22 @@ mod tests {
         use xade_core::AgentProvider;
         let mut l = launching();
         let model = xade_claude::ClaudeProvider::new().models()[0].id.clone();
-        let ask = |model: &str| ClientMsg::NewSession {
+        let ask = |provider, model: &str| ClientMsg::NewSession {
             request_id: "m".into(),
             workspace_id: l.ws.0.to_string(),
-            provider: ProviderId::Claude,
+            provider,
             model: Some(model.into()),
         };
-        let (good, bad) = (ask(&model), ask("no-such-model"));
-        assert!(l.relay.on_client(good).await.is_empty());
-        match l.cmds.try_recv().expect("create") {
-            ManagerCmd::Create { model_id, .. } => assert_eq!(model_id, model),
-            _ => panic!("not a create"),
+        let good = ask(ProviderId::Claude, &model);
+        // Its CLI has yet to list some models: it may be one of them.
+        let late = ask(ProviderId::OpenCode, "still-to-come");
+        let bad = ask(ProviderId::Claude, "no-such-model");
+        for (msg, model) in [(good, &model[..]), (late, "still-to-come")] {
+            assert!(l.relay.on_client(msg).await.is_empty());
+            match l.cmds.try_recv().expect("create") {
+                ManagerCmd::Create { model_id, .. } => assert_eq!(model_id, model),
+                _ => panic!("not a create"),
+            }
         }
         assert!(matches!(
             l.relay.on_client(bad).await.as_slice(),

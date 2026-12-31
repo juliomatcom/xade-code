@@ -4,6 +4,7 @@
 - Providers implement `xade_core::AgentProvider`; `spawn` returns a `SessionHandle` of two unbounded channels (commands in, events out) and must run inside a tokio runtime.
 - Provider crates are thin adapters over shared `AgentProvider` primitives rather than chasing 1:1 feature parity with individual vendor CLIs; Xade's primary investment is cross-provider orchestration above them (Multi-Session teams, saved teams, shared memory, fork hand-off, guest diff review).
 - A CLI missing at startup is looked up again by each `preflight`, so one installed while Xade runs is found without a restart; a found path stays for the run.
+- `preflight` never waits for models a slow source holds up: while `AgentProvider::models_missing`, the app calls `load_missing_models` off the UI thread, ever less often (5 s to 5 min). Refuse a saved model only when `AgentProvider::offers` does, never by looking it up in `models`.
 - Data flow: UI → `ManagerCmd` → SessionManager → session actor → provider; the actor emits `AppEvent`s to the UI and `WriteOp`s to the store writer, and the UI reads the store through `StoreReader`.
 - The session actor is the only producer of message `WriteOp`s; the UI never writes messages.
 - Subagent proof: the actor records each foreground shell command a subagent ran under its parent tool result in `xadeSubagentShell` (command, start, `is_error`, tail output <= 4096 bytes); background, isolated (worktree) or other-folder (`cwd`) subagents are not proof.
