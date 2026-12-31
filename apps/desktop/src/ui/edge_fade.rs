@@ -55,9 +55,21 @@ impl Edge {
     }
 }
 
-/// Dissolves the `drawn` shapes (from one [`mark`] to another) at the edges of `window`, where the scrolled content
-/// shows, with `above` and `below` points of it hidden past each. `inset` is how much of the top
-/// lies under a floating bar.
+/// The top and bottom edges of `window`, whose bands never meet, however small it is.
+fn edges(window: Rect, inset: f32, (above, below): (f32, f32)) -> (Option<Edge>, Option<Edge>) {
+    let room = (window.height() - inset).max(0.0) / 2.0;
+    let band = BAND.min(window.height() * MAX_SHARE).min(room);
+    let low = window.bottom() - band;
+    let high = (window.top() + inset + band).min(low);
+    (
+        Edge::new(window.top(), high, above),
+        Edge::new(window.bottom(), low, below),
+    )
+}
+
+/// Dissolves the `drawn` shapes (from one [`mark`] to another) at the edges of `window`, where the
+/// scrolled content shows, with `above` and `below` points of it hidden past each. `inset` is how
+/// much of the top lies under a floating bar. Goes after what looks for text on screen.
 pub fn soften(
     ui: &Ui,
     drawn: std::ops::Range<usize>,
@@ -65,9 +77,7 @@ pub fn soften(
     inset: f32,
     (above, below): (f32, f32),
 ) {
-    let band = BAND.min(window.height() * MAX_SHARE);
-    let top = Edge::new(window.top(), window.top() + inset + band, above);
-    let bottom = Edge::new(window.bottom(), window.bottom() - band, below);
+    let (top, bottom) = edges(window, inset, (above, below));
     if top.is_none() && bottom.is_none() {
         return;
     }
@@ -117,20 +127,27 @@ pub fn soften(
                     // Only text blurs. A fill has nothing to blur, and laid down in several faint
                     // coats its color would round to another one.
                     if step == 0.0 || !matches!(shape, Shape::Text(_)) {
-                        list.add(clip, faded(shape, opacity));
+                        list.add(clip, copies(vec![faded(shape, opacity)]));
                         continue;
                     }
                     // Together the coats are as opaque as one at `opacity`.
                     let coat = faded(shape, 1.0 - (1.0 - opacity).powf(1.0 / COATS.len() as f32));
-                    for (x, y) in COATS {
+                    let coats = COATS.map(|(x, y)| {
                         let mut coat = coat.clone();
                         coat.translate(vec2(x, y) * step);
-                        list.add(clip, coat);
-                    }
+                        coat
+                    });
+                    list.add(clip, copies(coats.into()));
                 }
             }
         }
     });
+}
+
+/// Shapes drawn again only for show. As a group they are not taken for text by what reads the
+/// painted labels, such as the copy of a selection, which would find the same words many times.
+fn copies(shapes: Vec<Shape>) -> Shape {
+    Shape::Vec(shapes)
 }
 
 /// `shape` at `opacity`.
@@ -187,9 +204,13 @@ mod tests {
         shapes
             .iter()
             .filter(|s| s.clip_rect.is_positive())
-            .filter_map(|s| match &s.shape {
+            .flat_map(|s| match &s.shape {
+                Shape::Vec(copies) => copies.iter().map(|c| (c, s.clip_rect)).collect(),
+                shape => vec![(shape, s.clip_rect)],
+            })
+            .filter_map(|(shape, clip)| match shape {
                 Shape::Text(text) if text.galley.text() == line => {
-                    let seen = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+                    let seen = shape.visual_bounding_rect().intersect(clip);
                     seen.is_positive().then_some(text.opacity_factor)
                 }
                 _ => None,
@@ -223,6 +244,64 @@ mod tests {
         // The second line is clear, unless a bar floats over the first.
         assert_eq!(opacity(&painted(0.0, (500.0, 0.0)), "1"), 1.0);
         assert!(opacity(&painted(40.0, (500.0, 0.0)), "1") < 1.0);
+    }
+
+    #[test]
+    fn the_bands_never_meet_in_a_small_window() {
+        for height in [10.0, 40.0, 60.0, 200.0] {
+            for inset in [0.0, 40.0, 90.0] {
+                let window = Rect::from_min_size(Pos2::ZERO, vec2(300.0, height));
+                let (top, bottom) = edges(window, inset, (500.0, 500.0));
+                let top = top.map_or(0.0, |e| e.clear);
+                let bottom = bottom.map_or(height, |e| e.clear);
+                assert!(top <= bottom, "{height} {inset}: {top} {bottom}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_selection_across_an_edge_is_copied_once() {
+        let ctx = egui::Context::default();
+        crate::settings::theme::apply(&ctx);
+        ctx.add_plugin(crate::ui::selection_menu::SelectionWatcher::default());
+        let text = "one two three four five six seven eight nine ten ".repeat(12);
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(WINDOW),
+                events,
+                ..Default::default()
+            };
+            let mut place = Rect::NOTHING;
+            let out = ctx.run_ui(input, |ui| {
+                let from = mark(ui);
+                place = ui.label(text.trim()).rect;
+                let window = Rect::from_min_max(Pos2::ZERO, place.right_bottom());
+                soften(ui, from..mark(ui), window, 0.0, (500.0, 500.0));
+            });
+            let copied = out.platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            (place, copied)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        let (place, _) = frame(vec![]);
+        let (start, end) = (
+            place.left_top() + vec2(1.0, 3.0),
+            place.right_bottom() - vec2(1.0, 3.0),
+        );
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        let (_, copied) = frame(vec![egui::Event::Copy]);
+        assert_eq!(copied.as_deref(), Some(text.trim()));
     }
 
     #[test]

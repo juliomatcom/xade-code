@@ -421,7 +421,7 @@ pub(super) fn team_feed(
     let nav = scroll_nav::take(ui, nav_id);
     let (ids, lead) = super::tabs::tab_order(vm, members);
     let feed_cwd = vm.cwd.clone();
-    let out = nav.show_viewport(ui, feed_id, |ui, viewport| {
+    let (out, drawn) = nav.show_viewport(ui, feed_id, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
         let dims = crate::settings::background::begin_dims(ui);
@@ -626,7 +626,7 @@ pub(super) fn team_feed(
     });
     vm.row_heights.after(&out);
     selection_menu::transcript(ui, out.inner_rect);
-    scroll_nav::show(ui, &out, nav_id);
+    scroll_nav::show(ui, &out, drawn, nav_id);
     if let Some((id, click)) = card_click {
         if let Some(m) = members.get_mut(&id) {
             if click.shows_review() {

@@ -196,7 +196,7 @@ pub fn show(
     let current = find_mark
         .as_ref()
         .and_then(|m| m.matches.get(m.current).copied());
-    let out = nav.show_viewport(ui, scroll_id, |ui, viewport| {
+    let (out, drawn) = nav.show_viewport(ui, scroll_id, |ui, viewport| {
         theme::chat_text(ui);
         let content_top = ui.cursor().min;
         let dims = crate::settings::background::begin_dims(ui);
@@ -540,7 +540,7 @@ pub fn show(
     });
     vm.row_heights.after(&out);
     selection_menu::transcript(ui, out.inner_rect);
-    scroll_nav::show(ui, &out, nav_id);
+    scroll_nav::show(ui, &out, drawn, nav_id);
     if let Some(prompt) = use_prompt {
         vm.input = prompt;
         vm.focus_input = true;
