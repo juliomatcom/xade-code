@@ -220,6 +220,8 @@ pub struct ShellWiring {
     pub orig_copilot_bash_path: Option<OsString>,
     /// Original `PATH`, used only to build Antigravity's prepended `PATH`.
     pub orig_path: Option<OsString>,
+    /// Extra exported environment variables (e.g. captured from a macOS `zsh` login shell).
+    pub extra_env: Vec<(OsString, OsString)>,
     pub platform: ShellPlatform,
 }
 
@@ -236,6 +238,7 @@ impl fmt::Debug for ShellWiring {
             .field("orig_claude_git_bash_path", &self.orig_claude_git_bash_path)
             .field("orig_copilot_bash_path", &self.orig_copilot_bash_path)
             .field("orig_path", &self.orig_path)
+            .field("extra_env_len", &self.extra_env.len())
             .field("platform", &self.platform)
             .finish()
     }
@@ -304,12 +307,30 @@ impl ShellWiring {
         std::env::join_paths(dirs).ok()
     }
 
+    fn is_reserved_extra_key(key: &OsStr, provider: ProviderId) -> bool {
+        let Some(name) = key.to_str() else {
+            return false;
+        };
+        name.starts_with("XADE_SHELL_")
+            || matches!(
+                name,
+                "SHELL" | "CLAUDE_CODE_SHELL" | "CLAUDE_CODE_GIT_BASH_PATH" | "COPILOT_BASH_PATH"
+            )
+            || (provider == ProviderId::Antigravity && name == "PATH")
+    }
+
     /// The child environment overrides for a provider's CLI process.
     pub fn env_for(&self, provider: ProviderId) -> Vec<(OsString, OsString)> {
         if self.wiring_status(provider).is_err() {
             return Vec::new();
         }
-        let mut env = self.base_env();
+        let mut env: Vec<(OsString, OsString)> = self
+            .extra_env
+            .iter()
+            .filter(|(key, _)| !Self::is_reserved_extra_key(key, provider))
+            .cloned()
+            .collect();
+        env.extend(self.base_env());
         let (name, value, original): (&'static str, OsString, Option<&OsStr>) = match provider {
             ProviderId::Claude => match self.platform {
                 ShellPlatform::Unix => (
@@ -388,6 +409,7 @@ mod tests {
             orig_claude_git_bash_path: None,
             orig_copilot_bash_path: None,
             orig_path: Some(original_path()),
+            extra_env: Vec::new(),
             platform: ShellPlatform::Unix,
         }
     }
@@ -702,9 +724,59 @@ mod tests {
 
     #[test]
     fn debug_never_prints_the_token() {
-        let wiring = wiring();
+        let mut wiring = wiring();
+        wiring.extra_env.push((
+            OsString::from("SECRET_API_KEY"),
+            OsString::from("super-secret"),
+        ));
         let debug = format!("{wiring:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("super-secret"));
+    }
+
+    #[test]
+    fn extra_env_passes_through_without_overriding_reserved_keys() {
+        let mut wiring = wiring();
+        wiring.extra_env = vec![
+            (
+                OsString::from("HOMEBREW_PREFIX"),
+                OsString::from("/opt/homebrew"),
+            ),
+            (
+                OsString::from("PATH"),
+                OsString::from("/opt/homebrew/bin:/usr/bin"),
+            ),
+            (OsString::from("SHELL"), OsString::from("/bin/zsh")),
+            (
+                OsString::from("CLAUDE_CODE_SHELL"),
+                OsString::from("/bin/zsh"),
+            ),
+            (
+                OsString::from("XADE_SHELL_TOKEN"),
+                OsString::from("spoofed"),
+            ),
+        ];
+
+        let claude = map(wiring.env_for(ProviderId::Claude));
+        assert_eq!(get(&claude, "HOMEBREW_PREFIX"), OsStr::new("/opt/homebrew"));
+        assert_eq!(
+            get(&claude, "PATH"),
+            OsStr::new("/opt/homebrew/bin:/usr/bin")
+        );
+        assert_eq!(
+            get(&claude, XADE_SHELL_TOKEN_ENV),
+            OsStr::new("secret-token")
+        );
+        assert_eq!(
+            get(&claude, "CLAUDE_CODE_SHELL"),
+            wiring.shell_dir.join("bash").as_os_str()
+        );
+        assert!(!claude.contains_key(OsStr::new("SHELL")));
+
+        let ag = map(wiring.env_for(ProviderId::Antigravity));
+        assert_eq!(get(&ag, "HOMEBREW_PREFIX"), OsStr::new("/opt/homebrew"));
+        let ag_dirs: Vec<PathBuf> = std::env::split_paths(get(&ag, "PATH")).collect();
+        assert_eq!(ag_dirs.first(), Some(&wiring.shell_dir));
     }
 }

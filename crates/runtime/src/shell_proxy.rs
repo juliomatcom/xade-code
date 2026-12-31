@@ -18,11 +18,34 @@ pub(crate) struct ShellRuntime {
 
 impl ShellRuntime {
     pub(crate) fn new(xade_exe: Option<&Path>) -> Self {
-        let shell_dir = xade_exe.and_then(resolve_shell_dir);
+        let shell_dir = match xade_exe {
+            Some(exe) => match resolve_shell_dir(exe) {
+                Some(dir) => Some(dir),
+                None => {
+                    tracing::warn!(
+                        exe = %exe.display(),
+                        "check verification inactive: bundled shell not found next to executable"
+                    );
+                    None
+                }
+            },
+            None => {
+                tracing::warn!("check verification inactive: could not locate the xade executable");
+                None
+            }
+        };
         let receiver = shell_dir
             .as_ref()
-            .and_then(|_| ShellReceiver::bind().ok())
-            .map(Arc::new);
+            .and_then(|_| match ShellReceiver::bind() {
+                Ok(receiver) => Some(Arc::new(receiver)),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "check verification inactive: could not bind loopback receiver"
+                    );
+                    None
+                }
+            });
         let shell_dir = shell_dir.filter(|_| receiver.is_some());
         Self {
             receiver,
@@ -74,6 +97,18 @@ impl ShellRuntime {
     ) -> (Option<ShellWiring>, ShellProxyStatus, Option<u64>) {
         let status = self.status_for(provider);
         if let ShellProxyStatus::Inactive(reason) = status {
+            if !matches!(
+                reason,
+                ShellProxyInactiveReason::Disabled | ShellProxyInactiveReason::UnsupportedProvider
+            ) {
+                tracing::warn!(
+                    session = %session_id.0,
+                    ?provider,
+                    ?reason,
+                    shell = ?std::env::var_os("SHELL"),
+                    "check verification inactive for session"
+                );
+            }
             return (None, ShellProxyStatus::Inactive(reason), None);
         }
         let (Some(receiver), Some(shell_dir)) = (&self.receiver, &self.shell_dir) else {
@@ -91,7 +126,7 @@ impl ShellRuntime {
             receiver.port(),
             token,
             session.clone(),
-            &HostEnv::from_process(),
+            &HostEnv::from_process_with_shell_env(),
         ) {
             Ok(wiring) => match wiring.wiring_status(provider) {
                 Ok(()) => (Some(wiring), ShellProxyStatus::Active, Some(registration)),

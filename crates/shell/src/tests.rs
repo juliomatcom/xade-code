@@ -428,6 +428,7 @@ fn prepare_wiring_builds_provider_originals_and_checks_status() {
         claude_git_bash_path: Some("C:\\Program Files\\Git\\bin\\bash.exe".into()),
         copilot_bash_path: Some("/bin/copilot-bash".into()),
         path: Some(original_path.clone()),
+        extra_env: Vec::new(),
     };
     for provider in [
         ProviderId::Claude,
@@ -499,14 +500,13 @@ fn prepare_wiring_handles_zsh_per_provider() {
         path: Some("/usr/bin".into()),
         ..HostEnv::default()
     };
-    for provider in [ProviderId::Claude, ProviderId::OpenCode, ProviderId::Local] {
-        assert_eq!(
-            prepare_wiring(provider, &shell_dir, 1, "t".into(), "s".into(), &zsh_env),
-            Err(ShellProxyInactiveReason::UnsupportedShell),
-            "{provider:?}"
-        );
-    }
-    for provider in [ProviderId::Copilot, ProviderId::Antigravity] {
+    for provider in [
+        ProviderId::Claude,
+        ProviderId::OpenCode,
+        ProviderId::Local,
+        ProviderId::Copilot,
+        ProviderId::Antigravity,
+    ] {
         let wiring =
             prepare_wiring(provider, &shell_dir, 1, "t".into(), "s".into(), &zsh_env).unwrap();
         assert_eq!(wiring.host_shell_name, "bash", "{provider:?}");
@@ -533,21 +533,49 @@ fn prepare_wiring_handles_zsh_per_provider() {
     )
     .unwrap();
     assert_eq!(bash.host_shell_name, "bash");
-
-    let (root_without_zsh, shell_dir_without_zsh) = make_shell_dir(false);
-    assert_eq!(
-        prepare_wiring(
-            ProviderId::OpenCode,
-            &shell_dir_without_zsh,
-            1,
-            "t".into(),
-            "s".into(),
-            &zsh_env,
-        ),
-        Err(ShellProxyInactiveReason::UnsupportedShell)
-    );
     let _ = std::fs::remove_dir_all(root);
-    let _ = std::fs::remove_dir_all(root_without_zsh);
+}
+
+#[cfg(unix)]
+#[test]
+fn probed_env_parses_markers_merges_path_and_preserves_existing_vars() {
+    let raw = b"welcome banner\n__XADE_ENV_START__\0\
+        PATH=/opt/homebrew/bin:/usr/bin\0\
+        HOMEBREW_PREFIX=/opt/homebrew\0\
+        EXISTING=from-zsh\0\
+        PWD=/tmp\0\
+        SHLVL=2\0\
+        SHELL=/bin/zsh\0\
+        XADE_SHELL_TOKEN=bad\0\
+        __XADE_ENV_END__\0trailing";
+    let parsed = wiring::parse_probed_env(raw);
+    let existing = vec![
+        (
+            std::ffi::OsString::from("PATH"),
+            std::ffi::OsString::from("/usr/bin:/custom/bin"),
+        ),
+        (
+            std::ffi::OsString::from("EXISTING"),
+            std::ffi::OsString::from("from-terminal"),
+        ),
+    ];
+    let merged = wiring::filter_and_merge_probed_env(&parsed, &existing);
+    let map: std::collections::HashMap<_, _> = merged.into_iter().collect();
+    assert_eq!(
+        map.get(std::ffi::OsStr::new("HOMEBREW_PREFIX")),
+        Some(&std::ffi::OsString::from("/opt/homebrew"))
+    );
+    assert_eq!(
+        map.get(std::ffi::OsStr::new("PATH")),
+        Some(&std::ffi::OsString::from(
+            "/opt/homebrew/bin:/usr/bin:/custom/bin"
+        ))
+    );
+    assert!(!map.contains_key(std::ffi::OsStr::new("EXISTING")));
+    assert!(!map.contains_key(std::ffi::OsStr::new("PWD")));
+    assert!(!map.contains_key(std::ffi::OsStr::new("SHLVL")));
+    assert!(!map.contains_key(std::ffi::OsStr::new("SHELL")));
+    assert!(!map.contains_key(std::ffi::OsStr::new("XADE_SHELL_TOKEN")));
 }
 #[test]
 fn cheap_proxy_status_covers_provider_platform_and_availability() {
