@@ -57,6 +57,7 @@ impl Fake {
         let _one_at_a_time = SPAWN.lock().unwrap_or_else(|e| e.into_inner());
         self.provider
             .spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: std::env::temp_dir(),
                 model_id: model.into(),
                 effort,
@@ -727,6 +728,7 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
             let mut h = f
                 .provider
                 .spawn(SpawnConfig {
+                    shell_wiring: None,
                     cwd: std::env::temp_dir(),
                     model_id: String::new(),
                     effort: Effort::Default,

@@ -37,6 +37,7 @@ fn helper(cwd: &str) {
     let _guard = rt.enter();
     let _handle = AntigravityProvider::new()
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: cwd.into(),
             model_id: String::new(),
             effort: Effort::Default,

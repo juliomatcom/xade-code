@@ -12,6 +12,7 @@ mod multi;
 mod review;
 mod schedule;
 mod session_actor;
+mod shell_proxy;
 mod team;
 mod throwaway;
 mod transcript;
@@ -26,7 +27,8 @@ use tokio::sync::oneshot;
 use xade_core::{
     Delivery, Effort, McpSpec, MemoryOp, MemoryScope, Message, MultiMemberSpec, MultiSession,
     MultiSessionId, ProviderEvent, ProviderId, QuotaWindow, SavedTeam, SavedTeamMember, ScheduleId,
-    ScheduledTask, Session, SessionId, SessionStatus, TeamId, TeamMessage, TeamSetup, WorkspaceId,
+    ScheduledTask, Session, SessionId, SessionStatus, ShellProxyStatus, TeamId, TeamMessage,
+    TeamSetup, WorkspaceId,
 };
 use xade_store::WriterHandle;
 
@@ -228,6 +230,9 @@ pub enum ManagerCmd {
     SetChecksPrompt(Option<String>),
     /// Whether sessions and teams created from now on start with checks on. On at start.
     SetChecksByDefault(bool),
+    /// Whether the shell wrapper is attached to new spawns. On at start; dormant and new
+    /// sessions follow immediately, running sessions keep their current wrapper until respawn.
+    SetShellProxyEnabled(bool),
     /// How many consecutive agent-to-agent broadcast hops a Multi-Session chains before it
     /// pauses. `None` (the default) is no limit; `Some(n)` pauses after `n.max(1)` consecutive
     /// hops. A team already past a lowered cap pauses at its next hop.
@@ -612,6 +617,9 @@ pub enum AppEventKind {
     AutoModeChanged {
         on: bool,
     },
+    /// The session spawn's shell-wrapper status, so the checks card can explain when piped
+    /// checks are not verified automatically.
+    ShellProxyStatus(ShellProxyStatus),
     /// What memory holds for a workspace: sent when one of its sessions is created or opened,
     /// and in reply to `ReadMemorySnapshot`. Global event.
     MemorySnapshot(MemorySnapshot),

@@ -17,6 +17,7 @@ async fn one_prompt_then_shutdown() {
     std::fs::create_dir_all(&cwd).expect("cwd");
     let mut h = provider
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: cwd.clone(),
             model_id: "haiku".into(),
             effort: Effort::Default,

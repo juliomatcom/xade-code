@@ -3,14 +3,16 @@
 mod detect;
 mod dir;
 mod observe;
+mod parser;
 mod resolve;
 mod shell;
 mod staleness;
 mod tree_print;
+mod v2;
 
 pub use xade_core::checks::*;
 
-pub use detect::{is_check, short_command};
+pub use detect::{is_check, is_test_command, short_command};
 pub use dir::{
     command_dir, edit_paths, is_edit_tool, is_foreign_dir, payload_paths, tool_check_dir,
     unresolved_cd_text, CheckDir, CheckState,
@@ -22,6 +24,7 @@ pub use shell::{
 };
 pub use staleness::{newest_edit_time, LastEdit, StaleReason};
 pub use tree_print::{tree_print, PrintError, TreePrint};
+pub use v2::stage_ran_zero_tests;
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -33,8 +36,8 @@ use xade_core::{LocalCheckRun, Message, ProviderId, Role, TurnCheckRun};
 
 use crate::dir::{EditEvent, Scope};
 use crate::observe::{observe_turn_check, observed_local_checks, observed_shell_checks};
+use crate::parser::normalize_command;
 use crate::resolve::{has_background_row, resolve_checks};
-use crate::shell::normalize_command;
 
 #[cfg(test)]
 thread_local! {

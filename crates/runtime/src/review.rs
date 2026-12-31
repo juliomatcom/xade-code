@@ -258,6 +258,7 @@ impl ReviewJob {
         )
         .await;
         let cfg = SpawnConfig {
+            shell_wiring: None,
             cwd: self.cwd.clone(),
             effort: supported_effort(provider.as_ref(), &model_id, effort),
             model_id,
@@ -369,6 +370,7 @@ impl AskJob {
         let (model_id, effort) =
             resolve_model(&reader, provider.as_ref(), id, model_id, effort).await;
         let cfg = SpawnConfig {
+            shell_wiring: None,
             cwd: cwd.clone(),
             effort: supported_effort(provider.as_ref(), &model_id, effort),
             model_id,

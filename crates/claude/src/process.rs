@@ -162,6 +162,9 @@ fn command_with_args(
 ) -> Command {
     let mut cmd = Command::new(binary);
     cmd.args(args).current_dir(&cfg.cwd);
+    if let Some(wiring) = &cfg.shell_wiring {
+        cmd.envs(wiring.env_for(xade_core::ProviderId::Claude));
+    }
     for spec in [cfg.computer_use.as_ref(), cfg.tools.as_ref()]
         .into_iter()
         .flatten()
@@ -459,6 +462,7 @@ mod tests {
 
     fn cfg(effort: Effort, resume: Option<&str>) -> SpawnConfig {
         SpawnConfig {
+            shell_wiring: None,
             cwd: ".".into(),
             model_id: "haiku".into(),
             effort,

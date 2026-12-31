@@ -84,6 +84,7 @@ impl Ctx {
     fn spawn(&self, model: &str, auto: bool, resume: Option<&str>) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: self.repo.path().to_path_buf(),
                 model_id: model.into(),
                 effort: Effort::Default,

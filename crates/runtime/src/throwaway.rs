@@ -593,6 +593,7 @@ mod tests {
             events,
         };
         let cfg = SpawnConfig {
+            shell_wiring: None,
             cwd: std::env::temp_dir(),
             model_id: "hang".into(),
             effort: Effort::Default,

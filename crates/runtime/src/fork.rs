@@ -68,6 +68,7 @@ impl RefreshJob {
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
         let cfg = SpawnConfig {
+            shell_wiring: None,
             cwd: self.cwd,
             model_id: session.model_id.clone(),
             effort: session.effort,
@@ -381,6 +382,7 @@ impl ForkJob {
             return tracing::warn!("fork snapshot: workspace not found");
         };
         let cfg = SpawnConfig {
+            shell_wiring: None,
             cwd,
             model_id: src.model_id.clone(),
             effort: src.effort,

@@ -318,6 +318,7 @@ impl FeedCards {
             review_running: m.review_running,
             owner,
             checks_enabled: m.session.checks_enabled,
+            shell_proxy_inactive: m.shell_proxy_inactive,
             busy,
             running_checks: &active_checks,
             local_check_name: local_check_name.as_deref(),

@@ -1,5 +1,5 @@
 # Install or update Xade from the newest GitHub release that has the Windows build (platforms are
-# attached to a release at different times): unpacks xade.exe into
+# attached to a release at different times): unpacks xade.exe and shell\bash.exe into
 # %LOCALAPPDATA%\Programs\Xade, adds a Start Menu shortcut and puts the folder on the user PATH.
 #   irm https://raw.githubusercontent.com/juliomatcom/xade-code/main/scripts/install.ps1 | iex
 # Test overrides: XADE_ASSET_URL (e.g. a file:// zip), XADE_APP_DIR (install dir).
@@ -63,6 +63,29 @@ try {
   }
   Remove-Item -Force "$target.old" -ErrorAction SilentlyContinue
   Write-Host "Installed $target"
+
+  $shellSrc = Join-Path $tmp 'x\shell'
+  $shellExe = Join-Path $shellSrc 'bash.exe'
+  if (Test-Path $shellExe) {
+    $shellDir = Join-Path $appDir 'shell'
+    New-Item -ItemType Directory -Force -Path $shellDir | Out-Null
+    $shellTarget = Join-Path $shellDir 'bash.exe'
+    $shellOld = "$shellTarget.old"
+    Remove-Item -Force $shellOld -ErrorAction SilentlyContinue
+    if (Test-Path $shellTarget) { Move-Item -Force $shellTarget $shellOld }
+    try {
+      Copy-Item -Force -ErrorAction Stop $shellExe $shellTarget
+    } catch {
+      if ($shellOld -and (Test-Path $shellOld)) { Move-Item -Force $shellOld $shellTarget -ErrorAction SilentlyContinue }
+      Fail "could not install shell\bash.exe to $appDir"
+    }
+    Remove-Item -Force $shellOld -ErrorAction SilentlyContinue
+    Write-Host "Installed $shellTarget"
+  }
+  foreach ($doc in 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+    $srcDoc = Join-Path $tmp ('x\' + $doc)
+    if (Test-Path $srcDoc) { Copy-Item -Force -ErrorAction Stop $srcDoc (Join-Path $appDir $doc) }
+  }
 
   $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
   $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Xade.lnk'))

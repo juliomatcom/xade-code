@@ -95,6 +95,18 @@ else
   cp "$tmp/x/xade" "$app_dir/xade.new"
   chmod 755 "$app_dir/xade.new"
   mv -f "$app_dir/xade.new" "$app_dir/xade"
+  if [ -f "$tmp/x/shell/bash" ]; then
+    mkdir -p "$app_dir/shell"
+    cp "$tmp/x/shell/bash" "$app_dir/shell/bash.new"
+    chmod 755 "$app_dir/shell/bash.new"
+    mv -f "$app_dir/shell/bash.new" "$app_dir/shell/bash"
+  fi
+  if [ -f "$tmp/x/LICENSE" ]; then
+    cp "$tmp/x/LICENSE" "$app_dir/LICENSE"
+  fi
+  if [ -f "$tmp/x/THIRD_PARTY_NOTICES.md" ]; then
+    cp "$tmp/x/THIRD_PARTY_NOTICES.md" "$app_dir/THIRD_PARTY_NOTICES.md"
+  fi
   cp "$tmp/x/xade.png" "$icons/xade.png"
   sed -e "s|^Exec=.*|Exec=$app_dir/xade|" -e "s|^Icon=.*|Icon=$icons/xade.png|" \
     "$tmp/x/xade.desktop" >"$apps/xade.desktop"

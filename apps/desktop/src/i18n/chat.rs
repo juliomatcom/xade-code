@@ -391,6 +391,17 @@ pub struct Strings {
     pub checks_triggered_by_tip: fn(&str, &str) -> String,
     /// Checks report: footer line naming when a local rerun last updated the checks.
     pub checks_last_updated: fn(&str) -> String,
+    /// Tooltip on checks cards when the shell wrapper cannot verify piped checks automatically:
+    /// the provider has no custom shell hook.
+    pub checks_shell_wrapper_unsupported_provider: &'static str,
+    /// Tooltip when the user's shell is not bash.
+    pub checks_shell_wrapper_unsupported_shell: &'static str,
+    /// Tooltip when shell wrappers are unavailable on this system.
+    pub checks_shell_wrapper_unsupported_platform: &'static str,
+    /// Tooltip when the shell-wrapper probe failed.
+    pub checks_shell_wrapper_probe_failed: &'static str,
+    /// Tooltip when the shell wrapper is turned off in Settings.
+    pub checks_shell_wrapper_disabled: &'static str,
     /// Run-check prompt: first line.
     pub checks_run_single_header: &'static str,
     /// Run-check prompt: instructions after the check.
@@ -718,6 +729,11 @@ pub const EN: Strings = Strings {
     checks_triggered_by: |model| format!("Triggered by {model}"),
     checks_triggered_by_tip: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
     checks_last_updated: |when| format!("Last updated {when}"),
+    checks_shell_wrapper_unsupported_provider: "Piped checks aren't verified automatically: the current agent doesn't support Xade's shell wrapper.",
+    checks_shell_wrapper_unsupported_shell: "Piped checks aren't verified automatically: your shell isn't bash.",
+    checks_shell_wrapper_unsupported_platform: "Piped checks aren't verified automatically: the shell wrapper isn't available on this system.",
+    checks_shell_wrapper_probe_failed: "Piped checks aren't verified automatically: Xade couldn't start its shell wrapper.",
+    checks_shell_wrapper_disabled: "Piped checks aren't verified automatically: Xade's shell wrapper is turned off in Settings.",
     checks_run_single_header: "Run this check:",
     checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
     checks_fix_failed_header: "Fix these failed checks:",

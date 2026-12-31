@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{QuotaWindow, UsageTotals};
+use crate::shell::ShellRun;
 
 /// Structured tool-result JSON key carrying a shell command's exit code when the provider reports
 /// one. Its presence (and zero value) is what lets the result card trust an exit-free pass.
@@ -30,6 +31,9 @@ pub struct SubagentShell {
     pub output: String,
     /// Whether `output` lost its beginning.
     pub cut: bool,
+    /// The persisted pipeline run when the shell wrapper matched this subagent command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_run: Option<ShellRun>,
 }
 
 pub const SUBAGENT_OUTPUT_MAX: usize = 4096;
@@ -179,6 +183,7 @@ mod tests {
             is_error: false,
             output: output.into(),
             cut: false,
+            shell_run: None,
         }
     }
 

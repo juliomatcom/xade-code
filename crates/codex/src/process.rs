@@ -1028,6 +1028,7 @@ mod tests {
     #[test]
     fn mcp_overrides_cover_zero_one_or_both_servers_and_tools_is_always_approved() {
         let base = SpawnConfig {
+            shell_wiring: None,
             cwd: ".".into(),
             model_id: String::new(),
             effort: Effort::Default,

@@ -147,6 +147,19 @@ fn show_fps_defaults_to_false_and_must_be_a_bool() {
 }
 
 #[test]
+fn shell_proxy_enabled_defaults_to_true_and_must_be_a_bool() {
+    assert!(Config::default().shell_proxy_enabled);
+    assert!(Config::parse("{}").unwrap().shell_proxy_enabled);
+    assert!(
+        !Config::parse(r#"{"shell_proxy_enabled":false}"#)
+            .unwrap()
+            .shell_proxy_enabled
+    );
+    assert!(Config::parse(r#"{"shell_proxy_enabled":"no"}"#).is_err());
+    assert!(Config::parse(r#"{"shell_proxy_enabled":null}"#).is_err());
+}
+
+#[test]
 fn input_break_all_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().input_break_all);
     assert!(
@@ -1137,6 +1150,7 @@ fn changed_config() -> Config {
         terminal_transparency: 15,
         shared_memory: false,
         checks_by_default: false,
+        shell_proxy_enabled: false,
         animations_3d: false,
         local_ai_disabled_tools: vec!["web".into(), "skill*".into()],
         fork_handoff_prompt: PathBuf::from("a.md"),

@@ -907,6 +907,11 @@ impl App {
                     vm.session.auto_mode = on;
                 }
             }
+            (Some(id), AppEventKind::ShellProxyStatus(status)) => {
+                if let Some(vm) = self.sessions.get_mut(&id) {
+                    vm.shell_proxy_inactive = status.inactive_reason();
+                }
+            }
             (Some(id), AppEventKind::WorktreeLanded { at, files, .. }) => {
                 let main_cwd = self.sessions.get_mut(&id).map(|vm| {
                     vm.session.worktree_landed_at = Some(at);

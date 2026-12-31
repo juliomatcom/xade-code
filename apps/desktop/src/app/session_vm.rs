@@ -71,6 +71,8 @@ pub struct SessionVm {
     pub result_cards: crate::chat::result_card::ResultCardCache,
     /// Incremental Claude folder / used-folder state for live tool events.
     pub check_state: xade_proof::CheckState,
+    /// Why this session's shell wrapper is inactive, when it is.
+    pub shell_proxy_inactive: Option<xade_core::ShellProxyInactiveReason>,
     /// Working tree at the start of the running turn, to find what the turn changed.
     pub turn_base: Option<std::sync::Arc<crate::chat::turn_files::Snapshot>>,
     /// A snapshot was requested for the running turn.

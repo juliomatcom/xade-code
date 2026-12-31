@@ -39,6 +39,7 @@ use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
 };
 use crate::session_actor::{Actor, ActorCmd, Released, ScheduledSignal};
+use crate::shell_proxy::ShellRuntime;
 use crate::team::{TeamStore, TeamStoreError};
 use crate::throwaway::Throwaways;
 use crate::transcript::{transcript, transcript_sections};
@@ -119,6 +120,8 @@ pub struct SessionManager {
     landings: Landings,
     /// Builders whose worktree folder is being removed right now.
     pending_removals: HashSet<SessionId>,
+    /// The one shared loopback shell-proxy receiver and per-session wiring.
+    shell_runtime: Arc<ShellRuntime>,
 }
 
 /// Most steers one member may emit during a single turn before they are held as normal broadcasts.
@@ -717,6 +720,14 @@ impl SessionManager {
         })
     }
 
+    fn emit_shell_status_for_dormant(&self, id: SessionId, provider: ProviderId) {
+        if self.live.get(&id).is_some_and(|a| !a.tx.is_closed()) {
+            return;
+        }
+        let status = self.shell_runtime.status_for(provider);
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(status));
+    }
+
     /// Spawns the manager task; call inside a tokio runtime.
     pub fn start(
         providers: Vec<Arc<dyn AgentProvider>>,
@@ -789,6 +800,7 @@ impl SessionManager {
             .and_then(|m| m.parent())
             .map(|d| d.join("worktrees"));
         let supervisor_events = events.clone();
+        let shell_runtime = Arc::new(ShellRuntime::new(tools_exe.as_deref()));
         // Snapshot conversations an earlier run left: hidden from imports until deleted.
         let leftovers = forks_dir.as_deref().map(handoff::read_markers);
         let throwaways = Throwaways::default();
@@ -843,6 +855,7 @@ impl SessionManager {
             pending_wake_cmds: HashMap::new(),
             landings: Landings::default(),
             pending_removals: HashSet::new(),
+            shell_runtime,
         };
         let task = tokio::spawn(manager.run(
             cmd_rx,
@@ -1150,6 +1163,18 @@ impl SessionManager {
                 ManagerCmd::SetPreamble(preamble) => self.preamble = preamble,
                 ManagerCmd::SetChecksPrompt(prompt) => self.checks_prompt = prompt,
                 ManagerCmd::SetChecksByDefault(on) => self.checks_by_default = on,
+                ManagerCmd::SetShellProxyEnabled(on) => {
+                    if self.shell_runtime.set_enabled(on) {
+                        let dormant: Vec<(SessionId, ProviderId)> = self
+                            .dormant
+                            .iter()
+                            .map(|(id, d)| (*id, d.session.provider_id))
+                            .collect();
+                        for (id, provider) in dormant {
+                            self.emit_shell_status_for_dormant(id, provider);
+                        }
+                    }
+                }
                 ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.map(|v| v.max(1)),
                 ManagerCmd::SetTeamSteer(on) => self.team_steer = on,
                 ManagerCmd::SetMemoryEnabled(on) => {
@@ -1502,6 +1527,9 @@ impl SessionManager {
         let resume = d.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let tools = self.tools_spec(&d.provider, &d.cwd);
+        let (shell_wiring, shell_status, shell_registration) =
+            self.shell_runtime.prepare(d.provider.id(), d.session.id);
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(shell_status));
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
@@ -1511,6 +1539,7 @@ impl SessionManager {
             computer_use: d.computer_use.clone(),
             tools: tools.clone(),
             instructions,
+            shell_wiring,
         });
         match spawned {
             Ok(handle) => {
@@ -1545,7 +1574,12 @@ impl SessionManager {
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
                 .with_worktree_root(worktree_root)
-                .with_saved_team(self.teams_on_disk.clone(), saved_team);
+                .with_saved_team(self.teams_on_disk.clone(), saved_team)
+                .with_shell_runtime(
+                    self.shell_runtime.clone(),
+                    shell_status,
+                    shell_registration,
+                );
                 if d.unstored {
                     actor = actor.unstored();
                 }
@@ -1553,6 +1587,8 @@ impl SessionManager {
                 WakeOutcome::Ready
             }
             Err(e) => {
+                self.shell_runtime
+                    .unregister_session(id, shell_registration);
                 if d.unstored {
                     // No row to open it from again: the next send tries once more.
                     let team_rules = None;
@@ -1936,6 +1972,9 @@ impl SessionManager {
             .then(|| text.clone())
             .flatten();
         let tools = self.tools_spec(&provider, &cwd);
+        let id = session.id;
+        let (shell_wiring, shell_status, shell_registration) =
+            self.shell_runtime.prepare(provider.id(), id);
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1945,16 +1984,24 @@ impl SessionManager {
             computer_use: None,
             tools: tools.clone(),
             instructions,
+            shell_wiring,
         };
-        let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
+        let handle = match provider.spawn(cfg) {
+            Ok(handle) => handle,
+            Err(e) => {
+                self.shell_runtime
+                    .unregister_session(id, shell_registration);
+                return Err(e.to_string());
+            }
+        };
         let delivered = handle.instructions_delivered;
         let _ = self
             .writer
             .send(WriteOp::TouchWorkspace(session.workspace_id));
         flush(&self.writer).await;
-        let id = session.id;
         let (workspace_id, place_cwd) = (session.workspace_id, cwd.clone());
         self.emit(Some(id), AppEventKind::SessionCreated(session.clone()));
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(shell_status));
         let actor = Actor::new(
             session,
             cwd.clone(),
@@ -1975,7 +2022,8 @@ impl SessionManager {
         })
         .with_tools(tools)
         .with_memory(self.memory.clone())
-        .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
+        .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()))
+        .with_shell_runtime(self.shell_runtime.clone(), shell_status, shell_registration);
         self.settle(id, workspace_id, &place_cwd, None, None);
         self.push_memory_snapshot(Place {
             workspace_id,
@@ -2167,6 +2215,7 @@ impl SessionManager {
                     guest_reviews: Vec::new(),
                 },
             );
+            self.emit_shell_status_for_dormant(id, target);
             self.emit(
                 Some(id),
                 AppEventKind::ProviderSwitched {
@@ -2632,6 +2681,7 @@ impl SessionManager {
         }
         match (cwd, self.provider(session.provider_id)) {
             (Some(cwd), Some(provider)) => {
+                let provider_id = session.provider_id;
                 self.settle(id, session.workspace_id, &cwd, None, None);
                 self.push_memory_snapshot(Place {
                     workspace_id: session.workspace_id,
@@ -2656,6 +2706,7 @@ impl SessionManager {
                         guest_reviews: Vec::new(),
                     },
                 );
+                self.emit_shell_status_for_dormant(id, provider_id);
                 self.emit(Some(id), AppEventKind::Status(SessionStatus::Idle));
             }
             (None, _) => self.emit(

@@ -168,6 +168,7 @@ fn ends(label: &str, stop: &str, input: u64) -> Value {
 impl Fake {
     fn config(model: &str, effort: Effort, auto: bool, resume: Option<&str>) -> SpawnConfig {
         SpawnConfig {
+            shell_wiring: None,
             cwd: std::env::temp_dir(),
             model_id: model.into(),
             effort,

@@ -73,6 +73,7 @@ impl Fake {
     ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: std::env::temp_dir(),
                 model_id: model.into(),
                 effort,
@@ -804,6 +805,7 @@ async fn computer_use_is_offered_over_acp_for_new_and_resumed_conversations() {
             let mut h = f
                 .provider
                 .spawn(SpawnConfig {
+                    shell_wiring: None,
                     cwd: std::env::temp_dir(),
                     model_id: String::new(),
                     effort: Effort::Default,
@@ -889,6 +891,7 @@ async fn tools_are_offered_over_acp() {
     let mut h = f
         .provider
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: std::env::temp_dir(),
             model_id: String::new(),
             effort: Effort::Default,

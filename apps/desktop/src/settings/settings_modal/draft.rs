@@ -30,6 +30,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
+            | Setting::ShellProxyEnabled
             | Setting::WordWrap
             | Setting::ShowWhitespace
             | Setting::InsertSpaces
@@ -289,6 +290,7 @@ impl Draft {
             Setting::InputBreakAll => a.input_break_all == b.input_break_all,
             Setting::SharedMemory => a.shared_memory == b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default == b.checks_by_default,
+            Setting::ShellProxyEnabled => a.shell_proxy_enabled == b.shell_proxy_enabled,
             Setting::WordWrap => a.word_wrap == b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace == b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces == b.insert_spaces,
@@ -316,6 +318,7 @@ impl Draft {
             Setting::InputBreakAll => a.input_break_all = b.input_break_all,
             Setting::SharedMemory => a.shared_memory = b.shared_memory,
             Setting::ChecksByDefault => a.checks_by_default = b.checks_by_default,
+            Setting::ShellProxyEnabled => a.shell_proxy_enabled = b.shell_proxy_enabled,
             Setting::WordWrap => a.word_wrap = b.word_wrap,
             Setting::ShowWhitespace => a.show_whitespace = b.show_whitespace,
             Setting::InsertSpaces => a.insert_spaces = b.insert_spaces,

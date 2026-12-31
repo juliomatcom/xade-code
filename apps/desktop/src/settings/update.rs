@@ -420,8 +420,14 @@ mod tests {
             assert!(sh.contains(release_asset(os, arch).unwrap()), "{os} {arch}");
         }
         assert!(sh.contains("Xade-linux-$arch.tar.gz"));
+        // Updating replaces shell/bash atomically on Linux and installs the license and notices.
+        assert!(sh.contains("shell/bash.new"));
+        assert!(sh.contains("LICENSE") && sh.contains("THIRD_PARTY_NOTICES.md"));
         let ps1 = include_str!("../../../../scripts/install.ps1");
         assert!(ps1.contains(release_asset("windows", "x86_64").unwrap()));
+        assert!(ps1.contains(r"Join-Path $tmp 'x\shell'"));
+        assert!(ps1.contains("$shellTarget.old"));
+        assert!(ps1.contains("THIRD_PARTY_NOTICES.md"));
     }
 
     #[test]

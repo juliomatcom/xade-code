@@ -837,6 +837,7 @@ impl App {
             changes: Default::default(),
             result_cards: Default::default(),
             check_state,
+            shell_proxy_inactive: None,
             turn_base: None,
             turn_snapshotting: false,
             rewind: Default::default(),

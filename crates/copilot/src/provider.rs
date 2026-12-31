@@ -310,6 +310,7 @@ mod tests {
         assert_eq!(p.id(), ProviderId::Copilot);
         assert!(matches!(
             p.spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: ".".into(),
                 model_id: String::new(),
                 effort: Effort::Default,

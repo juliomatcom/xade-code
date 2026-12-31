@@ -7,12 +7,14 @@ on:
       - apps/desktop/**
       - crates/**
       - assets/**
+      - patches/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - CHANGELOG.md
       - scripts/bundle-*.sh
       - scripts/bundle-*.ps1
+      - shell-win/**
       - .github/workflows/ci.yml
   # Any base branch, so stacked pull requests are checked too.
   pull_request:
@@ -20,12 +22,14 @@ on:
       - apps/desktop/**
       - crates/**
       - assets/**
+      - patches/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - CHANGELOG.md
       - scripts/bundle-*.sh
       - scripts/bundle-*.ps1
+      - shell-win/**
       - .github/workflows/ci.yml
 
 permissions:
@@ -67,6 +71,15 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shell-win/go.mod
+          cache-dependency-path: shell-win/go.sum
+      - name: Shell wrapper tests
+        run: |
+          cd shell-win
+          go vet ./...
+          go test -count=1 ./...
 
   e2e:
     if: github.event_name == 'push'
@@ -116,6 +129,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-gnu
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shell-win/go.mod
+          cache-dependency-path: shell-win/go.sum
       - name: Install mingw-w64 and zip
         run: |
           sudo apt-get update

@@ -105,6 +105,7 @@ pub fn show(
         rich_blocks,
         changes,
         result_cards,
+        shell_proxy_inactive,
         turn_files,
         turn_checks,
         background_checks,
@@ -133,6 +134,7 @@ pub fn show(
         ..
     } = &mut *vm;
     let scroll_review = scroll_to_message.take();
+    result_cards.set_shell_proxy_inactive(*shell_proxy_inactive);
     transcript.sync(messages);
     let transcript = &*transcript;
     let busy = matches!(
@@ -407,6 +409,7 @@ pub fn show(
                                 review_running: *review_running,
                                 owner: shader_owner,
                                 checks_enabled,
+                                shell_proxy_inactive: *shell_proxy_inactive,
                                 busy,
                                 running_checks: &active_checks,
                                 local_check_name: local_check_name.as_deref(),

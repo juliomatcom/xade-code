@@ -12,10 +12,11 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xade_core::computer::{holds_screenshot, is_computer_call, stored_input, stored_output};
 use xade_core::{
-    extract_broadcasts, extract_memory_tags, is_background_result, set_subagent_shell,
-    AgentProvider, Delivery, Effort, McpSpec, Message, ProviderEvent, Role, Session,
-    SessionCommand, SessionHandle, SessionId, SessionStatus, SpawnConfig, SubagentShell, TaskEnd,
-    TokenMeter, SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_MAX,
+    extract_broadcasts, extract_memory_tags, is_background_result, set_shell_run,
+    set_subagent_shell, AgentProvider, Delivery, Effort, McpSpec, Message, ProviderEvent, Role,
+    Session, SessionCommand, SessionHandle, SessionId, SessionStatus, ShellProxyStatus, ShellRun,
+    ShellRunWire, ShellWiring, SpawnConfig, SubagentShell, TaskEnd, TokenMeter,
+    SUBAGENT_OUTPUT_MAX, SUBAGENT_SHELL_MAX,
 };
 use xade_store::{WriteOp, WriterHandle};
 
@@ -29,11 +30,12 @@ use crate::multi::{
 use crate::review::{
     call_paths, edit_call_paths, guest_message, guest_review_context, GuestReview,
 };
+use crate::shell_proxy::{stored_shell_run, ShellRuntime};
 use crate::team::TeamStore;
 use crate::turn_files::{self, Snapshot, TurnChanges};
 use crate::write_ledger::ledger;
 use crate::{AppEvent, AppEventKind, TtftEvent};
-use xade_proof::{is_edit_tool, is_shell_tool, shell_command};
+use xade_proof::{is_edit_tool, is_shell_tool};
 
 /// How long a failed first turn waits to see whether the CLI is leaving, when that would mean the
 /// resumed conversation is gone. Codex and Grok take about 0.1 s.
@@ -119,6 +121,14 @@ pub(crate) enum Released {
     Unstored(Box<Session>),
 }
 
+#[derive(Clone)]
+struct ShellCall {
+    /// The exact raw command string from the tool payload.
+    command: String,
+    /// Xade's receive time for the tool call, in Unix milliseconds.
+    started_at: i64,
+}
+
 /// A prompt the provider got, with what it was built from.
 struct SentPrompt {
     context: Option<String>,
@@ -183,8 +193,17 @@ pub(crate) struct Actor {
     subagent_shell_calls: HashMap<String, (String, String, i64)>,
     /// Finished subagent shell runs, by parent tool id.
     subagent_shell_runs: HashMap<String, Vec<SubagentShell>>,
+    subagent_shell_stored: HashMap<String, ShellRun>,
     /// Calls whose subagent runs cannot prove anything here (isolated or another folder).
     isolated_calls: HashSet<String>,
+    /// Foreground shell tool calls awaiting their telemetry record.
+    shell_calls: HashMap<String, ShellCall>,
+    /// Shared shell-proxy receiver and per-session wiring.
+    shell_runtime: Option<Arc<ShellRuntime>>,
+    /// This actor's current shell-proxy registration generation.
+    shell_registration: Option<u64>,
+    /// Status last reported for this session's shell wrapper.
+    shell_proxy_status: Option<ShellProxyStatus>,
     last_error: Option<String>,
     /// A fork's history, team history or team first-prompt pieces, prepended to the first prompt
     /// only.
@@ -281,6 +300,14 @@ pub(crate) struct Actor {
     pending_turn_start: bool,
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        if let Some(runtime) = &self.shell_runtime {
+            runtime.unregister_session(self.session.id, self.shell_registration);
+        }
+    }
+}
+
 impl Actor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -330,7 +357,12 @@ impl Actor {
             background_tasks: HashSet::new(),
             subagent_shell_calls: HashMap::new(),
             subagent_shell_runs: HashMap::new(),
+            subagent_shell_stored: HashMap::new(),
             isolated_calls: HashSet::new(),
+            shell_calls: HashMap::new(),
+            shell_runtime: None,
+            shell_registration: None,
+            shell_proxy_status: None,
             last_error: None,
             handoff: None,
             checks_sent: None,
@@ -485,6 +517,49 @@ impl Actor {
         self
     }
 
+    /// The shared shell-proxy runtime and this spawn's reported status.
+    pub(crate) fn with_shell_runtime(
+        mut self,
+        runtime: Arc<ShellRuntime>,
+        status: ShellProxyStatus,
+        registration: Option<u64>,
+    ) -> Self {
+        self.shell_runtime = Some(runtime);
+        self.shell_registration = registration;
+        self.shell_proxy_status = Some(status);
+        self
+    }
+
+    /// Registers the session again and builds the wiring for a respawn.
+    fn prepare_shell_wiring(&mut self) -> Option<ShellWiring> {
+        let runtime = self.shell_runtime.clone()?;
+        let (wiring, status, registration) = runtime.prepare(self.provider.id(), self.session.id);
+        if let Some(registration) = registration {
+            self.shell_registration = Some(registration);
+        } else if let Some(old) = self.shell_registration.take() {
+            runtime.unregister_session(self.session.id, Some(old));
+        }
+        if self.shell_proxy_status != Some(status) {
+            self.shell_proxy_status = Some(status);
+            self.emit(AppEventKind::ShellProxyStatus(status));
+        }
+        wiring
+    }
+
+    fn take_shell_run(
+        &self,
+        command: &str,
+        call_start_ms: i64,
+        result_time_ms: i64,
+    ) -> Option<ShellRunWire> {
+        self.shell_runtime.as_ref()?.take_matching_run(
+            self.session.id,
+            command,
+            call_start_ms,
+            result_time_ms,
+        )
+    }
+
     pub(crate) fn id(&self) -> SessionId {
         self.session.id
     }
@@ -600,6 +675,11 @@ impl Actor {
         let now = SystemTime::now();
         if matches!(status, SessionStatus::Error(_) | SessionStatus::Closed) {
             self.clear_team_turn();
+        }
+        if matches!(status, SessionStatus::Idle | SessionStatus::Error(_)) {
+            if let Some(runtime) = &self.shell_runtime {
+                runtime.clear_session(self.session.id);
+            }
         }
         self.status = status.clone();
         match &status {
@@ -1500,6 +1580,7 @@ impl Actor {
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let instructions = self.spawn_instructions();
+        let shell_wiring = self.prepare_shell_wiring();
         let cfg = SpawnConfig {
             cwd: self.cwd.clone(),
             model_id: self.session.model_id.clone(),
@@ -1509,6 +1590,7 @@ impl Actor {
             computer_use: self.computer_use.clone(),
             tools: self.tools.clone(),
             instructions,
+            shell_wiring,
         };
         match self.provider.spawn(cfg) {
             Ok(new) => {
@@ -1728,12 +1810,47 @@ impl Actor {
                 )));
             }
         }
+        if let ProviderEvent::Subagent { event, .. } = &mut ev {
+            if let ProviderEvent::ToolResult {
+                tool_use_id,
+                output,
+                structured_json,
+                ..
+            } = event.as_mut()
+            {
+                if let Some((_, command, started_at)) =
+                    self.subagent_shell_calls.get(tool_use_id).cloned()
+                {
+                    if !is_background_result(structured_json.as_deref()) {
+                        let receive_ms = now_millis();
+                        if let Some(wire) = self.take_shell_run(&command, started_at, receive_ms) {
+                            let stored = stored_shell_run(wire, output);
+                            set_shell_run(structured_json, &stored);
+                            self.subagent_shell_stored
+                                .insert(tool_use_id.clone(), stored);
+                        }
+                    }
+                }
+            }
+        }
         if let ProviderEvent::ToolResult {
             tool_use_id,
+            output,
             structured_json,
             ..
         } = &mut ev
         {
+            if let Some(call) = self.shell_calls.remove(tool_use_id) {
+                if !is_background_result(structured_json.as_deref()) {
+                    let receive_ms = now_millis();
+                    if let Some(wire) =
+                        self.take_shell_run(&call.command, call.started_at, receive_ms)
+                    {
+                        let stored = stored_shell_run(wire, output);
+                        set_shell_run(structured_json, &stored);
+                    }
+                }
+            }
             if result_has_worktree_path(structured_json.as_deref()) {
                 self.subagent_shell_runs.remove(tool_use_id);
                 self.isolated_calls.insert(tool_use_id.clone());
@@ -1825,6 +1942,11 @@ impl Actor {
                 input_json,
             } => {
                 let now = SystemTime::now();
+                if is_shell_tool(name) {
+                    if let Some(call) = foreground_shell_call(input_json) {
+                        self.shell_calls.insert(tool_use_id.clone(), call);
+                    }
+                }
                 if !is_shell_tool(name)
                     && (payload_has_non_null(input_json, "isolation")
                         || payload_has_non_null(input_json, "cwd"))
@@ -1916,7 +2038,9 @@ impl Actor {
                 self.pending_turn_start = false;
                 self.subagent_shell_calls.clear();
                 self.subagent_shell_runs.clear();
+                self.subagent_shell_stored.clear();
                 self.isolated_calls.clear();
+                self.shell_calls.clear();
                 self.reset_meter();
                 self.has_live_text = false;
                 self.pre_steer_slots.clear();
@@ -2076,7 +2200,7 @@ impl Actor {
                                     .and_then(serde_json::Value::as_bool)
                                     == Some(true);
                                 if !background {
-                                    if let Some(command) = shell_command(&payload) {
+                                    if let Some(command) = raw_shell_command(&payload) {
                                         self.subagent_shell_calls.insert(
                                             tool_use_id.clone(),
                                             (
@@ -2097,6 +2221,7 @@ impl Actor {
                         structured_json,
                     } => {
                         ledger().end_call(self.session.id, tool_use_id, !is_error, now);
+                        let shell_run = self.subagent_shell_stored.remove(tool_use_id);
                         if let Some((parent, command, started_at)) =
                             self.subagent_shell_calls.remove(tool_use_id)
                         {
@@ -2109,6 +2234,7 @@ impl Actor {
                                     is_error: *is_error,
                                     output,
                                     cut,
+                                    shell_run,
                                 });
                                 limit_subagent_runs(runs);
                             }
@@ -2188,6 +2314,7 @@ impl Actor {
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let instructions = self.spawn_instructions();
+        let shell_wiring = self.prepare_shell_wiring();
         let cfg = SpawnConfig {
             cwd: self.cwd.clone(),
             model_id,
@@ -2197,6 +2324,7 @@ impl Actor {
             computer_use: self.computer_use.clone(),
             tools: self.tools.clone(),
             instructions,
+            shell_wiring,
         };
         self.computer_attached.clone_from(&self.computer_use);
         match self.provider.spawn(cfg) {
@@ -2231,7 +2359,9 @@ impl Actor {
     fn stop_background_tasks(&mut self) {
         self.subagent_shell_calls.clear();
         self.subagent_shell_runs.clear();
+        self.subagent_shell_stored.clear();
         self.isolated_calls.clear();
+        self.shell_calls.clear();
         for tool_use_id in std::mem::take(&mut self.background_tasks) {
             let end = TaskEnd::Stopped;
             self.save_task_end(tool_use_id.clone(), end);
@@ -2250,6 +2380,7 @@ impl Actor {
             .map_err(|reason| format!("Could not recreate the Builder's worktree: {reason}"))?;
         let resume = self.session.provider_session_id.clone();
         let resumed = resume.is_some();
+        let shell_wiring = self.prepare_shell_wiring();
         let cfg = SpawnConfig {
             cwd: self.cwd.clone(),
             model_id: self.session.model_id.clone(),
@@ -2259,6 +2390,7 @@ impl Actor {
             computer_use: self.computer_use.clone(),
             tools: self.tools.clone(),
             instructions: self.spawn_instructions(),
+            shell_wiring,
         };
         let handle = self.provider.spawn(cfg).map_err(|e| e.to_string())?;
         self.instructions_delivered = handle.instructions_delivered;
@@ -2343,6 +2475,30 @@ impl Actor {
 
 fn now_millis() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// The exact raw shell command in a tool payload, without trimming or unwrapping.
+fn raw_shell_command(payload: &serde_json::Value) -> Option<&str> {
+    ["command", "cmd", "CommandLine"]
+        .into_iter()
+        .find_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
+        .filter(|command| !command.is_empty())
+}
+
+fn foreground_shell_call(input_json: &str) -> Option<ShellCall> {
+    let payload: serde_json::Value = serde_json::from_str(input_json).ok()?;
+    let background = payload
+        .get("run_in_background")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if background {
+        return None;
+    }
+    let command = raw_shell_command(&payload)?;
+    Some(ShellCall {
+        command: command.to_string(),
+        started_at: now_millis(),
+    })
 }
 
 fn payload_has_non_null(input_json: &str, key: &str) -> bool {

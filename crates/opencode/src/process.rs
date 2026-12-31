@@ -74,6 +74,7 @@ fn spawn_child(
     binary: &Path,
     cwd: &Path,
     config_env: Option<&str>,
+    shell_wiring: Option<&xade_core::ShellWiring>,
 ) -> Result<Spawned, ProviderError> {
     let mut command = Command::new(binary);
     command
@@ -86,6 +87,9 @@ fn spawn_child(
         .lead_group();
     if let Some(config) = config_env {
         command.env(CONFIG_ENV, config);
+    }
+    if let Some(wiring) = shell_wiring {
+        command.envs(wiring.env_for(xade_core::ProviderId::OpenCode));
     }
     let mut child = {
         let _guard = xade_core::proc::spawn_guard();
@@ -172,7 +176,12 @@ pub fn spawn_session_with_config_and_instructions(
             .and_then(|v| v.get("instructions")?.as_array().cloned())
             .is_some_and(|list| list.iter().any(|item| item.as_str() == Some(path)))
     });
-    let spawned = spawn_child(binary, &cfg.cwd, config_env.as_deref())?;
+    let spawned = spawn_child(
+        binary,
+        &cfg.cwd,
+        config_env.as_deref(),
+        cfg.shell_wiring.as_ref(),
+    )?;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -1197,7 +1206,12 @@ async fn run(mut agent: Agent, mut p: Process) {
                 .session_id
                 .clone()
                 .or_else(|| agent.cfg.resume.clone());
-            match spawn_child(&p.binary, &agent.cfg.cwd, p.config_env.as_deref()) {
+            match spawn_child(
+                &p.binary,
+                &agent.cfg.cwd,
+                p.config_env.as_deref(),
+                agent.cfg.shell_wiring.as_ref(),
+            ) {
                 Ok(next) => {
                     p.child = next.child;
                     p.pid = next.pid;

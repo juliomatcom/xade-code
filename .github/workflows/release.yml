@@ -242,6 +242,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-gnu
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shell-win/go.mod
+          cache-dependency-path: shell-win/go.sum
       - name: Install mingw-w64 and zip
         run: |
           if ! command -v x86_64-w64-mingw32-gcc-posix >/dev/null || ! command -v zip >/dev/null; then

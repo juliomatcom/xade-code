@@ -1,0 +1,16 @@
+[package]
+name = "xade-shell"
+version = "0.51.1"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+xade-core = { path = "../core" }
+serde_json = "=1.0.154"
+uuid = { version = "=1.29.3", features = ["v4"] }
+tracing = "=0.1.44"
+
+[lints]
+workspace = true
