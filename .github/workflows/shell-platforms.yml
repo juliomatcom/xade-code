@@ -18,6 +18,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-go@v7
         with:
           go-version-file: shell-win/go.mod
@@ -49,10 +51,7 @@ jobs:
       - name: Test bundle-windows.ps1 and install.ps1
         shell: pwsh
         run: |
-          $stubDir = "$PWD\target\x86_64-pc-windows-msvc\release"
-          New-Item -ItemType Directory -Force -Path $stubDir | Out-Null
-          Copy-Item "$PWD\dist\shell\bash.exe" "$stubDir\xade.exe"
-          .\scripts\bundle-windows.ps1 -OutDir "$PWD\dist\bundle" -SkipCargoBuild
+          .\scripts\bundle-windows.ps1 -Dest "$PWD\dist\bundle"
           $zip = Get-ChildItem "$PWD\dist\bundle\*.zip" | Select-Object -First 1
           if (-not $zip) { throw "no zip created" }
           $appDir = "$env:TEMP\xade-install-test"
@@ -80,17 +79,18 @@ jobs:
         run: cargo test --locked -p xade-core -p xade-shell -p xade-shell-bin -p xade-proof -p xade-runtime
       - name: Bundle macOS app and verify codesign
         run: |
+          mkdir -p "$PWD/dist"
           ./scripts/bundle-macos.sh "$PWD/dist"
-          app=$(find "$PWD/dist" -maxdepth 2 -name '*.app' -print -quit)
-          test -n "$app"
+          app="$PWD/dist/Xade.app"
+          test -d "$app"
           test -x "$app/Contents/MacOS/shell/bash"
           test -f "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
           codesign --verify --deep --strict "$app"
       - name: Test install.sh on macOS
         run: |
-          tarball=$(find "$PWD/dist" -maxdepth 2 -name '*.tar.gz' -print -quit)
-          test -n "$tarball"
+          ditto -c -k --keepParent "$PWD/dist/Xade.app" "$PWD/dist/Xade-macos-arm64.zip"
           tmp=$(mktemp -d)
-          XADE_ASSET_URL="file://$tarball" XADE_INSTALL_DIR="$tmp/Applications" XADE_BIN_DIR="$tmp/bin" ./scripts/install.sh
-          test -L "$tmp/bin/xade"
+          HOME="$tmp/home" XADE_ASSET_URL="file://$PWD/dist/Xade-macos-arm64.zip" XADE_APP_DIR="$tmp/Applications" ./scripts/install.sh
+          test -L "$tmp/home/.local/bin/xade"
           test -x "$tmp/Applications/Xade.app/Contents/MacOS/shell/bash"
+          codesign --verify --deep --strict "$tmp/Applications/Xade.app"

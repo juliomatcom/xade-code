@@ -410,7 +410,10 @@ fn resolve_shell_dir_follows_a_symlinked_executable() {
     std::fs::create_dir_all(&bin).unwrap();
     let link = bin.join("xade");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    assert_eq!(resolve_shell_dir(&link), Some(shell_dir));
+    assert_eq!(
+        resolve_shell_dir(&link),
+        Some(std::fs::canonicalize(&shell_dir).unwrap())
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
