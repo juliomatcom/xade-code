@@ -30,9 +30,10 @@ use crate::handoff;
 use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    is_landing, land_busy_text, land_conflict_text, land_error_text, land_no_worktree_text,
-    team_preamble, wave_snapshot, LandRequest, LandingHold, Landings, MemberSignal, MemberSnapshot,
-    PendingBroadcast, PendingDispatch, PendingUserMsg, RefreshState, TeamMember, TeamState,
+    batch_from_lead, is_landing, land_busy_text, land_conflict_text, land_error_text,
+    land_no_worktree_text, team_preamble, wave_snapshot, LandRequest, LandingHold, Landings,
+    MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch, PendingUserMsg, RefreshState,
+    TeamMember, TeamState,
 };
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
@@ -1017,6 +1018,7 @@ impl SessionManager {
                                 m.queued_broadcasts.clear();
                                 m.held.clear();
                                 m.pending_lands.clear();
+                                m.awaiting_lead_report = false;
                                 m.interrupt_epoch += 1;
                                 if let Some(refresh) = m.refresh.take() {
                                     let _ = refresh.cancel.send(true);
@@ -3065,6 +3067,7 @@ impl SessionManager {
             interrupt_epoch: 0,
             suppress_broadcasts: false,
             turn_steers: 0,
+            awaiting_lead_report: false,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),
@@ -4699,6 +4702,7 @@ impl SessionManager {
                         // and any stale Idle from an earlier turn is ignored.
                         member.dispatch_seq += 1;
                         member.suppress_broadcasts = false;
+                        member.awaiting_lead_report = false;
                         delivered_any = true;
                         if refresh {
                             member.status = SessionStatus::Starting;
@@ -4905,10 +4909,14 @@ impl SessionManager {
                             message_id,
                             |b| b.team_message_id,
                         ) {
+                            let batch = vec![item];
+                            let from_lead =
+                                batch_from_lead(&batch, lead.as_deref(), &team.members[i].handle);
+                            team.members[i].awaiting_lead_report |= from_lead;
                             team.members[i].dispatch_seq += 1;
                             forwards.push(Forward::Broadcast {
                                 sid,
-                                batch: vec![item],
+                                batch,
                                 dispatch_seq: team.members[i].dispatch_seq,
                                 epoch: team.members[i].interrupt_epoch,
                             });
@@ -5288,6 +5296,7 @@ impl SessionManager {
                             (true, true)
                         }
                         SessionStatus::Error(_) | SessionStatus::Closed => {
+                            member.awaiting_lead_report = false;
                             self.live.remove(&session_id);
                             (false, true)
                         }
@@ -5382,6 +5391,17 @@ impl SessionManager {
                 if broadcasts.is_empty() {
                     return;
                 }
+                if !sender_is_lead {
+                    if let Some(team) = self
+                        .teams
+                        .get_mut(&multi_id)
+                        .filter(|t| t.generation == generation)
+                    {
+                        if let Some(member) = team.member_mut(session_id) {
+                            member.awaiting_lead_report = false;
+                        }
+                    }
+                }
 
                 for b in broadcasts {
                     let route = {
@@ -5462,7 +5482,7 @@ impl SessionManager {
                                     .is_some_and(|m| !m.suppress_broadcasts)
                             })
                         });
-                        let can_steer = team_steer
+                        let can_steer = (team_steer || sender_is_lead)
                             && b.steer
                             && !team.broadcasts_paused
                             && sender_turn_steers < MAX_TURN_STEERS
@@ -5506,6 +5526,13 @@ impl SessionManager {
                             let status_summary = team.status_summary();
                             for sid in &steered_ids {
                                 if let Some(recipient) = team.member_mut(*sid) {
+                                    let recipient_is_lead =
+                                        lead_handle.as_deref().is_some_and(|lead| {
+                                            lead.eq_ignore_ascii_case(&recipient.handle)
+                                        });
+                                    if sender_is_lead && !recipient_is_lead {
+                                        recipient.awaiting_lead_report = true;
+                                    }
                                     recipient.dispatch_seq += 1;
                                     steered_forwards.push((
                                         *sid,
@@ -5677,6 +5704,34 @@ impl SessionManager {
             )
         };
         self.deliver_broadcasts(multi_id, sender, held, &[]).await;
+        if !is_lead && sender_idle {
+            if let Some(team) = self.teams.get_mut(&multi_id) {
+                if let Some(lead) = team.multi.leader().map(str::to_string) {
+                    if let Some(member) = team.member_mut(sender) {
+                        if member.awaiting_lead_report
+                            && member.background == 0
+                            && member.queued_user.is_empty()
+                            && member.queued_broadcasts.is_empty()
+                        {
+                            member.awaiting_lead_report = false;
+                            member.queued_broadcasts.push_front(PendingBroadcast {
+                                team_message_id: Uuid::new_v4(),
+                                sender_handle: sender_handle.clone(),
+                                targets: vec![sender_handle.clone()],
+                                requested: Vec::new(),
+                                content: format!(
+                                    "You finished a turn from @{lead} without broadcasting. @{lead} cannot see normal text. If you have results, findings, or a blocker for @{lead}, send them now in <broadcast to=\"@{lead}\">...</broadcast>; if no reply is needed, answer in normal text only."
+                                ),
+                                digest: None,
+                                notice: true,
+                                land: Vec::new(),
+                                land_allowed: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         if is_lead && sender_idle && !pending_lands.is_empty() {
             self.queue_land_note(multi_id, sender, pending_lands);
         }
@@ -5981,6 +6036,7 @@ impl SessionManager {
                     let refresh = refresh_needed(member, dir_ready, now);
                     member.dispatch_seq += 1;
                     member.suppress_broadcasts = false;
+                    member.awaiting_lead_report = false;
                     if refresh {
                         member.status = SessionStatus::Starting;
                         planned.push(Next::Refresh {
@@ -6005,7 +6061,10 @@ impl SessionManager {
                     }
                 } else if (force_broadcasts || !paused) && !member.queued_broadcasts.is_empty() {
                     let batch: Vec<PendingBroadcast> = member.queued_broadcasts.drain(..).collect();
-                    let refresh = refresh_needed(member, dir_ready, now);
+                    member.awaiting_lead_report |=
+                        batch_from_lead(&batch, lead.as_deref(), &member.handle);
+                    let refresh = refresh_needed(member, dir_ready, now)
+                        && !batch.iter().all(|b| b.notice && b.land.is_empty());
                     member.dispatch_seq += 1;
                     member.suppress_broadcasts = false;
                     if refresh {
@@ -6264,6 +6323,7 @@ impl SessionManager {
             m.queued_broadcasts.clear();
             m.held.clear();
             m.pending_lands.clear();
+            m.awaiting_lead_report = false;
             m.interrupt_epoch += 1;
             if let Some(refresh) = m.refresh.take() {
                 let _ = refresh.cancel.send(true);
@@ -6768,6 +6828,7 @@ mod tests {
             interrupt_epoch: 0,
             suppress_broadcasts: false,
             turn_steers: 0,
+            awaiting_lead_report: false,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),

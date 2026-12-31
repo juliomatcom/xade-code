@@ -274,6 +274,8 @@ pub(crate) struct TeamMember {
     pub suppress_broadcasts: bool,
     /// Steers this member emitted during its current turn; caps runaway agent-to-agent steering.
     pub turn_steers: u32,
+    /// A Lead sent this member a turn and it has not broadcast a report back yet.
+    pub awaiting_lead_report: bool,
     pub queued_user: VecDeque<PendingUserMsg>,
     pub queued_broadcasts: VecDeque<PendingBroadcast>,
     /// Broadcasts emitted this turn, delivered to teammates only when the turn ends.
@@ -389,15 +391,17 @@ pub(crate) fn team_preamble(
         })
         .unwrap_or_default();
     let broadcast_rule = if scratchpad.is_some() { 7 } else { 6 };
-    let steer_rule = if steer {
-        " Exception: <broadcast to=\"@handle\" steer=\"true\"> reaches a working teammate at once. Use it only to stop or correct work in progress (changed requirement, wrong approach, file conflict), never for reports, reviews, hand-offs or acknowledgments."
-    } else {
-        ""
-    };
     let lead = roles
         .iter()
         .find(|r| r.role.eq_ignore_ascii_case(LEAD_ROLE))
         .map(|r| r.handle.as_str());
+    let steer_rule = if steer {
+        " Exception: <broadcast to=\"@handle\" steer=\"true\"> reaches a working teammate at once. Use it only to stop or correct work in progress (changed requirement, wrong approach, file conflict), never for reports, reviews, hand-offs or acknowledgments."
+    } else if lead.is_some() {
+        " Exception: only the Lead may add steer=\"true\" (<broadcast to=\"@handle\" steer=\"true\">) to reach a working teammate at once. Use it only to stop or correct work in progress, or to announce something that changes it (changed requirement, wrong approach, file conflict), never for reports, reviews, hand-offs or acknowledgments. It arrives before your messages still waiting, so say if it replaces one."
+    } else {
+        ""
+    };
     let open = style == Some(TeamStyle::OpenDiscussion);
     let rule_two = match lead {
         Some(lead) => format!("2. {}", lead_rule(lead, open)),
@@ -432,6 +436,21 @@ pub(crate) fn team_member_identity(handle: &str) -> String {
     format!(
         "You are @{handle}, part of a multi-model team working together in the same workspace directory."
     )
+}
+
+/// Whether any real (non-notice) message in `batch` came from `lead` to a non-Lead member.
+pub(crate) fn batch_from_lead(
+    batch: &[PendingBroadcast],
+    lead: Option<&str>,
+    member_handle: &str,
+) -> bool {
+    let Some(lead) = lead else {
+        return false;
+    };
+    !member_handle.eq_ignore_ascii_case(lead)
+        && batch
+            .iter()
+            .any(|b| !b.notice && b.sender_handle.eq_ignore_ascii_case(lead))
 }
 
 /// Wraps one or more coalesced broadcasts into a provider prompt with live team status and a
@@ -509,11 +528,20 @@ pub(crate) fn format_broadcast_prompt(
     } else {
         format!("\n\n{}", digests.join("\n"))
     };
-    let steer_clause = if steer_enabled {
+    let steer_clause = if steer_enabled || recipient_is_lead {
         "; add steer=\"true\" to a directed one only to stop or correct a teammate's work in progress"
     } else {
         ""
     };
+    let from_lead = lead.filter(|l| {
+        !recipient_is_lead
+            && batch
+                .iter()
+                .any(|b| !b.notice && b.sender_handle.eq_ignore_ascii_case(l))
+    });
+    let report_cue = from_lead
+        .map(|lead| format!("when done, report results or blockers to @{lead} in a <broadcast> | "))
+        .unwrap_or_default();
     let reminder = match lead {
         None => "wrap messages for all teammates in <broadcast>...</broadcast>, or for specific ones in <broadcast to=\"@handle\">...</broadcast>".to_string(),
         Some(_) if recipient_is_lead => {
@@ -531,11 +559,11 @@ pub(crate) fn format_broadcast_prompt(
     };
     let header = if steered {
         format!(
-            "[Team steer | status: {status_summary} | sent while you are working: adjust the current work, do not restart it | normal text is for the user only; {reminder}{steer_clause}]"
+            "[Team steer | status: {status_summary} | sent while you are working: adjust the current work, do not restart it | {report_cue}normal text is for the user only; {reminder}{steer_clause}]"
         )
     } else {
         format!(
-            "[Team broadcast | status: {status_summary} | normal text is for the user only; {reminder}{steer_clause}]"
+            "[Team broadcast | status: {status_summary} | {report_cue}normal text is for the user only; {reminder}{steer_clause}]"
         )
     };
     let prompt_text = format!("{header}\n\n{body}{changed}");
@@ -748,6 +776,158 @@ mod tests {
             "\n\nNote from Xade Code:\nYour message was not delivered: it named no teammate."
         ));
         assert!(!notice_prompt.contains("Direct message from"));
+    }
+
+    #[test]
+    fn lead_steer_exception_and_header_follow_lead_even_when_setting_is_off() {
+        let roster = vec![
+            (
+                "opus-1".to_string(),
+                ProviderId::Claude,
+                "claude-opus-4-6".to_string(),
+            ),
+            (
+                "sonnet-1".to_string(),
+                ProviderId::Claude,
+                "claude-sonnet-4-6".to_string(),
+            ),
+        ];
+        let roles = vec![
+            MemberRole {
+                handle: "opus-1".into(),
+                role: "Lead".into(),
+            },
+            MemberRole {
+                handle: "sonnet-1".into(),
+                role: "Builder".into(),
+            },
+        ];
+        let lead_off = team_preamble(&roster, None, false, &roles, None, &[]);
+        assert!(lead_off.contains("Exception: only the Lead may add steer=\"true\""));
+        assert!(lead_off
+            .contains("It arrives before your messages still waiting, so say if it replaces one."));
+        let lead_on = team_preamble(&roster, None, true, &roles, None, &[]);
+        assert!(lead_on.contains(
+            "Exception: <broadcast to=\"@handle\" steer=\"true\"> reaches a working teammate at once."
+        ));
+        assert!(!lead_on.contains("only the Lead may"));
+
+        let batch = vec![PendingBroadcast {
+            team_message_id: uuid::Uuid::new_v4(),
+            sender_handle: "sonnet-1".into(),
+            targets: vec!["opus-1".into()],
+            requested: Vec::new(),
+            content: "to lead".into(),
+            digest: None,
+            notice: false,
+            land: Vec::new(),
+            land_allowed: true,
+        }];
+        let clause = "; add steer=\"true\" to a directed one only to stop or correct a teammate's work in progress";
+        let (_, _, to_lead) = format_broadcast_prompt(
+            &batch,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            true,
+            false,
+        );
+        assert!(to_lead.contains(clause), "{to_lead}");
+        let (_, _, to_member) = format_broadcast_prompt(
+            &batch,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            false,
+            false,
+        );
+        assert!(!to_member.contains("add steer=\"true\""), "{to_member}");
+    }
+
+    #[test]
+    fn lead_sender_cue_only_for_non_lead_recipient_real_lead_messages() {
+        let batch = |sender: &str, notice: bool| {
+            vec![PendingBroadcast {
+                team_message_id: uuid::Uuid::new_v4(),
+                sender_handle: sender.into(),
+                targets: vec!["sonnet-1".into()],
+                requested: Vec::new(),
+                content: "do it".into(),
+                digest: None,
+                notice,
+                land: Vec::new(),
+                land_allowed: true,
+            }]
+        };
+        let cue = "when done, report results or blockers to @opus-1 in a <broadcast> | normal text is for the user only; message the Lead with <broadcast to=\"@opus-1\">...</broadcast>]";
+        let lead_batch = batch("opus-1", false);
+        let (_, _, normal) = format_broadcast_prompt(
+            &lead_batch,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            false,
+            false,
+        );
+        assert!(
+            normal.starts_with(&format!(
+                "[Team broadcast | status: @opus-1 working | {cue}\n\n"
+            )),
+            "{normal}"
+        );
+        let (_, _, steered) = format_broadcast_prompt(
+            &lead_batch,
+            "@opus-1 working",
+            true,
+            false,
+            Some("opus-1"),
+            false,
+            false,
+        );
+        assert!(
+            steered.starts_with(&format!(
+                "[Team steer | status: @opus-1 working | sent while you are working: adjust the current work, do not restart it | {cue}\n\n"
+            )),
+            "{steered}"
+        );
+
+        let notice = batch("opus-1", true);
+        let (_, _, notice_prompt) = format_broadcast_prompt(
+            &notice,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            false,
+            false,
+        );
+        assert!(!notice_prompt.contains("when done, report results or blockers"));
+
+        let peer = batch("haiku-1", false);
+        let (_, _, peer_prompt) = format_broadcast_prompt(
+            &peer,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            false,
+            false,
+        );
+        assert!(!peer_prompt.contains("when done, report results or blockers"));
+
+        let (_, _, to_lead) = format_broadcast_prompt(
+            &lead_batch,
+            "@opus-1 working",
+            false,
+            false,
+            Some("opus-1"),
+            true,
+            false,
+        );
+        assert!(!to_lead.contains("when done, report results or blockers"));
     }
 
     #[test]

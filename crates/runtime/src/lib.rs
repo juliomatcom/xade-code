@@ -233,7 +233,8 @@ pub enum ManagerCmd {
     /// hops. A team already past a lowered cap pauses at its next hop.
     SetMaxBroadcastHops(Option<u32>),
     /// Whether directed broadcasts may use `steer="true"` to reach a working teammate mid-turn.
-    /// Off at start.
+    /// Off at start. A team's Lead may always steer working teammates with `steer="true"` even
+    /// when this is off.
     SetTeamSteer(bool),
     /// Shared memory on or off, from now on: the note new provider conversations get, the memory
     /// tags in replies and `/remember`/`/forget`. On at start; nothing without a memory folder.
@@ -323,7 +324,9 @@ pub enum ManagerCmd {
         multi_id: MultiSessionId,
     },
     /// Sends a user message to a multi-session (`@handle: msg` targets one member; otherwise all).
-    /// Only user messages can steer (`steer: true`); broadcasts always queue.
+    /// User messages can steer (`steer: true`) into a running member; broadcasts queue for
+    /// non-Leads by default, while a team's Lead can always steer working teammates with
+    /// `steer="true"` and other teammates can when team steering is on.
     SendMulti {
         multi_id: MultiSessionId,
         text: String,
