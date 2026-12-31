@@ -1,6 +1,7 @@
 //! Shared UI primitives: icons, controls, loading and scrolling widgets, pickers and modal helpers.
 
 pub mod controls;
+pub mod edge_fade;
 pub mod effects;
 pub mod fade_out;
 pub mod file_picker;

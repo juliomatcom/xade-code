@@ -5,6 +5,7 @@
 use egui::{Id, Rect, Sense, Stroke, Vec2};
 
 use crate::settings::theme;
+use crate::ui::edge_fade;
 
 const DIAMETER: f32 = 28.0;
 /// Space between the two arrows.
@@ -42,25 +43,35 @@ impl Jump {
         }
     }
 
-    /// Shows the chat's area (`area`), without egui's edge fade while the theme has a halo behind
-    /// the message box: the fade paints the window's plain color over the halo, ending along a
-    /// straight line. What the area holds keeps its own fades.
+    /// Shows the chat's area (`area`) without egui's edge fade, which paints the window's plain
+    /// color over what is behind the chat, such as the message box's halo: [`show`] dissolves the
+    /// content instead. What the area holds keeps its own fades.
     pub fn show_viewport<R>(
         self,
         ui: &mut egui::Ui,
         id_salt: impl egui::AsIdSalt,
         add: impl FnOnce(&mut egui::Ui, Rect) -> R,
-    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+    ) -> (egui::scroll_area::ScrollAreaOutput<R>, Drawn) {
         let fade = ui.spacing().scroll.fade;
-        if theme::message_box_glow() {
-            ui.spacing_mut().scroll.fade.strength = 0.0;
-        }
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        // Up to the end of the content, so the scroll bar stays whole.
+        let mut drawn = 0..0;
         let out = self.area(id_salt).show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().scroll.fade = fade;
-            add(ui, viewport)
+            drawn.start = edge_fade::mark(ui);
+            let inner = add(ui, viewport);
+            drawn.end = edge_fade::mark(ui);
+            inner
         });
         ui.spacing_mut().scroll.fade = fade;
-        out
+        let inset = self.margin.map_or(0.0, |m| f32::from(m.top));
+        (
+            out,
+            Drawn {
+                shapes: drawn,
+                inset,
+            },
+        )
     }
 
     /// Scrolls to the content's origin (`ui.cursor().min` read before adding any content) if asked.
@@ -116,13 +127,26 @@ fn away(offset: f32, viewport: f32, content: f32) -> (bool, bool) {
     (offset > EDGE, offset + viewport < content - EDGE)
 }
 
-/// Draws the arrows in the bottom-right corner of the area's viewport; call right after `show`.
-pub fn show<R>(ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>, nav_id: Id) {
-    let (up, down) = away(
-        out.state.clamped_offset().y,
-        out.inner_rect.height(),
-        out.content_size.y,
-    );
+/// What a chat's area drew, for [`show`].
+#[derive(Default)]
+pub struct Drawn {
+    shapes: std::ops::Range<usize>,
+    /// How much of the top lies under a floating bar.
+    inset: f32,
+}
+
+/// Dissolves what the area drew at its edges and draws the arrows in the bottom-right corner of
+/// its viewport; call after `show_viewport` and whatever looks for the text on screen.
+pub fn show<R>(
+    ui: &egui::Ui,
+    out: &egui::scroll_area::ScrollAreaOutput<R>,
+    drawn: Drawn,
+    nav_id: Id,
+) {
+    let (above, shown) = (out.state.clamped_offset().y, out.inner_rect.height());
+    let hidden = (above, out.content_size.y - shown - above);
+    edge_fade::soften(ui, drawn.shapes, out.inner_rect, drawn.inset, hidden);
+    let (up, down) = away(above, shown, out.content_size.y);
     let mut jump = (false, false);
     let mut corner = out.inner_rect.right_bottom() - INSET;
     for (visible, is_up) in [(down, false), (up, true)] {
@@ -252,7 +276,7 @@ mod tests {
                                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             }
                         });
-                        show(ui, &out, nav_id);
+                        show(ui, &out, Drawn::default(), nav_id);
                         inner = out.inner_rect;
                         offset = out.state.clamped_offset().y;
                     });

@@ -35,11 +35,15 @@ fn start(effect: &str) -> Xade {
 }
 
 fn start_with(theme: &str) -> Xade {
+    start_sized(theme, [1280.0, 800.0])
+}
+
+fn start_sized(theme: &str, size: [f32; 2]) -> Xade {
     xade::allow_slow_effects();
     let settings = format!(r#"{{"theme_mode":"blood","theme_blood":{theme}}}"#);
     Xade::start_prepared_rendered_with_settings(
         &[("README.md", "hello")],
-        [1280.0, 800.0],
+        size,
         egui::Theme::Dark,
         &settings,
         |_| {},
@@ -326,7 +330,7 @@ fn short_messages_without_containers_lie_on_the_right() {
         let green = |p: &image::Rgba<u8>| p[1] > 150 && p[0] < 60 && p[2] < 60;
         let mut ends: Vec<u32> = Vec::new();
         let mut last = 0;
-        for y in 130..620 {
+        for y in 130..700 {
             let row = (290..1260).filter(|x| green(image.get_pixel(*x, y)));
             let Some(end) = row.max() else { continue };
             match ends.last_mut() {
@@ -337,7 +341,8 @@ fn short_messages_without_containers_lie_on_the_right() {
         }
         ends
     };
-    let mut x = start_with(theme);
+    // Tall enough for all of it: a message that is scrolled past the top dissolves.
+    let mut x = start_sized(theme, [1280.0, 900.0]);
     // Answered over a second and a half, so the next two wait in the queue.
     x.write(fake_provider::RATE_PROMPT);
     x.press(Modifiers::NONE, Key::Enter);
