@@ -24,7 +24,6 @@ use xade_core::{
 };
 
 use crate::catalog::{Catalog, ModelRoute};
-use crate::provider::{own_catalog, OWN_CATALOG_TIMEOUT};
 use crate::rpc::{self, Incoming, RpcError};
 use crate::translate::Translator;
 
@@ -33,7 +32,6 @@ const STDIN_CLOSE_WAIT: Duration = Duration::from_secs(3);
 const SIGTERM_WAIT: Duration = Duration::from_secs(2);
 /// How long a session with work to do waits for the list that may have its model.
 const LIST_WAIT: Duration = Duration::from_secs(10);
-const OTHER_MODEL_PROVIDER: &str = "Codex cannot move a started conversation to another model provider. Go back to a model of the one it started with, or start a new session with this model.";
 const NOT_SIGNED_IN: &str = "Codex is not signed in. Run `codex login` in a terminal once.";
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
@@ -55,12 +53,13 @@ pub(crate) fn spawn_session(
     binary: &Path,
     cfg: SpawnConfig,
     route: ModelRoute,
+    lists: watch::Receiver<Catalog>,
 ) -> Result<SessionHandle, ProviderError> {
     let (process, stdin) = start(binary, &cfg, &route)?;
     let (commands, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, events) = mpsc::unbounded_channel();
     let instructions_delivered = cfg.instructions.is_some();
-    let agent = Agent::new(cfg, route, Some(stdin), ev_tx);
+    let agent = Agent::new(cfg, route, lists, Some(stdin), ev_tx);
     tokio::spawn(run(agent, process, cmd_rx));
     Ok(SessionHandle {
         commands,
@@ -80,10 +79,10 @@ pub(crate) fn spawn_when_listed(
     let (commands, mut cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, events) = mpsc::unbounded_channel();
     let instructions_delivered = cfg.instructions.is_some();
-    let mut agent = Agent::new(cfg, ModelRoute::default(), None, ev_tx);
+    let mut agent = Agent::new(cfg, ModelRoute::default(), lists, None, ev_tx);
     let binary = binary.to_path_buf();
     tokio::spawn(async move {
-        if !wait_until_listed(&mut agent, &mut cmd_rx, lists).await {
+        if !wait_until_listed(&mut agent, &mut cmd_rx).await {
             agent.emit(ProviderEvent::Exited { code: Some(0) });
             return;
         }
@@ -109,7 +108,6 @@ pub(crate) fn spawn_when_listed(
 async fn wait_until_listed(
     agent: &mut Agent,
     commands: &mut UnboundedReceiver<SessionCommand>,
-    mut lists: watch::Receiver<Catalog>,
 ) -> bool {
     let model = agent.cfg.model_id.clone();
     let resuming = agent.cfg.resume.is_some();
@@ -120,12 +118,12 @@ async fn wait_until_listed(
             true => until.or_else(|| Some(Instant::now() + LIST_WAIT)),
             false => None,
         };
-        let settled = lists.borrow_and_update().is_settled(&model, needed);
+        let settled = agent.lists.borrow_and_update().is_settled(&model, needed);
         if settled || until.is_some_and(|t| t <= Instant::now()) {
             break;
         }
         tokio::select! {
-            changed = lists.changed() => if changed.is_err() {
+            changed = agent.lists.changed() => if changed.is_err() {
                 break;
             },
             cmd = commands.recv() => match cmd {
@@ -135,7 +133,7 @@ async fn wait_until_listed(
             () = sleep_until(until.unwrap_or_else(Instant::now)), if needed => {}
         }
     }
-    agent.route = lists.borrow().route(&model, resuming);
+    agent.route = agent.lists.borrow().route(&model, resuming);
     true
 }
 
@@ -147,11 +145,7 @@ fn start(
 ) -> Result<(Process, ChildStdin), ProviderError> {
     let mut command = Command::new(binary);
     command.arg("app-server");
-    // The system may have cleaned the temp folder since the file was written.
-    let catalog = route.catalog.clone().and_then(|file| match file.is_file() {
-        true => Some(file),
-        false => own_catalog(binary, OWN_CATALOG_TIMEOUT),
-    });
+    let catalog = route.catalog.as_ref().map(|c| c.file()).transpose()?;
     let catalog = catalog.as_deref().map(catalog_override);
     for value in mcp_overrides(cfg).into_iter().chain(catalog) {
         command.arg("-c").arg(value);
@@ -405,8 +399,9 @@ enum Phase {
 struct Agent {
     cfg: SpawnConfig,
     route: ModelRoute,
-    /// The resumed thread stays on a model provider that does not list the session's model.
-    misplaced: bool,
+    lists: watch::Receiver<Catalog>,
+    /// The one the thread is on.
+    model_provider: Option<String>,
     stdin: Option<ChildStdin>,
     events: Events,
     next_id: u64,
@@ -437,12 +432,19 @@ struct Agent {
 }
 
 impl Agent {
-    fn new(cfg: SpawnConfig, route: ModelRoute, stdin: Option<ChildStdin>, events: Events) -> Self {
+    fn new(
+        cfg: SpawnConfig,
+        route: ModelRoute,
+        lists: watch::Receiver<Catalog>,
+        stdin: Option<ChildStdin>,
+        events: Events,
+    ) -> Self {
         Self {
             auto: cfg.auto_mode,
             cfg,
             route,
-            misplaced: false,
+            lists,
+            model_provider: None,
             stdin,
             events,
             next_id: 1,
@@ -760,8 +762,8 @@ impl Agent {
                 let evs = self.translator.on_notification(&method, &params);
                 let failed = evs.iter().any(|e| matches!(e, ProviderEvent::Error(_)));
                 self.emit_all(evs);
-                if failed && self.misplaced {
-                    self.emit(ProviderEvent::Error(OTHER_MODEL_PROVIDER.to_string()));
+                if let Some(advice) = self.model_advice().filter(|_| failed) {
+                    self.emit(ProviderEvent::Error(advice));
                 }
                 if method == "turn/completed" {
                     self.active_turn_id = None;
@@ -783,6 +785,13 @@ impl Agent {
             }
             None => debug!("skipping an unparsable stdout line"),
         }
+    }
+
+    /// What to add when a turn fails and the model may be the reason, by the lists that are here
+    /// now: some may have come after the session started.
+    fn model_advice(&self) -> Option<String> {
+        let provider = self.model_provider.as_deref()?;
+        self.lists.borrow().advice(&self.cfg.model_id, provider)
     }
 
     async fn on_approval(&mut self, id: Value, method: &str, params: &Value) {
@@ -949,8 +958,7 @@ impl Agent {
             .map(String::from)
             .unwrap_or_else(|| self.cfg.model_id.clone());
         let provider = result.get("modelProvider").and_then(Value::as_str);
-        self.misplaced = self.cfg.resume.is_some()
-            && provider.is_some_and(|on| self.route.not_on.iter().any(|p| p == on));
+        self.model_provider = provider.map(String::from);
         self.thread_id = Some(tid.clone());
         self.phase = Phase::Ready;
         self.emit(ProviderEvent::Started {

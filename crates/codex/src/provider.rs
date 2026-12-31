@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock, RwLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use xade_core::proc::LeadGroup;
 
@@ -23,7 +23,8 @@ use xade_core::{
 use crate::catalog::Catalog;
 use crate::import::{parse_thread, should_import_thread};
 use crate::models::{
-    parse_account, parse_model_providers, parse_models, AccountStatus, OPENAI_PROVIDER,
+    parse_account, parse_model_providers, parse_models, AccountStatus, ModelProviders,
+    OPENAI_PROVIDER,
 };
 use crate::process::{catalog_override, spawn_session, spawn_when_listed};
 use crate::rpc::{self, Incoming, RpcError};
@@ -34,7 +35,7 @@ const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 /// up on a gateway that does not answer after 5 s.
 const LISTS_TIMEOUT: Duration = Duration::from_secs(8);
 /// For Codex to print its own catalog, which takes no network.
-pub(crate) const OWN_CATALOG_TIMEOUT: Duration = Duration::from_secs(5);
+const OWN_CATALOG_TIMEOUT: Duration = Duration::from_secs(5);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(10);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -173,9 +174,9 @@ impl CodexProvider {
         let acct_res = srv.request("account/read", json!({}))?;
         let models_res = srv.request("model/list", json!({}))?;
         let account = acct_res.map(|acct| parse_account(&acct));
-        let config = match (&account, &models_res) {
-            (Ok(AccountStatus::LoggedIn(_)), Ok(_)) => read_config(&mut srv),
-            _ => Value::Null,
+        let config = match &account {
+            Ok(AccountStatus::LoggedIn(_)) => read_config(&mut srv),
+            _ => None,
         };
         srv.finish();
 
@@ -192,7 +193,7 @@ impl CodexProvider {
         };
         self.catalog.send_modify(|cat| {
             cat.account_label = label;
-            cat.checked(parse_model_providers(&config), models, default_model);
+            cat.checked(config, models, default_model);
         });
         Ok(())
     }
@@ -256,8 +257,8 @@ impl CodexProvider {
     fn load_openai(&self, binary: &Path, one_catalog: bool, deadline: Instant) {
         let left = deadline.saturating_duration_since(Instant::now());
         let catalog = match one_catalog {
-            true => match own_catalog(binary, left.min(OWN_CATALOG_TIMEOUT)) {
-                Some(file) => Some(file),
+            true => match OwnCatalog::read(binary, left.min(OWN_CATALOG_TIMEOUT)) {
+                Some(catalog) => Some(Arc::new(catalog)),
                 None => {
                     return self.no_list(OPENAI_PROVIDER, "`codex debug models` gave no catalog")
                 }
@@ -296,6 +297,7 @@ impl CodexProvider {
             }
             // The error texts may quote the config.
             Ok(Err(e)) => self.no_list(provider, &format!("error {}", e.code)),
+            Err(ProviderError::Spawn(e)) => self.no_list(provider, &e),
             Err(_) if Instant::now() >= deadline => self.no_list(provider, "timed out"),
             Err(_) => self.no_list(provider, "codex stopped before answering"),
         }
@@ -457,14 +459,15 @@ impl CodexProvider {
 
     pub fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let binary = self.binary().ok_or(ProviderError::NotInstalled)?;
+        let lists = self.catalog.subscribe();
         let route = {
-            let cat = self.catalog.borrow();
+            let cat = lists.borrow();
             cat.is_settled(&cfg.model_id, false)
                 .then(|| cat.route(&cfg.model_id, cfg.resume.is_some()))
         };
         match route {
-            Some(route) => spawn_session(binary, cfg, route),
-            None => Ok(spawn_when_listed(binary, cfg, self.catalog.subscribe())),
+            Some(route) => spawn_session(binary, cfg, route, lists),
+            None => Ok(spawn_when_listed(binary, cfg, lists)),
         }
     }
 
@@ -493,17 +496,18 @@ impl CodexProvider {
     }
 }
 
-/// The user's Codex config, `Null` when it cannot be read. It can carry the user's keys: never log it.
-fn read_config(srv: &mut ShortServer) -> Value {
+/// The model providers in the user's Codex config, `None` when it cannot be read. It can carry the
+/// user's keys: never log it.
+fn read_config(srv: &mut ShortServer) -> Option<ModelProviders> {
     match srv.request("config/read", json!({})) {
-        Ok(Ok(config)) => config,
+        Ok(Ok(config)) => Some(parse_model_providers(&config)),
         Ok(Err(e)) => {
             tracing::debug!(code = e.code, "codex config/read failed");
-            Value::Null
+            None
         }
         Err(e) => {
             tracing::debug!(error = %e, "codex config/read stopped early");
-            Value::Null
+            None
         }
     }
 }
@@ -513,7 +517,7 @@ fn read_config(srv: &mut ShortServer) -> Value {
 /// account and the catalog is fixed for a process.
 fn openai_models(
     binary: &Path,
-    catalog: Option<&Path>,
+    catalog: Option<&OwnCatalog>,
     deadline: Instant,
 ) -> Result<Result<Value, RpcError>, ProviderError> {
     let mut args = vec![
@@ -521,7 +525,7 @@ fn openai_models(
         format!("model_provider={}", json!(OPENAI_PROVIDER)),
     ];
     if let Some(catalog) = catalog {
-        args.extend(["-c".to_string(), catalog_override(catalog)]);
+        args.extend(["-c".to_string(), catalog_override(&catalog.file()?)]);
     }
     let mut srv = ShortServer::spawn_until(binary, &args, deadline)?;
     let list = match srv.request("account/read", json!({}))? {
@@ -535,24 +539,45 @@ fn openai_models(
     list
 }
 
-/// A file with the catalog the `codex` binary ships, named after its content so that a session
-/// never sees it change.
-pub(crate) fn own_catalog(binary: &Path, limit: Duration) -> Option<PathBuf> {
-    const MAX: u64 = 32 << 20;
-    let mut command = Command::new(binary);
-    command.args(["debug", "models", "--bundled"]);
-    let text = xade_core::proc::output_up_to(command, MAX, limit)?;
-    let mut hash = DefaultHasher::new();
-    text.hash(&mut hash);
-    let dir = xade_core::proc::private_temp_dir("xade-codex")?;
-    let path = dir.join(format!("models-{:016x}.json", hash.finish()));
-    if !path.is_file() {
-        if let Err(e) = xade_core::proc::write_private_file_atomic(&path, &text) {
-            tracing::warn!(error = %e, "could not write codex's own model catalog");
-            return None;
+/// The model catalog the `codex` binary ships, which its processes take as a file.
+#[derive(Debug, PartialEq)]
+pub struct OwnCatalog {
+    /// After the content, so that a session never sees its file change.
+    file_name: String,
+    text: String,
+}
+
+impl OwnCatalog {
+    pub(crate) fn new(text: String) -> Self {
+        let mut hash = DefaultHasher::new();
+        text.hash(&mut hash);
+        Self {
+            file_name: format!("models-{:016x}.json", hash.finish()),
+            text,
         }
     }
-    Some(path)
+
+    fn read(binary: &Path, limit: Duration) -> Option<Self> {
+        const MAX: u64 = 32 << 20;
+        let mut command = Command::new(binary);
+        command.args(["debug", "models", "--bundled"]);
+        xade_core::proc::output_up_to(command, MAX, limit).map(Self::new)
+    }
+
+    /// Its file, written again when the system has cleaned the temp folder.
+    pub(crate) fn file(&self) -> Result<PathBuf, ProviderError> {
+        let failed = |why: String| {
+            ProviderError::Spawn(format!("could not write Codex's own model catalog: {why}"))
+        };
+        let dir = xade_core::proc::private_temp_dir("xade-codex")
+            .ok_or_else(|| failed("no private temp folder".into()))?;
+        let path = dir.join(&self.file_name);
+        if !path.is_file() {
+            xade_core::proc::write_private_file_atomic(&path, &self.text)
+                .map_err(|e| failed(e.to_string()))?;
+        }
+        Ok(path)
+    }
 }
 
 /// The oldest release (`major.minor`) Computer Use was verified with. Pre-releases of it count:
@@ -896,6 +921,21 @@ fn first_binary(dirs: &[PathBuf]) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::models::FALLBACK_MODEL_ID;
+
+    #[test]
+    fn codexs_own_catalog_is_written_again_when_its_file_is_gone() {
+        let own = OwnCatalog::new(format!("{{\"test\":{}}}", std::process::id()));
+        let file = own.file().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(own.file(), Ok(file.clone()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), own.text);
+        std::fs::remove_file(&file).unwrap();
+        // Something else in its place: no process may start without it.
+        std::fs::create_dir(&file).unwrap();
+        let error = own.file().unwrap_err().to_string();
+        std::fs::remove_dir(&file).unwrap();
+        assert!(error.contains("own model catalog"), "{error}");
+    }
 
     #[test]
     fn binary_lookup_order_is_path_then_install_dirs() {

@@ -3,13 +3,16 @@
 //! never holds Codex back.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use xade_core::{Effort, ModelOption};
 
 use crate::models::{
     fallback_models, join_providers, ModelProviders, FALLBACK_MODEL_ID, OPENAI_PROVIDER,
 };
+use crate::provider::OwnCatalog;
+
+const OTHER_MODEL_PROVIDER: &str = "Codex cannot move a started conversation to another model provider. Go back to a model of the one it started with, or start a new session with this model.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -31,16 +34,16 @@ struct List {
 
 #[derive(Default)]
 pub struct Catalog {
+    /// The last one that could be read.
+    config: ModelProviders,
     /// The default model provider's first, then the others in the config's order.
     lists: Vec<List>,
     /// All the lists as one.
     models: Vec<ModelOption>,
     /// The model providers that list each id; the first one gets its new sessions.
     providers: HashMap<String, Vec<String>>,
-    /// The config replaces every provider's list with one, OpenAI's too.
-    one_catalog: bool,
-    /// Codex's own catalog, which OpenAI's models need then.
-    openai_catalog: Option<PathBuf>,
+    /// Codex's own catalog, which OpenAI's models need when the config has one for all.
+    openai_catalog: Option<Arc<OwnCatalog>>,
     /// Display-only account label from `account/read`; never logged or persisted.
     pub account_label: Option<String>,
 }
@@ -54,10 +57,7 @@ pub struct ModelRoute {
     /// The model provider a new thread starts on.
     pub provider: Option<String>,
     /// The catalog that describes the model, when the config's own does not.
-    pub catalog: Option<PathBuf>,
-    /// The model providers that do not list a model others do: a thread that started on one of
-    /// them stays there.
-    pub not_on: Vec<String>,
+    pub catalog: Option<Arc<OwnCatalog>>,
 }
 
 impl Catalog {
@@ -76,37 +76,41 @@ impl Catalog {
             .unwrap_or_else(|| FALLBACK_MODEL_ID.to_string())
     }
 
-    /// Takes what a preflight read: the config's model providers and the default one's list. The
-    /// other providers keep the models they had until their new lists come.
+    /// Takes what a preflight read: the config's model providers, `None` when it could not be read
+    /// (the last ones stay), and the default one's list. The other providers keep the models they
+    /// had until their new lists come.
     pub fn checked(
         &mut self,
-        config: ModelProviders,
+        config: Option<ModelProviders>,
         models: Vec<ModelOption>,
         default_model: Option<String>,
     ) {
+        if let Some(config) = config {
+            self.config = config;
+        }
         let mut before = std::mem::take(&mut self.lists);
-        let list = |provider: String| {
-            let old = before.iter().position(|l| l.provider == provider);
+        let list = |provider: &String| {
+            let old = before.iter().position(|l| l.provider == *provider);
             let old = old.map(|i| before.swap_remove(i));
             let (models, default_model) =
                 old.map_or_else(Default::default, |l| (l.models, l.default_model));
             List {
-                provider,
+                provider: provider.clone(),
                 state: State::Waiting,
                 models,
                 default_model,
             }
         };
-        let default = config.default.clone();
-        let all = std::iter::once(config.default).chain(config.others);
+        let default = self.config.default.clone();
+        let all = std::iter::once(&default).chain(&self.config.others);
         self.lists = all.map(list).collect();
-        self.one_catalog = config.one_catalog;
         self.join();
         self.arrived(&default, models, default_model);
     }
 
-    /// Takes `provider`'s list; whether it was one. Codex answers with an empty list for a gateway
-    /// that fails or does not answer, so that is still to come.
+    /// Takes `provider`'s list; whether it was one still to come. Codex answers with an empty list
+    /// for a gateway that fails or does not answer, and one that is here is newer than any other
+    /// on its way.
     pub fn arrived(
         &mut self,
         provider: &str,
@@ -114,7 +118,7 @@ impl Catalog {
         default_model: Option<String>,
     ) -> bool {
         let list = self.lists.iter_mut().find(|l| l.provider == provider);
-        let Some(list) = list.filter(|_| !models.is_empty()) else {
+        let Some(list) = list.filter(|l| l.state != State::Here && !models.is_empty()) else {
             return false;
         };
         list.state = State::Here;
@@ -141,12 +145,12 @@ impl Catalog {
     }
 
     /// Codex's own catalog, for OpenAI's models.
-    pub fn set_openai_catalog(&mut self, file: Option<PathBuf>) {
-        self.openai_catalog = file;
+    pub fn set_openai_catalog(&mut self, catalog: Option<Arc<OwnCatalog>>) {
+        self.openai_catalog = catalog;
     }
 
     pub fn one_catalog(&self) -> bool {
-        self.one_catalog
+        self.config.one_catalog
     }
 
     pub fn is_default(&self, provider: &str) -> bool {
@@ -184,7 +188,6 @@ impl Catalog {
             true => on == [OPENAI_PROVIDER],
             false => on.first().is_some_and(|p| p == OPENAI_PROVIDER),
         };
-        let here = self.lists.iter().filter(|l| l.state == State::Here);
         ModelRoute {
             efforts: self
                 .models
@@ -193,11 +196,24 @@ impl Catalog {
                 .map(|m| m.effort_levels.clone()),
             provider: on.first().filter(|_| named && !resuming).cloned(),
             catalog: self.openai_catalog.clone().filter(|_| openai),
-            not_on: here
-                .map(|l| l.provider.clone())
-                .filter(|p| !on.is_empty() && !on.contains(p))
-                .collect(),
         }
+    }
+
+    /// What to tell when a turn of `model` fails on a thread of `provider`, which it cannot leave.
+    /// `None` if that provider lists the model, or has not said what it lists.
+    pub fn advice(&self, model: &str, provider: &str) -> Option<String> {
+        let own = self.lists.iter().find(|l| l.provider == provider)?;
+        let on = self.providers.get(model).map_or(&[][..], Vec::as_slice);
+        if model.is_empty() || own.state != State::Here || on.iter().any(|p| p == provider) {
+            return None;
+        }
+        if !on.is_empty() {
+            return Some(OTHER_MODEL_PROVIDER.into());
+        }
+        let missing = self.missing().join(", ");
+        (!missing.is_empty()).then(|| {
+            format!("This conversation is on {provider}, which does not list this model, and Codex has not got the model list of {missing} yet. If the model is from there, start a new session once it shows in the list.")
+        })
     }
 
     fn join(&mut self) {
@@ -224,12 +240,12 @@ mod tests {
         ids.iter().map(model).collect()
     }
 
-    fn config(default: &str, others: &[&str]) -> ModelProviders {
-        ModelProviders {
+    fn config(default: &str, others: &[&str]) -> Option<ModelProviders> {
+        Some(ModelProviders {
             default: default.into(),
             others: others.iter().map(|&o| o.into()).collect(),
             one_catalog: false,
-        }
+        })
     }
 
     /// A preflight's catalog; the default provider lists `ids`.
@@ -269,6 +285,8 @@ mod tests {
         assert!(cat.arrived("gateway", models(&["glm", "kimi"]), Some("kimi".into())));
         assert_eq!(cat.default_model(), "kimi");
         assert!(!cat.failed("gateway"), "a late answer changes nothing");
+        assert!(!cat.arrived("gateway", models(&["old"]), None));
+        assert_eq!(ids(&cat), ["glm", "kimi"]);
         assert_eq!(cat.missing(), ["openai"]);
         cat.leave_out("openai");
         assert!(!cat.is_missing_lists());
@@ -287,6 +305,19 @@ mod tests {
         assert!(cat.failed("a"), "news again");
         cat.arrived("a", models(&["a2"]), None);
         assert_eq!(ids(&cat), ["gpt", "a2"]);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_is_the_last_one() {
+        let mut cat = checked("gateway", &["openai"], &["glm"]);
+        cat.arrived("openai", models(&["gpt"]), None);
+        cat.checked(None, models(&["glm", "kimi"]), None);
+        assert_eq!(ids(&cat), ["glm", "kimi", "gpt"]);
+        assert_eq!(cat.missing(), ["openai"]);
+        // With none before, everything is OpenAI's, as in a config that names no provider.
+        let mut cat = Catalog::default();
+        cat.checked(None, models(&["gpt"]), None);
+        assert!(cat.is_default("openai") && !cat.is_missing_lists());
     }
 
     #[test]
@@ -322,14 +353,23 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_cannot_use_a_model_its_own_provider_does_not_list_when_another_does() {
+    fn a_thread_that_fails_with_a_model_its_provider_does_not_list_gets_advice() {
         let mut cat = checked("gateway", &["openai", "vpn"], &["glm", "both"]);
         cat.arrived("openai", models(&["both", "gpt"]), None);
-        assert_eq!(cat.route("gpt", true).not_on, ["gateway"]);
-        assert_eq!(cat.route("glm", true).not_on, ["openai"]);
-        // `vpn` has not said what it lists.
-        assert!(cat.route("both", true).not_on.is_empty());
-        assert!(cat.route("in no list", true).not_on.is_empty());
+        let other = Some(OTHER_MODEL_PROVIDER.to_string());
+        assert_eq!(cat.advice("gpt", "gateway"), other);
+        assert_eq!(cat.advice("glm", "openai"), other);
+        for (model, provider) in [("both", "gateway"), ("both", "openai"), ("", "gateway")] {
+            assert_eq!(cat.advice(model, provider), None, "{model} on {provider}");
+        }
+        // `vpn` has not said what it lists, so it may be the one that has the model.
+        assert_eq!(cat.advice("gpt", "vpn"), None);
+        let unknown = cat.advice("in no list", "gateway").unwrap();
+        assert!(unknown.contains("on gateway") && unknown.contains("list of vpn"));
+        cat.arrived("vpn", models(&["v1"]), None);
+        assert_eq!(cat.advice("gpt", "vpn"), other);
+        assert_eq!(cat.advice("in no list", "gateway"), None);
+        assert_eq!(cat.advice("gpt", "not in the config"), None);
     }
 
     #[test]
@@ -337,10 +377,10 @@ mod tests {
         let mut cat = checked("gateway", &["openai"], &["glm", "both"]);
         cat.arrived("openai", models(&["both", "gpt"]), None);
         assert_eq!(cat.route("gpt", false).catalog, None);
-        let file = Some(PathBuf::from("/tmp/models.json"));
-        cat.set_openai_catalog(file.clone());
+        let own = Some(Arc::new(OwnCatalog::new("{}".into())));
+        cat.set_openai_catalog(own.clone());
         for resuming in [false, true] {
-            assert_eq!(cat.route("gpt", resuming).catalog, file);
+            assert_eq!(cat.route("gpt", resuming).catalog, own);
             assert_eq!(cat.route("glm", resuming).catalog, None);
             // New sessions get it from the gateway, and a started one may be on either.
             assert_eq!(cat.route("both", resuming).catalog, None);
@@ -351,7 +391,7 @@ mod tests {
             None,
         );
         cat.arrived("vpn", models(&["gpt"]), None);
-        assert_eq!(cat.route("gpt", false).catalog, file, "OpenAI comes first");
+        assert_eq!(cat.route("gpt", false).catalog, own, "OpenAI comes first");
         assert_eq!(cat.route("gpt", true).catalog, None, "it may be on `vpn`");
     }
 }

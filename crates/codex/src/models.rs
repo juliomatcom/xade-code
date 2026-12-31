@@ -127,6 +127,12 @@ pub struct ModelProviders {
     pub one_catalog: bool,
 }
 
+impl Default for ModelProviders {
+    fn default() -> Self {
+        parse_model_providers(&Value::Null)
+    }
+}
+
 /// Reads a `config/read` result. Only the ids are taken, since the frame can carry the user's keys
 /// and headers.
 pub fn parse_model_providers(result: &Value) -> ModelProviders {

@@ -35,8 +35,12 @@ pub trait AgentProvider: Send + Sync {
     fn load_missing_models(&self) {}
     /// Whether a saved `model_id` can be used: it is listed, or could be in a list still to come.
     fn offers(&self, model_id: &str) -> bool {
+        // Before the models: a list that comes in between is then among them.
+        if self.models_missing() {
+            return true;
+        }
         let models = self.models();
-        models.is_empty() || self.models_missing() || models.iter().any(|m| m.id == model_id)
+        models.is_empty() || models.iter().any(|m| m.id == model_id)
     }
     /// Account shown in the status bar, set by the last `preflight`; `None` when unknown or
     /// logged out. For on-screen display only: never log, persist or put it in a report.
@@ -111,5 +115,67 @@ pub trait AgentProvider: Send + Sync {
     /// Blocking; callers use `spawn_blocking`.
     fn delete_session(&self, _provider_session_id: &str) -> Result<(), ProviderError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// Its last list comes right after the first question.
+    #[derive(Default)]
+    struct Arriving(AtomicBool);
+
+    impl Arriving {
+        fn is_here(&self) -> bool {
+            self.0.swap(true, Ordering::Relaxed)
+        }
+    }
+
+    impl AgentProvider for Arriving {
+        fn id(&self) -> ProviderId {
+            ProviderId::Codex
+        }
+        fn display_name(&self) -> &'static str {
+            "Codex"
+        }
+        fn models(&self) -> Vec<ModelOption> {
+            let ids: &[&str] = match self.is_here() {
+                true => &["first", "late"],
+                false => &["first"],
+            };
+            let model = |id: &&str| ModelOption {
+                id: (*id).into(),
+                label: (*id).into(),
+                description: String::new(),
+                effort_levels: Vec::new(),
+            };
+            ids.iter().map(model).collect()
+        }
+        fn models_missing(&self) -> bool {
+            !self.is_here()
+        }
+        fn default_model(&self) -> String {
+            "first".into()
+        }
+        fn effort_levels(&self) -> Vec<Effort> {
+            Vec::new()
+        }
+        fn preflight(&self) -> Result<(), ProviderError> {
+            Ok(())
+        }
+        fn spawn(&self, _cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
+            Err(ProviderError::NotInstalled)
+        }
+    }
+
+    #[test]
+    fn a_model_is_offered_before_and_after_its_list_comes() {
+        let provider = Arriving::default();
+        assert!(provider.offers("late"), "it comes while this is asked");
+        assert!(provider.offers("late"));
+        assert!(!provider.offers("in no list"));
     }
 }

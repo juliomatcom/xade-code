@@ -1217,6 +1217,37 @@ async fn a_started_thread_that_fails_with_another_providers_model_says_why() {
     shutdown(&mut h).await;
 }
 
+/// The gateway is the default and the threads are on it. OpenAI's list fails the first time.
+#[tokio::test]
+async fn a_turn_that_fails_while_the_list_with_its_model_is_missing_says_why() {
+    let f = fake("fake/providers_default_gateway");
+    f.replay("fixture.openai", "fake/openai_fails_once");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    f.provider.load_missing_models();
+    assert!(f.provider.models_missing());
+    f.replay("fixture", "provider_change");
+    let mut h = f.spawn(SOL.0, Effort::Default, false, None);
+    prompt(&h, "hi");
+    let evs = until(&mut h, is_turn).await;
+    let errors_now = errors(&evs);
+    assert_eq!(errors_now.len(), 2, "{errors_now:?}");
+    assert!(errors_now[1].contains("the model list of openai"));
+    shutdown(&mut h).await;
+
+    // The list may come once the session has started.
+    f.replay_after_restart("provider_change");
+    let mut h = f.spawn(SOL.0, Effort::Default, false, Some("t1"));
+    until(&mut h, |e| matches!(e, ProviderEvent::Started { .. })).await;
+    f.provider.load_missing_models();
+    assert!(!f.provider.models_missing());
+    prompt(&h, "hi again");
+    let evs = until(&mut h, is_turn).await;
+    let errors_now = errors(&evs);
+    assert_eq!(errors_now.len(), 2, "{errors_now:?}");
+    assert!(errors_now[1].contains("another model provider"));
+    shutdown(&mut h).await;
+}
+
 #[tokio::test]
 async fn a_list_that_fails_or_comes_empty_is_asked_for_again() {
     let f = fake("fake/providers_list_fails");
@@ -1242,8 +1273,8 @@ async fn a_list_that_fails_or_comes_empty_is_asked_for_again() {
     assert_eq!(f.args().len(), processes, "nothing is left to ask for");
 }
 
-#[test]
-fn a_provider_that_does_not_answer_delays_no_other() {
+#[tokio::test]
+async fn a_provider_that_does_not_answer_delays_no_other() {
     let f = fake("fake/providers_one_slow");
     assert_eq!(f.provider.preflight(), Ok(()));
     std::thread::scope(|scope| {
@@ -1256,8 +1287,25 @@ fn a_provider_that_does_not_answer_delays_no_other() {
         // Only now does the slow one answer the request it had from the start.
         std::fs::write(f.log.with_file_name("go"), "").expect("go");
     });
-    assert_eq!(listed(&f), pairs(&[SOL, ("slow/one", "Slow One"), GLM]));
+    assert_eq!(listed(&f), pairs(&[SOL, GLM, ("slow/one", "Slow One")]));
     assert!(!f.provider.models_missing());
+    for (model, provider) in [(GLM.0, "live"), ("slow/one", "slow")] {
+        let params = thread_params(&f, model, None).await;
+        assert_eq!(params["modelProvider"], provider, "{model}");
+    }
+}
+
+#[tokio::test]
+async fn a_default_list_that_fails_is_asked_again_of_the_configs_provider() {
+    let f = fake("fake/providers_default_list_fails");
+    f.replay("fixture.openai", "fake/openai_signed_in");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    assert!(f.provider.models_missing());
+    f.provider.load_missing_models();
+    assert_eq!(listed(&f), pairs(&[GLM, SOL]));
+    assert_eq!(f.provider.default_model(), GLM.0);
+    let params = thread_params(&f, SOL.0, None).await;
+    assert_eq!(params["modelProvider"], "openai");
 }
 
 #[tokio::test]
