@@ -31,6 +31,16 @@ pub enum ShellEngine {
     Host,
 }
 
+impl ShellEngine {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Brush => "brush",
+            Self::Mvdan => "mvdan",
+            Self::Host => "host",
+        }
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -157,6 +167,16 @@ pub enum ShellProxyInactiveReason {
     UnsupportedPlatform,
     UnsupportedShell,
     Unavailable,
+}
+
+/// Extracts the `ShellEngine` from a persisted tool result payload's `xadeShellRun`, if present.
+pub fn shell_run_engine(payload: &str) -> Option<ShellEngine> {
+    if !payload.contains(SHELL_RUN_KEY) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let engine = value.get(SHELL_RUN_KEY)?.get("engine")?;
+    serde_json::from_value(engine.clone()).ok()
 }
 
 /// Writes a stored shell run into a tool result's payload JSON. A non-object payload is

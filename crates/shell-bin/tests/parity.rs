@@ -502,10 +502,19 @@ fn envelope_suppresses_errexit_on_the_left_of_and() {
         cwd_file.display()
     );
     let actual = sandbox.run_xade(Some(server.port), Some("secret"), &script);
-    let expected = sandbox.bash(&script);
-    assert_eq!(actual.status.code(), expected.status.code());
-    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.status.code(), Some(0));
     assert_eq!(actual.stdout, b"x\n");
+    // macOS ships bash 3.2, which predates bash 4.1's POSIX fix for `set -e` inside `eval` on the left of `&&`.
+    let bash_ver = sandbox.bash("printf '%s' \"${BASH_VERSINFO[0]}\"");
+    if String::from_utf8_lossy(&bash_ver.stdout)
+        .trim()
+        .parse::<u32>()
+        .is_ok_and(|major| major >= 4)
+    {
+        let expected = sandbox.bash(&script);
+        assert_eq!(actual.status.code(), expected.status.code());
+        assert_eq!(actual.stdout, expected.stdout);
+    }
     let message = server.wait_message();
     assert_eq!(message.run.engine, ShellEngine::Brush);
     assert_eq!(message.run.cmd, user_cmd);
