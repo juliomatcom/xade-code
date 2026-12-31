@@ -1688,7 +1688,7 @@ impl App {
             },
             UiMsg::FilePicked(path) => self.open_path(path),
             UiMsg::FileChanged(change) => self.on_file_changed(change),
-            UiMsg::FileOpened { path, content } => self.on_file_opened(path, content),
+            UiMsg::FileOpened { id, path, content } => self.on_file_opened(id, path, content),
             UiMsg::Highlighted { id, done } => {
                 if let Some(vm) = self.editors.map.get_mut(&id) {
                     vm.highlighted(*done);

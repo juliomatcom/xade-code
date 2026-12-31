@@ -122,8 +122,8 @@ fn the_tree_menu_renames_a_file_and_asks_before_deleting() {
     x.ui.get_by_label(&icons::with(icons::RENAME, t.tree_rename))
         .click();
     x.settle();
-    x.press(Modifiers::COMMAND, Key::A);
-    x.type_text("new.txt");
+    // The name is edited in the row, its extension left out of the selection.
+    x.type_text("new");
     x.press(Modifiers::NONE, Key::Enter);
     x.wait_for("the renamed row and window", |ui| {
         ui.query_by_role_and_label(egui::accesskit::Role::TreeItem, "new.txt")
@@ -143,6 +143,91 @@ fn the_tree_menu_renames_a_file_and_asks_before_deleting() {
     x.ui.get_by_label(xade::i18n::EN.app.dialog_cancel).click();
     x.settle();
     assert_eq!(x.read_file("new.txt").as_deref(), Some("text"));
+}
+
+/// F2 (and on macOS Enter or a double click) edits the name in the row: Esc and an unchanged name
+/// leave the file alone, a taken name is refused, and folders are renamed the same way.
+#[test]
+fn a_tree_row_is_renamed_in_place() {
+    let mut x = Xade::start(
+        &[
+            ("old.txt", "text"),
+            ("taken.txt", "other"),
+            ("dir/a.txt", "a"),
+        ],
+        [1280.0, 800.0],
+    );
+    let tree_item = egui::accesskit::Role::TreeItem;
+    let field = egui::accesskit::Role::TextInput;
+    let mac = cfg!(target_os = "macos");
+    x.open_files();
+    x.wait_for("the file's row", |ui| {
+        ui.query_by_role_and_label(tree_item, "old.txt").is_some()
+    });
+    let fields = x.ui.query_all_by_role(field).count();
+    let editing = move |ui: &egui_kittest::Harness<'static, xade::App>| {
+        ui.query_all_by_role(field).count() == fields + 1
+    };
+    let at = |x: &Xade, name: &str| {
+        let row = x.ui.get_by_role_and_label(tree_item, name);
+        row.rect().center()
+    };
+
+    // One click opens the file and leaves the keyboard on its row.
+    let row = at(&x, "old.txt");
+    x.click_at(row);
+    x.settle();
+    x.press(Modifiers::NONE, Key::F2);
+    x.wait_for("the name field", editing);
+    x.type_text("dropped");
+    x.press(Modifiers::NONE, Key::Escape);
+    x.settle();
+    assert!(!editing(&x.ui));
+    assert_eq!(x.read_file("old.txt").as_deref(), Some("text"));
+
+    // A taken name is refused.
+    let row = at(&x, "old.txt");
+    x.click_at(row);
+    x.settle();
+    x.press(Modifiers::NONE, if mac { Key::Enter } else { Key::F2 });
+    x.wait_for("the name field", editing);
+    x.type_text("taken");
+    x.press(Modifiers::NONE, Key::Enter);
+    x.wait_for("the error", |ui| {
+        ui.query_by_label_contains(xade::i18n::EN.workspace.file_rename_failed)
+            .is_some()
+    });
+    assert_eq!(x.read_file("old.txt").as_deref(), Some("text"));
+    assert_eq!(x.read_file("taken.txt").as_deref(), Some("other"));
+    x.press(Modifiers::NONE, Key::Escape);
+    x.settle();
+
+    // A folder, confirmed by clicking elsewhere.
+    let row = at(&x, "dir");
+    x.click_at(row);
+    x.settle();
+    x.press(Modifiers::NONE, Key::F2);
+    x.wait_for("the name field", editing);
+    x.type_text("moved");
+    let elsewhere = at(&x, "taken.txt");
+    x.click_at(elsewhere);
+    x.wait_for("the renamed folder", |ui| {
+        ui.query_by_role_and_label(tree_item, "moved").is_some()
+    });
+    assert_eq!(x.read_file("moved/a.txt").as_deref(), Some("a"));
+
+    if mac {
+        let row = at(&x, "old.txt");
+        x.double_click(row);
+        x.wait_for("the name field", editing);
+        x.type_text("new");
+        x.press(Modifiers::NONE, Key::Enter);
+        x.wait_for("the renamed row", |ui| {
+            ui.query_by_role_and_label(tree_item, "new.txt").is_some()
+        });
+        assert_eq!(x.read_file("new.txt").as_deref(), Some("text"));
+        assert_eq!(x.read_file("old.txt"), None);
+    }
 }
 
 /// New file and New folder from the tree: a file row creates beside itself and the new file opens;

@@ -307,6 +307,7 @@ pub enum UiMsg {
     FileChanged(crate::app::FileChange),
     /// A file an editor window waits for, read and highlighted off the UI thread.
     FileOpened {
+        id: EditorId,
         path: PathBuf,
         content: Result<Box<editor::Loaded>, String>,
     },

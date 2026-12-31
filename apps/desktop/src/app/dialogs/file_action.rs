@@ -1,4 +1,4 @@
-//! The file tree's name (New file, New folder, Rename) and Delete dialogs.
+//! The file tree's name (New file, New folder) and Delete dialogs.
 
 use std::path::PathBuf;
 
@@ -23,7 +23,6 @@ pub enum PendingFile {
 
 /// What the typed name is for.
 pub enum Naming {
-    Rename(PathBuf),
     /// In this folder.
     NewFile(PathBuf),
     /// In this folder.
@@ -54,16 +53,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         ui.set_width(WIDTH);
         match pending {
             PendingFile::Name { what, name, focus } => {
-                let (title, button) = match what {
-                    Naming::Rename(path) => {
-                        ((t.file_rename_title)(&name_of(path)), t.file_rename_button)
-                    }
-                    Naming::NewFile(dir) => {
-                        ((t.file_new_title)(&name_of(dir)), t.file_create_button)
-                    }
-                    Naming::NewFolder(dir) => {
-                        ((t.folder_new_title)(&name_of(dir)), t.file_create_button)
-                    }
+                let title = match what {
+                    Naming::NewFile(dir) => (t.file_new_title)(&name_of(dir)),
+                    Naming::NewFolder(dir) => (t.folder_new_title)(&name_of(dir)),
                 };
                 ui.label(theme::title(title, 18.0));
                 ui.add_space(8.0);
@@ -78,7 +70,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 confirm = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(12.0);
                 crate::ui::modal_actions(ui, |ui| {
-                    confirm |= ui.button(button).clicked();
+                    confirm |= ui.button(t.file_create_button).clicked();
                     cancel = ui.button(cancel_label).clicked();
                 });
             }

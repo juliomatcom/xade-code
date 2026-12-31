@@ -239,10 +239,15 @@ impl App {
             vm.go_to_line(line);
         }
         self.focus(WindowKind::Editor(id));
+        self.read_file_for(id, path);
+    }
+
+    /// Reads `path` off the UI thread for the loading window `id`.
+    fn read_file_for(&self, id: EditorId, path: PathBuf) {
         let (bridge, style) = (self.bridge.clone(), self.bridge.ctx.global_style());
         self.rt.spawn_blocking(move || {
             let content = editor::Loaded::read(&path, &style).map(Box::new);
-            bridge.send(UiMsg::FileOpened { path, content });
+            bridge.send(UiMsg::FileOpened { id, path, content });
         });
     }
 
@@ -377,20 +382,15 @@ impl App {
             TreeAction::OpenTerminal(dir) => {
                 self.open_terminal_in(dir);
             }
-            TreeAction::NewFile(dir) => self.ask_name(Naming::NewFile(dir), String::new()),
-            TreeAction::NewFolder(dir) => self.ask_name(Naming::NewFolder(dir), String::new()),
+            TreeAction::NewFile(dir) => self.ask_name(Naming::NewFile(dir)),
+            TreeAction::NewFolder(dir) => self.ask_name(Naming::NewFolder(dir)),
             TreeAction::Cut(path) => self.cut_file(path),
             TreeAction::Copy(path) => {
                 self.copy_file(&path);
             }
             TreeAction::Paste(dir) => self.paste_files(dir),
-            TreeAction::Rename(path) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.ask_name(Naming::Rename(path), name);
-            }
+            TreeAction::Rename { root, path } => self.tree.start_rename(root, path),
+            TreeAction::RenameTo { path, name } => self.rename_file(path, name),
             TreeAction::Delete(path) => self.pending_file = Some(PendingFile::Delete(path)),
             TreeAction::DragStart { path, name } => {
                 if self.view == View::Workspace {
@@ -405,10 +405,10 @@ impl App {
         }
     }
 
-    fn ask_name(&mut self, what: Naming, name: String) {
+    fn ask_name(&mut self, what: Naming) {
         self.pending_file = Some(PendingFile::Name {
             what,
-            name,
+            name: String::new(),
             focus: true,
         });
     }
@@ -605,7 +605,21 @@ impl App {
         });
     }
 
-    /// Renames or creates with the name typed in the dialog.
+    /// Renames an entry to the name typed in its row.
+    fn rename_file(&self, from: PathBuf, name: String) {
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            bridge.send(match file_ops::rename(&from, &name) {
+                Ok(to) => UiMsg::FileChanged(FileChange::Renamed { from, to }),
+                Err(e) => UiMsg::Report(ErrorReport::new(
+                    crate::i18n::t().workspace.file_rename_failed,
+                    e,
+                )),
+            });
+        });
+    }
+
+    /// Creates a file or folder with the name typed in the dialog.
     pub(crate) fn name_file(&self, what: Naming, name: String) {
         let bridge = self.bridge.clone();
         self.rt.spawn_blocking(move || {
@@ -616,9 +630,6 @@ impl App {
                     .map_err(|e| ErrorReport::new(t.file_create_failed, e))
             };
             let done = match what {
-                Naming::Rename(from) => file_ops::rename(&from, &name)
-                    .map(|to| FileChange::Renamed { from, to })
-                    .map_err(|e| ErrorReport::new(t.file_rename_failed, e)),
                 Naming::NewFile(dir) => create(&dir, false),
                 Naming::NewFolder(dir) => create(&dir, true),
             };
@@ -910,22 +921,24 @@ impl App {
 
     pub(super) fn on_file_opened(
         &mut self,
+        id: EditorId,
         path: PathBuf,
         content: Result<Box<editor::Loaded>, String>,
     ) {
         let restoring = self.restoring.remove(&Saved::File(path.clone()));
         self.finish_restore();
         // A window closed while its file was read waits for nothing.
-        let Some(id) = self.editors.find_loading(&path) else {
+        let Some(vm) = self.editors.map.get_mut(&id).filter(|vm| vm.loading) else {
             return;
         };
         match content {
-            Ok(loaded) => {
-                if let Some(vm) = self.editors.map.get_mut(&id) {
-                    vm.finish_loading(*loaded);
-                }
-            }
+            Ok(loaded) => vm.finish_loading(*loaded),
             Err(e) => {
+                // Renamed or moved before it was read: it is somewhere else now.
+                if let Some(now) = vm.path.clone().filter(|now| *now != path) {
+                    self.read_file_for(id, now);
+                    return;
+                }
                 self.close_editor(id);
                 if restoring {
                     tracing::warn!(path = %path.display(), error = %e, "skipping restored file that could not be opened");
