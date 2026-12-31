@@ -254,11 +254,7 @@ impl SessionManager {
         let provider = self
             .provider(task.provider_id)
             .ok_or("The provider is not available")?;
-        let models = provider.models();
-        if !task.model_id.is_empty()
-            && !models.is_empty()
-            && !models.iter().any(|m| m.id == task.model_id)
-        {
+        if !task.model_id.is_empty() && !provider.offers(&task.model_id) {
             return Err(format!("The model {} is not available", task.model_id));
         }
         let model_id = if task.model_id.is_empty() {

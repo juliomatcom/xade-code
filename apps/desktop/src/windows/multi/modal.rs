@@ -536,19 +536,14 @@ pub(crate) struct MemberFields<'a> {
     pub effort: &'a mut Effort,
 }
 
-/// Whether a member can run here: its provider is usable and still lists its model (one that
-/// lists none yet is trusted).
+/// Whether a member can run here: its provider is usable and still offers its model.
 pub(crate) fn usable(
     app: &App,
     providers: &[ProviderId],
     provider_id: ProviderId,
     model_id: &str,
 ) -> bool {
-    if !providers.contains(&provider_id) {
-        return false;
-    }
-    let models = app.provider_models(provider_id);
-    models.is_empty() || models.iter().any(|m| m.id == model_id)
+    providers.contains(&provider_id) && app.offers_model(provider_id, model_id)
 }
 
 /// `label` prefixed with `pid`'s CLI icon, for ComboBox selected values and dropdown rows.

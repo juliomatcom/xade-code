@@ -12,7 +12,7 @@ use xade_codex::rpc::{self, Incoming};
 use xade_codex::Translator;
 use xade_core::{Effort, ProviderEvent, Role, UsageTotals};
 
-const ALL: [&str; 19] = [
+const ALL: [&str; 20] = [
     "account",
     "auto",
     "bad_model",
@@ -26,6 +26,7 @@ const ALL: [&str; 19] = [
     "provider_change",
     "providers",
     "resume",
+    "shared_model",
     "simple_turn",
     "steer",
     "thinking",
@@ -614,6 +615,31 @@ fn providers_fixture_lists_each_provider_and_starts_a_thread_on_one() {
     let thread = &answers("thread/start")[0];
     assert_eq!(thread["model"], "zai/glm-5.3");
     assert_eq!(thread["modelProvider"], "gateway");
+}
+
+/// Resumed with no model provider, a thread stays on the one it started with and says which: when
+/// two of them list its model (`shared_model`) and when only the other one does.
+#[test]
+fn a_resumed_thread_keeps_and_names_its_model_provider() {
+    for (name, started_with) in [
+        ("shared_model", "gpt-6-luna"),
+        ("provider_change", "zai/glm-5.3"),
+    ] {
+        let start = result_of(name, "thread/start");
+        assert_eq!(start["result"]["modelProvider"], "gateway");
+        assert_eq!(start["result"]["model"], started_with);
+        let all = lines(name);
+        let resume = all
+            .iter()
+            .find(|(d, f)| d == "in" && f["method"] == "thread/resume");
+        assert_eq!(
+            resume.expect("resume").1["params"].get("modelProvider"),
+            None
+        );
+        let resumed = result_of(name, "thread/resume");
+        assert_eq!(resumed["result"]["modelProvider"], "gateway");
+        assert_eq!(resumed["result"]["model"], "gpt-6-luna");
+    }
 }
 
 #[test]

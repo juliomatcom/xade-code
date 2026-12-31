@@ -553,3 +553,53 @@ fn six_providers_hide_and_select_independently() {
     assert_eq!((p, model.as_str()), (copilot, "auto"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn missing_models_are_asked_for_less_and_less_often_but_never_given_up() {
+    let (id, second) = (ProviderId::Codex, Duration::from_secs(1));
+    let (mut lists, mut now) = (crate::app::providers::ModelLists::default(), Instant::now());
+    for wait in [0, 5, 15, 45, 135, 300, 300] {
+        let wait = wait * second;
+        if let Some(early) = wait.checked_sub(second) {
+            assert!(!lists.start(id, now + early), "{wait:?}");
+        }
+        now += wait;
+        assert!(lists.start(id, now), "{wait:?}");
+        assert!(!lists.start(id, now), "one ask at a time");
+        lists.ended(id, now);
+    }
+    // What a new preflight leaves for later is asked for at once.
+    lists.preflighted(id);
+    assert!(lists.start(id, now));
+}
+
+#[test]
+fn models_left_for_later_come_in_the_background() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = test_app(&rt);
+    let (ctx, codex) = (app.bridge.ctx.clone(), ProviderId::Codex);
+    let stub = StubProvider::codex().with_late_models(&[&[], &["glm-5.3"]]);
+    app.providers = vec![Arc::new(stub)];
+    // Draws frames until the ask they start has ended.
+    let ask = |app: &mut App| {
+        let (before, start) = (app.model_lists.revision, Instant::now());
+        while app.model_lists.revision == before {
+            assert!(start.elapsed() < Duration::from_secs(10), "no ask ended");
+            quit_frame(app, &ctx, false, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.provider_models(codex)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    };
+
+    // The gateway did not answer: a saved model of its own may still come.
+    assert_eq!(ask(&mut app), ["gpt-6-luna"]);
+    assert!(app.offers_model(codex, "glm-5.3"));
+
+    app.on_msg(UiMsg::Preflight(codex, Ok(())));
+    assert_eq!(ask(&mut app), ["gpt-6-luna", "glm-5.3"]);
+    assert!(!app.offers_model(codex, "gone"), "every model came");
+    let _ = std::fs::remove_dir_all(dir);
+}

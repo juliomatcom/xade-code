@@ -4,15 +4,17 @@
 Run through a symlink named `codex` in a per-test directory holding a `fixture` file (the path of
 the NDJSON to replay); the client's lines are appended to `in.log` there. The script is never
 written at test time, so exec cannot hit "text file busy". A process started with OpenAI as its
-model provider (`-c model_provider="openai"`) replays `fixture.openai` instead. The arguments of every
-`app-server` are appended to `args.log`; `debug models --bundled` prints a catalog.
+model provider (`-c model_provider="openai"`) replays `fixture.openai` instead. A fixture with `restart`
+markers has a part for each process that replays it, in order; the last part serves the rest. The
+arguments of every `app-server` are appended to `args.log`; `debug models --bundled` prints a catalog.
 
 Walks a fixture in order. An `in` entry blocks until the client sends a line (appended to in.log);
 an `out` entry is written to stdout, and a response's `id` is rewritten to the id the client really
 used for the matching `in` request. EOF on stdin ends the process with 0, as the real codex does.
-`meta` entries: {"sleep": s}, {"stderr": text}, {"exit": code}, {"hang": true} (ignore stdin EOF),
+`meta` entries: {"sleep": s}, {"wait_for": name} (until the test makes that file next to `in.log`),
+{"stderr": text}, {"exit": code}, {"hang": true} (ignore stdin EOF),
 {"spawn_bg": true} (start a long `sleep` in this process group and write its pid to `bg.pid`).
-Anything else in `meta` (argv, restart, exit_code) is ignored.
+Anything else in `meta` (argv, exit_code) is ignored.
 """
 import json
 import os
@@ -34,6 +36,18 @@ with open(os.path.join(here, "args.log"), "a") as f:
 log = os.path.join(here, "in.log")
 name = "fixture.openai" if 'model_provider="openai"' in sys.argv else "fixture"
 fixture = open(os.path.join(here, name)).read().strip()
+with open(os.path.join(here, "replayed.log"), "a+") as f:
+    f.seek(0)
+    before = f.read().splitlines().count(fixture)
+    f.write(fixture + "\n")
+parts = [[]]
+for raw in open(fixture):
+    if raw.strip():
+        entry = json.loads(raw)
+        if entry["dir"] == "meta" and "restart" in entry["frame"]:
+            parts.append([])
+        else:
+            parts[-1].append(entry)
 idmap = {}
 
 
@@ -46,14 +60,14 @@ def read():
     return json.loads(line)
 
 
-for raw in open(fixture):
-    if not raw.strip():
-        continue
-    entry = json.loads(raw)
+for entry in parts[min(before, len(parts) - 1)]:
     d, frame = entry["dir"], entry["frame"]
     if d == "meta":
         if "sleep" in frame:
             time.sleep(frame["sleep"])
+        if "wait_for" in frame:
+            while not os.path.exists(os.path.join(here, frame["wait_for"])):
+                time.sleep(0.01)
         if "stderr" in frame:
             sys.stderr.write(frame["stderr"] + "\n")
             sys.stderr.flush()

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use egui::RichText;
-use xade_core::{Effort, ModelOption, ProviderId, SessionId};
+use xade_core::{AgentProvider, Effort, ModelOption, ProviderId, SessionId};
 use xade_runtime::{ManagerCmd, ReviewScope};
 
 use crate::app::msg::UiMsg;
@@ -150,21 +150,16 @@ pub fn save_prefs(path: &Path, prefs: &ReviewPrefs) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// What the dialog starts on: the saved choice while the provider still offers that model and
-/// effort, else the provider's default model with `Effort::Default`.
-pub fn initial_choice(
-    models: &[ModelOption],
-    fallback_levels: &[Effort],
-    default_model: String,
-    saved: Option<&(String, Effort)>,
-) -> (String, Effort) {
-    if let Some((model, effort)) = saved {
-        let known = models.is_empty() || models.iter().any(|m| m.id == *model);
-        if known && effort_choices(models, model, fallback_levels).contains(effort) {
+/// What the dialog starts on: the saved choice while `p` still offers that model and effort, else
+/// its default model with `Effort::Default`.
+pub fn initial_choice(p: &dyn AgentProvider, saved: Option<&(String, Effort)>) -> (String, Effort) {
+    if let Some((model, effort)) = saved.filter(|(model, _)| p.offers(model)) {
+        let efforts = effort_choices(&p.models(), model, &p.effort_levels());
+        if *effort == Effort::Default || efforts.contains(effort) {
             return (model.clone(), *effort);
         }
     }
-    (default_model, Effort::Default)
+    (p.default_model(), Effort::Default)
 }
 
 impl App {
@@ -191,12 +186,7 @@ impl App {
         let Some(p) = self.provider(provider) else {
             return;
         };
-        let (model_id, effort) = initial_choice(
-            &p.models(),
-            &p.effort_levels(),
-            p.default_model(),
-            self.review_prefs.get(&provider),
-        );
+        let (model_id, effort) = initial_choice(p.as_ref(), self.review_prefs.get(&provider));
         let repo = std::sync::Arc::new(std::sync::OnceLock::new());
         if let Some(vm) = self.sessions.get(&session_id) {
             let (dir, slot, ctx) = (vm.cwd.clone(), repo.clone(), self.bridge.ctx.clone());
@@ -539,9 +529,10 @@ mod tests {
 
     #[test]
     fn the_saved_choice_is_used_only_while_the_provider_still_offers_it() {
-        let models = [model("a", &[Effort::High]), model("b", &[])];
+        let models = vec![model("a", &[Effort::High]), model("b", &[])];
+        let p = crate::app::StubProvider::codex().with_models(models.clone());
         let saved = |m: &str, e| Some((m.to_string(), e));
-        let pick = |s: Option<&(String, Effort)>| initial_choice(&models, &[], "a".into(), s);
+        let pick = |s: Option<&(String, Effort)>| initial_choice(&p, s);
         assert_eq!(pick(None), ("a".into(), Effort::Default));
         assert_eq!(
             pick(saved("a", Effort::High).as_ref()),
@@ -560,6 +551,14 @@ mod tests {
             pick(saved("b", Effort::High).as_ref()),
             ("a".into(), Effort::Default)
         );
+        // Not listed yet: it is kept while models are still to come.
+        let p = crate::app::StubProvider::codex()
+            .with_models(models)
+            .with_late_models(&[&["late"]]);
+        for effort in [Effort::Default, Effort::High] {
+            let late = ("late".to_string(), effort);
+            assert_eq!(initial_choice(&p, Some(&late)), late);
+        }
     }
 
     #[test]

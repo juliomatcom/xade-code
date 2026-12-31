@@ -154,35 +154,33 @@ pub fn parse_model_providers(result: &Value) -> ModelProviders {
 }
 
 /// Joins the models of several model providers, given with the default provider's first, and says
-/// which provider each belongs to. An id listed twice belongs to the first; a model named like one
-/// of OpenAI's shows its id, so the two can be told apart. The map is empty when every model is the
-/// default provider's: nothing needs naming then.
+/// which of them list each id, in that order. A model named like one of OpenAI's shows its id, so
+/// the two can be told apart.
 pub fn join_providers(
-    lists: Vec<(String, Vec<ModelOption>)>,
-) -> (Vec<ModelOption>, HashMap<String, String>) {
+    lists: &[(&str, &[ModelOption])],
+) -> (Vec<ModelOption>, HashMap<String, Vec<String>>) {
     let name = |m: &ModelOption| m.label.to_lowercase().replace(' ', "-");
-    let default = lists.first().map(|(id, _)| id.clone());
     let openai: HashSet<String> = lists
         .iter()
-        .filter(|(id, _)| id == OPENAI_PROVIDER)
+        .filter(|(id, _)| *id == OPENAI_PROVIDER)
         .flat_map(|(_, models)| models.iter().map(name))
         .collect();
     let mut out = Vec::new();
-    let mut providers = HashMap::new();
-    for (provider, models) in lists {
-        for mut model in models {
-            if providers.contains_key(&model.id) {
-                continue;
+    let mut providers: HashMap<String, Vec<String>> = HashMap::new();
+    for &(provider, models) in lists {
+        for model in models {
+            let on = providers.entry(model.id.clone()).or_default();
+            if on.is_empty() {
+                let mut model = model.clone();
+                if provider != OPENAI_PROVIDER && openai.contains(&name(&model)) {
+                    model.label.clone_from(&model.id);
+                }
+                out.push(model);
             }
-            if provider != OPENAI_PROVIDER && openai.contains(&name(&model)) {
-                model.label.clone_from(&model.id);
+            if on.last().is_none_or(|last| last != provider) {
+                on.push(provider.to_string());
             }
-            providers.insert(model.id.clone(), provider.clone());
-            out.push(model);
         }
-    }
-    if providers.values().all(|p| Some(p) == default.as_ref()) {
-        providers.clear();
     }
     (out, providers)
 }
@@ -265,25 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn joined_models_know_their_provider_and_tell_same_names_apart() {
-        let openai = vec![
+    fn joined_models_know_their_providers_and_tell_same_names_apart() {
+        let openai = [
             model("gpt-6-astra", "GPT-6-Astra"),
             model("shared", "Shared"),
         ];
-        let gateway = vec![
+        let gateway = [
             model("zai/glm-5.3", "GLM 5.3"),
             model("openai/gpt-6-astra", "GPT-6 Astra"),
             model("shared", "Shared"),
         ];
-        for openai_first in [true, false] {
-            let mut lists = vec![
-                ("openai".to_string(), openai.clone()),
-                ("gateway".to_string(), gateway.clone()),
-            ];
-            if !openai_first {
-                lists.reverse();
-            }
-            let (models, providers) = join_providers(lists);
+        let mut lists = [("openai", &openai[..]), ("gateway", &gateway[..])];
+        for both in [["openai", "gateway"], ["gateway", "openai"]] {
+            let (models, providers) = join_providers(&lists);
             let label = |id: &str| {
                 let found = models.iter().find(|m| m.id == id).expect("model");
                 found.label.clone()
@@ -292,26 +284,11 @@ mod tests {
             assert_eq!(label("gpt-6-astra"), "GPT-6-Astra");
             assert_eq!(label("openai/gpt-6-astra"), "openai/gpt-6-astra");
             assert_eq!(label("zai/glm-5.3"), "GLM 5.3");
-            assert_eq!(providers["gpt-6-astra"], "openai");
-            assert_eq!(providers["zai/glm-5.3"], "gateway");
-            let first = if openai_first { "openai" } else { "gateway" };
-            assert_eq!(providers["shared"], first);
+            assert_eq!(providers["gpt-6-astra"], ["openai"]);
+            assert_eq!(providers["zai/glm-5.3"], ["gateway"]);
+            assert_eq!(providers["shared"], both);
+            lists.reverse();
         }
-    }
-
-    #[test]
-    fn a_single_provider_needs_no_naming() {
-        let list = vec![model("a", "A")];
-        let (models, providers) = join_providers(vec![
-            ("openai".into(), list.clone()),
-            ("gateway".into(), list.clone()),
-        ]);
-        assert_eq!(models, list);
-        assert!(providers.is_empty());
-        // The default provider listed nothing: the other's models still name it.
-        let (_, providers) =
-            join_providers(vec![("gateway".into(), vec![]), ("openai".into(), list)]);
-        assert_eq!(providers["a"], "openai");
     }
 
     #[test]

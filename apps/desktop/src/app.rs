@@ -251,6 +251,7 @@ pub struct App {
     /// When each provider's quota was last asked for, and which asks are still out.
     quota_checked: HashMap<ProviderId, Instant>,
     quota_inflight: HashSet<ProviderId>,
+    pub model_lists: providers::ModelLists,
     pub cmd_tx: UnboundedSender<ManagerCmd>,
     pub rt: Handle,
     pub git: HashMap<PathBuf, GitState>,
@@ -869,6 +870,7 @@ impl App {
             provider_quota: HashMap::new(),
             quota_checked: HashMap::new(),
             quota_inflight: HashSet::new(),
+            model_lists: Default::default(),
             cmd_tx,
             rt,
             git: HashMap::new(),
@@ -1086,6 +1088,7 @@ impl App {
             provider_quota: HashMap::new(),
             quota_checked: HashMap::new(),
             quota_inflight: HashSet::new(),
+            model_lists: Default::default(),
             cmd_tx: tokio::sync::mpsc::unbounded_channel().0,
             rt,
             git: HashMap::new(),
@@ -1857,6 +1860,7 @@ impl App {
                     Ok(()) => {}
                 }
                 let recovered = result.is_ok() && !self.available(id);
+                self.model_lists.preflighted(id);
                 self.home.pending.remove(&id);
                 self.home.preflight.insert(id, result);
                 if recovered {
@@ -1903,6 +1907,7 @@ impl App {
                     Err(e) => tracing::warn!(provider = ?id, error = %e, "quota unavailable"),
                 }
             }
+            UiMsg::ModelLists(id) => self.model_lists.ended(id, Instant::now()),
             UiMsg::LastProvider(p) => {
                 self.last_provider_loaded = true;
                 self.home.last_provider = p;

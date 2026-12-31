@@ -121,36 +121,30 @@ fn fake(fixture: &str) -> Fake {
     fake_with_path(fixture_path(fixture))
 }
 
-/// Takes only the lines after `meta {"restart": true}` from a two-process fixture (e.g. `resume`).
+/// Replays only the second process of a two-process fixture (e.g. `resume`).
 fn fake_after_restart(fixture: &str) -> Fake {
-    let root = env!("CARGO_MANIFEST_DIR");
-    let full =
-        std::fs::read_to_string(format!("{root}/fixtures/{fixture}.ndjson")).expect("fixture");
-    let after: Vec<&str> = full
-        .lines()
-        .skip_while(|l| !l.contains(r#""restart": true"#) && !l.contains(r#""restart":true"#))
-        .skip(1)
-        .collect();
-    assert!(!after.is_empty(), "{fixture} has no restart marker");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let slice = dir.path().join("slice.ndjson");
-    std::fs::write(&slice, after.join("\n") + "\n").expect("write slice");
-    let log = dir.path().join("in.log");
-    let bin = dir.path().join("codex");
-    std::fs::write(dir.path().join("fixture"), slice.to_string_lossy().as_ref())
-        .expect("fixture path");
-    std::os::unix::fs::symlink(format!("{root}/tests/fake_codex.py"), &bin).expect("symlink");
-    Fake {
-        _dir: dir,
-        log,
-        provider: CodexProvider::with_binary(bin),
-    }
+    let f = fake(fixture);
+    f.replay_after_restart(fixture);
+    f
 }
 
 impl Fake {
     /// Makes the next process replay `fixture`; `file` is `fixture` or `fixture.openai`.
     fn replay(&self, file: &str, fixture: &str) {
         std::fs::write(self._dir.path().join(file), fixture_path(fixture)).expect("fixture path");
+    }
+
+    /// Makes the next process replay the second one of a recording.
+    fn replay_after_restart(&self, fixture: &str) {
+        let after: Vec<_> = after_restart_frames(fixture)
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        assert!(!after.is_empty(), "{fixture} has nothing after its restart");
+        let slice = self._dir.path().join("slice.ndjson");
+        std::fs::write(&slice, after.join("\n") + "\n").expect("write slice");
+        let slice = slice.to_string_lossy();
+        std::fs::write(self._dir.path().join("fixture"), &*slice).expect("fixture path");
     }
 
     fn spawn(
@@ -1096,34 +1090,46 @@ async fn thread_params(f: &Fake, model: &str, resume: Option<&str>) -> Value {
     sent.expect("thread request")["params"].clone()
 }
 
+/// The file a session's process was given as its model catalog.
+fn catalog_argument(args: &[String]) -> Option<PathBuf> {
+    let mut args = args.iter();
+    let file = args.find_map(|a| a.strip_prefix("model_catalog_json="))?;
+    Some(serde_json::from_str(file).expect("a quoted path"))
+}
+
+const SOL: (&str, &str) = ("gpt-6.2-sol", "GPT-6.2-Sol");
+const GLM: (&str, &str) = ("zai/glm-5.3", "GLM 5.3");
+
 #[tokio::test]
 async fn every_configured_model_provider_is_listed_and_serves_its_own_models() {
     let f = fake("fake/providers_default_openai");
     assert_eq!(f.provider.preflight(), Ok(()));
+    // Codex can be used already: the gateway was not even asked.
+    assert_eq!(listed(&f), pairs(&[SOL]));
+    assert!(f.provider.models_missing());
+    assert_eq!(f.args().len(), 1);
+
+    f.provider.load_missing_models();
+    assert!(!f.provider.models_missing());
     assert_eq!(
         listed(&f),
-        pairs(&[
-            ("gpt-6.2-sol", "GPT-6.2-Sol"),
-            ("zai/glm-5.3", "GLM 5.3"),
-            ("openai/gpt-6.2-sol", "openai/gpt-6.2-sol"),
-        ])
+        pairs(&[SOL, GLM, ("openai/gpt-6.2-sol", "openai/gpt-6.2-sol")])
     );
     assert_eq!(f.provider.default_model(), "gpt-6.2-sol");
-    for resume in [None, Some("t1")] {
-        for (model, provider) in [("zai/glm-5.3", "gateway"), ("gpt-6.2-sol", "openai")] {
-            let params = thread_params(&f, model, resume).await;
-            assert_eq!(params["model"], model);
-            assert_eq!(params["modelProvider"], provider, "resume={resume:?}");
-        }
+    for (model, provider) in [(GLM.0, "gateway"), (SOL.0, "openai")] {
+        let params = thread_params(&f, model, None).await;
+        assert_eq!(params["model"], model);
+        assert_eq!(params["modelProvider"], provider);
+        // A started conversation keeps its own, whatever its model.
+        let params = thread_params(&f, model, Some("t1")).await;
+        assert_eq!(params["model"], model);
+        assert_eq!(params.get("modelProvider"), None);
     }
 }
 
 #[tokio::test]
 async fn openai_models_join_another_default_provider_only_when_signed_in() {
-    let gateway = [
-        ("zai/glm-5.3", "GLM 5.3"),
-        ("openai/gpt-6.2-sol", "GPT-6.2 Sol"),
-    ];
+    let gateway = [GLM, ("openai/gpt-6.2-sol", "GPT-6.2 Sol")];
     // With one catalog for every provider, OpenAI's models need Codex's own.
     for (fixture, one_catalog) in [
         ("fake/providers_default_gateway", false),
@@ -1132,61 +1138,181 @@ async fn openai_models_join_another_default_provider_only_when_signed_in() {
         let f = fake(fixture);
         f.replay("fixture.openai", "fake/openai_signed_out");
         assert_eq!(f.provider.preflight(), Ok(()));
+        f.provider.load_missing_models();
         assert_eq!(listed(&f), pairs(&gateway));
+        assert!(!f.provider.models_missing(), "there is nothing to ask for");
 
         let f = fake(fixture);
         f.replay("fixture.openai", "fake/openai_signed_in");
         assert_eq!(f.provider.preflight(), Ok(()));
+        assert_eq!(listed(&f), pairs(&gateway));
+        f.provider.load_missing_models();
         assert_eq!(
             listed(&f),
-            pairs(&[
-                gateway[0],
-                ("openai/gpt-6.2-sol", "openai/gpt-6.2-sol"),
-                ("gpt-6.2-sol", "GPT-6.2-Sol"),
-            ])
+            pairs(&[GLM, ("openai/gpt-6.2-sol", "openai/gpt-6.2-sol"), SOL])
         );
-        assert_eq!(f.provider.default_model(), "zai/glm-5.3");
-        let own_catalog = |args: &[String]| {
-            let file = args
-                .iter()
-                .find_map(|a| a.strip_prefix("model_catalog_json="))?;
-            let file: String = serde_json::from_str(file).expect("a quoted path");
-            let text = std::fs::read_to_string(&file).expect("catalog");
-            // As the system may do with a temp file: the next session writes it again.
-            std::fs::remove_file(file).expect("remove the catalog");
-            Some(text)
-        };
+        assert_eq!(f.provider.default_model(), GLM.0);
         for (model, provider, needs_catalog) in [
-            ("gpt-6.2-sol", "openai", one_catalog),
-            ("zai/glm-5.3", "gateway", false),
-            ("gpt-6.2-sol", "openai", one_catalog),
+            (SOL.0, "openai", one_catalog),
+            (GLM.0, "gateway", false),
+            (SOL.0, "openai", one_catalog),
         ] {
-            let params = thread_params(&f, model, None).await;
-            assert_eq!(params["modelProvider"], provider);
-            let catalog = own_catalog(f.args().last().expect("a process"));
-            assert_eq!(catalog.is_some(), needs_catalog, "{model} {fixture}");
-            assert!(catalog.is_none_or(|c| c.contains("fake")));
+            for resume in [None, Some("t1")] {
+                let params = thread_params(&f, model, resume).await;
+                let named = resume.is_none().then_some(provider);
+                assert_eq!(params.get("modelProvider"), named.map(Value::from).as_ref());
+                let catalog = catalog_argument(f.args().last().expect("a process"));
+                assert_eq!(catalog.is_some(), needs_catalog, "{model} {fixture}");
+                if let Some(file) = catalog {
+                    let text = std::fs::read_to_string(&file).expect("catalog");
+                    assert!(text.contains("fake"));
+                    // As the system may do with a temp file: the next session writes it again.
+                    std::fs::remove_file(file).expect("remove the catalog");
+                }
+            }
         }
     }
 }
 
+/// OpenAI (the default) and the gateway both list `gpt-6-luna`, and the recorded thread started on
+/// the gateway.
 #[tokio::test]
-async fn a_started_thread_refuses_another_model_provider_in_plain_words() {
-    let f = fake_after_restart("provider_change");
+async fn a_started_session_resumes_when_two_providers_list_its_model() {
+    let f = fake("fake/providers_shared_model");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    f.provider.load_missing_models();
+    let params = thread_params(&f, "gpt-6-luna", None).await;
+    assert_eq!(params["modelProvider"], "openai", "a new one names it");
+    let params = thread_params(&f, "gpt-6-luna", Some("t1")).await;
+    assert_eq!(params.get("modelProvider"), None);
+    assert_eq!(params["model"], "gpt-6-luna");
+
+    f.replay_after_restart("shared_model");
     let mut h = f.spawn("gpt-6-luna", Effort::Default, false, Some("t1"));
-    let evs = until(&mut h, is_exit).await;
+    prompt(&h, "hi again");
+    let evs = until(&mut h, is_turn).await;
+    assert!(evs
+        .iter()
+        .any(|e| matches!(e, ProviderEvent::Started { .. })));
+    // The recorded gateway answers no prompt. That is the only complaint.
     let errors = errors(&evs);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("another model provider"), "{errors:?}");
+    assert!(errors[0].contains("501 Not Implemented"), "{errors:?}");
+    shutdown(&mut h).await;
 }
 
 #[tokio::test]
-async fn a_failing_provider_list_leaves_codex_as_it_was() {
+async fn a_started_thread_that_fails_with_another_providers_model_says_why() {
+    let f = fake("fake/providers_default_openai");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    f.provider.load_missing_models();
+    f.replay_after_restart("provider_change");
+    let mut h = f.spawn(SOL.0, Effort::Default, false, Some("t1"));
+    prompt(&h, "hi again");
+    let evs = until(&mut h, is_turn).await;
+    let errors = errors(&evs);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].contains("501 Not Implemented"), "{errors:?}");
+    assert!(errors[1].contains("another model provider"), "{errors:?}");
+    shutdown(&mut h).await;
+}
+
+#[tokio::test]
+async fn a_list_that_fails_or_comes_empty_is_asked_for_again() {
     let f = fake("fake/providers_list_fails");
     assert_eq!(f.provider.preflight(), Ok(()));
-    assert_eq!(listed(&f), pairs(&[("gpt-6.2-sol", "GPT-6.2-Sol")]));
-    let params = thread_params(&f, "gpt-6.2-sol", None).await;
-    assert!(params.get("modelProvider").is_none());
+    // An error, and then the empty list Codex gives for a gateway it cannot reach.
+    for _ in 0..2 {
+        f.provider.load_missing_models();
+        assert_eq!(listed(&f), pairs(&[SOL]));
+        assert!(f.provider.models_missing());
+    }
+    let params = thread_params(&f, SOL.0, None).await;
+    assert_eq!(params.get("modelProvider"), None);
+
+    let f = fake("fake/providers_list_fails");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    for _ in 0..3 {
+        f.provider.load_missing_models();
+    }
+    assert_eq!(listed(&f), pairs(&[SOL, GLM]));
+    assert!(!f.provider.models_missing());
+    let processes = f.args().len();
+    f.provider.load_missing_models();
+    assert_eq!(f.args().len(), processes, "nothing is left to ask for");
+}
+
+#[test]
+fn a_provider_that_does_not_answer_delays_no_other() {
+    let f = fake("fake/providers_one_slow");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    std::thread::scope(|scope| {
+        scope.spawn(|| f.provider.load_missing_models());
+        let start = Instant::now();
+        while listed(&f) != pairs(&[SOL, GLM]) {
+            assert!(start.elapsed() < WAIT, "the list never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Only now does the slow one answer the request it had from the start.
+        std::fs::write(f.log.with_file_name("go"), "").expect("go");
+    });
+    assert_eq!(listed(&f), pairs(&[SOL, ("slow/one", "Slow One"), GLM]));
+    assert!(!f.provider.models_missing());
+}
+
+#[tokio::test]
+async fn a_session_whose_model_is_still_to_be_listed_starts_once_it_is() {
+    let f = fake("fake/providers_one_catalog");
+    f.replay("fixture.openai", "fake/openai_signed_in");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    f.replay("fixture", "simple_turn");
+    let mut h = f.spawn(SOL.0, Effort::Default, false, None);
+    prompt(&h, "hi");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(f.args().len(), 1, "only the preflight's process so far");
+
+    f.provider.load_missing_models();
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, false)]);
+    assert!(catalog_argument(f.args().last().expect("a process")).is_some());
+    let sent = f.sent().into_iter().find(|m| m["method"] == "thread/start");
+    assert_eq!(
+        sent.expect("thread/start")["params"]["modelProvider"],
+        "openai"
+    );
+    shutdown(&mut h).await;
+}
+
+#[tokio::test]
+async fn a_session_of_a_model_in_no_list_starts_when_it_has_work_to_do() {
+    let f = fake("fake/providers_list_fails");
+    assert_eq!(f.provider.preflight(), Ok(()));
+    f.replay("fixture", "simple_turn");
+
+    // Stop drops the prompt that waits, and closing ends a session that has no process.
+    let mut h = f.spawn("gpt-7", Effort::Default, false, None);
+    prompt(&h, "hi");
+    send(&h, SessionCommand::Interrupt);
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, true)]);
+    let evs = shutdown(&mut h).await;
+    assert!(matches!(evs[..], [ProviderEvent::Exited { code: Some(0) }]));
+    assert_eq!(f.args().len(), 1, "only the preflight's process");
+
+    f.replay("fixture", "fake/providers_list_fails");
+    f.provider.load_missing_models();
+    f.replay("fixture", "simple_turn");
+    let mut h = f.spawn("gpt-7", Effort::Default, false, None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(f.args().len(), 2, "its list may still come");
+    prompt(&h, "hi");
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, false)]);
+    let sent = f.sent().into_iter().find(|m| m["method"] == "thread/start");
+    let sent = sent.expect("thread/start");
+    assert_eq!(sent["params"]["model"], "gpt-7");
+    assert_eq!(sent["params"].get("modelProvider"), None);
+    shutdown(&mut h).await;
 }
 
 #[test]

@@ -23,8 +23,21 @@ pub trait AgentProvider: Send + Sync {
     fn models(&self) -> Vec<ModelOption>;
     fn default_model(&self) -> String;
     fn effort_levels(&self) -> Vec<Effort>;
-    /// Blocking is fine; called once at startup.
+    /// Blocking is fine; called at startup, after a CLI update and when the user asks again.
     fn preflight(&self) -> Result<(), ProviderError>;
+    /// Whether some of the models are still to come: `preflight` does not wait for the ones a slow
+    /// or failing source would hold up.
+    fn models_missing(&self) -> bool {
+        false
+    }
+    /// Asks once for the models still to come; `models` has them as they arrive. Blocking; callers
+    /// use `spawn_blocking`, and call again later while `models_missing`.
+    fn load_missing_models(&self) {}
+    /// Whether a saved `model_id` can be used: it is listed, or could be in a list still to come.
+    fn offers(&self, model_id: &str) -> bool {
+        let models = self.models();
+        models.is_empty() || self.models_missing() || models.iter().any(|m| m.id == model_id)
+    }
     /// Account shown in the status bar, set by the last `preflight`; `None` when unknown or
     /// logged out. For on-screen display only: never log, persist or put it in a report.
     fn account_label(&self) -> Option<String> {

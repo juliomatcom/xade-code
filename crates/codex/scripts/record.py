@@ -295,11 +295,14 @@ def sc_account(r):
 
 
 @contextlib.contextmanager
-def second_provider(r):
+def second_provider(r, shared=False):
     """A temporary Codex home with a second model provider, `gateway`, and its own catalog. No login,
-    network or tokens: a local server lists one model, a copy of a bundled one under another id."""
-    bundled = json.loads(subprocess.check_output([r.codex, "debug", "models", "--bundled"]))["models"][0]
-    catalog = json.dumps({"models": [{**bundled, "slug": "zai/glm-5.3", "display_name": "GLM 5.3"}]}).encode()
+    network or tokens: a local server lists one model, a copy of a bundled one under another id. With
+    `shared` it lists the bundled one too, under the id OpenAI gives it."""
+    bundled = json.loads(subprocess.check_output([r.codex, "debug", "models", "--bundled"]))["models"]
+    luna = next(m for m in bundled if m["slug"] == r.model)
+    models = [{**bundled[0], "slug": "zai/glm-5.3", "display_name": "GLM 5.3"}] + ([luna] if shared else [])
+    catalog = json.dumps({"models": models}).encode()
 
     class Catalog(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -339,19 +342,30 @@ def sc_providers(r):
         r.stop()
 
 
+def start_then_resume(r, **start):
+    """A thread started on the gateway, then resumed with `r.model` and no provider. Every turn fails
+    (the local server answers no prompt), which is enough for Codex to store the thread."""
+    r.start()
+    tid = r.req("thread/start", {**thread_params(r), **start})["result"]["thread"]["id"]
+    turn(r, tid, "hi")
+    r.until(is_done)
+    r.stop()
+    r.log("meta", {"restart": True})
+    r.start()
+    r.req("thread/resume", {"threadId": tid, **thread_params(r), "excludeTurns": True})
+    turn(r, tid, "hi again")
+    r.until(is_done)
+    r.stop()
+
+
 def sc_provider_change(r):
-    """A thread started on the gateway, resumed with an OpenAI model. Its turn fails (the local server
-    answers no prompt), which is enough for Codex to store the thread."""
     with second_provider(r):
-        r.start()
-        tid = r.req("thread/start", {**thread_params(r), **GATEWAY})["result"]["thread"]["id"]
-        turn(r, tid, "hi")
-        r.until(is_done)
-        r.stop()
-        r.log("meta", {"restart": True})
-        r.start()
-        r.req("thread/resume", {"threadId": tid, **thread_params(r), "modelProvider": "openai", "excludeTurns": True})
-        r.stop()
+        start_then_resume(r, **GATEWAY)
+
+
+def sc_shared_model(r):
+    with second_provider(r, shared=True):
+        start_then_resume(r, modelProvider="gateway")
 
 
 def sc_import(r):

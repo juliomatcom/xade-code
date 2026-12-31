@@ -7,5 +7,21 @@
 {"dir":"out","frame":{"id":3,"result":{"data":[{"id":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"","hidden":false,"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}}
 {"dir":"in","frame":{"jsonrpc":"2.0","id":4,"method":"config/read","params":{}}}
 {"dir":"out","frame":{"id":4,"result":{"config":{"model_providers":{"gateway":{"name":"Gateway"}}}}}}
-{"dir":"in","frame":{"jsonrpc":"2.0","id":5,"method":"model/list","params":{"modelProvider":"gateway"}}}
-{"dir":"out","frame":{"id":5,"error":{"code":-32603,"message":"stream disconnected"}}}
+{"dir":"meta","frame":{"restart":true}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}}
+{"dir":"out","frame":{"id":1,"result":{"userAgent":"xade"}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","method":"initialized"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"model/list","params":{"modelProvider":"gateway"}}}
+{"dir":"out","frame":{"id":2,"error":{"code":-32603,"message":"stream disconnected"}}}
+{"dir":"meta","frame":{"restart":true}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}}
+{"dir":"out","frame":{"id":1,"result":{"userAgent":"xade"}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","method":"initialized"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"model/list","params":{"modelProvider":"gateway"}}}
+{"dir":"out","frame":{"id":2,"result":{"data":[]}}}
+{"dir":"meta","frame":{"restart":true}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}}
+{"dir":"out","frame":{"id":1,"result":{"userAgent":"xade"}}}
+{"dir":"in","frame":{"jsonrpc":"2.0","method":"initialized"}}
+{"dir":"in","frame":{"jsonrpc":"2.0","id":2,"method":"model/list","params":{"modelProvider":"gateway"}}}
+{"dir":"out","frame":{"id":2,"result":{"data":[{"id":"zai/glm-5.3","displayName":"GLM 5.3","description":"","hidden":false,"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}}

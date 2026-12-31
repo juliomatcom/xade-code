@@ -259,6 +259,7 @@ impl App {
         self.tick_change_marks(ctx);
         self.poll_running();
         self.poll_provider_quota();
+        self.poll_model_lists();
         self.poll_database(ctx);
         self.poll_usage(ctx);
         self.poll_git_window(ctx);

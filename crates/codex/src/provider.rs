@@ -1,59 +1,44 @@
-//! `CodexProvider`: binary resolution, short app-server preflight (`account/read` + `model/list`
-//! for every model provider the user's Codex config has), session spawn, and `thread/delete`.
+//! `CodexProvider`: binary resolution, short app-server preflight (`account/read` + `model/list`),
+//! the lists of the other model providers in the user's Codex config, session spawn, and
+//! `thread/delete`.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{mpsc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use xade_core::proc::LeadGroup;
 
 use serde_json::{json, Value};
+use tokio::sync::watch;
 use xade_core::{
     AgentProvider, Effort, ImportedSession, ModelOption, ProviderError, ProviderId, QuotaGroup,
     SessionHandle, SpawnConfig, TokenCounting,
 };
 
+use crate::catalog::Catalog;
 use crate::import::{parse_thread, should_import_thread};
 use crate::models::{
-    fallback_models, join_providers, parse_account, parse_model_providers, parse_models,
-    AccountStatus, FALLBACK_MODEL_ID, OPENAI_PROVIDER,
+    parse_account, parse_model_providers, parse_models, AccountStatus, OPENAI_PROVIDER,
 };
-use crate::process::{catalog_override, spawn_session, ModelRoute};
+use crate::process::{catalog_override, spawn_session, spawn_when_listed};
 use crate::rpc::{self, Incoming, RpcError};
 use crate::usage::parse_rate_limits;
 
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
-/// For the other model providers' lists together, within [`PREFLIGHT_TIMEOUT`]. About a second on
-/// an idle machine; on a busy one, what is late is missing from the picker until the next check.
-const OTHER_PROVIDERS_TIMEOUT: Duration = Duration::from_secs(8);
+/// For the lists a preflight leaves for later. They are asked for at the same time, and Codex gives
+/// up on a gateway that does not answer after 5 s.
+const LISTS_TIMEOUT: Duration = Duration::from_secs(8);
+/// For Codex to print its own catalog, which takes no network.
+pub(crate) const OWN_CATALOG_TIMEOUT: Duration = Duration::from_secs(5);
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(10);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10);
 const REAP_WAIT: Duration = Duration::from_secs(2);
-
-#[derive(Default)]
-struct Catalog {
-    models: Vec<ModelOption>,
-    default_model: Option<String>,
-    /// Which of Codex's model providers serves each model; empty when they all are the default's.
-    model_providers: HashMap<String, String>,
-    /// Codex's own catalog, which OpenAI's models need when the config replaces it with another.
-    openai_catalog: Option<PathBuf>,
-    /// Display-only account label from `account/read`; never logged or persisted.
-    account_label: Option<String>,
-}
-
-/// What the user's Codex config has besides the default model provider's models.
-struct OtherProviders {
-    default: String,
-    lists: Vec<(String, Vec<ModelOption>)>,
-    openai_catalog: Option<PathBuf>,
-}
 
 /// The vendor's install script, which `update_cli` reruns.
 const INSTALLER: xade_core::proc::Installer = xade_core::proc::Installer {
@@ -76,7 +61,8 @@ pub struct CodexProvider {
     binary: OnceLock<PathBuf>,
     /// Finds a binary that was missing at startup; `None` for a fixed one.
     lookup: Option<fn() -> Option<PathBuf>>,
-    catalog: RwLock<Catalog>,
+    /// Sessions waiting for their model's list watch it.
+    catalog: watch::Sender<Catalog>,
     /// Installed CLI version from the last preflight.
     version: RwLock<Option<String>>,
     /// Set when `account/rateLimits/read` says the account is not a ChatGPT sign-in (API key):
@@ -110,15 +96,11 @@ impl CodexProvider {
         Self {
             binary: binary.map(OnceLock::from).unwrap_or_default(),
             lookup: None,
-            catalog: RwLock::new(Catalog::default()),
+            catalog: watch::Sender::new(Catalog::default()),
             version: RwLock::new(None),
             no_quota: AtomicBool::new(false),
             imported: Mutex::new(HashMap::new()),
         }
-    }
-
-    fn catalog(&self) -> RwLockReadGuard<'_, Catalog> {
-        self.catalog.read().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn binary(&self) -> Option<&Path> {
@@ -142,20 +124,11 @@ impl CodexProvider {
     }
 
     pub fn models(&self) -> Vec<ModelOption> {
-        let cat = self.catalog();
-        if cat.models.is_empty() {
-            fallback_models()
-        } else {
-            cat.models.clone()
-        }
+        self.catalog.borrow().models()
     }
 
     pub fn default_model(&self) -> String {
-        let cat = self.catalog();
-        cat.default_model
-            .clone()
-            .or_else(|| cat.models.first().map(|m| m.id.clone()))
-            .unwrap_or_else(|| FALLBACK_MODEL_ID.to_string())
+        self.catalog.borrow().default_model()
     }
 
     pub fn effort_levels(&self) -> Vec<Effort> {
@@ -169,7 +142,7 @@ impl CodexProvider {
     }
 
     pub fn account_label(&self) -> Option<String> {
-        self.catalog().account_label.clone()
+        self.catalog.borrow().account_label.clone()
     }
 
     pub fn cli_version(&self) -> Option<String> {
@@ -180,16 +153,14 @@ impl CodexProvider {
     }
 
     /// Runs one short `codex app-server` process: `initialize`, `initialized`, `account/read`,
-    /// `model/list`, the other model providers' lists, then closes stdin.
+    /// `model/list`, `config/read`, then closes stdin. The lists of the other model providers in
+    /// the config are left to `load_missing_models`.
     pub fn preflight(&self) -> Result<(), ProviderError> {
         self.no_quota.store(false, Ordering::Relaxed);
         *self.version.write().unwrap_or_else(|e| e.into_inner()) = None;
         let result = self.run_preflight();
         if result.is_err() {
-            self.catalog
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .account_label = None;
+            self.catalog.send_modify(|cat| cat.account_label = None);
         }
         result
     }
@@ -202,24 +173,14 @@ impl CodexProvider {
         let acct_res = srv.request("account/read", json!({}))?;
         let models_res = srv.request("model/list", json!({}))?;
         let account = acct_res.map(|acct| parse_account(&acct));
-        let others = match (&account, &models_res) {
-            (Ok(AccountStatus::LoggedIn(_)), Ok(_)) => other_providers(binary, &mut srv),
-            _ => OtherProviders {
-                default: OPENAI_PROVIDER.to_string(),
-                lists: Vec::new(),
-                openai_catalog: None,
-            },
+        let config = match (&account, &models_res) {
+            (Ok(AccountStatus::LoggedIn(_)), Ok(_)) => read_config(&mut srv),
+            _ => Value::Null,
         };
         srv.finish();
 
         let label = match account.map_err(|e| ProviderError::Protocol(e.message))? {
-            AccountStatus::NotLoggedIn => {
-                self.catalog
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .account_label = None;
-                return Err(ProviderError::NotLoggedIn);
-            }
+            AccountStatus::NotLoggedIn => return Err(ProviderError::NotLoggedIn),
             AccountStatus::LoggedIn(label) => label,
         };
         let (models, default_model) = match models_res {
@@ -229,18 +190,127 @@ impl CodexProvider {
                 (Vec::new(), None)
             }
         };
-        let mut lists = vec![(others.default, models)];
-        lists.extend(others.lists);
-        let (models, model_providers) = join_providers(lists);
-        let mut cat = self.catalog.write().unwrap_or_else(|e| e.into_inner());
-        cat.account_label = label;
-        if !models.is_empty() {
-            cat.models = models;
-            cat.default_model = default_model;
-            cat.model_providers = model_providers;
-            cat.openai_catalog = others.openai_catalog;
-        }
+        self.catalog.send_modify(|cat| {
+            cat.account_label = label;
+            cat.checked(parse_model_providers(&config), models, default_model);
+        });
         Ok(())
+    }
+
+    pub fn models_missing(&self) -> bool {
+        self.catalog.borrow().is_missing_lists()
+    }
+
+    /// Asks for the lists still to come, all at the same time and each taken as soon as it is
+    /// here, so that a gateway that does not answer delays no other's.
+    pub fn load_missing_models(&self) {
+        let Some(binary) = self.binary() else {
+            return;
+        };
+        let (mut others, one_catalog, openai_is_default) = {
+            let cat = self.catalog.borrow();
+            let openai_is_default = cat.is_default(OPENAI_PROVIDER);
+            (cat.missing(), cat.one_catalog(), openai_is_default)
+        };
+        let deadline = Instant::now() + LISTS_TIMEOUT;
+        let asked = others.len();
+        if !openai_is_default {
+            others.retain(|id| id != OPENAI_PROVIDER);
+        }
+        std::thread::scope(|scope| {
+            if others.len() < asked {
+                scope.spawn(|| self.load_openai(binary, one_catalog, deadline));
+            }
+            if !others.is_empty() {
+                self.load_lists(binary, others, deadline);
+            }
+        });
+    }
+
+    /// Asks one process for the lists of `providers`.
+    fn load_lists(&self, binary: &Path, providers: Vec<String>, deadline: Instant) {
+        let mut asked = HashMap::new();
+        let result = ShortServer::spawn_until(binary, &[], deadline).and_then(|mut srv| {
+            for id in &providers {
+                let request = srv.send("model/list", json!({ "modelProvider": id }))?;
+                asked.insert(request, id.clone());
+            }
+            while !asked.is_empty() {
+                let (request, list) = srv.next_response("model/list")?;
+                if let Some(id) = asked.remove(&request) {
+                    self.take_list(&id, Ok(list), deadline);
+                }
+            }
+            srv.finish();
+            Ok(())
+        });
+        if let Err(e) = result {
+            // One that was answered is not news.
+            for id in &providers {
+                self.take_list(id, Err(e.clone()), deadline);
+            }
+        }
+    }
+
+    /// OpenAI's models when another model provider is the default, if the user is signed in.
+    fn load_openai(&self, binary: &Path, one_catalog: bool, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let catalog = match one_catalog {
+            true => match own_catalog(binary, left.min(OWN_CATALOG_TIMEOUT)) {
+                Some(file) => Some(file),
+                None => {
+                    return self.no_list(OPENAI_PROVIDER, "`codex debug models` gave no catalog")
+                }
+            },
+            false => None,
+        };
+        match openai_models(binary, catalog.as_deref(), deadline) {
+            Err(ProviderError::NotLoggedIn) => {
+                self.catalog
+                    .send_modify(|cat| cat.leave_out(OPENAI_PROVIDER));
+            }
+            list => {
+                self.catalog
+                    .send_modify(|cat| cat.set_openai_catalog(catalog));
+                self.take_list(OPENAI_PROVIDER, list, deadline);
+            }
+        }
+    }
+
+    /// Takes the answer to a `model/list` for `provider`.
+    fn take_list(
+        &self,
+        provider: &str,
+        answer: Result<Result<Value, RpcError>, ProviderError>,
+        deadline: Instant,
+    ) {
+        match answer {
+            Ok(Ok(list)) => {
+                let (models, default_model) = parse_models(&list);
+                let mut taken = false;
+                self.catalog
+                    .send_modify(|cat| taken = cat.arrived(provider, models, default_model));
+                if !taken {
+                    self.no_list(provider, "it listed none, as when it cannot be reached");
+                }
+            }
+            // The error texts may quote the config.
+            Ok(Err(e)) => self.no_list(provider, &format!("error {}", e.code)),
+            Err(_) if Instant::now() >= deadline => self.no_list(provider, "timed out"),
+            Err(_) => self.no_list(provider, "codex stopped before answering"),
+        }
+    }
+
+    fn no_list(&self, provider: &str, reason: &str) {
+        let mut news = false;
+        self.catalog.send_modify(|cat| news = cat.failed(provider));
+        if news {
+            tracing::warn!(
+                provider,
+                reason,
+                "no models from a Codex model provider; asking again in the background"
+            );
+        }
     }
 
     /// Queries `account/rateLimits/read` in one short `codex app-server` process.
@@ -387,27 +457,15 @@ impl CodexProvider {
 
     pub fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         let binary = self.binary().ok_or(ProviderError::NotInstalled)?;
-        let (supported, provider, catalog) = {
-            let cat = self.catalog();
-            let supported = cat
-                .models
-                .iter()
-                .find(|m| m.id == cfg.model_id)
-                .map(|m| m.effort_levels.clone());
-            let provider = cat.model_providers.get(&cfg.model_id).cloned();
-            let openai = provider.as_deref() == Some(OPENAI_PROVIDER);
-            let catalog = cat.openai_catalog.clone().filter(|_| openai);
-            (supported, provider, catalog)
+        let route = {
+            let cat = self.catalog.borrow();
+            cat.is_settled(&cfg.model_id, false)
+                .then(|| cat.route(&cfg.model_id, cfg.resume.is_some()))
         };
-        // The system may have cleaned the temp folder since the preflight.
-        let catalog = catalog.and_then(|file| {
-            if file.is_file() {
-                Some(file)
-            } else {
-                own_catalog(binary)
-            }
-        });
-        spawn_session(binary, cfg, supported, ModelRoute { provider, catalog })
+        match route {
+            Some(route) => spawn_session(binary, cfg, route),
+            None => Ok(spawn_when_listed(binary, cfg, self.catalog.subscribe())),
+        }
     }
 
     /// Deletes a persisted Codex thread via `thread/delete`, waiting for the server response
@@ -435,12 +493,9 @@ impl CodexProvider {
     }
 }
 
-/// Asks for the model providers in the user's Codex config and their models. Best effort: what
-/// fails or is late is left out, never an error.
-fn other_providers(binary: &Path, srv: &mut ShortServer) -> OtherProviders {
-    srv.deadline = srv.deadline.min(Instant::now() + OTHER_PROVIDERS_TIMEOUT);
-    // The frame can carry the user's keys: never log it.
-    let config = match srv.request("config/read", json!({})) {
+/// The user's Codex config, `Null` when it cannot be read. It can carry the user's keys: never log it.
+fn read_config(srv: &mut ShortServer) -> Value {
+    match srv.request("config/read", json!({})) {
         Ok(Ok(config)) => config,
         Ok(Err(e)) => {
             tracing::debug!(code = e.code, "codex config/read failed");
@@ -450,37 +505,6 @@ fn other_providers(binary: &Path, srv: &mut ShortServer) -> OtherProviders {
             tracing::debug!(error = %e, "codex config/read stopped early");
             Value::Null
         }
-    };
-    let config = parse_model_providers(&config);
-    let mut lists = Vec::new();
-    let mut openai_catalog = None;
-    for id in &config.others {
-        let list = if id == OPENAI_PROVIDER {
-            if config.one_catalog {
-                openai_catalog = own_catalog(binary);
-                if openai_catalog.is_none() {
-                    tracing::debug!("codex debug models gave no catalog; OpenAI left out");
-                    continue;
-                }
-            }
-            openai_models(binary, openai_catalog.as_deref(), srv.deadline)
-        } else {
-            srv.request("model/list", json!({ "modelProvider": id }))
-        };
-        match list {
-            Ok(Ok(list)) => lists.push((id.clone(), parse_models(&list).0)),
-            Ok(Err(e)) => {
-                tracing::debug!(provider = %id, error = %e.message, "codex model/list failed");
-            }
-            Err(e) => {
-                tracing::debug!(provider = %id, error = %e, "codex model/list stopped early");
-            }
-        }
-    }
-    OtherProviders {
-        default: config.default,
-        lists,
-        openai_catalog,
     }
 }
 
@@ -499,8 +523,7 @@ fn openai_models(
     if let Some(catalog) = catalog {
         args.extend(["-c".to_string(), catalog_override(catalog)]);
     }
-    let left = deadline.saturating_duration_since(Instant::now());
-    let mut srv = ShortServer::spawn_with(binary, &args, left)?;
+    let mut srv = ShortServer::spawn_until(binary, &args, deadline)?;
     let list = match srv.request("account/read", json!({}))? {
         Ok(account) if parse_account(&account) == AccountStatus::NotLoggedIn => {
             Err(ProviderError::NotLoggedIn)
@@ -514,11 +537,11 @@ fn openai_models(
 
 /// A file with the catalog the `codex` binary ships, named after its content so that a session
 /// never sees it change.
-fn own_catalog(binary: &Path) -> Option<PathBuf> {
+pub(crate) fn own_catalog(binary: &Path, limit: Duration) -> Option<PathBuf> {
     const MAX: u64 = 32 << 20;
     let mut command = Command::new(binary);
     command.args(["debug", "models", "--bundled"]);
-    let text = xade_core::proc::output_up_to(command, MAX, Duration::from_secs(5))?;
+    let text = xade_core::proc::output_up_to(command, MAX, limit)?;
     let mut hash = DefaultHasher::new();
     text.hash(&mut hash);
     let dir = xade_core::proc::private_temp_dir("xade-codex")?;
@@ -609,6 +632,14 @@ impl AgentProvider for CodexProvider {
         true
     }
 
+    fn models_missing(&self) -> bool {
+        CodexProvider::models_missing(self)
+    }
+
+    fn load_missing_models(&self) {
+        CodexProvider::load_missing_models(self);
+    }
+
     fn spawn(&self, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
         CodexProvider::spawn(self, cfg)
     }
@@ -626,7 +657,7 @@ impl AgentProvider for CodexProvider {
     }
 }
 
-/// Short-lived synchronous `codex app-server` client used by `preflight` and `delete_session`.
+/// Short-lived synchronous `codex app-server` client, for everything but the sessions.
 /// Enforces a hard wall-clock deadline and always reaps the child's process group.
 struct ShortServer {
     child: Child,
@@ -639,14 +670,14 @@ struct ShortServer {
 
 impl ShortServer {
     fn spawn(binary: &Path, timeout: Duration) -> Result<Self, ProviderError> {
-        Self::spawn_with::<&str>(binary, &[], timeout)
+        Self::spawn_until(binary, &[], Instant::now() + timeout)
     }
 
     /// `args` go after `app-server`.
-    fn spawn_with<S: AsRef<OsStr>>(
+    fn spawn_until(
         binary: &Path,
-        args: &[S],
-        timeout: Duration,
+        args: &[String],
+        deadline: Instant,
     ) -> Result<Self, ProviderError> {
         let mut child = Command::new(binary)
             .arg("app-server")
@@ -693,7 +724,7 @@ impl ShortServer {
             lines: rx,
             stderr: Some(err_handle),
             next_id: 1,
-            deadline: Instant::now() + timeout,
+            deadline,
         };
         let init_params = json!({
             "clientInfo": {
@@ -728,9 +759,28 @@ impl ShortServer {
         method: &str,
         params: Value,
     ) -> Result<Result<Value, RpcError>, ProviderError> {
+        let id = self.send(method, params)?;
+        loop {
+            let (answered, result) = self.next_response(method)?;
+            if answered == id {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// Sends a request and returns its id, for `next_response`.
+    fn send(&mut self, method: &str, params: Value) -> Result<u64, ProviderError> {
         let id = self.next_id;
         self.next_id += 1;
         self.write(&rpc::request(id, method, params))?;
+        Ok(id)
+    }
+
+    /// Waits for an answer to any request; `method` names what is waited for in the errors.
+    fn next_response(
+        &mut self,
+        method: &str,
+    ) -> Result<(u64, Result<Value, RpcError>), ProviderError> {
         loop {
             let Some(rem) = self.deadline.checked_duration_since(Instant::now()) else {
                 return Err(ProviderError::Protocol(format!("codex {method} timed out")));
@@ -751,8 +801,10 @@ impl ShortServer {
                 }
             };
             match rpc::parse_line(&line) {
-                Some(Incoming::Response { id: rid, result }) if rid.as_u64() == Some(id) => {
-                    return Ok(result);
+                Some(Incoming::Response { id, result }) => {
+                    if let Some(id) = id.as_u64() {
+                        return Ok((id, result));
+                    }
                 }
                 Some(Incoming::Request { id: rid, .. }) => {
                     let _ = self.write(&rpc::method_not_found(&rid));
@@ -843,6 +895,7 @@ fn first_binary(dirs: &[PathBuf]) -> Option<PathBuf> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::models::FALLBACK_MODEL_ID;
 
     #[test]
     fn binary_lookup_order_is_path_then_install_dirs() {
