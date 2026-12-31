@@ -56,33 +56,31 @@ pub fn names() -> Vec<String> {
 
 fn names_in(folders: &[PathBuf]) -> Vec<String> {
     let mut found = BTreeMap::new();
-    for entry in folders
-        .iter()
-        .filter_map(|folder| std::fs::read_dir(folder).ok())
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        let known = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
-        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if !known || !is_name(name) {
-            continue;
-        }
+    for (name, path) in sound_files(folders) {
         match read(&path) {
             Ok(_) => {
-                found
-                    .entry(name.to_lowercase())
-                    .or_insert_with(|| name.to_string());
+                found.entry(name.to_lowercase()).or_insert(name);
             }
             Err(error) => tracing::debug!(name, %error, "sound file left out"),
         }
     }
     found.into_values().collect()
+}
+
+/// Every file that may be a sound, with its name, folder after folder.
+fn sound_files(folders: &[PathBuf]) -> impl Iterator<Item = (String, PathBuf)> + '_ {
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = path.extension()?.to_str()?;
+            let known = EXTENSIONS.iter().any(|e| extension.eq_ignore_ascii_case(e));
+            let name = path.file_stem()?.to_str()?.to_string();
+            (known && is_name(&name)).then_some((name, path))
+        })
 }
 
 /// The sound called `name`.
@@ -91,13 +89,8 @@ pub(super) fn load(name: &str) -> Result<Clip, String> {
 }
 
 fn load_from(folders: &[PathBuf], name: &str) -> Result<Clip, String> {
-    if !is_name(name) {
-        return Err("it is not the name of a sound".into());
-    }
-    let path = folders
-        .iter()
-        .flat_map(|folder| EXTENSIONS.map(|e| folder.join(format!("{name}.{e}"))))
-        .find(|path| path.is_file())
+    let (_, path) = sound_files(folders)
+        .find(|(found, _)| found == name)
         .ok_or("no sound folder has it")?;
     read(&path)
 }
@@ -368,7 +361,7 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         let good = wav_file(1, 16, &[0, 64, 0, 64]);
-        for name in ["system/Glass.wav", "system/ping.wav", "own/Glass.wav"] {
+        for name in ["system/Glass.wav", "system/ping.WAV", "own/Glass.wav"] {
             std::fs::write(dir.path().join(name), &good).unwrap();
         }
         std::fs::write(dir.path().join("outside.wav"), &good).unwrap();
@@ -376,7 +369,9 @@ mod tests {
         std::fs::write(system.join("notes.txt"), "text").unwrap();
         let folders = [own, system, dir.path().join("missing")];
         assert_eq!(names_in(&folders), ["Glass", "ping"]);
-        assert!(load_from(&folders, "Glass").is_ok());
+        for name in ["Glass", "ping"] {
+            assert!(load_from(&folders, name).is_ok(), "{name}");
+        }
         for bad in ["Broken", "Nope", "../outside", "", ".hidden", "C:x"] {
             assert!(load_from(&folders, bad).is_err(), "{bad}");
         }

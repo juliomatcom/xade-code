@@ -1084,14 +1084,21 @@ fn a_session_that_finishes_behind_another_plays_the_finish_sound() {
 /// says why it calls until it is answered.
 #[test]
 fn a_session_that_needs_the_user_behind_another_says_so() {
-    use crate::fake_provider::ASK_PERMISSION_PROMPT;
+    use crate::fake_provider::{ASK_PERMISSION_PROMPT, RICH_PROMPT};
     use xade::sound::Sound;
     let mut x = Xade::start(&[], [1280.0, 800.0]);
+    // The request waits behind a running turn, so the user has left before it comes.
+    x.write(RICH_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply to start", |ui| {
+        ui.query_all_by_label("Here:").next().is_some()
+    });
     x.write(ASK_PERMISSION_PROMPT);
     x.send(Modifiers::COMMAND, Key::Enter);
     x.send(Modifiers::COMMAND, Key::T);
     let played = x.played.clone();
-    x.wait_until("the needs-you sound", |_| {
+    x.wait_until("the needs-you sound", |x| {
+        x.advance();
         !played.lock().unwrap().is_empty()
     });
     assert_eq!(*played.lock().unwrap(), [Sound::Doorbell]);
