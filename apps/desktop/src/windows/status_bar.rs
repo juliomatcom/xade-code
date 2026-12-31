@@ -486,7 +486,7 @@ fn repo_view(app: &App, t: &crate::i18n::windows::Strings) -> Option<RepoView> {
     );
     let detail = match app.git.get(&dir) {
         None => RepoDetail::Unknown,
-        Some(GitState::NotARepo) => RepoDetail::NotRepo,
+        Some(GitState::NotARepo | GitState::TimedOut) => RepoDetail::NotRepo,
         Some(GitState::GitMissing) => RepoDetail::Missing,
         Some(GitState::Repo {
             branch,

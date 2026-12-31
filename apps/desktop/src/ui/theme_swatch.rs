@@ -164,7 +164,7 @@ pub fn paint_preview(painter: &Painter, rect: Rect, p: &Palette, picture: Option
             painter.image(
                 texture.id(),
                 rect,
-                cover_uv(rect.size(), texture.size_vec2()),
+                cover_uv(rect.size(), texture.resolution_vec2()),
                 Color32::WHITE,
             );
             fill(rect, p.bg_app.gamma_multiply(CANVAS_VEIL));

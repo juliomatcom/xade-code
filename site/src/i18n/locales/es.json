@@ -20,9 +20,9 @@
     },
     "teams": {
       "title": "Equipos | Xade Code",
-      "description": "Crea equipos reutilizables de modelos de Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot en una sola ventana, con instructions.md y memoria de equipo.",
-      "ogTitle": "Equipos: equipos de modelos reutilizables en una sola ventana",
-      "ogDescription": "Guarda un equipo de modelos en Xade Code con sus miembros, su instructions.md y su propia memoria de equipo, y ábrelo en una sola ventana."
+      "description": "Pregunta al Líder: un equipo de agentes de programación con IA construye en paralelo, cada Constructor en su propio git worktree, con Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot.",
+      "ogTitle": "Equipos: pregunta al Líder, el equipo hace el resto",
+      "ogDescription": "Pregunta al Líder: un equipo de agentes de programación con IA construye en paralelo, cada Constructor en su propio git worktree, con Claude Code, Codex, Antigravity, OpenCode, Grok y GitHub Copilot."
     },
     "localAi": {
       "title": "IA local | Xade Code",
@@ -523,33 +523,10 @@
   },
   "multi": {
     "eyebrow": "Equipos y Memoria compartida",
-    "title": "Un <accent>equipo de modelos</accent>, listo en cualquier repo",
-    "intro": "Pon varios modelos en la misma tarea dentro de un proyecto, y guarda la lista, tu instructions.md y la memoria compartida para que la siguiente sesión arranque lista.",
-    "carouselLabel": "Cómo funcionan los equipos de agentes",
-    "previous": "Tarjeta anterior",
-    "next": "Tarjeta siguiente",
-    "chooseStep": "Elegir paso",
-    "stepLabel": "Paso {{n}}: {{title}}",
     "openWith": "Abre con el botón de equipo o Cmd+Shift+N.",
     "teamsLink": "Equipos →",
     "memoryLink": "Memoria compartida →",
     "guideLink": "Guía de equipos",
-    "art": {
-      "teamName": "Equipo: Trío principal",
-      "teamFiles": "instructions.md · memoria del equipo",
-      "level": "Alto",
-      "prompt": "planifica el flujo de pago",
-      "send": "Enviar",
-      "broadcast": "difusión",
-      "msgApi": "El contrato de API está listo: POST /checkout",
-      "msgForm": "Entendido. Construyendo el formulario sobre él.",
-      "msgTests": "12 pruebas pasaron contra el contrato.",
-      "feed": "Feed del equipo",
-      "stopAll": "Detener todo",
-      "statusReview": "revisando el diff",
-      "statusEdit": "editando 3 archivos",
-      "statusDone": "listo"
-    },
     "steps": {
       "pick": {
         "title": "Elige o guarda un equipo",
@@ -689,217 +666,119 @@
   "teams": {
     "hero": {
       "eyebrow": "Equipos",
-      "heading": "Guarda un",
-      "headingAccent": "equipo de modelos",
-      "intro": "Un equipo guardado conserva sus miembros, sus roles y niveles de razonamiento, su estilo, un instructions.md que escribes y su propia memoria de equipo. Elige el equipo y la misma lista arranca en una sola ventana y en un mismo proyecto, con las mismas instrucciones y memoria.",
+      "heading": "Pregunta al Líder.",
+      "headingAccent": "El equipo hace el resto.",
+      "intro": "Los Constructores programan en paralelo, cada uno en su propio git worktree. El trabajo llega a tu carpeta, sin confirmar.",
       "cta": "Crear un equipo",
       "github": "Ver en GitHub"
     },
-    "figure": {
-      "label": "Cómo funcionan los Equipos",
-      "todayTitle": "Cómo trabaja hoy la mayoría de la gente",
-      "today": {
-        "window": {
-          "title": "Una ventana por modelo",
-          "text": "Atrapados en plugins aislados de VS Code o en pestañas de terminal, copiando y pegando traspasos entre ellos."
-        },
-        "roles": {
-          "title": "Sin roles duraderos",
-          "text": "Volver a elegir modelos y volver a explicar quién planifica, quién construye y quién revisa en cada tarea."
-        },
-        "amnesia": {
-          "title": "Amnesia en cada sesión",
-          "text": "Repetir desde cero los mismos comandos de prueba, reglas de error y convenciones."
-        }
-      },
-      "teamTitle": "Con un Equipo de Xade Code",
-      "layers": {
-        "instructions": {
-          "title": "Tu instructions.md",
-          "text": "Va primero en el turno 1: quién lidera, quién construye y quién revisa."
-        },
-        "roster": {
-          "title": "Lista y handles",
-          "text": "Los mismos modelos, niveles de razonamiento y reglas de <broadcast> en una sola ventana."
-        },
-        "memory": {
-          "title": "Memoria compartida",
-          "text": "Memoria global, del espacio de trabajo y del equipo, cargada automáticamente."
-        },
-        "prompt": {
-          "title": "Tu prompt",
-          "text": "Empieza a trabajar de inmediato en lugar de repetir la configuración."
-        }
-      },
-      "caption": "Se envía una vez al inicio de cada nueva sesión de equipo · se mantiene en la caché de prompts · el modo Auto se mantiene por sesión."
-    },
-    "manageTitle": "Administrar un equipo",
-    "manage": {
-      "save": {
-        "what": "Guardar",
-        "how": "Elige Nuevo en el diálogo de Equipos, escribe un nombre y elige Guardar. Una sesión única puede guardarse desde su encabezado."
-      },
-      "reuse": {
-        "what": "Reutilizar",
-        "how": "Elige el equipo en el desplegable Equipo del diálogo de Nueva Multisesión. Sus miembros llenan las filas, y puedes cambiarlos antes de iniciar."
-      },
-      "update": {
-        "what": "Actualizar",
-        "how": "Guardar cambios de la sesión en el equipo, en el menú del encabezado de una sesión iniciada desde el equipo, guarda en el equipo los modelos, nombres, niveles de razonamiento y roles de esta sesión. Su estilo y la opción de copias de los constructores se mantienen como estaban guardados."
-      },
-      "copy": {
-        "what": "Copiar",
-        "how": "Copiar en el diálogo de Equipos crea un segundo equipo a partir del seleccionado. Copiar como nuevo equipo en el menú del encabezado de una sesión crea uno a partir de la lista de esa sesión."
-      },
-      "delete": {
-        "what": "Eliminar",
-        "how": "Elimina el equipo, su instructions.md y su memoria de equipo. Los chats anteriores permanecen y se reabren como sesiones individuales."
+    "flow": {
+      "label": "Animación: un Líder recibe tu petición, tres Constructores se ramifican en sus propios git worktrees y construyen en paralelo, el Líder entrega su trabajo en tu carpeta y un Revisor lo lee.",
+      "prompt": "añade pago con Apple Pay",
+      "folder": "tu carpeta",
+      "lead": "Líder",
+      "reviewer": "Revisor",
+      "worktree": "worktree propio",
+      "checks": "{{n}} comprobaciones",
+      "landed": "entregado, sin confirmar",
+      "reviewed": "revisado",
+      "pause": "Pausar animación",
+      "play": "Reproducir animación",
+      "caption": {
+        "plan": "Le pides al Líder",
+        "branch": "Los Constructores se ramifican en sus worktrees",
+        "build": "Construyen en paralelo y ejecutan sus comprobaciones",
+        "land": "El Líder lo entrega en tu carpeta",
+        "review": "El Revisor lo lee, tú confirmas"
       }
     },
-    "steps": {
-      "save": {
-        "title": "Guarda de tres formas",
-        "text": "En el diálogo de Nueva Multisesión, elige Nueva (única) y escribe un nombre en Guardar como equipo. Desde una sesión única en curso o reabierta, usa Guardar equipo en su encabezado. O crea un equipo en el diálogo de Equipos."
+    "lineups": {
+      "title": "Elige tu formación",
+      "duo": {
+        "name": "Líder + Constructor",
+        "text": "Planifica y entrega."
       },
-      "start": {
-        "title": "Inicia desde un equipo",
-        "text": "En el diálogo de Nueva Multisesión, elige el equipo en el desplegable Equipo. Sus miembros llenan las filas, y aún puedes cambiarlos antes de iniciar. Iniciar con ediciones mantiene el vínculo, pero no cambia el equipo guardado."
+      "trio": {
+        "name": "Líder + Revisor + Constructor",
+        "text": "Un segundo par de ojos."
       },
-      "handles": {
-        "title": "Handles a partir de los modelos",
-        "text": "Cada miembro recibe un handle a partir de su modelo, como @opus o @sonnet, y solo lleva número si se repite (@opus-2). Puedes escribir tu propio nombre. Las instrucciones pueden referirse a ellos, por ejemplo: @opus lidera."
+      "parallel": {
+        "name": "Constructores en paralelo",
+        "text": "Trabajo grande, dividido."
       },
-      "instructions": {
-        "title": "Instrucciones que escribes",
-        "text": "instructions.md se envía una vez, al inicio del primer prompt de cada miembro en una nueva sesión de equipo. Las ediciones se aplican a las sesiones de equipo iniciadas después. A las sesiones en curso o reanudadas no se les envía nada nuevo, lo que mantiene intactas las cachés de prompts de los proveedores."
-      },
-      "memory": {
-        "title": "Memoria propia del equipo",
-        "text": "La memoria de un equipo forma parte de la Memoria compartida y la comparte ese equipo en cada espacio de trabajo. Un modelo solo puede proponer un cambio, que guardas u olvidas con un clic. Los comandos /remember -t y /forget -t escritos se aplican de inmediato."
-      },
-      "copy": {
-        "title": "Actualizar o copiar",
-        "text": "Guardar cambios de la sesión en el equipo guarda en el equipo los modelos, nombres, niveles de razonamiento y roles de esta sesión. Copiar como nuevo equipo crea un segundo equipo a partir de la lista de esta sesión, con el estilo, las instrucciones y la memoria del equipo, y la sesión sigue vinculada al original."
-      },
-      "direct": {
-        "title": "Habla con un compañero",
-        "text": "Además de avisar a todo el equipo, un miembro puede escribir <broadcast to=\"@sonnet\"> para llegar a un compañero o a varios (@sonnet, @neon). Solo esos miembros lo reciben, y el feed del equipo muestra quién lo envió a quién. Con un Líder, el estilo del equipo decide a quién pueden escribir los miembros. Los handles usan @; # es para archivos."
-      },
-      "hops": {
-        "title": "Un límite opcional para los chats descontrolados",
-        "text": "Las rondas de broadcast no tienen límite por defecto. Configura max_broadcast_hops en settings.json para pausar la entrega tras ese número de rondas seguidas sin un mensaje tuyo."
+      "brainstorm": {
+        "name": "Lluvia de ideas",
+        "text": "Muchas mentes, una pregunta."
       }
     },
-    "workflow": {
-      "title": "Roles, estilos y copias de los Constructores",
-      "intro": "Asigna a cada miembro una función, elige cómo trabajan juntos y deja que los Constructores editen sin pisarse entre sí.",
+    "why": {
+      "title": "Un equipo de agentes de programación en tu propio repo",
+      "intro": "Ejecuta Claude Code, Codex y más juntos en una sola ventana, planificando, construyendo y revisando el mismo proyecto.",
       "items": {
-        "templates": {
-          "title": "Plantillas iniciales",
-          "text": "Líder + Constructor, Líder + Revisor + Constructor, Constructores en paralelo, Lluvia de ideas o En blanco rellenan un borrador editable. Una nueva Multisesión empieza con Líder + Constructor."
-        },
-        "roles": {
-          "title": "Roles y el Líder",
-          "text": "Asigna a un miembro el rol Líder, Planificador, Constructor, Revisor o Investigador, o escribe tu propio rol. Un chat nuevo con un Líder envía tus mensajes al Líder, salvo que elijas otro destino, y el Líder reparte el trabajo por @handle."
-        },
-        "styles": {
-          "title": "Tres estilos",
-          "text": "El Líder dirige: el Líder reparte el trabajo y todos le informan. Planificar juntos primero: el Líder se pone de acuerdo con el Planificador y el Revisor antes de que empiecen los Constructores. Debate abierto: todos pueden escribir a cualquiera mencionando su @handle."
-        },
         "worktrees": {
-          "title": "Los Constructores trabajan en sus propias copias",
-          "text": "Con la opción «Los constructores usan su propia copia (git worktree)» activada, cada Constructor trabaja en un git worktree aparte. Se activa sola con dos o más Constructores. Necesita un repositorio de git; los archivos ignorados, como .env y node_modules, no se copian."
+          "title": "Git worktrees, gestionados por ti",
+          "text": "Cada Constructor programa en su propio git worktree, así que los agentes en paralelo nunca se sobrescriben. Se activa solo con dos o más Constructores."
         },
         "landing": {
-          "title": "Integrar deja tu historial intacto",
-          "text": "El Líder integra el trabajo de un Constructor, o tú haces clic en Integrar en su tarjeta de resultado. Los cambios llegan sin confirmar a tu carpeta principal, y tus commits y ramas nunca se tocan. Si hay un conflicto, tu carpeta queda como estaba y el Constructor recibe el conflicto para corregirlo."
+          "title": "Tu historial sigue siendo tuyo",
+          "text": "El Líder integra el trabajo terminado, o tú haces clic en Integrar. Los cambios llegan sin confirmar, tus commits y ramas nunca se tocan, y un conflicto vuelve al Constructor."
         },
-        "cleanup": {
-          "title": "Libera espacio",
-          "text": "Quita una copia integrada desde su tarjeta de resultado, o límpialas todas en Ajustes > General, que muestra el espacio en disco que usan. El trabajo que no se ha integrado nunca se borra."
-        }
-      }
-    },
-    "table": {
-      "title": "Qué conserva un equipo guardado",
-      "item": "Elemento",
-      "saved": "¿Se guarda con el equipo?",
-      "notes": "Notas",
-      "yes": "Sí",
-      "no": "No",
-      "rows": {
-        "members": {
-          "item": "Miembros y orden",
-          "note": "Proveedor y modelo de cada miembro, en su orden guardado. Un miembro cuyo proveedor o modelo no esté disponible se conserva y se marca, y Iniciar permanece desactivado hasta reemplazarlo."
+        "proof": {
+          "title": "Pruebas, no promesas",
+          "text": "Cada turno terminado muestra qué comprobaciones pasaron o fallaron y qué archivos cambiaron, con una tarjeta por compañero."
         },
-        "thinking": {
-          "item": "Nivel de razonamiento",
-          "note": "Se conserva para cada miembro. Guardar cambios de la sesión en el equipo guarda los niveles que usa esta sesión ahora."
+        "models": {
+          "title": "Cualquier modelo en cualquier puesto",
+          "text": "Combina Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot y modelos locales. Cualquiera de ellos puede liderar."
         },
         "roles": {
-          "item": "Roles",
-          "note": "El rol opcional de cada miembro, como Líder, Constructor o Revisor, o uno que escribas. Con un Líder, el Para: de un chat nuevo empieza en el Líder."
+          "title": "Roles y estilos de trabajo",
+          "text": "Líder, Planificador, Constructor, Revisor, Investigador o los tuyos. Deja que el líder dirija, planificad juntos primero o abre el debate."
         },
-        "style": {
-          "item": "Estilo",
-          "note": "El líder dirige, Planificar juntos primero o Debate abierto. Se copia en un chat cuando este empieza."
-        },
-        "worktrees": {
-          "item": "Copias de los Constructores",
-          "note": "Si los Constructores trabajan en sus propios worktrees de git."
-        },
-        "instructions": {
-          "item": "instructions.md",
-          "note": "Lo escribes tú y se envía una vez, en el primer prompt de una nueva sesión de equipo. Sin límite de tamaño. Ninguna etiqueta o comando de Xade Code permite que un modelo lo cambie."
-        },
-        "memory": {
-          "item": "Memoria del equipo",
-          "note": "Forma parte de la Memoria compartida, hasta 4 KB, y la comparte el equipo en cada espacio de trabajo."
-        },
-        "auto": {
-          "item": "Modo Auto",
-          "note": "Auto concede permiso sobre un repositorio. Los nuevos miembros empiezan con Auto activado, y puedes cambiarlo en el diálogo de Multi antes de iniciar."
-        },
-        "chats": {
-          "item": "Chats",
-          "note": "Los chats anteriores permanecen en Xade Code y se reabren como sesiones individuales."
+        "talk": {
+          "title": "Ellos hablan, tú diriges",
+          "text": "Los compañeros se pasan planes, contratos y resultados de pruebas. Escribe a todo el equipo o a un solo @handle, incluso mientras trabajan."
         }
       }
-    },
-    "memoryLink": {
-      "eyebrow": "Memoria compartida",
-      "title": "La memoria del equipo es parte de la Memoria compartida",
-      "body": "Cada equipo guardado tiene su propia memoria, guardada en el mismo formato Markdown simple que los demás archivos de memoria. La Memoria compartida explica los archivos, los límites de tamaño y cómo se guardan los cambios.",
-      "link": "Ver cómo funciona la Memoria compartida",
-      "guide": "Leer la guía de Equipos",
-      "global": "Cada espacio de trabajo",
-      "workspace": "Repo actual",
-      "team": "Este equipo, en cualquier repo"
     },
     "faq": {
-      "title": "Preguntas comunes",
+      "title": "Preguntas",
       "items": {
-        "tokens": {
-          "q": "¿Los equipos guardados cuestan tokens extra?",
-          "a": "Las instrucciones y la memoria del equipo van delante del primer prompt de cada miembro en una nueva sesión de equipo. Las sesiones en curso o reanudadas no reciben nada nuevo, así que las cachés de prompts de los proveedores se mantienen intactas. Los comandos no usan tokens."
+        "together": {
+          "q": "¿Puedo ejecutar Claude Code y Codex en el mismo proyecto a la vez?",
+          "a": "Sí. Un equipo de Xade Code reúne en una sola ventana, sobre un mismo proyecto, a Claude Code, Codex, Antigravity, OpenCode, Grok, GitHub Copilot y modelos locales, en los roles que elijas."
         },
-        "edit": {
-          "q": "¿Qué pasa si edito las instrucciones mientras un equipo está en ejecución?",
-          "a": "La edición se guarda en instructions.md y se aplica a las sesiones de equipo iniciadas después. A las sesiones en curso o reanudadas nunca se les envía nada nuevo. Si el archivo cambió en disco mientras el diálogo de Equipos lo tiene abierto, elige Recargar o Sobrescribir."
+        "overwrite": {
+          "q": "¿Cómo evitas que los agentes de IA se sobrescriban el trabajo?",
+          "a": "Cada Constructor tiene su propio git worktree, una copia separada de tu proyecto. Su trabajo llega a tu carpeta solo cuando el Líder lo integra o tú haces clic en Integrar."
         },
-        "change": {
-          "q": "¿Un modelo puede cambiar las instrucciones?",
-          "a": "No. Xade Code no tiene ninguna etiqueta ni comando que permita a un modelo cambiar instructions.md. Las herramientas de archivos propias de una CLI aún podrían editarlo si lo permites."
+        "commit": {
+          "q": "¿Xade Code confirma cambios o modifica mis ramas?",
+          "a": "Integrar nunca confirma ni cambia tu HEAD, el índice ni las ramas. Los cambios llegan sin confirmar para que los revises y confirmes tú."
         },
-        "unavailable": {
-          "q": "¿Qué pasa si el modelo de un equipo guardado ya no está disponible?",
-          "a": "El miembro se conserva como se guardó y se marca, y Iniciar permanece desactivado hasta que lo reemplaces. No se cambia nada por ti."
+        "nogit": {
+          "q": "¿Qué pasa si mi proyecto no es un repositorio git?",
+          "a": "Xade Code te lo indica, y los Constructores comparten la carpeta principal."
         },
-        "delete": {
-          "q": "¿Eliminar un equipo elimina sus chats?",
-          "a": "No. Eliminar un equipo quita el equipo, su instructions.md y su memoria de equipo. Los chats anteriores permanecen y se reabren como sesiones individuales."
+        "ignored": {
+          "q": "¿Se copian .env y node_modules en un worktree?",
+          "a": "No. Los archivos ignorados no se copian, así que un Constructor instala o compila lo que necesita en su propia copia."
+        },
+        "account": {
+          "q": "¿Necesito claves de API o una cuenta nueva?",
+          "a": "No. Xade Code es gratuito y usa las CLI oficiales que ya tienes instaladas y con sesión iniciada, con tus propias suscripciones. No hay cuenta de Xade Code ni telemetría."
+        },
+        "quota": {
+          "q": "¿Un equipo consume más de mi cuota?",
+          "a": "Sí. Cada miembro es una sesión separada con su proveedor, así que un equipo consume la cuota más rápido que un solo agente."
         }
       }
+    },
+    "yours": {
+      "title": "Guárdalo una vez. Úsalo en cada repo.",
+      "text": "Tu equipo conserva sus modelos, roles, instrucciones y memoria.",
+      "guide": "Guía de equipos",
+      "memory": "Shared Memory"
     }
   },
   "memory": {
@@ -1067,10 +946,10 @@
     },
     "teams": {
       "hero": "Equipos",
-      "workflow": "Trabajo en equipo",
-      "keeps": "Equipos guardados",
-      "memory": "Shared Memory",
-      "questions": "Preguntas"
+      "lineups": "Formaciones",
+      "why": "Por qué equipos",
+      "questions": "Preguntas",
+      "yours": "Tu equipo"
     },
     "memory": {
       "hero": "Shared Memory",

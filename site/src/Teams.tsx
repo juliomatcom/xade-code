@@ -1,54 +1,32 @@
 import { useTranslation } from "react-i18next";
 import { Footer, GitHubIcon, Header, REPO, TeamsIcon } from "./Layout";
 import Backdrop from "./Backdrop";
-import MarkdownBlock from "./MarkdownBlock";
-import { docsUrl, example, manage, questions, rows, steps, workflow } from "./teamsContent";
+import { CliRow } from "./Clis";
+import TeamFlow from "./TeamFlow";
+import { docsUrl, features, lineups, questions } from "./teamsContent";
 import { href } from "./i18n";
 
-function TeamContrastFigure() {
-  const { t } = useTranslation();
-  const layers = [
-    ["01", "instructions"],
-    ["02", "roster"],
-    ["03", "memory"],
-    ["04", "prompt"],
-  ] as const;
-  const today = ["window", "roles", "amnesia"] as const;
-
+function Lineup({ members }: { members: (typeof lineups)[number]["members"] }) {
   return (
-    <figure className="mt-10 overflow-hidden rounded-2xl border border-edge bg-ink/85">
-      <div className="grid divide-y divide-edge lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-        <div className="p-6 sm:p-8">
-          <p className="pb-5 font-mono text-sm uppercase tracking-widest text-slate-500">{t("teams.figure.todayTitle")}</p>
-          <ul className="space-y-4 text-sm leading-relaxed text-slate-400">
-            {today.map((id) => (
-              <li key={id} className="border-l border-edge pl-4">
-                <span className="block font-medium text-slate-200">{t(`teams.figure.today.${id}.title`)}</span>
-                {t(`teams.figure.today.${id}.text`)}
-              </li>
-            ))}
-          </ul>
-        </div>
+    <div aria-hidden="true" className="flex h-24 items-end justify-center">
+      {members.map((m, i) => (
+        <span key={i} className={`relative flex size-14 shrink-0 items-center justify-center rounded-full border-2 bg-[#0b1224] ${i ? "-ml-4" : ""}`} style={{ borderColor: m.color, boxShadow: `0 0 28px -8px ${m.color}`, zIndex: members.length - i }}>
+          {m.crown && (
+            <svg viewBox="0 0 60 44" className="absolute -top-5 w-8" fill="#fbbf24">
+              <path d="M4 36 L2 8 L18 22 L30 2 L42 22 L58 8 L56 36 Z M5 39 H55 V44 H5 Z" />
+            </svg>
+          )}
+          <img src={m.icon} alt="" width={32} height={32} loading="lazy" className="size-8 object-contain" />
+        </span>
+      ))}
+    </div>
+  );
+}
 
-        <div className="bg-slab/35 p-6 sm:p-8">
-          <p className="pb-5 font-mono text-sm uppercase tracking-widest text-jade">{t("teams.figure.teamTitle")}</p>
-          <ol className="divide-y divide-edge/80 border-t border-edge/80">
-            {layers.map(([num, id]) => (
-              <li key={num} className="flex items-start gap-4 py-3.5 first:pt-3.5 last:pb-0">
-                <span className="font-mono text-base font-semibold tabular-nums text-jade">{num}</span>
-                <div className="min-w-0 text-sm leading-relaxed">
-                  <span className="font-medium text-white">{t(`teams.figure.layers.${id}.title`)}</span>
-                  <p className="mt-0.5 text-slate-400">{t(`teams.figure.layers.${id}.text`)}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </div>
-      <figcaption className="border-t border-edge bg-slab/50 px-6 py-3 text-center text-xs text-slate-400">
-        {t("teams.figure.caption")}
-      </figcaption>
-    </figure>
+function CreateButton() {
+  const { t } = useTranslation();
+  return (
+    <a href={href("/#install")} className="rounded-lg bg-jade-deep px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_22px_rgb(0_0_0/0.65)] ring-1 ring-emerald-400/40 transition hover:bg-emerald-600">{t("teams.hero.cta")}</a>
   );
 }
 
@@ -59,124 +37,62 @@ export default function Teams() {
       <Backdrop />
       <Header />
       <main className="relative mx-auto max-w-6xl px-3 sm:px-6">
-        <section data-toc={t("toc.teams.hero")} className="relative pb-4 pt-8 text-center md:pb-4 md:pt-12">
-          <p className="mb-5 inline-flex items-center justify-center gap-2.5 font-mono text-base font-medium uppercase tracking-[0.2em] text-jade sm:text-xl">
+        <section data-toc={t("toc.teams.hero")} className="pb-24 pt-8 text-center">
+          <p className="mb-4 inline-flex items-center justify-center gap-2.5 font-mono text-base font-medium uppercase tracking-[0.2em] text-jade sm:text-xl">
             <TeamsIcon className="size-5 sm:size-6" />
             <span>{t("teams.hero.eyebrow")}</span>
           </p>
-          <h1 className="mx-auto max-w-2xl text-balance text-4xl font-semibold leading-[1.08] tracking-tight text-white sm:text-6xl">
+          <h1 className="text-balance text-4xl font-semibold leading-[1.08] tracking-tight text-white sm:text-6xl">
             {t("teams.hero.heading")}{" "}
-            <span className="bg-gradient-to-r from-emerald-300 to-jade-deep bg-clip-text text-transparent">{t("teams.hero.headingAccent")}</span>
+            <span className="bg-gradient-to-r from-emerald-300 to-cyan-400 bg-clip-text text-transparent">{t("teams.hero.headingAccent")}</span>
           </h1>
-          <p className="mx-auto mt-6 max-w-5xl text-balance text-lg text-slate-300">{t("teams.hero.intro")}</p>
-          <div className="mt-8 flex flex-wrap justify-center gap-3">
-            <a href={href("/#install")} className="rounded-lg bg-jade-deep px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_22px_rgb(0_0_0/0.65)] ring-1 ring-emerald-400/40 transition hover:bg-emerald-600">{t("teams.hero.cta")}</a>
-            <a href={REPO} rel="noopener" className="flex items-center gap-2 rounded-lg border border-edge bg-ink/85 px-6 py-3 text-sm font-semibold text-white shadow-[0_6px_22px_rgb(0_0_0/0.65)] transition hover:border-slate-500">
+          <p className="mx-auto mt-5 max-w-2xl text-balance text-lg text-slate-300">{t("teams.hero.intro")}</p>
+          <div className="my-6 flex flex-wrap justify-center gap-3">
+            <CreateButton />
+            <a href={REPO} rel="noopener" className="flex items-center gap-2 rounded-lg border border-edge bg-ink/85 px-6 py-3 text-sm font-semibold text-white transition hover:border-slate-500">
               <GitHubIcon /> {t("teams.hero.github")}
             </a>
           </div>
+          <TeamFlow />
         </section>
 
-        <section className="pb-20" aria-label={t("teams.figure.label")}>
-          <TeamContrastFigure />
-          <div className="mt-14 grid items-start gap-8 lg:grid-cols-[1.45fr_1fr]">
-            <MarkdownBlock title={example.title} code={example.file} />
-            <div>
-              <h3 className="text-base font-semibold text-white">{t("teams.manageTitle")}</h3>
-              <dl className="mt-3 divide-y divide-edge border-t border-edge">
-                {manage.map((id) => (
-                  <div key={id} className="py-3.5">
-                    <dt className="text-sm font-medium text-emerald-200">{t(`teams.manage.${id}.what`)}</dt>
-                    <dd className="mt-1 text-sm leading-relaxed text-slate-400">{t(`teams.manage.${id}.how`)}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          </div>
-          <dl className="mt-14 grid gap-x-10 divide-y divide-edge border-y border-edge md:grid-cols-2">
-            {steps.map((id) => (
-              <div key={id} className="py-5">
-                <dt className="text-base font-semibold text-white">{t(`teams.steps.${id}.title`)}</dt>
-                <dd className="mt-1.5 text-sm leading-relaxed text-slate-400">{t(`teams.steps.${id}.text`)}</dd>
-              </div>
+        <section data-toc={t("toc.teams.lineups")} className="pb-24 text-center" aria-labelledby="lineups">
+          <h2 id="lineups" className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">{t("teams.lineups.title")}</h2>
+          <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {lineups.map(({ id, members }) => (
+              <li key={id} className="rounded-2xl border border-edge bg-ink/85 px-4 pb-6 pt-5 transition hover:-translate-y-1 hover:border-jade-deep">
+                <Lineup members={members} />
+                <h3 className="mt-5 font-semibold text-white">{t(`teams.lineups.${id}.name`)}</h3>
+                <p className="mt-1 text-sm text-slate-400">{t(`teams.lineups.${id}.text`)}</p>
+              </li>
             ))}
-          </dl>
+          </ul>
         </section>
 
-        <section data-toc={t("toc.teams.workflow")} className="pb-20" aria-labelledby="workflow">
-          <h2 id="workflow" className="text-3xl font-semibold tracking-tight text-white">{t("teams.workflow.title")}</h2>
-          <p className="mt-3 max-w-2xl leading-relaxed text-slate-400">{t("teams.workflow.intro")}</p>
-          <dl className="mt-8 grid gap-x-10 divide-y divide-edge border-y border-edge md:grid-cols-2">
-            {workflow.map((id) => (
-              <div key={id} className="py-5">
-                <dt className="text-base font-semibold text-white">{t(`teams.workflow.items.${id}.title`)}</dt>
-                <dd className="mt-1.5 text-sm leading-relaxed text-slate-400">{t(`teams.workflow.items.${id}.text`)}</dd>
-              </div>
+        <section data-toc={t("toc.teams.why")} className="pb-24" aria-labelledby="why">
+          <h2 id="why" className="mx-auto max-w-3xl text-balance text-center text-3xl font-semibold tracking-tight text-white sm:text-4xl">{t("teams.why.title")}</h2>
+          <p className="mx-auto mt-4 max-w-2xl text-balance text-center text-lg text-slate-400">{t("teams.why.intro")}</p>
+          <ul className="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+            {features.map((id) => (
+              <li key={id} className="border-t-2 border-jade-deep/70 pt-4">
+                <h3 className="text-lg font-semibold text-white">{t(`teams.why.items.${id}.title`)}</h3>
+                <p className="mt-2 leading-relaxed text-slate-400">{t(`teams.why.items.${id}.text`)}</p>
+              </li>
             ))}
-          </dl>
+          </ul>
         </section>
 
-        <section data-toc={t("toc.teams.keeps")} className="pb-20" aria-labelledby="keeps">
-          <h2 id="keeps" className="text-3xl font-semibold tracking-tight text-white">{t("teams.table.title")}</h2>
-          <div className="mt-8 overflow-x-auto rounded-2xl border border-edge bg-ink/85">
-            <table className="w-full min-w-[36rem] text-left text-sm leading-relaxed">
-              <thead className="bg-slab text-white">
-                <tr>
-                  {(["item", "saved", "notes"] as const).map((column) => (
-                    <th key={column} scope="col" className="p-4 font-semibold">{t(`teams.table.${column}`)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-edge">
-                {rows.map(({ id, saved }) => (
-                  <tr key={id} className="align-top">
-                    <th scope="row" className="p-4 font-medium text-white">{t(`teams.table.rows.${id}.item`)}</th>
-                    <td className={`p-4 ${saved ? "text-jade" : "text-slate-400"}`}>{saved ? t("teams.table.yes") : t("teams.table.no")}</td>
-                    <td className="p-4 text-slate-400">{t(`teams.table.rows.${id}.note`)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section data-toc={t("toc.teams.memory")} className="mb-20 border-y border-edge py-12" aria-labelledby="memory-link">
-          <div className="grid items-center gap-10 lg:grid-cols-[1.2fr_1fr]">
-            <div>
-              <p className="font-mono text-sm uppercase tracking-widest text-jade">{t("teams.memoryLink.eyebrow")}</p>
-              <h2 id="memory-link" className="mt-2 text-2xl font-semibold tracking-tight text-white">{t("teams.memoryLink.title")}</h2>
-              <p className="mt-3 max-w-xl text-sm leading-relaxed text-slate-400">{t("teams.memoryLink.body")}</p>
-              <div className="mt-6 flex flex-wrap items-center gap-6 text-sm">
-                <a href={href("/shared-memory/")} className="font-medium text-jade underline decoration-jade/40 underline-offset-4 hover:text-emerald-300">{t("teams.memoryLink.link")} →</a>
-                <a href={docsUrl} rel="noopener" className="text-slate-300 underline underline-offset-4 hover:text-white">{t("teams.memoryLink.guide")}</a>
-              </div>
-            </div>
-            <dl className="divide-y divide-edge border-y border-edge font-mono text-xs">
-              {[
-                ["global.md", t("teams.memoryLink.global"), "4 KB"],
-                ["workspace.md", t("teams.memoryLink.workspace"), "4 KB"],
-                ["team.md", t("teams.memoryLink.team"), "4 KB"],
-              ].map(([file, scope, cap]) => (
-                <div key={file} className="flex items-center justify-between gap-4 py-3">
-                  <dt className={file === "team.md" ? "font-semibold text-jade" : "text-slate-200"}>{file}</dt>
-                  <dd className="flex items-center gap-4 text-slate-400">
-                    <span>{scope}</span>
-                    <span className="text-slate-500">{cap}</span>
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        </section>
-
-        <section data-toc={t("toc.teams.questions")} className="pb-20" aria-labelledby="questions">
-          <h2 id="questions" className="text-3xl font-semibold tracking-tight text-white">{t("teams.faq.title")}</h2>
-          <div className="mt-8 divide-y divide-edge rounded-2xl border border-edge bg-ink/85">
+        <section data-toc={t("toc.teams.questions")} className="mx-auto max-w-3xl pb-24" aria-labelledby="questions">
+          <h2 id="questions" className="text-center text-3xl font-semibold tracking-tight text-white sm:text-4xl">{t("teams.faq.title")}</h2>
+          <div className="mt-8 divide-y divide-edge border-y border-edge">
             {questions.map((id) => (
-              <article key={id} className="p-6">
-                <h3 className="text-lg font-medium text-white">{t(`teams.faq.items.${id}.q`)}</h3>
-                <p className="mt-2 leading-relaxed text-slate-400">{t(`teams.faq.items.${id}.a`)}</p>
-              </article>
+              <details key={id} className="group">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 text-left [&::-webkit-details-marker]:hidden">
+                  <h3 className="font-medium text-white">{t(`teams.faq.items.${id}.q`)}</h3>
+                  <span aria-hidden="true" className="text-xl text-jade transition group-open:rotate-45">+</span>
+                </summary>
+                <p className="pb-5 leading-relaxed text-slate-400">{t(`teams.faq.items.${id}.a`)}</p>
+              </details>
             ))}
           </div>
           <script
@@ -189,6 +105,17 @@ export default function Teams() {
               }),
             }}
           />
+        </section>
+
+        <section data-toc={t("toc.teams.yours")} className="mb-20 border-t border-edge pt-16 text-center" aria-labelledby="yours">
+          <h2 id="yours" className="text-balance text-3xl font-semibold tracking-tight text-white sm:text-4xl">{t("teams.yours.title")}</h2>
+          <p className="mx-auto mt-4 max-w-xl text-balance text-lg text-slate-400">{t("teams.yours.text")}</p>
+          <CliRow swap />
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-4 text-sm">
+            <CreateButton />
+            <a href={docsUrl} rel="noopener" className="text-slate-300 underline underline-offset-4 hover:text-white">{t("teams.yours.guide")}</a>
+            <a href={href("/shared-memory/")} className="text-slate-300 underline underline-offset-4 hover:text-white">{t("teams.yours.memory")}</a>
+          </div>
         </section>
       </main>
       <Footer />

@@ -159,7 +159,7 @@ fn large_image(provider: ProviderId, svg: &[u8]) -> Option<egui::ColorImage> {
     let mut image = render_svg(svg, 80 * LARGE)?;
     // Its SVG is black; the symbol is white, like the PNG.
     if provider == ProviderId::Grok {
-        for pixel in &mut image.pixels {
+        for pixel in image.pixels_mut() {
             *pixel = egui::Color32::from_white_alpha(pixel.a());
         }
     }
@@ -257,7 +257,7 @@ fn outlined(symbol: &egui::ColorImage, fill: egui::Color32, scale: usize) -> egu
         next.extend((y + 1 < h).then(|| at + w));
     }
     let mut image = egui::ColorImage::filled([w, h], egui::Color32::TRANSPARENT);
-    for (at, pixel) in image.pixels.iter_mut().enumerate() {
+    for (at, pixel) in image.pixels_mut().iter_mut().enumerate() {
         *pixel = fill.gamma_multiply(if outside[at] { cover[at] } else { 1.0 });
     }
     for y in 0..symbol.height() {
@@ -348,24 +348,24 @@ mod symbol_tests {
             ProviderId::Local,
         ] {
             let tex = super::company_symbol_mono(&ctx, p).expect("mono symbol");
-            assert_eq!(tex.size(), [80, 80]);
+            assert_eq!(tex.resolution(), [80, 80]);
             let again = super::company_symbol_mono(&ctx, p).expect("cached mono symbol");
             assert_eq!(tex.id(), again.id(), "mono symbol is cached");
             let (_, name, png) = super::company_source(p);
             let image = super::monochrome_image(name, png).expect("mono image");
             assert!(
-                image.pixels.iter().all(|p| {
+                image.pixels().iter().all(|p| {
                     let [r, g, b, _] = p.to_array();
                     r == g && g == b
                 }),
                 "{p:?} mask is not single-tone"
             );
             assert!(
-                image.pixels.iter().any(|p| p.a() > 0),
+                image.pixels().iter().any(|p| p.a() > 0),
                 "{p:?} mask is empty"
             );
             assert!(
-                image.pixels.iter().any(|p| p.a() == 0),
+                image.pixels().iter().any(|p| p.a() == 0),
                 "{p:?} mask has no transparent background"
             );
         }
@@ -386,7 +386,7 @@ mod symbol_tests {
         }
         for fill in [Color32::BLACK, Color32::WHITE] {
             let image = super::outlined(&symbol, fill, 1);
-            assert_eq!(image.size, [90, 90]);
+            assert_eq!(image.resolution(), [90, 90]);
             assert_eq!(image[(10, 45)], Color32::RED);
             assert_eq!(image[(27, 20)], fill, "beside the column");
             assert_eq!(image[(60, 20)], Color32::TRANSPARENT, "the open corner");
@@ -398,12 +398,12 @@ mod symbol_tests {
     fn a_large_symbol_looks_like_the_normal_one() {
         let mean = |image: &egui::ColorImage| {
             let mut sum = [0.0_f32; 4];
-            for pixel in &image.pixels {
+            for pixel in image.pixels() {
                 for (total, part) in sum.iter_mut().zip(pixel.to_array()) {
                     *total += f32::from(part);
                 }
             }
-            sum.map(|total| total / image.pixels.len() as f32)
+            sum.map(|total| total / image.pixels().len() as f32)
         };
         let svg = |name: &str| {
             let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
@@ -448,7 +448,7 @@ mod symbol_tests {
                 (super::cli_symbol, 90),
             ] {
                 let tex: egui::TextureHandle = load(&ctx, p).expect("symbol");
-                assert_eq!(tex.size(), [side, side]);
+                assert_eq!(tex.resolution(), [side, side]);
                 let again = load(&ctx, p).expect("cached second call");
                 assert_eq!(tex.id(), again.id(), "cached, not reloaded");
                 ids.insert(tex.id());

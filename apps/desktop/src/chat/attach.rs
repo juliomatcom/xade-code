@@ -35,7 +35,7 @@ pub fn save_pasted_image(image: &egui::ColorImage) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| (t.attach_save_failed)(&e.to_string()))?;
     prune(&dir);
     let rgba: Vec<u8> = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|c| c.to_srgba_unmultiplied())
         .collect();
@@ -54,8 +54,8 @@ pub fn save_pasted_image(image: &egui::ColorImage) -> Result<PathBuf, String> {
         )
         .write_image(
             &rgba,
-            image.size[0] as u32,
-            image.size[1] as u32,
+            image.resolution()[0] as u32,
+            image.resolution()[1] as u32,
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|e| e.to_string())?;
@@ -100,11 +100,7 @@ mod tests {
     #[test]
     fn a_pasted_image_is_saved_as_a_readable_png() {
         let pixels = vec![egui::Color32::from_rgb(255, 0, 0); 4 * 3];
-        let image = egui::ColorImage {
-            size: [4, 3],
-            source_size: egui::vec2(4.0, 3.0),
-            pixels,
-        };
+        let image = egui::ColorImage::new([4, 3], pixels);
         let path = save_pasted_image(&image).unwrap();
         assert!(path.extension().is_some_and(|e| e == "png"));
         let back = eframe::icon_data::from_png_bytes(&std::fs::read(&path).unwrap()).unwrap();

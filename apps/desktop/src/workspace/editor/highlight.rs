@@ -565,6 +565,7 @@ fn line_layout_job(
             };
             job.sections.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(pos)..ByteIndex(end),
                 format: TextFormat {
                     font_id: font.clone(),
@@ -580,6 +581,7 @@ fn line_layout_job(
     if pos < limit {
         job.sections.push(LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(pos)..ByteIndex(limit),
             format: TextFormat::simple(font.clone(), fallback),
         });

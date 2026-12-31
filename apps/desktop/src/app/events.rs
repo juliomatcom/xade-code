@@ -430,21 +430,30 @@ impl App {
                     }
                 }
             }
-            (_, AppEventKind::Git { dir, state }) => {
-                if let GitState::Repo { head_oid, .. } = &state {
-                    for vm in self.editors.map.values_mut() {
-                        vm.marks.head_seen(&dir, head_oid.as_deref());
+            (_, AppEventKind::Git { dir, state, scan }) => {
+                // A timed-out read says nothing: the folder keeps the status it had, or none.
+                if state != GitState::TimedOut {
+                    if let GitState::Repo { head_oid, .. } = &state {
+                        for vm in self.editors.map.values_mut() {
+                            vm.marks.head_seen(&dir, head_oid.as_deref());
+                        }
+                    }
+                    let not_a_repo = state == GitState::NotARepo;
+                    if self.git.get(&dir) != Some(&state) {
+                        self.git.insert(dir.clone(), state);
+                        self.rebuild_git_changed();
+                    }
+                    if not_a_repo {
+                        self.check_repo_gone(&dir);
                     }
                 }
-                let not_a_repo = state == GitState::NotARepo;
-                self.git.insert(dir.clone(), state);
-                self.rebuild_git_changed();
-                if not_a_repo {
-                    self.check_repo_gone(&dir);
-                }
-                self.git_inflight.remove(&dir);
-                if self.git_stale.remove(&dir) {
-                    self.refresh_git(dir);
+                // A scan's read must not end a `refresh_git` or a queued one still to answer.
+                if !scan {
+                    self.git_round.remove(&dir);
+                    self.git_inflight.remove(&dir);
+                    if self.git_stale.remove(&dir) {
+                        self.refresh_git(dir);
+                    }
                 }
             }
             (Some(id), AppEventKind::Error(msg)) if self.restoring.remove(&Saved::Session(id)) => {

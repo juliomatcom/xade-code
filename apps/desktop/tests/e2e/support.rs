@@ -170,6 +170,7 @@ impl Xade {
             None,
             false,
             egui::Theme::Dark,
+            1.0,
         )
     }
 
@@ -190,6 +191,7 @@ impl Xade {
             None,
             true,
             egui::Theme::Dark,
+            1.0,
         )
     }
 
@@ -213,6 +215,53 @@ impl Xade {
             None,
             true,
             theme,
+            1.0,
+        )
+    }
+
+    /// Like `start_prepared_rendered_with_settings`, at a HiDPI `pixels_per_point` scale.
+    pub fn start_prepared_rendered_at_scale(
+        files: &[(&str, &str)],
+        size: impl Into<Vec2>,
+        theme: egui::Theme,
+        settings: &str,
+        pixels_per_point: f32,
+    ) -> Self {
+        Self::build_prepared(
+            None,
+            files,
+            size,
+            &[],
+            None,
+            Some(settings),
+            None,
+            None,
+            true,
+            theme,
+            pixels_per_point,
+        )
+    }
+
+    /// Like `start_prepared_rendered_with_settings`, with imported session history.
+    pub fn start_prepared_rendered_with_history(
+        files: &[(&str, &str)],
+        size: impl Into<Vec2>,
+        history: &[(&str, &[(Role, &str)])],
+        theme: egui::Theme,
+        settings: &str,
+    ) -> Self {
+        Self::build_prepared(
+            None,
+            files,
+            size,
+            history,
+            None,
+            Some(settings),
+            None,
+            None,
+            true,
+            theme,
+            1.0,
         )
     }
 
@@ -305,6 +354,7 @@ impl Xade {
             voice,
             false,
             egui::Theme::Dark,
+            1.0,
         )
     }
 
@@ -320,6 +370,7 @@ impl Xade {
         voice: Option<xade::voice::VoiceFakes>,
         render: bool,
         theme: egui::Theme,
+        pixels_per_point: f32,
     ) -> Self {
         isolate();
         // Under the target dir, not the system temp dir: imports skip temp dirs.
@@ -368,6 +419,7 @@ impl Xade {
         let builder = Harness::builder()
             .with_size(size)
             .with_theme(theme)
+            .with_pixels_per_point(pixels_per_point)
             // Background tasks (git, tree, running polls) wake the UI via `Bridge::send`, so a
             // transition can take more than kittest's default 4 frames to settle.
             .with_max_steps(16)
