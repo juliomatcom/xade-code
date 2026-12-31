@@ -861,6 +861,9 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         );
         crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
         title_x += 14.0;
+    } else if app.finishes.is_unseen(kind) {
+        crate::ui::paint_finished_bell(&painter, egui::pos2(inner_left + 4.5, line1_y));
+        title_x += 16.0;
     }
 
     let renaming = app

@@ -278,6 +278,19 @@ fn local_ai_disabled_tools_default_when_absent_or_null_and_can_be_emptied() {
 }
 
 #[test]
+fn finish_sound_defaults_to_the_bell_and_names_a_sound() {
+    assert_eq!(Config::default().finish_sound, FinishSound::Bell);
+    for sound in FinishSound::ALL {
+        let text = format!(r#"{{"finish_sound":"{}"}}"#, sound.key());
+        assert_eq!(Config::parse(&text).unwrap().finish_sound, sound);
+    }
+    for bad in ["true", "null", "\"loud\""] {
+        let error = Config::parse(&format!(r#"{{"finish_sound":{bad}}}"#)).unwrap_err();
+        assert!(error.to_string().contains("finish_sound"), "{error}");
+    }
+}
+
+#[test]
 fn restore_windows_defaults_to_true_and_must_be_a_bool() {
     assert!(Config::default().restore_windows);
     assert!(
@@ -1126,6 +1139,7 @@ fn changed_config() -> Config {
         team_send_while_running: SendMode::Steer,
         send_on_enter: false,
         show_fps: true,
+        finish_sound: FinishSound::Marimba,
         show_whitespace: false,
         word_wrap: false,
         insert_spaces: false,

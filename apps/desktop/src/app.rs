@@ -10,6 +10,7 @@ mod changes_review;
 mod database;
 mod events;
 mod files;
+mod finish;
 mod frame;
 mod git;
 pub(crate) mod local_check;
@@ -469,6 +470,10 @@ pub struct App {
     pub(crate) computer: Computer,
     /// Voice input: the microphone, the transcription queue and the speech engine.
     pub(crate) voice: voice::VoiceApp,
+    /// Plays the app's sounds; none in tests.
+    pub(crate) sound: Option<crate::sound::Play>,
+    /// The chats at work, and those that finished unseen.
+    pub(crate) finishes: finish::Finishes,
 }
 
 /// The workspace root of a session, falling back to its folder while the workspace list is empty.
@@ -994,6 +999,8 @@ impl App {
                 config_path.with_file_name("rewind"),
             )),
             computer: Computer::new(config_path.parent().unwrap_or(Path::new("."))),
+            sound: None,
+            finishes: Default::default(),
             voice: voice::VoiceApp::new(
                 &cc.egui_ctx,
                 config_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -1215,6 +1222,8 @@ impl App {
                 db.with_file_name("rewind"),
             )),
             computer: Computer::new(db.parent().unwrap_or(Path::new("."))),
+            sound: None,
+            finishes: Default::default(),
             voice: voice::VoiceApp::new(ctx, db.parent().unwrap_or(Path::new(".")).to_path_buf()),
         }
     }

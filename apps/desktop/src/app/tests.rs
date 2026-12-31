@@ -7,6 +7,7 @@ use super::*;
 mod ai_settings;
 mod auto_check;
 mod files;
+mod finish;
 mod providers;
 mod repos;
 mod sessions;

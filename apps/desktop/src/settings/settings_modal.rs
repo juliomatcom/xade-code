@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::settings::config::Config;
 use crate::settings::keymap::{self, Group, Show, Title};
 use crate::settings::theme::{self, Mode};
+use crate::sound::FinishSound;
 use crate::ui::{controls, icons};
 
 mod draft;
@@ -45,6 +46,7 @@ pub enum Act {
     OpenAiSettings,
     /// A prompt file as typed (relative to the data folder unless absolute).
     OpenFile(String),
+    PlaySound(FinishSound),
 }
 
 /// An open Settings window.
@@ -202,6 +204,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             } else if !state.voice_shown {
                 state.leave_voice(app);
             }
+            app.settings_modal = Some(state);
+        }
+        Act::PlaySound(sound) => {
+            app.play_sound(sound);
             app.settings_modal = Some(state);
         }
         Act::Cancel => state.leave_voice(app),

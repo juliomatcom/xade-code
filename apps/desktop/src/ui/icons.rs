@@ -10,6 +10,7 @@ pub const HOME: &str = "\u{10E466}"; // stack
 pub const DATABASE: &str = "\u{10E1DE}"; // database
 pub const USAGE: &str = "\u{10E152}"; // chart-bar-horizontal, stood up by subset-icons.py
 pub const WORKSPACE: &str = "\u{10E560}"; // desktop
+pub const BELL: &str = "\u{10E0CE}"; // bell
 pub const STOP: &str = "\u{10E46C}"; // stop
 pub const PLAY: &str = "\u{10E3D0}"; // play
 pub const PAUSE: &str = "\u{10E39E}"; // pause
@@ -265,6 +266,7 @@ mod tests {
     #[test]
     fn glyphs_exist() {
         let all = [
+            BELL,
             PLUS,
             NEW_SESSION,
             REWIND,

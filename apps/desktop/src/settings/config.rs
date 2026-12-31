@@ -14,6 +14,7 @@ use xade_local::DEFAULT_DISABLED_TOOLS;
 use crate::i18n::Locale;
 use crate::settings::keymap::{self, Keymap};
 use crate::settings::theme::{Mode, Palette, BACKGROUND_KEY, CONTAINERS_KEY, EFFECT_KEY, GLOW_KEY};
+use crate::sound::FinishSound;
 use crate::voice::models::DEFAULT_MODEL_ID;
 
 mod file;
@@ -125,6 +126,8 @@ pub struct Config {
     pub send_on_enter: bool,
     /// Whether the status bar shows the frame rate.
     pub show_fps: bool,
+    /// What plays when an agent finishes in a chat the user is not looking at.
+    pub finish_sound: FinishSound,
     /// Whether file windows mark every space and tab (`theme.whitespace` colors them).
     pub show_whitespace: bool,
     /// Whether file windows wrap long lines instead of scrolling sideways.
@@ -242,6 +245,7 @@ impl Default for Config {
             send_while_running: SendMode::default(),
             send_on_enter: true,
             show_fps: false,
+            finish_sound: FinishSound::default(),
             show_whitespace: true,
             word_wrap: true,
             insert_spaces: true,
@@ -388,6 +392,15 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.input_break_all = *b,
             Some(_) => return Err("input_break_all must be true or false".into()),
+        }
+        match obj.get("finish_sound") {
+            None => {}
+            Some(v) => {
+                cfg.finish_sound = FinishSound::ALL
+                    .into_iter()
+                    .find(|s| v.as_str() == Some(s.key()))
+                    .ok_or("finish_sound must be \"off\", \"bell\", \"chime\" or \"marimba\"")?;
+            }
         }
         match obj.get("restore_windows") {
             None => {}

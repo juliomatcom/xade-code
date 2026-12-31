@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::i18n::Locale;
 use crate::settings::config::{self, SendMode};
 use crate::settings::theme::{self, Mode};
+use crate::sound::FinishSound;
 use crate::ui::{controls, icons};
 
 /// The shell shown as the placeholder when the system's cannot be told.
@@ -410,6 +411,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::ShowFps => {
                 controls::checkbox(ui, &mut draft.cfg.show_fps, t.sm_enabled);
             }
+            Setting::FinishSound => {
+                finish_sound_control(ui, &mut draft.cfg.finish_sound, act);
+            }
             Setting::SendOnEnter => {
                 controls::checkbox(ui, &mut draft.cfg.send_on_enter, t.sm_enabled);
             }
@@ -532,6 +536,32 @@ fn send_mode_toggle(ui: &mut egui::Ui, value: &mut SendMode, t: &crate::i18n::se
         if controls::toggle(ui, *value == mode, label).clicked() {
             *value = mode;
         }
+    }
+}
+
+/// The list of finish sounds and the bell that plays the chosen one; choosing one plays it too.
+fn finish_sound_control(ui: &mut egui::Ui, value: &mut FinishSound, act: &mut Act) {
+    let t = &crate::i18n::t().settings;
+    let before = *value;
+    egui::ComboBox::from_id_salt("sm_finish_sound")
+        .selected_text(value.label())
+        .show_ui(ui, |ui| {
+            for sound in FinishSound::ALL {
+                ui.selectable_value(value, sound, sound.label());
+            }
+        });
+    let bell = ui
+        .add_enabled(*value != FinishSound::Off, egui::Button::new(icons::BELL))
+        .on_hover_text(t.sm_finish_sound_play);
+    bell.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            *value != FinishSound::Off,
+            t.sm_finish_sound_play,
+        )
+    });
+    if bell.clicked() || *value != before {
+        *act = Act::PlaySound(*value);
     }
 }
 

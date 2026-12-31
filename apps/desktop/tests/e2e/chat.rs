@@ -1043,3 +1043,39 @@ fn a_selected_address_can_be_opened() {
         Some("https://example.org/a")
     );
 }
+
+/// A session that finishes while another one is on screen plays the finish sound once; the one
+/// the user is in finishes in silence.
+#[test]
+fn a_session_that_finishes_behind_another_plays_the_finish_sound() {
+    use crate::fake_provider::RICH_PROMPT;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(RICH_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply to start", |ui| {
+        ui.query_all_by_label("Here:").next().is_some()
+    });
+    x.send(Modifiers::COMMAND, Key::T);
+    x.write("hello there");
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.wait_for("the reply in the new session", |ui| {
+        ui.query_by_label("Echo with rich output note: hello there")
+            .is_some()
+    });
+    let quiet = std::time::Instant::now();
+    x.wait_until("the finish sound's wait to pass", |_| {
+        quiet.elapsed() > std::time::Duration::from_millis(1500)
+    });
+    assert!(x.played.lock().unwrap().is_empty(), "it is on screen");
+
+    let played = x.played.clone();
+    x.wait_until("the finish sound", |x| {
+        x.advance();
+        !played.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        *x.played.lock().unwrap(),
+        [xade::sound::FinishSound::Bell],
+        "one sound"
+    );
+}

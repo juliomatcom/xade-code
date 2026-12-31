@@ -626,6 +626,7 @@ impl App {
                     }
                     // A rewind closes the runtime's actor; the window stays.
                     if self.rewinding.contains(&id) {
+                        self.finishes.forget_work(WindowKind::Session(id));
                         return;
                     }
                     // An unattended scheduled run closing has no window to drop.
@@ -636,6 +637,7 @@ impl App {
                     }
                     return self.drop_session(id);
                 }
+                let chat = self.chat_of(id);
                 if let Some(vm) = self.sessions.get_mut(&id) {
                     if status != SessionStatus::NeedsApproval {
                         vm.pending_permission = None;
@@ -665,6 +667,10 @@ impl App {
                     }
                     if matches!(&status, SessionStatus::Error(_)) {
                         vm.turn_clean = Some(false);
+                    }
+                    // Opening a session only goes through `Starting`: that is no work.
+                    if status == SessionStatus::Streaming {
+                        self.finishes.started(chat);
                     }
                     if status == SessionStatus::Streaming && !was_busy {
                         vm.local_check_error = None;
@@ -1545,6 +1551,11 @@ impl App {
                     .find(|m| m.role == Role::Assistant)
                     .is_some_and(crate::chat::conversation::is_diff_review);
                 vm.turn_clean = Some(!is_error && !interrupted && !throwaway && !review);
+                let chat = vm
+                    .session
+                    .multi_session_id
+                    .map_or(WindowKind::Session(vm.session.id), WindowKind::MultiSession);
+                self.finishes.turn_ended(chat, interrupted);
                 vm.pending_turn_start = false;
                 vm.clear_prints();
                 // The turn may have redrawn a picture the chat shows.
