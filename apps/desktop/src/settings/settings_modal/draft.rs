@@ -21,6 +21,7 @@ fn is_text(s: Setting) -> bool {
             | Setting::RestoreWindows
             | Setting::ShowFps
             | Setting::FinishSound
+            | Setting::AttentionSound
             | Setting::ThemeMode
             | Setting::Animations3d
             | Setting::FontSize
@@ -281,6 +282,7 @@ impl Draft {
             Setting::RestoreWindows => a.restore_windows == b.restore_windows,
             Setting::ShowFps => a.show_fps == b.show_fps,
             Setting::FinishSound => a.finish_sound == b.finish_sound,
+            Setting::AttentionSound => a.attention_sound == b.attention_sound,
             Setting::ThemeMode => a.theme_mode == b.theme_mode,
             Setting::Animations3d => a.animations_3d == b.animations_3d,
             Setting::FontSize => a.font_size == b.font_size,
@@ -308,7 +310,8 @@ impl Draft {
             Setting::Language => a.language = b.language,
             Setting::RestoreWindows => a.restore_windows = b.restore_windows,
             Setting::ShowFps => a.show_fps = b.show_fps,
-            Setting::FinishSound => a.finish_sound = b.finish_sound,
+            Setting::FinishSound => a.finish_sound = b.finish_sound.clone(),
+            Setting::AttentionSound => a.attention_sound = b.attention_sound.clone(),
             Setting::ThemeMode => a.theme_mode = b.theme_mode,
             Setting::Animations3d => a.animations_3d = b.animations_3d,
             Setting::FontSize => a.font_size = b.font_size,

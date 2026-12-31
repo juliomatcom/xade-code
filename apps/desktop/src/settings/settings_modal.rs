@@ -2,6 +2,7 @@
 //! or cancels, a search over all of them, and a rail of categories.
 
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use egui::class::HasClasses as _;
 use egui::RichText;
@@ -10,7 +11,7 @@ use crate::app::App;
 use crate::settings::config::Config;
 use crate::settings::keymap::{self, Group, Show, Title};
 use crate::settings::theme::{self, Mode};
-use crate::sound::FinishSound;
+use crate::sound::Sound;
 use crate::ui::{controls, icons};
 
 mod draft;
@@ -46,7 +47,7 @@ pub enum Act {
     OpenAiSettings,
     /// A prompt file as typed (relative to the data folder unless absolute).
     OpenFile(String),
-    PlaySound(FinishSound),
+    PlaySound(Sound),
 }
 
 /// An open Settings window.
@@ -65,6 +66,8 @@ pub struct State {
     shortcuts: Vec<ShortcutRow>,
     /// The shell terminals start when `terminal_shell` is blank, looked up once on opening.
     default_shell: String,
+    /// The sounds of this computer, once the search that began on opening is over.
+    system_sounds: Arc<OnceLock<Vec<String>>>,
     focus_search: bool,
     /// Cmd+S while the window is open.
     save_requested: bool,
@@ -105,12 +108,18 @@ impl State {
             new_tool: String::new(),
             shortcuts,
             default_shell: crate::workspace::terminal::pty::resolved_shell(None),
+            system_sounds: Arc::default(),
             focus_search: true,
             save_requested: false,
             save_error: None,
             voice_shown: false,
             voice_prepared: false,
         }
+    }
+
+    /// Where the search for the sounds of this computer puts them.
+    pub(crate) fn system_sounds(&self) -> Arc<OnceLock<Vec<String>>> {
+        self.system_sounds.clone()
     }
 
     /// Whether the Voice setup is on screen, so a microphone test may run.
@@ -207,7 +216,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             app.settings_modal = Some(state);
         }
         Act::PlaySound(sound) => {
-            app.play_sound(sound);
+            app.play_sound(&sound);
             app.settings_modal = Some(state);
         }
         Act::Cancel => state.leave_voice(app),

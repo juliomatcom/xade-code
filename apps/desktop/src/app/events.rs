@@ -626,7 +626,7 @@ impl App {
                     }
                     // A rewind closes the runtime's actor; the window stays.
                     if self.rewinding.contains(&id) {
-                        self.finishes.forget_work(WindowKind::Session(id));
+                        self.notices.forget_work(WindowKind::Session(id));
                         return;
                     }
                     // An unattended scheduled run closing has no window to drop.
@@ -670,7 +670,7 @@ impl App {
                     }
                     // Opening a session only goes through `Starting`: that is no work.
                     if status == SessionStatus::Streaming {
-                        self.finishes.started(chat);
+                        self.notices.started(chat);
                     }
                     if status == SessionStatus::Streaming && !was_busy {
                         vm.local_check_error = None;
@@ -1555,7 +1555,7 @@ impl App {
                     .session
                     .multi_session_id
                     .map_or(WindowKind::Session(vm.session.id), WindowKind::MultiSession);
-                self.finishes.turn_ended(chat, interrupted);
+                self.notices.turn_ended(chat, interrupted);
                 vm.pending_turn_start = false;
                 vm.clear_prints();
                 // The turn may have redrawn a picture the chat shows.

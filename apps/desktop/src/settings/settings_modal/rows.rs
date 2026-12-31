@@ -10,7 +10,7 @@ use crate::app::App;
 use crate::i18n::Locale;
 use crate::settings::config::{self, SendMode};
 use crate::settings::theme::{self, Mode};
-use crate::sound::FinishSound;
+use crate::sound::Sound;
 use crate::ui::{controls, icons};
 
 /// The shell shown as the placeholder when the system's cannot be told.
@@ -379,6 +379,7 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
         defaults,
         new_tool,
         default_shell,
+        system_sounds,
         ..
     } = state;
     let key = s.key();
@@ -411,8 +412,14 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::ShowFps => {
                 controls::checkbox(ui, &mut draft.cfg.show_fps, t.sm_enabled);
             }
-            Setting::FinishSound => {
-                finish_sound_control(ui, &mut draft.cfg.finish_sound, act);
+            Setting::FinishSound | Setting::AttentionSound => {
+                let value = if s == Setting::FinishSound {
+                    &mut draft.cfg.finish_sound
+                } else {
+                    &mut draft.cfg.attention_sound
+                };
+                let system = system_sounds.get().map_or(&[][..], Vec::as_slice);
+                sound_control(ui, key, value, system, act);
             }
             Setting::SendOnEnter => {
                 controls::checkbox(ui, &mut draft.cfg.send_on_enter, t.sm_enabled);
@@ -539,29 +546,39 @@ fn send_mode_toggle(ui: &mut egui::Ui, value: &mut SendMode, t: &crate::i18n::se
     }
 }
 
-/// The list of finish sounds and the bell that plays the chosen one; choosing one plays it too.
-fn finish_sound_control(ui: &mut egui::Ui, value: &mut FinishSound, act: &mut Act) {
+/// The list of sounds, the app's own and those of this computer (`system`), and the bell that
+/// plays the chosen one; choosing one plays it too.
+fn sound_control(
+    ui: &mut egui::Ui,
+    key: &str,
+    value: &mut Sound,
+    system: &[String],
+    act: &mut Act,
+) {
     let t = &crate::i18n::t().settings;
-    let before = *value;
-    egui::ComboBox::from_id_salt("sm_finish_sound")
-        .selected_text(value.label())
+    let before = value.clone();
+    egui::ComboBox::from_id_salt(("sm_sound", key))
+        .selected_text(value.label().to_string())
         .show_ui(ui, |ui| {
-            for sound in FinishSound::ALL {
-                ui.selectable_value(value, sound, sound.label());
+            for sound in Sound::BUILT_IN {
+                let label = sound.label().to_string();
+                ui.selectable_value(value, sound, label);
+            }
+            if !system.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(t.sm_sound_system).small().weak());
+                for name in system {
+                    ui.selectable_value(value, Sound::System(name.clone()), name);
+                }
             }
         });
+    let audible = *value != Sound::Off;
     let bell = ui
-        .add_enabled(*value != FinishSound::Off, egui::Button::new(icons::BELL))
-        .on_hover_text(t.sm_finish_sound_play);
-    bell.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            *value != FinishSound::Off,
-            t.sm_finish_sound_play,
-        )
-    });
+        .add_enabled(audible, egui::Button::new(icons::BELL))
+        .on_hover_text(t.sm_sound_play);
+    bell.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, audible, t.sm_sound_play));
     if bell.clicked() || *value != before {
-        *act = Act::PlaySound(*value);
+        *act = Act::PlaySound(value.clone());
     }
 }
 

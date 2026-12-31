@@ -5,6 +5,7 @@ use xade_core::{ProviderId, SessionStatus};
 
 use super::layout::{PaneId, SplitDir};
 use super::WindowKind;
+use crate::app::notices::Notice;
 use crate::settings::keymap::{self, Action};
 use crate::settings::theme;
 use crate::ui::controls;
@@ -22,7 +23,7 @@ const PAD: f32 = 8.0;
 const CLOSE: f32 = 16.0;
 const ICON: f32 = 12.0;
 const SPINNER_GAP: f32 = 4.0;
-/// The finished bell and the gap after it.
+/// The bell of a notice and the gap after it.
 const BELL_WIDTH: f32 = 18.0;
 
 /// What a tab shows before its title.
@@ -55,8 +56,8 @@ pub struct TabInfo {
     pub kind: WindowKind,
     pub title: String,
     pub icon: TabIcon,
-    /// Its agent finished while the user was elsewhere: a bell stands before the icon.
-    pub finished: bool,
+    /// Why its chat wants the user: a bell stands before the icon.
+    pub notice: Option<Notice>,
     /// Tooltip and accessible label of the tab's close button.
     pub close_tip: &'static str,
 }
@@ -149,7 +150,11 @@ fn natural_width(ui: &egui::Ui, tab: &TabInfo) -> f32 {
     let galley = ui
         .painter()
         .layout_no_wrap(tab.title.clone(), font, Color32::PLACEHOLDER);
-    let bell = if tab.finished { BELL_WIDTH } else { 0.0 };
+    let bell = if tab.notice.is_some() {
+        BELL_WIDTH
+    } else {
+        0.0
+    };
     PAD + bell + leading_width(ui.ctx(), &tab.icon) + galley.size().x + 6.0 + CLOSE + 4.0
 }
 
@@ -323,6 +328,10 @@ fn tab_ui(
     // Dragging a tab never moves the window (Sense::drag), and middle click closes it.
     let resp = ui.interact(rect, base.with(("tab", tab.kind)), Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, &tab.title));
+    if let Some(notice) = tab.notice {
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |node| node.set_description(notice.label()));
+    }
     let hovered = ui.rect_contains_pointer(rect);
     tab_menu(&resp, state, tab, index, out);
     let needs_approval = matches!(
@@ -352,8 +361,9 @@ fn tab_ui(
     }
     let center_y = pill.center().y;
     let mut x = pill.left() + PAD;
-    if tab.finished {
-        crate::ui::paint_finished_bell(ui.painter(), pos2(x + BELL_WIDTH / 2.0 - 3.0, center_y));
+    if let Some(notice) = tab.notice {
+        let center = pos2(x + BELL_WIDTH / 2.0 - 3.0, center_y);
+        crate::ui::paint_notice_bell(ui.painter(), center, notice);
         x += BELL_WIDTH;
     }
     let icon_w = paint_icon(ui, &tab.icon, pos2(x, center_y), active);

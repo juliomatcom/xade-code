@@ -380,7 +380,7 @@ fn tab_infos(app: &App, tabs: &[WindowKind]) -> Vec<TabInfo> {
                 title,
                 icon,
                 close_tip,
-                finished: app.finishes.is_unseen(kind),
+                notice: app.notice(kind),
             }
         })
         .collect()

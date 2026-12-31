@@ -1,5 +1,8 @@
-//! The short sounds the app makes: each is a few decaying tones worked out when it plays, so
-//! there are no audio files, sent to the default output on a thread of its own.
+//! The short sounds the app makes. Its own are a few decaying tones worked out when they play,
+//! so they need no audio files; the system's are read from its sound folders ([`files`]). Both
+//! go to the default output on a thread of their own.
+
+pub mod files;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -8,56 +11,94 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 
-/// What plays when an agent finishes (`finish_sound` in settings.json).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FinishSound {
+/// What plays when a chat wants the user (`finish_sound` and `attention_sound` in settings.json).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sound {
     Off,
-    #[default]
     Bell,
     Chime,
     Marimba,
+    Fanfare,
+    Doorbell,
+    Knock,
+    /// A sound of the system or the user's own, by its file name without the extension.
+    System(String),
 }
 
-impl FinishSound {
-    pub const ALL: [FinishSound; 4] = [
-        FinishSound::Off,
-        FinishSound::Bell,
-        FinishSound::Chime,
-        FinishSound::Marimba,
+/// What a settings.json value of a system sound starts with.
+const SYSTEM: &str = "system:";
+
+impl Sound {
+    pub const BUILT_IN: [Sound; 7] = [
+        Sound::Off,
+        Sound::Bell,
+        Sound::Chime,
+        Sound::Marimba,
+        Sound::Fanfare,
+        Sound::Doorbell,
+        Sound::Knock,
     ];
 
-    /// The `finish_sound` value in settings.json.
-    pub fn key(self) -> &'static str {
+    /// The value in settings.json.
+    pub fn key(&self) -> String {
         match self {
-            FinishSound::Off => "off",
-            FinishSound::Bell => "bell",
-            FinishSound::Chime => "chime",
-            FinishSound::Marimba => "marimba",
+            Sound::Off => "off",
+            Sound::Bell => "bell",
+            Sound::Chime => "chime",
+            Sound::Marimba => "marimba",
+            Sound::Fanfare => "fanfare",
+            Sound::Doorbell => "doorbell",
+            Sound::Knock => "knock",
+            Sound::System(name) => return format!("{SYSTEM}{name}"),
+        }
+        .to_string()
+    }
+
+    /// The sound a settings.json value names. A system sound this machine lacks is still one:
+    /// the settings may come from another machine.
+    pub fn from_key(key: &str) -> Option<Sound> {
+        match key.strip_prefix(SYSTEM) {
+            Some(name) => files::is_name(name).then(|| Sound::System(name.to_string())),
+            None => Sound::BUILT_IN.into_iter().find(|s| s.key() == key),
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         let t = &crate::i18n::t().settings;
         match self {
-            FinishSound::Off => t.sm_sound_off,
-            FinishSound::Bell => t.sm_sound_bell,
-            FinishSound::Chime => t.sm_sound_chime,
-            FinishSound::Marimba => t.sm_sound_marimba,
+            Sound::Off => t.sm_sound_off,
+            Sound::Bell => t.sm_sound_bell,
+            Sound::Chime => t.sm_sound_chime,
+            Sound::Marimba => t.sm_sound_marimba,
+            Sound::Fanfare => t.sm_sound_fanfare,
+            Sound::Doorbell => t.sm_sound_doorbell,
+            Sound::Knock => t.sm_sound_knock,
+            Sound::System(name) => name,
         }
     }
 
-    fn tones(self) -> &'static [Tone] {
-        match self {
-            FinishSound::Off => &[],
-            FinishSound::Bell => &BELL,
-            FinishSound::Chime => &CHIME,
-            FinishSound::Marimba => &MARIMBA,
+    /// The sound as mono samples at `rate` Hz, all of them equally loud.
+    fn samples(&self, rate: u32) -> Result<Vec<f32>, String> {
+        let mut out = match self {
+            Sound::Off => Vec::new(),
+            Sound::Bell => ring(&BELL, rate),
+            Sound::Chime => ring(&CHIME, rate),
+            Sound::Marimba => ring(&MARIMBA, rate),
+            Sound::Fanfare => ring(&FANFARE, rate),
+            Sound::Doorbell => ring(&DOORBELL, rate),
+            Sound::Knock => ring(&KNOCK, rate),
+            Sound::System(name) => resampled(&files::load(name)?, rate),
+        };
+        let loudest = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        if loudest > 0.0 {
+            out.iter_mut().for_each(|s| *s *= PEAK / loudest);
         }
+        Ok(out)
     }
 }
 
 /// Plays a sound without blocking the caller.
-pub type Play = Arc<dyn Fn(FinishSound) + Send + Sync>;
+pub type Play = Arc<dyn Fn(Sound) + Send + Sync>;
 
 /// One sine that starts at `at` seconds and loses 60 dB in `fade` seconds.
 struct Tone {
@@ -96,17 +137,44 @@ const MARIMBA: [Tone; 6] = [
     tone(0.18, 3135.96, 0.25, 0.12),
 ];
 
+/// Three rising notes, the last one held.
+const FANFARE: [Tone; 6] = [
+    tone(0.0, 523.25, 1.0, 0.25),
+    tone(0.0, 1046.5, 0.3, 0.2),
+    tone(0.12, 659.26, 1.0, 0.25),
+    tone(0.12, 1318.51, 0.3, 0.2),
+    tone(0.24, 1046.5, 1.0, 0.9),
+    tone(0.24, 2093.0, 0.3, 0.6),
+];
+/// Ding-dong: a high note, then a lower one that rings longer.
+const DOORBELL: [Tone; 6] = [
+    tone(0.0, 830.61, 1.0, 0.8),
+    tone(0.0, 1661.22, 0.35, 0.5),
+    tone(0.0, 2491.83, 0.12, 0.3),
+    tone(0.35, 659.26, 1.0, 1.2),
+    tone(0.35, 1318.51, 0.35, 0.7),
+    tone(0.35, 1977.77, 0.12, 0.4),
+];
+/// Three dull knocks on wood.
+const KNOCK: [Tone; 6] = [
+    tone(0.0, 220.0, 1.0, 0.14),
+    tone(0.0, 587.0, 0.5, 0.06),
+    tone(0.16, 220.0, 1.0, 0.14),
+    tone(0.16, 587.0, 0.5, 0.06),
+    tone(0.32, 196.0, 1.0, 0.2),
+    tone(0.32, 523.0, 0.5, 0.08),
+];
+
 /// The loudest a sound gets, of full scale: heard over music without startling.
 const PEAK: f32 = 0.3;
 /// A tone rises this long, so it does not start with a click.
 const ATTACK: f32 = 0.004;
 
-/// The sound as mono samples at `rate` Hz.
-fn samples(sound: FinishSound, rate: u32) -> Vec<f32> {
-    let tones = sound.tones();
+/// `tones` together, as samples at `rate` Hz.
+fn ring(tones: &[Tone], rate: u32) -> Vec<f32> {
     let seconds = tones.iter().map(|t| t.at + t.fade).fold(0.0, f32::max);
     let rate = rate as f32;
-    let mut out: Vec<f32> = (0..(seconds * rate) as usize)
+    (0..(seconds * rate) as usize)
         .map(|n| {
             let now = n as f32 / rate;
             tones
@@ -121,32 +189,40 @@ fn samples(sound: FinishSound, rate: u32) -> Vec<f32> {
                 })
                 .sum()
         })
-        .collect();
-    let loudest = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-    if loudest > 0.0 {
-        out.iter_mut().for_each(|s| *s *= PEAK / loudest);
-    }
-    out
+        .collect()
+}
+
+/// `clip` at `rate` Hz, each sample on the line between its two neighbors.
+fn resampled(clip: &files::Clip, rate: u32) -> Vec<f32> {
+    let step = f64::from(clip.rate) / f64::from(rate.max(1));
+    let at = |n: usize| clip.samples.get(n).copied().unwrap_or(0.0);
+    (0..(clip.samples.len() as f64 / step) as usize)
+        .map(|n| {
+            let place = n as f64 * step;
+            let (before, part) = (place as usize, place.fract() as f32);
+            at(before) * (1.0 - part) + at(before + 1) * part
+        })
+        .collect()
 }
 
 /// The real player: the system's default output. A new sound ends the one still playing.
 pub fn speaker() -> Play {
     let newest = Arc::new(AtomicU64::new(0));
     Arc::new(move |sound| {
-        if sound == FinishSound::Off {
+        if sound == Sound::Off {
             return;
         }
         let turn = newest.fetch_add(1, Ordering::Relaxed) + 1;
         let newest = newest.clone();
         let spawned = std::thread::Builder::new()
-            .name("finish-sound".into())
+            .name("sound".into())
             .spawn(move || {
-                if let Err(error) = play(sound, || newest.load(Ordering::Relaxed) == turn) {
-                    tracing::warn!(%error, "could not play the finish sound");
+                if let Err(error) = play(&sound, || newest.load(Ordering::Relaxed) == turn) {
+                    tracing::warn!(%error, "could not play a sound");
                 }
             });
         if let Err(error) = spawned {
-            tracing::warn!(%error, "could not start the finish sound");
+            tracing::warn!(%error, "could not start a sound");
         }
     })
 }
@@ -157,14 +233,20 @@ const POLL: Duration = Duration::from_millis(40);
 const DRAIN: Duration = Duration::from_millis(200);
 
 /// Plays `sound` to its end, or until `current` says another took its place.
-fn play(sound: FinishSound, current: impl Fn() -> bool) -> Result<(), String> {
+fn play(sound: &Sound, current: impl Fn() -> bool) -> Result<(), String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("there is no audio output")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let config = supported.config();
-    let audio = Arc::new(samples(sound, supported.sample_rate()));
-    let length = Duration::from_secs_f32(audio.len() as f32 / supported.sample_rate() as f32);
+    let rate = supported.sample_rate();
+    let samples = sound.samples(rate).or_else(|error| {
+        // A file that is gone or broken: a chat that wants the user is still heard.
+        tracing::warn!(sound = sound.key(), %error, "sound file not played, the bell rings instead");
+        Sound::Bell.samples(rate)
+    });
+    let audio = Arc::new(samples?);
+    let length = Duration::from_secs_f32(audio.len() as f32 / rate as f32);
     let out = Output {
         audio,
         at: Arc::new(AtomicUsize::new(0)),
@@ -231,7 +313,7 @@ where
         move |e: cpal::Error| {
             // The stream goes on after both.
             if matches!(e.kind(), ErrorKind::Xrun | ErrorKind::DeviceChanged) {
-                tracing::debug!(error = %e, "finish sound stream hiccup");
+                tracing::debug!(error = %e, "sound stream hiccup");
                 return;
             }
             let _ = failure.set(e.to_string());
@@ -245,11 +327,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_sound_is_short_even_and_ends_in_silence() {
+    fn every_built_in_sound_is_short_even_and_ends_in_silence() {
         for rate in [44_100, 48_000] {
-            for sound in FinishSound::ALL {
-                let audio = samples(sound, rate);
-                if sound == FinishSound::Off {
+            for sound in Sound::BUILT_IN {
+                let audio = sound.samples(rate).unwrap();
+                if sound == Sound::Off {
                     assert!(audio.is_empty());
                     continue;
                 }
@@ -267,14 +349,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_key_names_one_sound_and_a_system_one_is_never_a_path() {
+        let glass = Sound::System("Glass".into());
+        for sound in Sound::BUILT_IN.into_iter().chain([glass]) {
+            assert_eq!(Sound::from_key(&sound.key()), Some(sound));
+        }
+        for bad in ["", "Bell", "gong", "system:", "system:../x", "system:/x"] {
+            assert_eq!(Sound::from_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_plays_as_long_at_any_rate() {
+        let clip = files::Clip {
+            rate: 24_000,
+            samples: vec![0.0, 1.0, 0.0, -1.0],
+        };
+        assert_eq!(resampled(&clip, 24_000), clip.samples);
+        assert_eq!(
+            resampled(&clip, 48_000),
+            [0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0, -0.5]
+        );
+        assert_eq!(resampled(&clip, 12_000), [0.0, 0.0]);
+    }
+
     /// Plays every sound on this machine's speakers: `cargo test -p xade --lib
     /// sound::tests::play_them_all -- --ignored`.
     #[test]
     #[ignore = "makes noise and needs an audio output"]
     fn play_them_all() {
-        for sound in FinishSound::ALL {
-            if sound != FinishSound::Off {
-                assert_eq!(play(sound, || true), Ok(()), "{sound:?}");
+        let system = files::names().into_iter().map(Sound::System);
+        for sound in Sound::BUILT_IN.into_iter().chain(system) {
+            if sound != Sound::Off {
+                assert_eq!(play(&sound, || true), Ok(()), "{sound:?}");
             }
         }
     }

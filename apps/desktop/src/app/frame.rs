@@ -265,7 +265,7 @@ impl App {
         self.finish_restore();
         self.refresh_tree();
         self.run_due_import();
-        self.poll_finishes(ctx, Instant::now());
+        self.poll_notices(ctx, Instant::now());
         // Start the first tree print without waiting for the 5 s git tick, one at a time.
         if self
             .tree_print_inflight

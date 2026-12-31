@@ -10,12 +10,12 @@ mod changes_review;
 mod database;
 mod events;
 mod files;
-mod finish;
 mod frame;
 mod git;
 pub(crate) mod local_check;
 mod marks;
 mod msg;
+pub(crate) mod notices;
 mod preview;
 pub(crate) mod provider_switch;
 mod providers;
@@ -473,7 +473,7 @@ pub struct App {
     /// Plays the app's sounds; none in tests.
     pub(crate) sound: Option<crate::sound::Play>,
     /// The chats at work, and those that finished unseen.
-    pub(crate) finishes: finish::Finishes,
+    pub(crate) notices: notices::Notices,
 }
 
 /// The workspace root of a session, falling back to its folder while the workspace list is empty.
@@ -1000,7 +1000,7 @@ impl App {
             )),
             computer: Computer::new(config_path.parent().unwrap_or(Path::new("."))),
             sound: None,
-            finishes: Default::default(),
+            notices: Default::default(),
             voice: voice::VoiceApp::new(
                 &cc.egui_ctx,
                 config_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -1223,7 +1223,7 @@ impl App {
             )),
             computer: Computer::new(db.parent().unwrap_or(Path::new("."))),
             sound: None,
-            finishes: Default::default(),
+            notices: Default::default(),
             voice: voice::VoiceApp::new(ctx, db.parent().unwrap_or(Path::new(".")).to_path_buf()),
         }
     }

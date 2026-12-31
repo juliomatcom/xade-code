@@ -1075,7 +1075,30 @@ fn a_session_that_finishes_behind_another_plays_the_finish_sound() {
     });
     assert_eq!(
         *x.played.lock().unwrap(),
-        [xade::sound::FinishSound::Bell],
+        [xade::sound::Sound::Bell],
         "one sound"
     );
+}
+
+/// A session that waits for an approval behind another one plays the other sound, and its row
+/// says why it calls until it is answered.
+#[test]
+fn a_session_that_needs_the_user_behind_another_says_so() {
+    use crate::fake_provider::ASK_PERMISSION_PROMPT;
+    use xade::sound::Sound;
+    let mut x = Xade::start(&[], [1280.0, 800.0]);
+    x.write(ASK_PERMISSION_PROMPT);
+    x.send(Modifiers::COMMAND, Key::Enter);
+    x.send(Modifiers::COMMAND, Key::T);
+    let played = x.played.clone();
+    x.wait_until("the needs-you sound", |_| {
+        !played.lock().unwrap().is_empty()
+    });
+    assert_eq!(*played.lock().unwrap(), [Sound::Doorbell]);
+    x.wait_for("the row to say why", |ui| {
+        ui.query_all_by_role(egui::Role::Button).any(|row| {
+            row.accesskit_node().description().as_deref()
+                == Some(xade::i18n::EN.windows.notice_needs_you)
+        })
+    });
 }

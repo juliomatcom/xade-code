@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::*;
+use crate::app::notices::Notice;
 use crate::settings::background;
 use crate::ui::{effects, theme_swatch};
 
@@ -324,7 +325,14 @@ fn project_header(
     controls::paint_centered_glyph(ui, chevron_rect, chevron, icon_size, theme::text_muted());
     let mut x = rect.left() + 25.0;
     if tab == SidebarTab::Sessions {
-        if app.workspace_has_running(id) {
+        // Open, its sessions say it themselves.
+        let notice = app.workspace_notice(id).filter(|_| !expanded);
+        let running = app.workspace_has_running(id);
+        if let Some(notice) = notice.filter(|n| !running || *n == Notice::NeedsYou) {
+            let center = egui::pos2(x + 7.0, rect.center().y);
+            crate::ui::paint_notice_bell(&painter, center, notice);
+            x += 14.0 + 6.0;
+        } else if running {
             let spinner_rect = egui::Rect::from_center_size(
                 egui::pos2(x + 4.5, rect.center().y),
                 egui::vec2(9.0, 9.0),
@@ -659,19 +667,6 @@ fn card_streaming(app: &App, card: &SessionCard) -> bool {
     }
 }
 
-fn card_needs_approval(app: &App, card: &SessionCard) -> bool {
-    match card.target {
-        xade_store::CardTarget::Session(id) => app
-            .sessions
-            .get(&id)
-            .is_some_and(|vm| vm.shown_status() == SessionStatus::NeedsApproval),
-        xade_store::CardTarget::Multi(id) => app.sessions.values().any(|vm| {
-            vm.session.multi_session_id == Some(id)
-                && vm.shown_status() == SessionStatus::NeedsApproval
-        }),
-    }
-}
-
 fn rename_edit_id(target: xade_store::CardTarget) -> egui::Id {
     egui::Id::unique(("sidebar_rename", target.uuid()))
 }
@@ -707,8 +702,10 @@ pub(super) fn sessions_body(app: &mut App, ui: &mut egui::Ui, ws_id: WorkspaceId
     let (open_cards, mut recent_cards): (Vec<_>, Vec<_>) = cards
         .into_iter()
         .partition(|card| app.layout.pane_of(card_window_kind(card)).is_some());
-    // A closed session that still works or waits for an approval is never behind Show more.
-    let busy = |card: &SessionCard| card_streaming(app, card) || card_needs_approval(app, card);
+    // A closed session that still works or wants the user is never behind Show more.
+    let busy = |card: &SessionCard| {
+        card_streaming(app, card) || app.notice(card_window_kind(card)).is_some()
+    };
     recent_cards.sort_by_cached_key(|card| (!busy(card), std::cmp::Reverse(card.updated_at)));
     let busy_count = recent_cards.iter().take_while(|card| busy(card)).count();
     let shown = app.home.recent_shown(ws_id).max(busy_count);
@@ -853,16 +850,19 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
     let line2_y = top + body_h + 2.0 + small_h * 0.5;
 
     let streaming = card_streaming(app, card);
+    let notice = app.notice(kind);
     let mut title_x = inner_left;
-    if streaming {
+    // One member of a team may wait for the user while another works.
+    if streaming && notice != Some(Notice::NeedsYou) {
         let spinner_rect = egui::Rect::from_center_size(
             egui::pos2(inner_left + 4.5, line1_y),
             egui::vec2(9.0, 9.0),
         );
         crate::ui::paint_spinner_in(&painter, spinner_rect, theme::indicator_spinner());
         title_x += 14.0;
-    } else if app.finishes.is_unseen(kind) {
-        crate::ui::paint_finished_bell(&painter, egui::pos2(inner_left + 4.5, line1_y));
+    } else if let Some(notice) = notice {
+        let center = egui::pos2(inner_left + 4.5, line1_y);
+        crate::ui::paint_notice_bell(&painter, center, notice);
         title_x += 16.0;
     }
 
@@ -935,7 +935,7 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
             );
         }
     }
-    // Line 2: provider icons, saved team or approval note, and the date on the right.
+    // Line 2: provider icons, why it wants the user or its saved team, and the date on the right.
     let date_text = relative_time(card.updated_at);
     let date_galley = painter.layout_no_wrap(date_text, small_font.clone(), theme::text_muted());
     let date_left = inner_right - date_galley.size().x;
@@ -978,29 +978,13 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         .team_id
         .and_then(|id| app.saved_team(id))
         .map(|team| team.name.clone());
-    if let Some(name) = team_name {
+    let note = match notice {
+        Some(notice) => Some((notice.label().to_string(), notice.color())),
+        None => team_name.map(|name| (name, theme::text_muted())),
+    };
+    if let Some((name, color)) = note {
         if available > 8.0 {
-            let color = theme::text_muted();
             let galley = truncated_galley(&painter, &name, small_font.clone(), color, available);
-            painter.galley(
-                egui::pos2(x, line2_y - galley.size().y / 2.0),
-                galley,
-                color,
-            );
-        }
-    } else if card_needs_approval(app, card) && available > 8.0 {
-        let color = theme::warn();
-        painter.circle_filled(egui::pos2(x + 2.5, line2_y), 2.5, theme::indicator_warn());
-        x += 8.0;
-        let width = (content_right - x).max(0.0);
-        if width > 8.0 {
-            let galley = truncated_galley(
-                &painter,
-                t.sidebar_approval,
-                small_font.clone(),
-                color,
-                width,
-            );
             painter.galley(
                 egui::pos2(x, line2_y - galley.size().y / 2.0),
                 galley,
@@ -1070,6 +1054,10 @@ fn session_row(app: &mut App, ui: &mut egui::Ui, card: &SessionCard) {
         card.title.clone()
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title_text));
+    if let Some(notice) = notice {
+        ui.ctx()
+            .accesskit_node_builder(resp.id, |node| node.set_description(notice.label()));
+    }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if let Some(action) = menu_action {

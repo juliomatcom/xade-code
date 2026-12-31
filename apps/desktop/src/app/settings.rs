@@ -628,7 +628,11 @@ impl App {
             .pending_theme
             .as_ref()
             .map_or(&self.config, |p| &p.config);
-        self.settings_modal = Some(settings_modal::State::from_config(latest));
+        let state = settings_modal::State::from_config(latest);
+        let sounds = state.system_sounds();
+        self.rt
+            .spawn_blocking(move || sounds.get_or_init(crate::sound::files::names).len());
+        self.settings_modal = Some(state);
         self.worktrees_cleaned = None;
         self.refresh_worktrees_size();
     }

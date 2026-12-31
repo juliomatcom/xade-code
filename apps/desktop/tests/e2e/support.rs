@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
-use xade::sound::FinishSound;
+use xade::sound::Sound;
 use xade_core::{AgentProvider, Effort, Role};
 
 use crate::fake_provider::FakeProvider;
@@ -47,7 +47,7 @@ pub struct Xade {
     /// The model and thinking level each model process was started with.
     pub spawned_with_model: Arc<Mutex<Vec<(String, Effort)>>>,
     /// The sounds the app played, none of them aloud.
-    pub played: Arc<Mutex<Vec<FinishSound>>>,
+    pub played: Arc<Mutex<Vec<Sound>>>,
     // The session manager runs on this; it must outlive the window.
     rt: tokio::runtime::Runtime,
     /// Keep `dir` when this app is dropped for a restart on the same data folder.
@@ -421,7 +421,7 @@ impl Xade {
         launch.local = local.clone();
         launch.computer = computer;
         launch.voice = voice;
-        let played: Arc<Mutex<Vec<FinishSound>>> = Arc::default();
+        let played: Arc<Mutex<Vec<Sound>>> = Arc::default();
         let log = played.clone();
         launch.sound = Some(Arc::new(move |sound| log.lock().unwrap().push(sound)));
         let builder = Harness::builder()

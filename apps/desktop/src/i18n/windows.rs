@@ -327,8 +327,10 @@ pub struct Strings {
     pub sidebar_show_more: &'static str,
     /// Sidebar project button: start a new session.
     pub sidebar_new_session_short: &'static str,
-    /// Sidebar session row: needs approval.
-    pub sidebar_approval: &'static str,
+    /// Sidebar session row: it waits for an approval or an answer.
+    pub notice_needs_you: &'static str,
+    /// Sidebar session row: it finished and the user has not looked yet.
+    pub notice_finished: &'static str,
     /// Sidebar menu: open.
     pub sidebar_open: &'static str,
     /// Sidebar menu: open in a new window.
@@ -1164,7 +1166,8 @@ pub const EN: Strings = Strings {
     sidebar_section_recent: "RECENT",
     sidebar_show_more: "Show more",
     sidebar_new_session_short: "New",
-    sidebar_approval: "Needs approval",
+    notice_needs_you: "Needs you",
+    notice_finished: "Finished",
     sidebar_open: "Open",
     sidebar_open_in_new_window: "Open in new window",
     sidebar_rename: "Rename",
