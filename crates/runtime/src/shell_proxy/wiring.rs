@@ -7,10 +7,9 @@ use std::sync::OnceLock;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use xade_core::{
-    supports_shell_wiring, ProviderId, ShellPlatform, ShellProxyInactiveReason, ShellProxyStatus,
-    ShellWiring,
-};
+#[cfg(test)]
+use xade_core::{supports_shell_wiring, ShellProxyStatus};
+use xade_core::{ProviderId, ShellPlatform, ShellProxyInactiveReason, ShellWiring};
 
 /// Snapshot of the user's shell-related environment variables before wiring overrides them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -314,6 +313,7 @@ pub fn prepare_wiring(
 }
 
 /// Cheap status check that must not touch the filesystem or environment.
+#[cfg(test)]
 pub fn cheap_proxy_status(
     provider: ProviderId,
     enabled: bool,

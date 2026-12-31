@@ -1,5 +1,10 @@
 //! One shared shell-proxy receiver and per-session wiring for session spawns.
 
+mod receiver;
+#[cfg(test)]
+mod tests;
+mod wiring;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -8,7 +13,13 @@ use xade_core::{
     supports_shell_wiring, ProviderId, SessionId, ShellProxyInactiveReason, ShellProxyStatus,
     ShellRun, ShellRunWire, ShellWiring,
 };
-use xade_shell::{prepare_wiring, resolve_shell_dir, HostEnv, ShellReceiver};
+
+use receiver::ShellReceiver;
+#[cfg(test)]
+use receiver::MAX_LINE_BYTES;
+#[cfg(test)]
+use wiring::{cheap_proxy_status, resolve_shell_dir_with};
+use wiring::{prepare_wiring, resolve_shell_dir, HostEnv};
 
 pub(crate) struct ShellRuntime {
     receiver: Option<Arc<ShellReceiver>>,

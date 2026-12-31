@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 xade-core = { path = "../core" }
 xade-proof = { path = "../proof" }
-xade-shell = { path = "../shell" }
 xade-store = { path = "../store" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 serde = { version = "=1.0.229", features = ["derive"] }

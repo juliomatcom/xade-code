@@ -7870,7 +7870,7 @@ dependencies = [
 
 [[package]]
 name = "xade"
-version = "0.75.0"
+version = "0.75.1"
 dependencies = [
  "arboard",
  "base64",
@@ -8146,7 +8146,6 @@ dependencies = [
  "xade-grok",
  "xade-opencode",
  "xade-proof",
- "xade-shell",
  "xade-store",
 ]
 
@@ -8160,16 +8159,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "wgpu",
- "xade-core",
-]
-
-[[package]]
-name = "xade-shell"
-version = "0.51.1"
-dependencies = [
- "serde_json",
- "tracing",
- "uuid",
  "xade-core",
 ]
 

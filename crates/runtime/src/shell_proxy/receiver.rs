@@ -77,6 +77,7 @@ impl ShellReceiver {
     }
 
     /// Registers a session, returning its random bearer token.
+    #[cfg(test)]
     pub fn register_session(&self, session_id: String) -> String {
         let token = Uuid::new_v4().to_string();
         let generation = self.next_generation();
@@ -120,21 +121,6 @@ impl ShellReceiver {
             },
         );
         (token, generation)
-    }
-
-    /// Returns the session's bearer token, registering the session if it is not registered yet.
-    pub fn ensure_session(&self, session_id: String) -> String {
-        self.ensure_registration(session_id).0
-    }
-
-    /// Removes a session and its recorded runs.
-    pub fn unregister_session(&self, session_id: &str) {
-        let mut sessions = self
-            .state
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        sessions.remove(session_id);
     }
 
     /// Removes a session only when its current registration generation is still `generation`.
