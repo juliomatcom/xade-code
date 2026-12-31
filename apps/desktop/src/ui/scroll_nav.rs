@@ -5,6 +5,7 @@
 use egui::{Id, Rect, Sense, Stroke, Vec2};
 
 use crate::settings::theme;
+use crate::ui::edge_fade;
 
 const DIAMETER: f32 = 28.0;
 /// Space between the two arrows.
@@ -42,9 +43,9 @@ impl Jump {
         }
     }
 
-    /// Shows the chat's area (`area`), without egui's edge fade while the theme has a halo behind
-    /// the message box: the fade paints the window's plain color over the halo, ending along a
-    /// straight line. What the area holds keeps its own fades.
+    /// Shows the chat's area (`area`), whose content dissolves at its edges (`edge_fade`) in place
+    /// of egui's fade: that one paints the window's plain color over what is behind the chat, such
+    /// as the message box's halo. What the area holds keeps its own fades.
     pub fn show_viewport<R>(
         self,
         ui: &mut egui::Ui,
@@ -52,14 +53,21 @@ impl Jump {
         add: impl FnOnce(&mut egui::Ui, Rect) -> R,
     ) -> egui::scroll_area::ScrollAreaOutput<R> {
         let fade = ui.spacing().scroll.fade;
-        if theme::message_box_glow() {
-            ui.spacing_mut().scroll.fade.strength = 0.0;
-        }
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        // Up to the end of the content, so the scroll bar stays whole.
+        let mut drawn = (0, 0);
         let out = self.area(id_salt).show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().scroll.fade = fade;
-            add(ui, viewport)
+            drawn.0 = edge_fade::mark(ui);
+            let inner = add(ui, viewport);
+            drawn.1 = edge_fade::mark(ui);
+            inner
         });
         ui.spacing_mut().scroll.fade = fade;
+        let above = out.state.clamped_offset().y;
+        let below = out.content_size.y - out.inner_rect.height() - above;
+        let inset = self.margin.map_or(0.0, |m| f32::from(m.top));
+        edge_fade::soften(ui, drawn.0..drawn.1, out.inner_rect, inset, (above, below));
         out
     }
 
