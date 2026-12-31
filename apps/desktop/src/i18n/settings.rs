@@ -518,7 +518,7 @@ pub const EN: Strings = Strings {
     sm_glow: "Message box glow",
     sm_glow_desc: "A wide, soft halo of the accent color behind the message box. On by default in every theme but Circuit.",
     sm_animations_3d: "3D animations",
-    sm_animations_3d_desc: "Moving effects drawn by your graphics card, in every theme: the crystal vessel on check cards and effects such as Blood's drips. Off shows none of them. Ask Configure with AI to change or add an effect. On by default.",
+    sm_animations_3d_desc: "Moving effects drawn by your graphics card, in every theme: the crystal vessel on check cards and on the thinking slider, and effects such as Blood's drips. Off shows none of them. Ask Configure with AI to change or add an effect. On by default.",
     sm_animations_3d_unavailable: "Not supported by this graphics driver",
     effect_failed: |reason| format!("Theme effect not shown: {reason}"),
     background_failed: |reason| format!("Background image not shown: {reason}"),

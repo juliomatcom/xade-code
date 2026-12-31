@@ -1,6 +1,7 @@
 //! The crystal vessel at the bottom of a result card's first row: a faceted tube of glass that
 //! fills left to right with green for confirmed passes and red for failures, each colour sized by
-//! its share of the card's checks, and clear liquid fills the rest. It flows while a fill moves or a full
+//! its share of the card's checks, and clear liquid fills the rest. The thinking slider of the model
+//! picker is one too, green up to its handle. It flows while a fill moves or a full
 //! single colour rests, and sways and simmers gently at rest; hidden vessels cost no frames.
 
 use std::cell::Cell;
@@ -73,6 +74,23 @@ pub(crate) fn space() -> f32 {
 pub(crate) struct VesselTargets {
     pub green_end: f32,
     pub fill_end: f32,
+}
+
+impl VesselTargets {
+    /// Green liquid up to `level` and nothing else.
+    pub(crate) fn green(level: f32) -> Self {
+        VesselTargets {
+            green_end: level,
+            fill_end: level,
+        }
+    }
+}
+
+/// The level whose liquid ends at `x` in a tube drawn in `slot`. The shader leaves a point of glass
+/// at each end.
+pub(crate) fn level_at(slot: Rect, x: f32) -> f32 {
+    let inside = slot.shrink2(egui::vec2(1.0, 0.0)).x_range();
+    egui::emath::inverse_lerp(inside.min..=inside.max, x).map_or(0.0, |level| level.clamp(0.0, 1.0))
 }
 
 /// The stored animation of one card's vessel.
