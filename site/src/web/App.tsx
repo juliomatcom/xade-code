@@ -18,6 +18,7 @@ import type { Start } from "./NewChat.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { WaveGrid } from "./WaveGrid.tsx";
 import { AutoButton } from "./AutoButton.tsx";
+import { MenuIcon } from "./MenuIcon.tsx";
 import { loadTheme, saveTheme, THEMES } from "./theme.ts";
 import { addPending, initialState, reduce, stillThere } from "./store.ts";
 import { Uploads } from "./upload.ts";
@@ -772,8 +773,22 @@ export default function App() {
             <>
               <div className="scrim-menu" onClick={() => setMore(false)} />
               <div className="dropdown" role="menu">
+                <a
+                  role="menuitem"
+                  href={href("/")}
+                  onClick={(e) => {
+                    confirmLeave(e);
+                    setMore(false);
+                  }}
+                >
+                  <MenuIcon name="home" />
+                  {t("menu_home")}
+                </a>
                 {chat && state.protocol >= 3 && (
-                  <button role="menuitem" onClick={closeSession}>{t("close_session")}</button>
+                  <button role="menuitem" onClick={closeSession}>
+                    <MenuIcon name="close" />
+                    {t("close_session")}
+                  </button>
                 )}
                 <div className="theme-pick" role="group" aria-label={t("theme_label")}>
                   <span className="muted small">{t("theme_label")}</span>
@@ -788,23 +803,17 @@ export default function App() {
                           setTheme(x);
                         }}
                       >
+                        <MenuIcon name={x} />
                         {t(`theme_${x}`)}
                       </button>
                     ))}
                   </div>
                 </div>
-                <a
-                  role="menuitem"
-                  href={href("/")}
-                  onClick={(e) => {
-                    confirmLeave(e);
-                    setMore(false);
-                  }}
-                >
-                  {t("menu_home")}
-                </a>
                 {connected && (
-                  <button role="menuitem" className="danger" onClick={disconnect}>{t("disconnect")}</button>
+                  <button role="menuitem" className="danger" onClick={disconnect}>
+                    <MenuIcon name="disconnect" />
+                    {t("disconnect")}
+                  </button>
                 )}
               </div>
             </>

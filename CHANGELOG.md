@@ -9,7 +9,7 @@
 - **A new chat on the phone is no longer a blank page**: it greets you with the icon of the CLI you are talking to, or of every teammate with its role, like the desktop does.
 - **More room for the chat on the phone**: the top bar and the team tabs are a little shorter, and messages fade out smoothly at the top and bottom of the chat instead of being cut off.
 - **Less text fades away on the phone**: the fade at the top and bottom of the chat is much shorter.
-- **A cleaner phone menu**: the home item no longer has an icon that loaded late.
+- **A cleaner phone menu**: items are grouped in a clearer order, with simple icons that show at once.
 
 ### Bug Fixes 🐛
 - **The start buttons no longer look pressed**: the solo and team buttons in the top bar are now plain buttons of their own, instead of looking like switches that are turned on.

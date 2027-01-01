@@ -214,13 +214,14 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .sidebar.collapsed { display: none; }
 .more { position: relative; }
 .scrim-menu { position: fixed; inset: 0; z-index: 30; }
-.dropdown { position: absolute; z-index: 31; top: calc(100% + 6px); right: 0; min-width: 180px; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; background: var(--glass-raised); border: 1px solid var(--line); backdrop-filter: blur(16px); box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
+.dropdown { position: absolute; z-index: 31; top: calc(100% + 6px); right: 0; min-width: 180px; width: max-content; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; background: var(--glass-raised); border: 1px solid var(--line); backdrop-filter: blur(16px); box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
 .dropdown a, .dropdown button { display: block; text-align: left; padding: 10px 14px; border: 0; border-radius: 0; background: transparent; color: var(--fg-body); font-size: 14px; text-decoration: none; min-height: 40px; }
+.dropdown a, .dropdown > button { display: flex; align-items: center; justify-content: flex-start; gap: 12px; min-height: 44px; }
 .dropdown a:hover, .dropdown button:hover:not(:disabled) { background: rgba(var(--tint), .06); border: 0; }
 .dropdown button.danger { color: var(--bad); }
-.theme-pick { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 10px; }
-.theme-pick > div { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
-.dropdown .theme-pick button { flex: 1; min-height: 34px; padding: 4px 8px; text-align: center; border-radius: 6px; white-space: nowrap; }
+.theme-pick { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 12px; border-block: 1px solid var(--line); }
+.theme-pick > div { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.dropdown .theme-pick button { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: max-content; min-height: 52px; padding: 6px 12px; text-align: center; border-radius: 6px; white-space: nowrap; }
 .dropdown .theme-pick button[aria-checked="true"] { background: var(--row-active); color: var(--accent-hi); }
 
 /* Chat */
