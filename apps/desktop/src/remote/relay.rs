@@ -78,6 +78,7 @@ pub struct SeedSession {
     pub workspace_id: WorkspaceId,
     pub status: SessionStatus,
     pub auto_mode: bool,
+    pub provider: ProviderId,
     pub pending: Option<RemotePermission>,
     /// Tool calls whose background command has not ended.
     pub running_checks: HashSet<String>,
@@ -108,6 +109,7 @@ pub struct Deps {
 struct Live {
     status: SessionStatus,
     auto_mode: bool,
+    provider: Option<ProviderId>,
     /// The workspace whose folder relative image paths resolve against.
     workspace_id: Option<WorkspaceId>,
     live_text: String,
@@ -128,6 +130,7 @@ impl Live {
         Self {
             status,
             auto_mode: false,
+            provider: None,
             workspace_id: None,
             live_text: String::new(),
             live_thinking: None,
@@ -925,6 +928,7 @@ impl Relay {
     fn seed(&mut self, s: SeedSession, member_of: Option<(MultiSessionId, String)>) {
         let mut live = Live::new(s.status);
         live.auto_mode = s.auto_mode;
+        live.provider = Some(s.provider);
         live.workspace_id = Some(s.workspace_id);
         live.pending.extend(s.pending);
         live.running_checks = s.running_checks;
@@ -1437,6 +1441,10 @@ impl Relay {
                     .map(|l| l.auto_mode)
                     .or_else(|| session.as_ref().map(|s| s.auto_mode))
                     .unwrap_or(false);
+                let provider = session
+                    .as_ref()
+                    .map(|s| s.provider_id)
+                    .or_else(|| live.and_then(|l| l.provider));
                 let busy = live.is_some_and(Live::planning_busy);
                 let page_cards = match session {
                     Some(session) => {
@@ -1469,6 +1477,7 @@ impl Relay {
                         has_older,
                         team_has_older: false,
                         auto_mode,
+                        provider,
                     }
                 });
                 subscribed_stale = Some((cwd, stale_before, files_before));
@@ -1500,9 +1509,16 @@ impl Relay {
                 };
                 let paused = self.multis.get(&mid).and_then(|m| m.paused);
                 let mut members = Vec::new();
+                let roles = loaded.multi.roles;
                 for (session, stored) in loaded.members {
                     let session_id = session.id;
                     let handle = session.agent_handle.clone().unwrap_or_default();
+                    let provider = session.provider_id;
+                    let role = roles
+                        .iter()
+                        .find(|r| r.handle.eq_ignore_ascii_case(&handle))
+                        .map(|r| r.role.trim().to_owned())
+                        .filter(|role| !role.is_empty());
                     let member_cwd = roots
                         .get(&session.workspace_id)
                         .cloned()
@@ -1540,6 +1556,8 @@ impl Relay {
                         live_thinking,
                         pending_permissions: pending,
                         auto_mode,
+                        provider: Some(provider),
+                        role,
                     });
                 }
                 let snapshot = within_frame(|budget| {
@@ -1576,6 +1594,7 @@ impl Relay {
                         has_older: false,
                         team_has_older,
                         auto_mode: false,
+                        provider: None,
                     }
                 });
                 subscribed_stale = Some((cwd, stale_before, files_before));
@@ -2114,6 +2133,7 @@ impl Relay {
             live
         });
         live.auto_mode = s.auto_mode;
+        live.provider = Some(s.provider_id);
         live.workspace_id = Some(s.workspace_id);
     }
 
@@ -2640,12 +2660,15 @@ mod tests {
                     pending_permissions: Vec::new(),
                     has_older: false,
                     auto_mode: false,
+                    provider: None,
+                    role: None,
                 })
                 .collect(),
             broadcast_paused: None,
             has_older: false,
             team_has_older: false,
             auto_mode: false,
+            provider: None,
         };
         let bytes = serde_json::to_vec(&msg).unwrap().len();
         assert!(bytes < MAX_FRAME_SIZE, "{bytes}");
@@ -2680,6 +2703,7 @@ mod tests {
                 has_older: false,
                 team_has_older: false,
                 auto_mode: false,
+                provider: None,
             }
         });
         assert!(serde_json::to_vec(&msg).unwrap().len() < MAX_FRAME_SIZE);
@@ -3285,7 +3309,8 @@ mod tests {
             .await;
         assert!(matches!(
             out.as_slice(),
-            [HostMsg::SessionSnapshot { id: got, messages, .. }] if *got == id && messages.is_empty()
+            [HostMsg::SessionSnapshot { id: got, messages, provider: Some(ProviderId::Claude), .. }]
+                if *got == id && messages.is_empty()
         ));
         // A session that is neither stored nor open is still unknown.
         let out = l
@@ -4123,6 +4148,7 @@ mod tests {
             workspace_id: ws,
             status: SessionStatus::Idle,
             auto_mode: false,
+            provider: ProviderId::Claude,
             pending: None,
             running_checks: HashSet::from(["call-1".to_string()]),
         };
@@ -5732,7 +5758,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multi_snapshot_auto_mode_comes_from_member_live_then_stored_session() {
+    async fn multi_snapshot_has_each_members_cli_role_and_live_then_stored_auto_mode() {
         let (mut relay, _sid, _dir) = relay();
         let ws = WorkspaceId::new();
         let mid = MultiSessionId(Uuid::new_v4());
@@ -5746,7 +5772,10 @@ mod tests {
             updated_at: now,
             team_id: None,
             archived: false,
-            roles: Vec::new(),
+            roles: vec![xade_core::MemberRole {
+                handle: "Neon".into(),
+                role: "Lead".into(),
+            }],
             style: None,
 
             inline_instructions: None,
@@ -5788,6 +5817,15 @@ mod tests {
         // No live entry: the stored member's Auto state is used.
         let out = relay.on_client(subscribe()).await;
         assert!(auto_of(&out[0]));
+        match &out[0] {
+            HostMsg::SessionSnapshot {
+                member_snapshots, ..
+            } => {
+                assert_eq!(member_snapshots[0].provider, Some(ProviderId::Claude));
+                assert_eq!(member_snapshots[0].role.as_deref(), Some("Lead"));
+            }
+            other => panic!("not a snapshot: {other:?}"),
+        }
         // A live member overrides it.
         let mut live = Live::new(SessionStatus::Idle);
         live.member_of = Some((mid, "neon".into()));

@@ -327,7 +327,7 @@ const SOLO_SHARE: f32 = 0.53;
 const TEAM_MENU_WIDTH: f32 = 328.0;
 /// Most characters of a model's name on the solo button.
 const SOLO_MODEL_CHARS: usize = 24;
-/// Extra room after each start button, over the group's own spacing.
+/// Room between the start buttons and the tools after them.
 const START_GAP: f32 = 6.0;
 /// Width of a start button's arrow.
 const START_ARROW_WIDTH: f32 = 18.0;
@@ -383,35 +383,38 @@ pub(super) fn set_scope(app: &mut App, scope: Option<WorkspaceId>) {
     }
 }
 
-/// The solo and team buttons, then the terminal and search actions, in one chip pill.
+/// The solo and team buttons, each on its own, then the terminal and search actions in one chip
+/// pill. A filled button inside a pill is the look of a selected segment.
 pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
-    let t = &crate::i18n::t().windows;
     let item_h = top_bar_item_height(ui);
-    let inner_h = item_h - 6.0;
-    let pad_y = ((inner_h - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).max(0.0);
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, START_GAP);
+    let wider = ui.ctx().content_rect().width() - crate::MIN_WINDOW_SIZE[0];
+    let room = (START_MIN_ROOM + wider / 2.0).clamp(START_MIN_ROOM, START_MAX_ROOM);
+    let team = team_label(app);
+    let arrow = app.next_team(app.home.scope).is_some();
+    let team_width = start_width(ui, &team, false, arrow);
+    // Whole points: the rest is then never a hair less than the team's uncut width.
+    let solo_room = (room - team_width.min(room * (1.0 - SOLO_SHARE))).floor();
+    let solo = solo_button(app, ui, item_h, solo_room);
+    team_button(app, ui, &team, item_h, room - solo);
+    session_tools(app, ui, item_h - 6.0);
+    ui.spacing_mut().item_spacing.x = gap;
+}
+
+/// The terminal and search icons, `height` high inside their pill.
+fn session_tools(app: &mut App, ui: &mut egui::Ui, height: f32) {
+    let t = &crate::i18n::t().windows;
     let group = egui::Frame::new()
         .fill(theme::button_fill())
         .corner_radius(theme::BUTTON_RADIUS)
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = inner_h;
+            ui.spacing_mut().interact_size.y = height;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                ui.spacing_mut().button_padding.y = pad_y;
-                let wider = ui.ctx().content_rect().width() - crate::MIN_WINDOW_SIZE[0];
-                let room = (START_MIN_ROOM + wider / 2.0).clamp(START_MIN_ROOM, START_MAX_ROOM);
-                let team = team_label(app);
-                let arrow = app.next_team(app.home.scope).is_some();
-                let team_width = start_width(ui, &team, false, arrow);
-                // Whole points: the rest is then never a hair less than the team's uncut width.
-                let solo_room = (room - team_width.min(room * (1.0 - SOLO_SHARE))).floor();
-                let solo = solo_button(app, ui, inner_h, solo_room);
-                ui.add_space(START_GAP);
-                team_button(app, ui, &team, inner_h, room - solo);
-                ui.add_space(START_GAP);
                 let terminal_tip =
                     (t.top_new_terminal_tip)(&keymap::shortcut_text(Action::NewTerminal));
-                if ghost_icon_sized(ui, icons::TERMINAL, t.top_new_terminal, false, inner_h)
+                if ghost_icon_sized(ui, icons::TERMINAL, t.top_new_terminal, false, height)
                     .on_hover_text(terminal_tip)
                     .clicked()
                 {
@@ -419,7 +422,7 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
                 }
                 let search_tip = (t.top_search_tip)(&keymap::shortcut_text(Action::SearchSessions));
                 let search_active = !app.home.search.trim().is_empty();
-                if ghost_icon_sized(ui, icons::SEARCH, t.top_search_hint, search_active, inner_h)
+                if ghost_icon_sized(ui, icons::SEARCH, t.top_search_hint, search_active, height)
                     .on_hover_text(search_tip)
                     .clicked()
                 {
@@ -478,7 +481,6 @@ impl StartButton<'_> {
         let arrow_w = if arrow { START_ARROW_WIDTH } else { 0.0 };
         let width = (self.width(ui, arrow) - arrow_w).floor();
         let radius = theme::BUTTON_RADIUS;
-        let (fill, stroke) = theme::selected_button(theme::active_fill(), theme::border());
         let size = egui::vec2(width, self.height);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -493,14 +495,11 @@ impl StartButton<'_> {
                 None => egui::Button::new(icons::with(icons::NEW_SESSION, self.label)),
             }
             .truncate()
-            .fill(fill)
-            .stroke(stroke)
             .corner_radius(egui::CornerRadius {
                 ne: if arrow { 0 } else { radius },
                 se: if arrow { 0 } else { radius },
                 ..egui::CornerRadius::same(radius)
             })
-            .with_class(theme::TINTED_CLASS)
             .min_size(size);
             let main = ui
                 .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
@@ -519,14 +518,11 @@ impl StartButton<'_> {
             let arrow = arrow.then(|| {
                 ui.spacing_mut().button_padding.x = 0.0;
                 let arrow = egui::Button::new("")
-                    .fill(fill)
-                    .stroke(stroke)
                     .corner_radius(egui::CornerRadius {
                         nw: 0,
                         sw: 0,
                         ..egui::CornerRadius::same(radius)
                     })
-                    .with_class(theme::TINTED_CLASS)
                     .min_size(egui::vec2(START_ARROW_WIDTH, self.height));
                 let arrow = ui.add(arrow);
                 controls::paint_centered_glyph(

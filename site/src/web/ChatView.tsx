@@ -7,6 +7,8 @@ import { CliIcon } from "./Providers.tsx";
 import { WorkingLines } from "./WorkingLines.tsx";
 import { AutoButton } from "./AutoButton.tsx";
 import { working } from "./working.ts";
+import { Greeting } from "./Greeting.tsx";
+import { isBlank } from "./store.ts";
 import {
   buildTeamFeed,
   composeTeamText,
@@ -230,10 +232,15 @@ export function ChatView(props: {
   const perms = isMulti ? memberIds.flatMap((id) => opened.members[id].thread.permissions) : opened.thread.permissions;
   const memberAlert = memberIds.some((id) => opened.members[id].thread.status === "needs_approval" || opened.members[id].thread.permissions.length > 0);
 
-  const providerOf = (sessionId: string) => summary?.members.find((m) => m.session_id === sessionId)?.provider;
+  const providerOf = (sessionId: string) => summary?.members.find((m) => m.session_id === sessionId)?.provider ?? opened.members[sessionId]?.provider;
+  const soloProvider = summary?.provider ?? opened.provider;
   const feed = useMemo(() => (isMulti ? placeTeamCards(opened, buildTeamFeed(opened)) : []), [isMulti, opened]);
   const teamCardIds = useMemo(() => (isMulti ? teamCardMessageIds(opened) : new Set<string>()), [isMulti, opened]);
   const live = isMulti ? liveMembers(opened) : [];
+  const blank =
+    isMulti && activeTab === "team"
+      ? opened.teamMessages.length === 0 && !opened.teamHasOlder && memberIds.length > 0 && memberIds.every((id) => isBlank(opened.members[id].thread))
+      : isBlank(thread);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -407,6 +414,16 @@ export function ChatView(props: {
             <span className="spinner small-spinner" aria-hidden="true" /> {t("loading_older")}
           </div>
         )}
+        {blank && (
+          <Greeting
+            team={isMulti && activeTab === "team"}
+            members={
+              !isMulti
+                ? [{ id: opened.id, provider: soloProvider ?? undefined }]
+                : (activeTab === "team" ? memberIds : [activeTab]).map((id) => ({ id, provider: providerOf(id), role: opened.members[id].role }))
+            }
+          />
+        )}
         {isMulti && activeTab === "team" ? (
           <>
             {feed.map((m, i) => {
@@ -481,7 +498,7 @@ export function ChatView(props: {
             thread={thread}
             sessionId={isMulti ? activeTab : opened.id}
             showSender={false}
-            provider={isMulti ? providerOf(activeTab) : summary?.provider}
+            provider={isMulti ? providerOf(activeTab) : soloProvider}
             staleBefore={opened.staleBefore ?? null}
             filesBefore={opened.filesBefore ?? null}
           />

@@ -292,6 +292,7 @@ fn big_snapshot() -> HostMsg {
         has_older: false,
         team_has_older: false,
         auto_mode: false,
+        provider: None,
     }
 }
 
@@ -2459,6 +2460,7 @@ async fn cards_and_image_messages_round_trip_over_the_loopback_link() {
         has_older: false,
         team_has_older: false,
         auto_mode: false,
+        provider: None,
     };
     host.send(&snapshot).unwrap();
     let frame = recv_frame(&mut phone).await;

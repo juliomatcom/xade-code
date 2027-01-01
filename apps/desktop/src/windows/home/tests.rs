@@ -318,7 +318,7 @@ fn quota_chips_show_the_session_percentage_and_skip_providers_without_groups() {
 }
 
 #[test]
-fn session_controls_group_solo_and_team_on_the_left() {
+fn solo_and_team_are_buttons_of_their_own_on_the_left() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -379,12 +379,17 @@ fn session_controls_group_solo_and_team_on_the_left() {
         "{terminal:?} vs {search:?}"
     );
     assert!(search.right() < home.left(), "{search:?} vs {home:?}");
-    assert!(
-        frames.iter().any(|f| [provider, multi, terminal, search]
-            .iter()
-            .all(|r| f.contains_rect(*r))),
-        "no single container encloses the session buttons: {frames:?}"
-    );
+    let share = |a: egui::Rect, b: egui::Rect| {
+        let both = |f: &egui::Rect| f.contains_rect(a) && f.contains_rect(b);
+        frames.iter().any(both)
+    };
+    assert!(share(terminal, search), "the icons share a pill");
+    for (a, b) in [(provider, multi), (provider, terminal), (multi, terminal)] {
+        assert!(
+            !share(a, b),
+            "in one box a start button looks like a pressed switch: {frames:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

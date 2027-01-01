@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { NO_IMAGE_API } from "./images.ts";
 import type { ImageApi, ImageState } from "./images.ts";
 import { useT } from "./useT.ts";
@@ -101,7 +102,8 @@ function ImageViewer({
     e.preventDefault();
     e.stopPropagation();
   };
-  return (
+  // On the page itself: the chat fades its edges, which would fade the viewer too.
+  return createPortal(
     <span
       className="img-viewer"
       role="dialog"
@@ -127,7 +129,8 @@ function ImageViewer({
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>
       </button>
-    </span>
+    </span>,
+    document.body,
   );
 }
 

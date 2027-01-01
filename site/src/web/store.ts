@@ -48,8 +48,10 @@ export interface Opened {
   kind: SessionKind;
   thread: Thread;
   teamMessages: RemoteTeamMessage[];
-  /// Team members by session id, with their handle.
-  members: Record<string, { handle: string; thread: Thread }>;
+  /// A single session's CLI; absent on older desktops.
+  provider?: string;
+  /// Team members by session id, with their handle, CLI and role.
+  members: Record<string, { handle: string; provider?: string; role?: string; thread: Thread }>;
   paused: number | null;
   /// The Team feed has older entries stored than `teamMessages` holds.
   teamHasOlder: boolean;
@@ -61,6 +63,12 @@ export interface Opened {
   /// Unix milliseconds before which passing checks are out of date for non-lockfile edits.
   filesBefore?: number | null;
 }
+
+/// Whether nothing was said in `thread` yet and nothing is going on: the chat greets instead of
+/// staying blank. A closed one greets too, such as an unused team opened from Recent.
+export const isBlank = (thread: Thread) =>
+  (thread.status === "idle" || thread.status === "closed") &&
+  thread.messages.length === 0 && !thread.liveText && !thread.liveThinking && !thread.hasOlder && thread.permissions.length === 0;
 
 export interface State {
   hello: boolean;
@@ -179,6 +187,8 @@ export function reduce(state: State, msg: HostMsg): State {
       for (const m of msg.member_snapshots ?? []) {
         members[m.session_id] = {
           handle: m.handle,
+          provider: m.provider,
+          role: m.role,
           thread: {
             status: m.status,
             autoMode: m.auto_mode ?? false,
@@ -198,6 +208,7 @@ export function reduce(state: State, msg: HostMsg): State {
         opened: {
           id: msg.id,
           kind: msg.kind,
+          provider: msg.provider,
           thread: {
             ...emptyThread(summary?.status ?? "idle"),
             autoMode: msg.auto_mode ?? false,

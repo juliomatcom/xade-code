@@ -273,6 +273,12 @@ pub struct RemoteMemberSnapshot {
     /// Auto mode of the member's session (since protocol 8).
     #[serde(default)]
     pub auto_mode: bool,
+    /// The member's CLI and team role, for the greeting of an empty chat. Older desktops leave
+    /// them out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 /// Where to page back from in one thread of an open session: `thread` is a member's session id,
@@ -427,6 +433,10 @@ pub enum HostMsg {
         /// Auto mode of a single session (since protocol 8); always false for a multi-session.
         #[serde(default)]
         auto_mode: bool,
+        /// The CLI of a single session: a new one is not in `Sessions` until its first message.
+        /// Older desktops leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<ProviderId>,
     },
     SessionEvent {
         id: String,
@@ -718,6 +728,7 @@ mod tests {
                 has_older: false,
                 team_has_older: false,
                 auto_mode: true,
+                provider: Some(ProviderId::Codex),
             },
             HostMsg::SessionEvent {
                 id: "s".into(),
@@ -1002,6 +1013,7 @@ mod tests {
             has_older: false,
             team_has_older: false,
             auto_mode: false,
+            provider: None,
         };
         let json = serde_json::to_value(&snapshot).unwrap();
         assert_eq!(

@@ -3,28 +3,23 @@ import { useT } from "./useT.ts";
 
 // The agents Xade Code drives, with the landing's own marks.
 const PROVIDERS = [
-  { name: "Claude Code", icon: "/cli/claude-code.png" },
-  { name: "Codex", icon: "/cli/openai.png" },
-  { name: "Antigravity", icon: "/cli/antigravity.png" },
-  { name: "OpenCode", icon: "/cli/opencode.png" },
-  { name: "Grok", icon: "/cli/grok.png" },
-  { name: "GitHub Copilot", icon: "/cli/copilot.png" },
-  { name: "Local AI", icon: "/cli/local.svg" },
+  { id: "claude", name: "Claude Code", icon: "/cli/claude-code.png" },
+  { id: "codex", name: "Codex", icon: "/cli/openai.png" },
+  { id: "antigravity", name: "Antigravity", icon: "/cli/antigravity.png" },
+  { id: "opencode", name: "OpenCode", icon: "/cli/opencode.png" },
+  { id: "grok", name: "Grok", icon: "/cli/grok.png" },
+  { id: "copilot", name: "GitHub Copilot", icon: "/cli/copilot.png" },
+  { id: "local", name: "Local AI", icon: "/cli/local.svg" },
 ];
 
-const CLI_ICONS: Record<string, string> = {
-  claude: "/cli/claude-code.png",
-  antigravity: "/cli/antigravity.png",
-  codex: "/cli/openai.png",
-  opencode: "/cli/opencode.png",
-  grok: "/cli/grok.png",
-  copilot: "/cli/copilot.png",
-  local: "/cli/local.svg",
-};
+const known = (id: string | null | undefined) => PROVIDERS.find((p) => p.id === id);
+
+/** The CLI's name; the app's own when an older desktop did not say which CLI it is. */
+export const cliName = (id: string | null | undefined) => known(id)?.name ?? "Xade Code";
 
 /** The provider's mark at `size` px. */
 export function CliIcon({ provider, size = 16 }: { provider: string | null | undefined; size?: number }) {
-  const src = provider ? CLI_ICONS[provider] : undefined;
+  const src = known(provider)?.icon;
   if (!src) return null;
   return <img className="cli-icon" src={src} alt="" aria-hidden="true" width={size} height={size} title={provider ?? undefined} />;
 }

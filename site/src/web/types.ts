@@ -147,6 +147,9 @@ export interface RemoteMemberSnapshot {
   has_older?: boolean;
   /// Auto mode of the member's session (protocol 8).
   auto_mode?: boolean;
+  /// Its CLI and team role. Older desktops leave them out.
+  provider?: string;
+  role?: string;
 }
 
 /// Where to page back from: a member's session id, or none for the single thread or Team feed.
@@ -205,6 +208,8 @@ export type HostMsg =
       team_has_older?: boolean;
       /// Auto mode of a single session (protocol 8); always false for a multi-session.
       auto_mode?: boolean;
+      /// A single session's CLI, known before its first message. Older desktops leave it out.
+      provider?: string;
     }
   | { type: "session_event"; id: string; kind: SessionKind; event: RemoteDelta }
   | { type: "uploaded"; upload_id: string; mention: string }

@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::class::HasClasses as _;
 use egui::{Align, Layout, RichText};
 use egui_commonmark::CommonMarkCache;
 use time::OffsetDateTime;

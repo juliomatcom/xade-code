@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.76.1 - 2027-01-01
+
+### Improvements 🙌
+- **A new chat on the phone is no longer a blank page**: it greets you with the icon of the CLI you are talking to, or of every teammate with its role, like the desktop does.
+- **More room for the chat on the phone**: the top bar and the team tabs are a little shorter, and messages fade out smoothly at the top and bottom of the chat instead of being cut off.
+
+### Bug Fixes 🐛
+- **The start buttons no longer look pressed**: the solo and team buttons in the top bar are now plain buttons of their own, instead of looking like switches that are turned on.
+
 ## 0.76.0 - 2027-01-01
 
 ### New ✨
