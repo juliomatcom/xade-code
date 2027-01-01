@@ -233,6 +233,8 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: rgba(210, 153, 34, .12); border-bottom: 1px solid var(--warn); font-size: 13px; }
 .banner-actions { display: flex; gap: 8px; flex: none; }
 .version-banner { flex: none; flex-wrap: wrap; font-size: 13px; }
+.install-banner { background: var(--glass-raised); border-color: var(--line); }
+.install-banner button { white-space: nowrap; }
 .error-banner { background: rgba(248, 81, 73, .1); border-color: var(--bad); }
 /* The fade is as tall as the padding, so text at rest at either end stays clear. */
 .transcript { --fade: 12px; -webkit-mask-image: linear-gradient(transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent); mask-image: linear-gradient(transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent); flex: 1; overflow-y: auto; padding: var(--fade) 14px; display: flex; flex-direction: column; gap: 10px; background: transparent; }

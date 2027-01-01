@@ -1391,6 +1391,8 @@
     "new_chat_no_cli": "桌面版尚無可用的 CLI。",
     "new_chat_no_teams": "尚無已儲存的團隊。請先在桌面版儲存一個團隊。",
     "new_chat_no_answer": "桌面版沒有回應。",
+    "install_prompt": "在這支手機上將 Xade Code 安裝為應用程式。",
+    "install": "安裝",
     "theme_label": "主題",
     "theme_system": "系統",
     "theme_light": "淺色",

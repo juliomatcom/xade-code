@@ -19,6 +19,7 @@ import { Sidebar } from "./Sidebar.tsx";
 import { WaveGrid } from "./WaveGrid.tsx";
 import { AutoButton } from "./AutoButton.tsx";
 import { MenuIcon } from "./MenuIcon.tsx";
+import { InstallBanner } from "./InstallBanner.tsx";
 import { loadTheme, saveTheme, THEMES } from "./theme.ts";
 import { addPending, initialState, reduce, stillThere } from "./store.ts";
 import { Uploads } from "./upload.ts";
@@ -820,6 +821,7 @@ export default function App() {
           )}
         </div>
       </header>
+      <InstallBanner />
       {connected && state.desktopVersion && versionSeen !== state.desktopVersion && versionGap(PAGE_VERSION, state.desktopVersion) !== "match" && (
         <div className="banner version-banner" role="status">
           <span>

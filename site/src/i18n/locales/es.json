@@ -1391,6 +1391,8 @@
     "new_chat_no_cli": "No hay ninguna CLI lista en el escritorio.",
     "new_chat_no_teams": "Todavía no hay equipos guardados. Guarda uno en el escritorio.",
     "new_chat_no_answer": "Sin respuesta del escritorio.",
+    "install_prompt": "Instala Xade Code como app en este teléfono.",
+    "install": "Instalar",
     "theme_label": "Tema",
     "theme_system": "Sistema",
     "theme_light": "Claro",

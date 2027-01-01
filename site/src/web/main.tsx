@@ -6,7 +6,9 @@ import App from "./App.tsx";
 import "../index.css";
 import "./styles.css";
 import { startTheme } from "./theme.ts";
+import { startInstall } from "./install.ts";
 
 startTheme();
+startInstall();
 
 void mount(<App />);
