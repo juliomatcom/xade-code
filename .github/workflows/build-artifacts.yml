@@ -1,0 +1,71 @@
+name: Build Test Artifacts
+
+# Manual-only workflow (GitHub restricts workflow_dispatch to repo maintainers with write access).
+# Builds downloadable Windows and/or macOS bundles from any branch without publishing a release.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch or git ref to build (defaults to the workflow ref)
+        type: string
+        required: false
+        default: ""
+      os:
+        description: Target OS to build
+        type: choice
+        required: true
+        default: windows
+        options:
+          - windows
+          - macos
+          - both
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: ${{ inputs.os == 'windows' || inputs.os == 'both' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.ref_name }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shell-win/go.mod
+          cache-dependency-path: shell-win/go.sum
+      - name: Bundle Windows zip
+        shell: pwsh
+        run: .\scripts\bundle-windows.ps1 -Dest "$PWD\dist\bundle"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Xade-windows-x86_64
+          path: dist/bundle/Xade-windows-x86_64.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    if: ${{ inputs.os == 'macos' || inputs.os == 'both' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.ref_name }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Bundle macOS zip
+        run: |
+          mkdir -p "$PWD/dist"
+          ./scripts/bundle-macos.sh "$PWD/dist"
+          ditto -c -k --keepParent "$PWD/dist/Xade.app" "$PWD/dist/Xade-macos-arm64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Xade-macos-arm64
+          path: dist/Xade-macos-arm64.zip
+          retention-days: 7
+          if-no-files-found: error
