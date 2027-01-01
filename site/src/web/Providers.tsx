@@ -22,11 +22,11 @@ const CLI_ICONS: Record<string, string> = {
   local: "/cli/local.svg",
 };
 
-/** The provider's mark at `size` px, optionally hopping while its agent works. */
-export function CliIcon({ provider, size = 16, jump = false }: { provider: string | null | undefined; size?: number; jump?: boolean }) {
+/** The provider's mark at `size` px. */
+export function CliIcon({ provider, size = 16 }: { provider: string | null | undefined; size?: number }) {
   const src = provider ? CLI_ICONS[provider] : undefined;
   if (!src) return null;
-  return <img className={`cli-icon${jump ? " jump" : ""}`} src={src} alt="" aria-hidden="true" width={size} height={size} title={provider ?? undefined} />;
+  return <img className="cli-icon" src={src} alt="" aria-hidden="true" width={size} height={size} title={provider ?? undefined} />;
 }
 
 /** A row of every provider, breathing in turn as if each were waiting for you. */

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Improvements 🙌
+- **The phone web app shows the same working line as the desktop**: each working agent gets a line with its hopping icon, what it is doing and for how long, in place of the old “Thinking…” text and jumping icon.
+
+### Bug Fixes 🐛
+- **Phone web app background no longer breaks after reopening the browser**: the animated grid could come back shrunk into a corner, with grey bars and dashed lines across the screen.
+
 ## 0.75.3 - 2027-01-01
 
 ### Improvements 🙌

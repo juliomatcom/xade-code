@@ -16,18 +16,20 @@ export function WaveGrid() {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let w = 0;
     let h = 0;
+    let dpr = 1;
     let raf = 0;
     const fit = () => {
-      const dpr = window.devicePixelRatio || 1;
+      dpr = window.devicePixelRatio || 1;
       w = canvas.clientWidth;
       h = canvas.clientHeight;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     const k = (Math.PI * 2) / WAVELEN;
     const draw = (now: number) => {
       const p = still ? 0 : now * SPEED;
+      // Set every frame: a mobile browser that drops the canvas in the background resets it.
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       ctx.strokeStyle = "rgb(148 163 184 / 0.13)";
       ctx.lineWidth = 1;
@@ -57,9 +59,12 @@ export function WaveGrid() {
     start();
     const ro = new ResizeObserver(start);
     ro.observe(canvas);
+    // The static (reduced motion) grid has no next frame to repaint a restored canvas.
+    canvas.addEventListener("contextrestored", start);
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      canvas.removeEventListener("contextrestored", start);
     };
   }, []);
   return <canvas ref={ref} className="wave-grid" aria-hidden="true" />;

@@ -4,6 +4,8 @@ import { CodeBlock, Markdown } from "./Markdown.tsx";
 import { rich, useT } from "./useT.ts";
 import { Dot } from "./Sidebar.tsx";
 import { CliIcon } from "./Providers.tsx";
+import { WorkingLines } from "./WorkingLines.tsx";
+import { working } from "./working.ts";
 import {
   buildTeamFeed,
   composeTeamText,
@@ -88,12 +90,14 @@ function cardsAfter(
 
 function Transcript({
   thread,
+  sessionId,
   showSender,
   provider,
   staleBefore,
   filesBefore,
 }: {
   thread: Thread;
+  sessionId: string;
   showSender: boolean;
   provider?: string | null;
   staleBefore?: number | null;
@@ -117,6 +121,7 @@ function Transcript({
   );
   const runEnd = useMemo(() => new Map(toolRuns(thread.messages)), [thread.messages]);
   let insideRun = -1;
+  const line = working(thread);
   return (
     <>
       {cardsAfter(placed.after.get(-1), staleBefore, filesBefore)}
@@ -173,12 +178,7 @@ function Transcript({
           <Markdown text={thread.liveText} />
         </div>
       )}
-      {thread.liveThinking !== null && !thread.liveText && <div className="thinking">{t("thinking")}</div>}
-      {(thread.status === "starting" || thread.status === "streaming") && (
-        <div className="working">
-          <CliIcon provider={provider} size={20} jump />
-        </div>
-      )}
+      <WorkingLines key={sessionId} lines={line ? [{ ...line, id: sessionId, provider }] : []} />
     </>
   );
 }
@@ -507,15 +507,23 @@ export function ChatView(props: {
             {live.map((m) => (
               <div key={m.sessionId} className="msg assistant">
                 <div className="sender">
-                  <CliIcon provider={providerOf(m.sessionId)} size={14} jump /> @{m.handle}
+                  <CliIcon provider={providerOf(m.sessionId)} size={14} /> @{m.handle}
                 </div>
-                {m.text && <Markdown text={m.text} />}
+                <Markdown text={m.text} />
               </div>
             ))}
+            <WorkingLines
+              linger
+              lines={memberIds.flatMap((id) => {
+                const line = working(opened.members[id].thread);
+                return line ? [{ ...line, id, provider: providerOf(id), handle: opened.members[id].handle }] : [];
+              })}
+            />
           </>
         ) : (
           <Transcript
             thread={thread}
+            sessionId={isMulti ? activeTab : opened.id}
             showSender={false}
             provider={isMulti ? providerOf(activeTab) : summary?.provider}
             staleBefore={opened.staleBefore ?? null}

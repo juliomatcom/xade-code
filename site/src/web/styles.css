@@ -230,7 +230,6 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .msg .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .feed-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 760px; }
 .sender { font-size: 12px; color: var(--accent-hi); }
-.thinking { color: var(--mute); font-style: italic; }
 .tool { flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--glass-term); max-width: 760px; overflow: hidden; }
 .tool-head { width: 100%; display: flex; gap: 8px; align-items: center; border: 0; border-radius: 0; background: none; text-align: left; min-height: 40px; padding: 8px 12px; }
 .tool-head:hover:not(:disabled) { border: 0; background: rgba(255, 255, 255, .04); }
@@ -331,16 +330,28 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
   .chat-head.has-auto-pill .status-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 }
 
-/* CLI icons, spinner and the working icon */
+/* CLI icons, spinner and the working lines */
 .row-icons { display: inline-flex; align-items: center; gap: 3px; flex: none; }
 .cli-icon { display: inline-block; vertical-align: -3px; flex: none; }
 .sender .cli-icon { margin-right: 2px; }
-.working { padding: 2px 0; }
-.cli-icon.jump { animation: hop .8s ease-in-out infinite; }
-@keyframes hop { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-7px); } 60% { transform: translateY(-7px); } 80% { transform: translateY(0); } }
+.working { display: flex; flex-direction: column; gap: 4px; padding: 2px 0; }
+.working-line { display: flex; align-items: center; gap: 8px; height: 24px; flex: none; min-width: 0; white-space: nowrap; }
+.working-line.hidden { visibility: hidden; }
+.working-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: transparent; background: linear-gradient(90deg, transparent, var(--fg), transparent) no-repeat, var(--mute); background-size: 12ch 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 2s linear infinite; }
+.working-time { flex: none; }
+/* The icon hops in place over its shadow, squashing as it lands. */
+.hopper { position: relative; display: flex; width: 20px; height: 20px; flex: none; }
+.hopper .cli-icon { transform-origin: bottom; animation: hop .6s linear infinite; animation-delay: inherit; }
+.hopper::after { content: ""; position: absolute; left: 2px; right: 2px; bottom: -3px; height: 3px; border-radius: 50%; background: var(--fg); opacity: .3; animation: hop-shadow .6s linear infinite; animation-delay: inherit; }
+@keyframes hop { 0%, 100% { transform: translateY(0) scale(1.25, .75); } 15%, 85% { transform: translateY(-4.6px) scale(.9, 1.12); } 32.5%, 67.5% { transform: translateY(-7.9px) scale(.95, 1.06); } 50% { transform: translateY(-9px) scale(1); } }
+@keyframes hop-shadow { 0%, 100% { transform: scaleX(1); opacity: .3; } 50% { transform: scaleX(.4); opacity: .12; } }
+@keyframes shimmer { from { background-position: -12ch 0, 0 0; } to { background-position: calc(100% + 12ch) 0, 0 0; } }
+.waiting .hopper .cli-icon, .waiting .hopper::after, .waiting .working-label { animation: none; }
+.waiting .hopper::after { display: none; }
+.waiting .working-label { color: var(--mute); background: none; }
 .spinner { align-self: center; width: 28px; height: 28px; border: 3px solid var(--line-hi); border-top-color: var(--accent-hover); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .cli-icon.jump { animation: none; } .spinner { animation-duration: 2.4s; } }
+@media (prefers-reduced-motion: reduce) { .hopper .cli-icon, .hopper::after, .working-label { animation: none; } .spinner { animation-duration: 2.4s; } }
 
 /* Voice input */
 button.voice-btn { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex: none; }

@@ -65,7 +65,7 @@ export function buildTeamFeed(opened: Pick<Opened, "teamMessages" | "members">):
 /** Members with a turn in flight, with whatever they have streamed so far. */
 export function liveMembers(opened: Pick<Opened, "members">) {
   return Object.entries(opened.members)
-    .filter(([, m]) => m.thread.status === "starting" || m.thread.status === "streaming" || m.thread.liveText !== "")
+    .filter(([, m]) => m.thread.liveText !== "")
     .map(([sessionId, m]) => ({ sessionId, handle: m.handle, text: m.thread.liveText }));
 }
 
