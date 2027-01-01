@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import PageToc from "./PageToc";
+import { install, installOffer, onInstallOffer } from "./web/install.ts";
 import { activeLocale, href, LOCALE_LABEL, LOCALE_NAME, LOCALE_TAGS, LOCALES, pageIn, saveLocale } from "./i18n";
 
 // Legal name shown in the footer.
@@ -403,6 +404,8 @@ export function Header() {
   const downloads = useReleaseDownloads();
   const [menuOpen, setMenuOpen] = useState(false);
   const featureItems = useFeatureMenuItems();
+  // Set only where a phone or tablet browser offers to install the remote page as an app.
+  const installable = useSyncExternalStore(onInstallOffer, installOffer, () => null);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -431,6 +434,12 @@ export function Header() {
             <RemoteIcon className="size-4 text-jade" />
             <span className="hidden sm:inline">{t("layout.header.remote")}</span>
           </a>
+          {installable && (
+            <button type="button" onClick={install} className="hidden items-center gap-1.5 whitespace-nowrap transition hover:text-jade md:flex">
+              <DownloadIcon className="size-4 text-jade" />
+              <span>{t("layout.header.installApp")}</span>
+            </button>
+          )}
           <FeaturesMenu className="hidden md:block" />
           <a
             href={href("/#install")}
@@ -470,6 +479,19 @@ export function Header() {
               <RemoteIcon className="size-4 text-jade" />
               <span>{t("layout.header.remote")}</span>
             </a>
+            {installable && (
+              <button
+                type="button"
+                onClick={() => {
+                  install();
+                  setMenuOpen(false);
+                }}
+                className="flex items-center gap-2 rounded-lg px-3 py-2 text-left transition hover:bg-slab hover:text-jade"
+              >
+                <DownloadIcon className="size-4 text-jade" />
+                <span>{t("layout.header.installApp")}</span>
+              </button>
+            )}
             {featureItems.map((item) => (
               <a
                 key={item.href}

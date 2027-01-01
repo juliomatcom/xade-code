@@ -90,6 +90,7 @@
       "closeMenu": "關閉選單",
       "openMenu": "開啟選單",
       "features": "亮點功能",
+      "installApp": "安裝網頁應用程式",
       "remote": "遠端",
       "proof": "評估與實證"
     },
@@ -1391,8 +1392,9 @@
     "new_chat_no_cli": "桌面版尚無可用的 CLI。",
     "new_chat_no_teams": "尚無已儲存的團隊。請先在桌面版儲存一個團隊。",
     "new_chat_no_answer": "桌面版沒有回應。",
-    "install_prompt": "在這支手機上將 Xade Code 安裝為應用程式。",
+    "install_prompt": "在這支手機上將 Xade Code 安裝為網頁應用程式，不需要應用程式商店。",
     "install": "安裝",
+    "install_app": "安裝網頁應用程式",
     "theme_label": "主題",
     "theme_system": "系統",
     "theme_light": "淺色",

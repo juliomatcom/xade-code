@@ -1,13 +1,16 @@
 {
+  "id": "/remote/",
   "name": "Xade Code",
   "short_name": "Xade Code",
-  "description": "Xade Code gives you open, free and independent multi-model AI teams. Orchestrate Claude Code, Codex, Antigravity, OpenCode, Grok and GitHub Copilot in one native Rust app.",
-  "start_url": "/",
+  "description": "Control your Xade Code sessions from your phone.",
+  "start_url": "/remote/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#020617",
-  "theme_color": "#020617",
+  "background_color": "#141313",
+  "theme_color": "#141313",
   "icons": [
-    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

@@ -101,7 +101,7 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 
 /* Shell */
 .app {
-  display: flex; flex-direction: column; height: 100%;
+  display: flex; flex-direction: column; height: 100%; position: relative;
   /* Static glow from the palette: accent top-right, broadcast border bottom-left. */
   background:
     radial-gradient(120% 55% at 85% 0%, rgba(5, 150, 105, .38), transparent 70%),
@@ -233,7 +233,8 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: rgba(210, 153, 34, .12); border-bottom: 1px solid var(--warn); font-size: 13px; }
 .banner-actions { display: flex; gap: 8px; flex: none; }
 .version-banner { flex: none; flex-wrap: wrap; font-size: 13px; }
-.install-banner { background: var(--glass-raised); border-color: var(--line); }
+/* Floats over the chat like the menu, so what is behind shows through. */
+.install-banner { position: absolute; top: 52px; left: 8px; right: 8px; z-index: 5; background: var(--glass-raised); border: 1px solid var(--line); border-radius: 14px; backdrop-filter: blur(16px); box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
 .install-banner button { white-space: nowrap; }
 .error-banner { background: rgba(248, 81, 73, .1); border-color: var(--bad); }
 /* The fade is as tall as the padding, so text at rest at either end stays clear. */
@@ -398,7 +399,7 @@ button.voice-btn.stop-rec:hover:not(:disabled) { background: var(--accent-hover)
     --glass-term: #111214f0;
     --glass-input: #1d1e22f5;
   }
-  .composer, .sidebar, .dropdown { backdrop-filter: none; }
+  .composer, .sidebar, .dropdown, .install-banner { backdrop-filter: none; }
 }
 @supports not (backdrop-filter: blur(1px)) {
   :root {
@@ -409,7 +410,7 @@ button.voice-btn.stop-rec:hover:not(:disabled) { background: var(--accent-hover)
     --glass-term: #111214f0;
     --glass-input: #1d1e22f5;
   }
-  .composer, .sidebar, .dropdown { backdrop-filter: none; }
+  .composer, .sidebar, .dropdown, .install-banner { backdrop-filter: none; }
 }
 
 
@@ -480,6 +481,7 @@ button.voice-btn.stop-rec:hover:not(:disabled) { background: var(--accent-hover)
   .topbar { border-bottom: 1px solid var(--line); }
   .work { margin: 0; border: 0; border-radius: 0; }
   .dropdown, .older-loading { background: var(--card); }
+  .install-banner { background: #ffffffcc; box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
   .tool-error { border-color: var(--bad); }
   .img-viewer, .viewer-close { --fg: #ffffff; --mute: #d6dae1; }
   /* These marks are drawn white, for dark backgrounds. */

@@ -9,6 +9,7 @@ export interface InstallOffer extends Event {
 
 const KEY = "xade-remote-install-dismissed";
 let offer: InstallOffer | null = null;
+let hidden = false;
 const listeners = new Set<() => void>();
 
 function set(next: InstallOffer | null): void {
@@ -24,7 +25,11 @@ function dismissed(): boolean {
   }
 }
 
+/// What the menu installs from, kept also after the banner is dismissed.
 export const installOffer = (): InstallOffer | null => offer;
+
+/// What the banner shows: nothing once dismissed.
+export const bannerOffer = (): InstallOffer | null => (hidden ? null : offer);
 
 export function onInstallOffer(f: () => void): () => void {
   listeners.add(f);
@@ -33,11 +38,12 @@ export function onInstallOffer(f: () => void): () => void {
 
 /// Listens from the start: the browser may offer before the page has mounted.
 export function startInstall(): void {
+  hidden = dismissed();
   window.addEventListener("beforeinstallprompt", (e) => {
     // A computer's browser keeps its own install button.
     if (!matchMedia("(pointer: coarse)").matches) return;
     e.preventDefault();
-    if (!dismissed()) set(e as InstallOffer);
+    set(e as InstallOffer);
   });
   window.addEventListener("appinstalled", () => set(null));
 }
@@ -50,7 +56,8 @@ export function install(): void {
 }
 
 export function dismissInstall(): void {
-  set(null);
+  hidden = true;
+  set(offer);
   try {
     localStorage.setItem(KEY, "1");
   } catch {

@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { dismissInstall, install, installOffer, onInstallOffer } from "./install.ts";
+import { bannerOffer, dismissInstall, install, onInstallOffer } from "./install.ts";
 import { useT } from "./useT.ts";
 
 export function InstallBanner() {
   const t = useT();
-  const offer = useSyncExternalStore(onInstallOffer, installOffer, () => null);
+  const offer = useSyncExternalStore(onInstallOffer, bannerOffer, () => null);
   if (!offer) return null;
   return (
     <div className="banner version-banner install-banner" role="status">

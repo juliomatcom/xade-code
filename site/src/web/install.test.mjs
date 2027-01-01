@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dismissInstall, install, installOffer, startInstall } from "./install.ts";
+import { bannerOffer, dismissInstall, install, installOffer, startInstall } from "./install.ts";
 
-test("a phone is offered the app until it is dismissed, a computer is not", () => {
+test("a phone is offered the app, a computer is not; dismissing hides only the banner", () => {
   const kept = new Map();
   const on = {};
   let coarse = false;
@@ -27,6 +27,10 @@ test("a phone is offered the app until it is dismissed, a computer is not", () =
 
   offer();
   dismissInstall();
+  assert.equal(bannerOffer(), null);
   offer();
-  assert.equal(installOffer(), null);
+  assert.equal(bannerOffer(), null);
+  assert.ok(installOffer()); // Still installable from the menu.
+  install();
+  assert.equal(prompted, 2);
 });

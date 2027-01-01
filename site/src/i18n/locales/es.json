@@ -90,6 +90,7 @@
       "closeMenu": "Cerrar menú",
       "openMenu": "Abrir menú",
       "features": "Destacados",
+      "installApp": "Instalar app web",
       "remote": "Remoto",
       "proof": "Evaluación y Prueba"
     },
@@ -1391,8 +1392,9 @@
     "new_chat_no_cli": "No hay ninguna CLI lista en el escritorio.",
     "new_chat_no_teams": "Todavía no hay equipos guardados. Guarda uno en el escritorio.",
     "new_chat_no_answer": "Sin respuesta del escritorio.",
-    "install_prompt": "Instala Xade Code como app en este teléfono.",
+    "install_prompt": "Instala Xade Code como app web en este teléfono. Sin tienda de apps.",
     "install": "Instalar",
+    "install_app": "Instalar app web",
     "theme_label": "Tema",
     "theme_system": "Sistema",
     "theme_light": "Claro",

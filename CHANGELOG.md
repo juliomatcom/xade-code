@@ -3,7 +3,7 @@
 ## 0.76.1 - 2027-01-01
 
 ### New ✨
-- **Xade Code as an app on your phone**: on Android, the phone page offers to install itself, so it opens from your home screen in its own window.
+- **Xade Code as an app on your phone**: on Android, the phone page offers to install itself, so it opens from your home screen in its own window. If you dismiss the offer, it stays in the page menu, and the website menu offers it too.
 - **A light theme on the phone**: the page now follows your phone's light or dark setting, and you can pick Light or Dark in the page menu, for example to read outdoors.
 
 ### Improvements 🙌

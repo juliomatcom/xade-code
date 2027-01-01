@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { ChatView } from "./ChatView.tsx";
 import { ImageProvider } from "./Image.tsx";
 import { ImageLoader, canLoadImages } from "./images.ts";
@@ -20,6 +20,7 @@ import { WaveGrid } from "./WaveGrid.tsx";
 import { AutoButton } from "./AutoButton.tsx";
 import { MenuIcon } from "./MenuIcon.tsx";
 import { InstallBanner } from "./InstallBanner.tsx";
+import { install, installOffer, onInstallOffer } from "./install.ts";
 import { loadTheme, saveTheme, THEMES } from "./theme.ts";
 import { addPending, initialState, reduce, stillThere } from "./store.ts";
 import { Uploads } from "./upload.ts";
@@ -125,6 +126,7 @@ export default function App() {
   );
   const [menu, setMenu] = useState(false);
   const [theme, setTheme] = useState(loadTheme);
+  const installable = useSyncExternalStore(onInstallOffer, installOffer, () => null);
   const [collapsed, setCollapsed] = useState(false);
   const [more, setMore] = useState(false);
   // The session just asked for, until its snapshot arrives.
@@ -785,6 +787,18 @@ export default function App() {
                   <MenuIcon name="home" />
                   {t("menu_home")}
                 </a>
+                {installable && (
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      install();
+                      setMore(false);
+                    }}
+                  >
+                    <MenuIcon name="install" />
+                    {t("install_app")}
+                  </button>
+                )}
                 {chat && state.protocol >= 3 && (
                   <button role="menuitem" onClick={closeSession}>
                     <MenuIcon name="close" />
