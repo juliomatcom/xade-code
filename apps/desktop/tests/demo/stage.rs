@@ -23,10 +23,10 @@ use crate::{cursor, lens};
 pub const FPS: u32 = 30;
 /// Logical window size, wide enough for the top bar to show all three quotas. Frames are
 /// rendered at `SCALE` times this, which the lens downscales to the video's size.
-pub const SIZE: [f32; 2] = [1920.0, 1050.0];
+pub const SIZE: [f32; 2] = [1920.0, 1080.0];
 pub const SCALE: f32 = 3.0;
 /// The video's size in pixels.
-pub const VIDEO: [usize; 2] = [2560, 1400];
+pub const VIDEO: [usize; 2] = [2560, 1440];
 /// Video frames per story frame: stretches the story to a pace a viewer can follow. The app's own
 /// animations keep their speed.
 const PACE: f32 = 1.6;
@@ -594,9 +594,38 @@ impl Camera {
         self.click_at(at);
     }
 
+    /// Clicks the first button labelled `label`: Claude lists two models of one name.
+    pub fn click_button(&mut self, label: &str) {
+        let at = self
+            .ui
+            .get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+            .next()
+            .expect("the button")
+            .rect()
+            .center();
+        self.click_at(at);
+    }
+
     /// Clicks the widget whose label has `part` in it.
     pub fn click_containing(&mut self, part: &str) {
         let at = self.ui.get_by_label_contains(part).rect().center();
+        self.click_at(at);
+    }
+
+    /// Clicks the menu row named `name`, which is labelled "name, detail".
+    pub fn click_row(&mut self, name: &str) {
+        let row = format!("{name}, ");
+        let at = self
+            .ui
+            .get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| {
+                NodeT::accesskit_node(n)
+                    .label()
+                    .is_some_and(|l| l.starts_with(&row))
+            })
+            .expect("the menu row")
+            .rect()
+            .center();
         self.click_at(at);
     }
 
@@ -612,12 +641,11 @@ impl Camera {
         self.click_at(at);
     }
 
-    /// The rightmost widget labelled `label`: the one in the team's pane.
-    pub fn rightmost(&self, label: &str) -> Option<Pos2> {
+    /// The lowest widget labelled `label`: the latest card's.
+    pub fn lowest(&self, label: &str) -> Option<Pos2> {
         self.ui
             .query_all_by_label(label)
             .map(|n| n.rect().center())
-            .filter(|at| at.x > SIZE[0] / 2.0)
             .max_by(|a, b| a.y.total_cmp(&b.y))
     }
 

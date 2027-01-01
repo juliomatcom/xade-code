@@ -91,7 +91,7 @@ function TabIcon({ kind }: { kind: SlideIcon }) {
 }
 
 const WIDTH = 2960;
-const HEIGHT = 1620;
+const HEIGHT = 1665;
 const STILL_MS = 6000;
 const FRAME_MS = 2000;
 

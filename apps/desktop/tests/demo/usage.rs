@@ -17,7 +17,7 @@ use crate::story::{isolate, shop};
 use crate::voice::Mic;
 
 /// The carousel's shape, small enough to read and tall enough for the whole Overview.
-const SIZE: [f32; 2] = [1600.0, 875.0];
+const SIZE: [f32; 2] = [1600.0, 900.0];
 const SCALE: f32 = 2.0;
 const DAYS: i64 = 90;
 const PROJECTS: [&str; 5] = [

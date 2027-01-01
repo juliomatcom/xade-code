@@ -43,7 +43,11 @@ fn saved_team(data: &Path) -> SavedTeam {
         id: TeamId::new(),
         name: TEAM_NAME.into(),
         members: vec![
-            member(ProviderId::Antigravity, NEON),
+            SavedTeamMember {
+                lead: true,
+                role: "Lead".into(),
+                ..member(ProviderId::Antigravity, NEON)
+            },
             member(ProviderId::Claude, OPUS),
             member(ProviderId::OpenCode, FLASH),
         ],
@@ -58,16 +62,16 @@ fn saved_team(data: &Path) -> SavedTeam {
 
 const SOLO_PROMPT: &str =
     "Build a water engine for the summer sale banner: ripples that spread and follow the mouse.";
-const TEAM_TARGET: &str = "@neon-1: ";
 const FOLLOW_UP: &str = "Send Retry-After from the API too, then run the tests and commit.";
 const TEAM_PROMPT: &str = "Add rate limiting to checkout. Plan it, then hand the rest to the team.";
 
 /// Sessions already busy when the video starts, so the sidebar shows several at work: each
 /// CLI's name in the top bar, its model, the prompt, what it says and the command it runs.
-const BACKGROUND: [(&str, &str, &str, &str, &str); 3] = [
+const BACKGROUND: [(&str, &str, &str, &str, &str, &str); 3] = [
     (
         "Codex",
         "gpt-5.5-codex",
+        "GPT-5.5 Codex",
         "Upgrade the storefront to React 19",
         "Updating the packages first, then I'll fix what the type check finds.\n\n- `react` and `react-dom` to 19, with their types\n- Replace `forwardRef` in 11 form components\n- Move the cart to `useOptimistic`, so it updates before the server answers\n\nThen the storefront tests and a production build.",
         "npm install react@19 react-dom@19",
@@ -75,6 +79,7 @@ const BACKGROUND: [(&str, &str, &str, &str, &str); 3] = [
     (
         "Grok",
         "grok-4.7",
+        "Grok 4.7",
         "Load test the orders API",
         "I'll ramp up to 500 requests a second and watch p99.\n\n- Warm up at 50 for a minute\n- Step to 200, then 500, holding two minutes each\n- Fail the run if p99 passes 300 ms or errors pass 0.1%\n\nThe slowest query so far is the order history join.",
         "k6 run load/orders.js",
@@ -82,6 +87,7 @@ const BACKGROUND: [(&str, &str, &str, &str, &str); 3] = [
     (
         "Copilot",
         "gpt-5.5",
+        "GPT-5.5",
         "Add dark mode to the settings page",
         "Moving the hard-coded colors into CSS variables first.\n\n- 34 colors in `settings.css` become 9 tokens\n- A dark set under `prefers-color-scheme`\n- A toggle that remembers the choice\n\nContrast is checked on every pair before I wire the toggle.",
         "npm run dev",
@@ -315,10 +321,26 @@ pub fn record(out: &Path) {
     let mut cam = Camera::new(ui, stage, shop, mic);
 
     team_and_solo(&mut cam, &shop_dir, out);
-    home(&mut cam, out);
     // Last: it closes windows and turns animations on.
     themes(&mut cam, &root.join("data"), out);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The docs' picture of the New Team Session dialog, with the saved team picked.
+fn team_dialog(cam: &mut Camera, out: &Path) {
+    cam.click(EN.windows.top_team_menu);
+    cam.run(10);
+    cam.click_button(&icons::with(icons::PLUS, EN.windows.top_team_menu_new));
+    cam.run_until_ui("the New Multi-Session modal", |c| {
+        c.ui.query_by_label("New Team Session").is_some()
+    });
+    cam.run(10);
+    cam.open_dropdown("New (one-off)");
+    cam.click_row(TEAM_NAME);
+    cam.run(30);
+    cam.still(&out.join("modal.png"));
+    cam.click(EN.windows.win_cancel);
+    cam.run(10);
 }
 
 fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
@@ -331,6 +353,7 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     // Before the camera rolls: the sidebar is open on Sessions and the solo session is already at work.
     open_tree(cam);
     background_sessions(cam);
+    team_dialog(cam, out);
     cam.click(&icons::with(icons::AUTO, "Auto: OFF"));
     cam.ui
         .get_by_role(egui::accesskit::Role::MultilineTextInput)
@@ -351,24 +374,12 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     cam.beat("Play with it in the chat");
     play_water(cam);
 
-    // Pick the team.
+    // One click starts the saved team.
     cam.beat("Start a saved team");
-    cam.run(10);
-    cam.click("Choose a team");
-    cam.run(10);
-    cam.click_containing("New team");
-    cam.run_until_ui("the New Multi-Session modal", |c| {
-        c.ui.query_by_label("New Team Session").is_some()
-    });
-    cam.run(10);
-    cam.open_dropdown("New (one-off)");
-    cam.click_containing(TEAM_NAME);
-    cam.run(30);
-    cam.still(&out.join("modal.png"));
-    cam.mime_click("Start Team");
+    cam.mime_click(EN.windows.top_team);
     // The team opens as a tab beside the solo session, off camera.
     cam.off_camera(|cam| {
-        cam.click("Start Team");
+        cam.click(EN.windows.top_team);
         cam.run_until_ui("the multi-session window", |c| {
             c.ui.query_by_label("Team").is_some()
         });
@@ -384,9 +395,6 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
 
     // Brief the lead.
     cam.beat("Brief the lead");
-    cam.focus_chat("Team");
-    cam.type_text(TEAM_TARGET, 1);
-    cam.run(6);
     cam.dictate(Some("Team"), TEAM_PROMPT);
     cam.run(10);
     cam.press(Modifiers::COMMAND, Key::Enter);
@@ -419,6 +427,7 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     // The green light goes back to the team, and the lead wraps up.
     cam.beat("The team reports and the lead wraps up");
     cam.await_prompt(NEON, 2);
+    // The app reminds a teammate that did not report to the Lead; it needs no reply.
     cam.await_prompt(OPUS, 2);
     let t = cam.now();
     cam.done(t + 8, OPUS, 32_000);
@@ -428,7 +437,7 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
         | Countdown on the pay button | @opus-1 |\n\
         | Checkout wiring, 4 passing tests | @v4-flash-1 |\n\n\
         Review the diff whenever you're ready.";
-    let t = cam.think(t, NEON, 28, 640);
+    let t = cam.think(t + 8, NEON, 28, 640);
     let t = cam.stream(t, NEON, summary, 4);
     let t = cam.say(t, NEON, summary, None);
     let end = cam.done(t + 2, NEON, 44_000);
@@ -437,7 +446,6 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     // A follow-up, as on any working day; its turn ends with the checks card.
     cam.beat("Ask for one more change, tested and committed");
     cam.focus_chat("Team");
-    cam.type_text(TEAM_TARGET, 1);
     cam.type_text(FOLLOW_UP, 2);
     cam.run(10);
     let asked = cam.stage.prompts(NEON);
@@ -446,18 +454,19 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     let end = verify(cam);
     cam.run_until(end);
     let show = EN.chat.result_show_checks_files;
-    cam.run_until_ui("the checks card", |c| c.rightmost(show).is_some());
+    cam.run_until_ui("the checks card", |c| c.lowest(show).is_some());
     cam.run(FPS);
     // Committed for real once the card has its files, so the status bar agrees.
     git(shop, &["add", "."]);
     git(shop, &["commit", "-qm", "Rate limit checkout"]);
 
     cam.beat("Try the change in a live preview");
+    open_checkout_beside(cam, out);
     try_checkout(cam);
 
     // Open the card and let it be read.
     cam.beat("Every check passed");
-    let arrow = cam.rightmost(show).expect("the card's arrow");
+    let arrow = cam.lowest(show).expect("the card's arrow");
     cam.click_at(arrow);
     cam.point_at(arrow + egui::vec2(60.0, 40.0));
     cam.run(10);
@@ -572,37 +581,94 @@ fn verify(cam: &mut Camera) -> u32 {
     cam.done(t + 2, NEON, 46_000)
 }
 
-/// Wakes the reply's canvas and pays twice.
+/// Closes the solo side and moves the reply's canvas, in a window of its own, to the right.
+fn open_checkout_beside(cam: &mut Camera, out: &Path) {
+    let open = EN.chat.rich_canvas_open_window;
+    cam.run_until_ui("the canvas preview", |c| {
+        c.ui.query_by_label(open).is_some()
+    });
+    // Closing a session still at work asks first, so the background ones finish unseen, after
+    // the Sessions picture that shows them running.
+    cam.off_camera(|cam| {
+        home(cam, out);
+        cam.click(&icons::with(icons::WORKSPACE, "Workspace"));
+        cam.run(FPS);
+        for (_, model, ..) in BACKGROUND {
+            cam.done(cam.now() + 1, model, 24_000);
+        }
+        cam.run(10);
+    });
+    let menu = cam
+        .ui
+        .get_all_by_label(EN.windows.win_menu)
+        .map(|n| n.rect().center())
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the left pane's menu");
+    cam.click_at(menu);
+    cam.run(6);
+    cam.click_containing(EN.windows.win_close);
+    cam.run(4);
+    cam.click(open);
+    cam.run(4);
+    let tab = cam
+        .active_tabs()
+        .into_iter()
+        .find(|(label, _)| label.starts_with("Checkout"))
+        .expect("the canvas window's tab")
+        .1
+        .center();
+    cam.drag(&[tab, egui::pos2(SIZE[0] - 40.0, SIZE[1] / 2.0)]);
+    cam.run(20);
+}
+
+/// Wakes the canvas window and pays twice.
 fn try_checkout(cam: &mut Camera) {
     let w = &EN.chat;
-    cam.run_until_ui("the canvas preview", |c| {
-        c.ui.query_by_label(w.rich_canvas_interact).is_some()
-    });
-    cam.run(20);
-    cam.click(w.rich_canvas_interact);
+    // The window is on the right; the card it came from offers the same control on the left.
+    let interact = |c: &Camera| {
+        c.ui.query_all_by_label(w.rich_canvas_interact)
+            .map(|n| n.rect().center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+    };
+    cam.run_until_ui("the canvas window", |c| interact(c).is_some());
+    let at = interact(cam).expect("the window's button");
+    cam.click_at(at);
     cam.run_until_ui("the live canvas", |c| {
-        c.ui.query_by_label(w.rich_canvas_freeze).is_some()
+        c.ui.query_all_by_label(w.rich_canvas_freeze)
+            .next()
+            .is_some()
     });
-    cam.run(20);
+    cam.run(6);
     let view = cam
         .ui
-        .get_by_role_and_label(egui::accesskit::Role::Image, "Checkout")
-        .rect();
+        .get_all_by_role_and_label(egui::accesskit::Role::Image, "Checkout")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.center().x.total_cmp(&b.center().x))
+        .expect("the page");
     // The page's Pay button, at its place in the 800x500 layout.
     let pay = view.min + view.size() * egui::vec2(616.0 / 800.0, 411.0 / 500.0);
     cam.click_at(pay);
-    cam.run(60);
+    cam.run(30);
     cam.click_at(pay);
-    cam.run(90);
+    cam.run(45);
+}
+
+/// Picks `cli`'s model beside the solo button, so the next new session starts on it.
+fn pick_solo(cam: &mut Camera, cli: &str, model: &str) {
+    cam.click(EN.windows.top_solo_menu);
+    cam.run(4);
+    cam.click_button(cli);
+    cam.run(4);
+    cam.click_button(model);
+    cam.run(4);
+    cam.press(Modifiers::NONE, Key::Escape);
+    cam.run(4);
 }
 
 /// Starts the `BACKGROUND` sessions, each left in the middle of a command.
 fn background_sessions(cam: &mut Camera) {
-    let mut picked = "Claude";
-    for (cli, model, prompt, says, command) in BACKGROUND {
-        cam.open_dropdown(picked);
-        cam.click(cli);
-        picked = cli;
+    for (cli, model, label, prompt, says, command) in BACKGROUND {
+        pick_solo(cam, cli, label);
         let tabs = |c: &Camera| c.ui.get_all_by_role(egui::accesskit::Role::Tab).count();
         let before = tabs(cam);
         cam.ui.state_mut().new_session();
@@ -620,8 +686,7 @@ fn background_sessions(cam: &mut Camera) {
         cam.tool_start(t, model, "Bash", input);
         cam.run(10);
     }
-    cam.open_dropdown(picked);
-    cam.click("Claude");
+    pick_solo(cam, "Claude", "Opus 5.6");
     let first = cam
         .ui
         .get_all_by_role(egui::accesskit::Role::Tab)
@@ -674,12 +739,10 @@ fn wiring(cam: &mut Camera, start: u32) -> u32 {
         34,
     );
     let t = cam.edit(t + 4, FLASH, "tests/rate_limit.rs", TESTS_RS, 34);
-    let test = serde_json::json!({ "command": "cargo test rate_limit" }).to_string();
-    let tests_end = cam.tool(
+    let tests_end = cam.shell(
         t + 4,
         FLASH,
-        "Bash",
-        test,
+        "cargo test rate_limit",
         "running 4 tests\n....\ntest result: ok. 4 passed; 0 failed",
         TESTS,
     );
@@ -718,7 +781,10 @@ fn lead_plans(cam: &mut Camera) {
         ```rust\nErr(CheckoutError::RateLimited { retry_after })\n```\n\
         - @opus-1: show a countdown on the pay button\n\
         - @v4-flash-1: wire it into checkout and test it";
-    let t = cam.say(t, NEON, plan, Some(contract));
+    // A Lead's broadcast reaches only the teammates it names.
+    let hand_off =
+        format!("{plan}\n\n<broadcast to=\"@opus-1, @v4-flash-1\">\n{contract}\n</broadcast>");
+    let t = cam.say(t, NEON, &hand_off, None);
     cam.done(t + 2, NEON, 41_000);
 }
 
@@ -749,13 +815,13 @@ fn solo_turn(cam: &mut Camera, start: u32) -> u32 {
     cam.done(t + 3, SOLO, 52_000)
 }
 
-/// Runs the water and drags across it.
+/// Runs the water and drags across it once.
 fn play_water(cam: &mut Camera) {
     let w = &EN.chat;
     cam.run_until_ui("the water's Run button", |c| {
         c.ui.query_by_label(w.rich_shader_run).is_some()
     });
-    cam.run(20);
+    cam.run(6);
     cam.click(w.rich_shader_run);
     cam.run_until_ui("the first frame of water", |c| {
         c.ui.query_by_label(w.rich_shader_capture).is_some()
@@ -765,7 +831,7 @@ fn play_water(cam: &mut Camera) {
         cam.ui.query_by_label(w.rich_shader_error_no_gpu).is_none(),
         "no GPU or software renderer for the water"
     );
-    cam.run(30);
+    cam.run(6);
     // The view sits under the header's buttons, as wide as they are spread.
     let stop = cam.ui.get_by_label(w.rich_shader_stop).rect();
     let badge = cam.ui.get_by_label(w.rich_shader_badge).rect();
@@ -773,13 +839,7 @@ fn play_water(cam: &mut Camera) {
     let height = width * 9.0 / 16.0;
     let at =
         |x: f32, y: f32| egui::pos2(badge.left() + width * x, stop.bottom() + 8.0 + height * y);
-    cam.drag(&[
-        at(0.14, 0.70),
-        at(0.38, 0.28),
-        at(0.60, 0.66),
-        at(0.86, 0.34),
-    ]);
-    cam.run(45);
+    cam.drag(&[at(0.86, 0.20), at(0.25, 0.75)]);
 }
 
 /// Lets the sidebar settle on its Sessions tab, where the launched workspace opens by itself and
@@ -802,7 +862,7 @@ fn home(cam: &mut Camera, out: &Path) {
 
 /// `SIZE`'s shape, a little larger: a half-height tile then holds the whole turn without
 /// scrolling.
-const TERMINALS_SIZE: [f32; 2] = [2120.0, 1160.0];
+const TERMINALS_SIZE: [f32; 2] = [2120.0, 1192.0];
 
 const TERMINALS_PROMPT: &str = "Answer 429 when a customer checks out too often.";
 

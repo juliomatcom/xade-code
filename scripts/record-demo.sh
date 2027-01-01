@@ -24,9 +24,9 @@ still() { magick "$out/$1.png" -resize "$3" -quality 86 "$2"; }
 # Hero video, in two codecs. The live water moves in every frame, so it is kept smaller than the
 # master to load with the page.
 hero="fps=24,scale=1920:-2:flags=lanczos"
-video -vf "$hero" -c:v libx264 -preset veryslow -crf 34 \
+video -vf "$hero" -c:v libx264 -preset veryslow -crf 22 \
   -pix_fmt yuv420p -movflags +faststart "$web/multi-session.mp4"
-video -vf "$hero" -c:v libvpx-vp9 -crf 50 -b:v 0 -row-mt 1 \
+video -vf "$hero" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 \
   -pix_fmt yuv420p "$web/multi-session.webm"
 
 # GitHub plays no repository video inline, so the README gets an animated WebP.
@@ -46,7 +46,7 @@ done
 # Shown at two thirds of the carousel's width, beside the phone.
 still remote "$web/app-remote.webp" 2400x
 # The New Multi-Session dialog alone, cut from the middle of its frame.
-magick "$out/modal.png" -gravity center -crop 2420x1342+0+0 +repage -resize 1620x \
+magick "$out/modal.png" -gravity center -crop 2850x2200+0+0 +repage -resize 1620x \
   -quality 86 "$web/multi-session-new.webp"
 cp "$web/multi-session-new.webp" "$docs/multi-session-new.webp"
 # The README's picture.
