@@ -6922,3 +6922,128 @@ fn stored_subagent_shell_run_verifies_a_cut_piped_check() {
     assert_eq!(data.checks.len(), 1, "{:?}", data.checks);
     assert_eq!(data.checks[0].status, CheckStatus::Passed);
 }
+
+#[test]
+fn windows_paths_and_extensions_resolve_to_the_program() {
+    let kind = detect_command;
+    assert_eq!(
+        kind(r"'C:\x\cargo.exe' test"),
+        Some((CheckKind::Tests, Runner::Cargo))
+    );
+    assert_eq!(
+        kind("C:/x/cargo.exe test"),
+        Some((CheckKind::Tests, Runner::Cargo))
+    );
+    for (word, expected) in [
+        ("cargo.EXE", "cargo"),
+        ("cargo.exe", "cargo"),
+        ("C:\\tools\\npm.CMD", "npm"),
+        ("C:/tools/foo.BaT", "foo"),
+        ("café.exe", "café"),
+        ("éabc", "éabc"),
+        ("cargo.exe.bak", "cargo.exe.bak"),
+    ] {
+        assert_eq!(
+            crate::shell::program_name(word),
+            expected,
+            "{word} resolves safely"
+        );
+    }
+}
+
+#[test]
+fn unquoted_windows_paths_and_python_scripts_are_not_checks() {
+    assert!(detect_command(r"C:\x\cargo.exe test").is_none());
+    assert!(detect_command("python.exe test_sample.py").is_none());
+    assert_eq!(
+        detect_command("python.exe -m unittest"),
+        Some((CheckKind::Tests, Runner::Unittest))
+    );
+}
+
+#[test]
+fn windows_suffixes_keep_denied_commands_denied() {
+    use crate::shell::is_command_tokens;
+    let tokens = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| word.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(!is_command_tokens(&tokens(&["grep.exe", "cargo", "test"])));
+    assert!(!is_command_tokens(&tokens(&["git.exe", "status"])));
+    assert!(is_command_tokens(&tokens(&["git.exe", "diff", "--check"])));
+    assert!(detect_command("grep.exe cargo test").is_none());
+    assert!(detect_command("git.exe status").is_none());
+}
+
+#[test]
+fn windows_shell_wrappers_hide_exit_and_unwrap() {
+    use crate::observe::hides_exit;
+    let tokens = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| word.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(hides_exit(&tokens(&["powershell.exe"])));
+    assert!(hides_exit(&tokens(&[
+        r"C:\Windows\System32\powershell.exe",
+        "-Command",
+        "cargo test"
+    ])));
+    assert!(hides_exit(&tokens(&["bash.exe", "-c", "cargo test"])));
+    assert!(!hides_exit(&tokens(&["bash.exe", "build.sh"])));
+    assert_eq!(
+        crate::parser::unwrap_shell("bash.exe -c 'cargo test'").as_ref(),
+        "cargo test"
+    );
+}
+
+#[test]
+fn xade_check_mcp_failure_is_dropped_after_a_later_passing_mcp_check() {
+    let base = OffsetDateTime::UNIX_EPOCH + Duration::seconds(3_000);
+    let call = |id: &str, paths: &str, at: OffsetDateTime| {
+        let mut call = msg(
+            Role::ToolCall,
+            "",
+            Some(("mcp__xade_tools__xade_check", id)),
+            Some(paths),
+        );
+        call.created_at = at;
+        call
+    };
+    let result = |id: &str, output: &str, at: OffsetDateTime| {
+        let mut result = msg(
+            Role::ToolResult,
+            output,
+            Some(("mcp__xade_tools__xade_check", id)),
+            None,
+        );
+        result.created_at = at;
+        result
+    };
+    let turn = vec![
+        msg(Role::User, "go", None, None),
+        call("m1", r#"{"paths":["a.md"]}"#, base),
+        result(
+            "m1",
+            "Report as: xade check a.md\nxade-check: failed files=1 issues=1\n",
+            base + Duration::seconds(1),
+        ),
+        call(
+            "m2",
+            r#"{"paths":["a.md","b.md"]}"#,
+            base + Duration::seconds(2),
+        ),
+        result(
+            "m2",
+            "Report as: xade check a.md b.md\nxade-check: ok files=2\n",
+            base + Duration::seconds(3),
+        ),
+    ];
+    let summary = evaluate(&turn, ProviderId::Claude, &HashSet::new());
+    assert_eq!(summary.checks.len(), 1, "{:?}", summary.checks);
+    assert_eq!(summary.checks[0].status, CheckStatus::Passed);
+    assert_eq!(summary.checks[0].detail, "xade check a.md b.md");
+}

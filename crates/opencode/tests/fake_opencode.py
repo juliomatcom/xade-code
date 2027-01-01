@@ -10,8 +10,9 @@ An `in` entry blocks until the client sends a line (appended to `in.log`); an `o
 to stdout, and a response's `id` is rewritten to the id the client really used for the matching
 `in` request. EOF on stdin ends the process with 0, as the real one does.
 
-Any other command (`models --standalone`, `session delete --standalone <id>`) only runs the
-fixture's `meta` entries.
+`debug agents --standalone` reads `probe.json` (`sleep`, `stdout`, `stderr`, `exit`) for the
+mid-turn probe. Any other command (`models --standalone`, `session delete --standalone <id>`)
+only runs the fixture's `meta` entries.
 
 `meta` entries: {"sleep": s}, {"stdout": text}, {"stderr": text}, {"exit": code},
 {"signal": name}, {"hang": true} (ignore stdin EOF), {"spawn_bg": true} (start a long `sleep` in
@@ -30,16 +31,48 @@ if sys.argv[1:] == ["--version"]:
     sys.exit(0)
 
 here = os.path.dirname(sys.argv[0])
+runs_path = os.path.join(here, "runs.log")
+
+if sys.argv[1:] == ["debug", "agents", "--standalone"]:
+    with open(runs_path, "a") as f:
+        f.write(
+            json.dumps(
+                {
+                    "argv": sys.argv[1:],
+                    "cwd": os.getcwd(),
+                    "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
+                }
+            )
+            + "\n"
+        )
+    try:
+        with open(os.path.join(here, "probe.json")) as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        cfg = {"exit": 1}
+    if "sleep" in cfg:
+        time.sleep(cfg["sleep"])
+    if "stdout" in cfg:
+        sys.stdout.write(cfg["stdout"])
+        sys.stdout.flush()
+    if "stderr" in cfg:
+        sys.stderr.write(cfg["stderr"])
+        sys.stderr.flush()
+    with open(os.path.join(here, "probe.done"), "w"):
+        pass
+    sys.exit(cfg.get("exit", 0))
+
 log = os.path.join(here, "in.log")
 fixture = open(os.path.join(here, "fixture")).read().strip()
 acp = sys.argv[1:] == ["acp"]
 idmap = {}
 
-runs_path = os.path.join(here, "runs.log")
 run_index = 0
 if os.path.exists(runs_path):
     with open(runs_path) as f:
-        run_index = sum(1 for l in f if l.strip())
+        run_index = sum(
+            1 for l in f if l.strip() and json.loads(l).get("argv") == ["acp"]
+        )
 
 with open(runs_path, "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")

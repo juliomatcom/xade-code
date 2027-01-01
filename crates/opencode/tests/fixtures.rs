@@ -317,6 +317,7 @@ fn every_fixture_replays_with_nothing_left_over() {
         std::fs::read_dir(format!("{}/fixtures", env!("CARGO_MANIFEST_DIR")))
             .expect("fixtures")
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".ndjson"))
             .collect();
     files.sort();
     assert_eq!(files, ALL.map(|n| format!("{n}.ndjson")));

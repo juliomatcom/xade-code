@@ -653,7 +653,7 @@ fn observe_xade_check(
     }
 }
 
-fn hides_exit(tokens: &[String]) -> bool {
+pub(crate) fn hides_exit(tokens: &[String]) -> bool {
     let Some(first) = tokens.first() else {
         return false;
     };

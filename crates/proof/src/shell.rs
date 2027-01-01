@@ -102,7 +102,21 @@ pub(crate) fn is_command_tokens(tokens: &[String]) -> bool {
 }
 
 pub(crate) fn program_name(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let Some(stem_len) = name.len().checked_sub(4) else {
+        return name;
+    };
+    let (Some(stem), Some(extension)) = (name.get(..stem_len), name.get(stem_len..)) else {
+        return name;
+    };
+    if [".exe", ".cmd", ".bat"]
+        .iter()
+        .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+    {
+        stem
+    } else {
+        name
+    }
 }
 
 pub fn is_env_assignment(word: &str) -> bool {

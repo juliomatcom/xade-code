@@ -1,6 +1,7 @@
 //! The working lines at the end of a chat: one per agent whose turn is running, from its start to
 //! its end, so the chat does not jump as the agent thinks, runs tools and writes. While an agent
-//! writes, its line draws nothing and keeps its space: the text already shows the work.
+//! writes, its line draws nothing and keeps its space: the text already shows the work. A working
+//! line's CLI icon hops in place over its shadow, squashing as it lands.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use crate::chat::conversation::{self, AVATAR};
 use crate::chat::rich::tool_card;
 use crate::settings::theme;
 
-/// Redraw interval while a shimmering line is on screen.
+/// Redraw interval while a moving line is on screen.
 const FRAME: Duration = Duration::from_millis(33);
 /// Redraw interval while every line on screen only waits for the user: its time still counts.
 const CLOCK: Duration = Duration::from_secs(1);
@@ -29,6 +30,13 @@ const QUIET: f64 = 1.0;
 /// Seconds the last lines stay after the team's last turn ends, covering a hand-off.
 const LINGER: f64 = 1.0;
 const ROW_GAP: f32 = 4.0;
+const HOP: f32 = 9.0;
+/// Seconds per hop.
+const PERIOD: f64 = 0.6;
+/// How far, as a share of a hop, each line's icon trails the one above it.
+const TRAIL: f64 = 0.25;
+/// Share of a hop after leaving the floor, and before landing, where the icon is most stretched.
+const STRETCH_AT: f32 = 0.15;
 const LABEL_LIMIT: usize = 48;
 
 /// What a session's running turn is doing beyond its text, filled from its events.
@@ -238,7 +246,7 @@ pub fn show(
     crate::settings::background::backed(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            for (line, blank) in shown.lines.iter().zip(&mut shown.blank) {
+            for (i, (line, blank)) in shown.lines.iter().zip(&mut shown.blank).enumerate() {
                 let quiet_in = match linger_left {
                     Some(_) => blank.then_some(None),
                     None => {
@@ -252,7 +260,7 @@ pub fn show(
                         ui.allocate_space(vec2(AVATAR, height));
                         after
                     }
-                    None => row(ui, line, now, height),
+                    None => row(ui, line, i, now, height),
                 };
                 if let Some(after) = after {
                     redraw = Some(redraw.map_or(after, |r| r.min(after)));
@@ -284,8 +292,36 @@ fn hidden(ui: &egui::Ui, line: &Line, now: f64) -> Option<Option<Duration>> {
         .then(|| Some(Duration::from_secs_f64(left)))
 }
 
-/// One line, `height` tall; when to redraw it, `None` while off screen.
-fn row(ui: &mut egui::Ui, line: &Line, now: f64, height: f32) -> Option<Duration> {
+/// The icon of line `i` at time `t`, hopping from where it rests: squashed on the floor, stretched
+/// just off it. With it, how high it is, from 0 to 1.
+fn hop(rest: Rect, t: f64, i: usize) -> (Rect, f32) {
+    let p = (t / PERIOD - i as f64 * TRAIL).rem_euclid(1.0) as f32;
+    let up = 4.0 * p * (1.0 - p);
+    // The rise and the fall mirror each other.
+    let from_floor = p.min(1.0 - p);
+    let (wide, tall) = if from_floor < STRETCH_AT {
+        let k = from_floor / STRETCH_AT;
+        (egui::lerp(1.25..=0.9, k), egui::lerp(0.75..=1.12, k))
+    } else {
+        let k = (from_floor - STRETCH_AT) / (0.5 - STRETCH_AT);
+        (egui::lerp(0.9..=1.0, k), egui::lerp(1.12..=1.0, k))
+    };
+    let size = rest.size() * vec2(wide, tall);
+    let center = rest.center_bottom() - vec2(0.0, HOP * up + size.y / 2.0);
+    (Rect::from_center_size(center, size), up)
+}
+
+/// A shadow on the floor under a hopping icon, smaller and fainter the higher it is.
+fn paint_shadow(ui: &egui::Ui, rest: Rect, up: f32) {
+    let radius = vec2(rest.width() * 0.4 * (1.0 - 0.6 * up), 1.5);
+    let color = theme::text().gamma_multiply(0.3 - 0.18 * up);
+    let center = rest.center_bottom() + vec2(0.0, radius.y);
+    ui.painter()
+        .add(egui::Shape::ellipse_filled(center, radius, color));
+}
+
+/// Line `i`, `height` tall; when to redraw it, `None` while off screen.
+fn row(ui: &mut egui::Ui, line: &Line, i: usize, now: f64, height: f32) -> Option<Duration> {
     let doing = held(ui, line, now);
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), height));
@@ -297,7 +333,15 @@ fn row(ui: &mut egui::Ui, line: &Line, now: f64, height: f32) -> Option<Duration
     ui.horizontal(|ui| {
         ui.set_height(height);
         let (icon, _) = ui.allocate_exact_size(vec2(AVATAR, AVATAR), Sense::hover());
-        paint_icon(ui, line.provider, icon);
+        // Only the picture moves: the layout around it stays put.
+        let picture = if waiting {
+            icon
+        } else {
+            let (picture, up) = hop(icon, now, i);
+            paint_shadow(ui, icon, up);
+            picture
+        };
+        paint_icon(ui, line.provider, picture);
         if let Some(handle) = &line.handle {
             ui.label(RichText::new(handle).strong().color(theme::text()));
         }
@@ -431,6 +475,24 @@ mod tests {
         assert_eq!(doing(&vm), None);
         vm.status_text = Some("Loading".into());
         assert_eq!(doing(&vm), Some(Doing::Said("Loading".into())));
+    }
+
+    #[test]
+    fn a_hop_squashes_on_the_floor_stretches_off_it_and_the_next_line_trails() {
+        let rest = Rect::from_min_size(egui::pos2(0.0, 100.0), vec2(AVATAR, AVATAR));
+        for step in 0..100 {
+            let (icon, _) = hop(rest, f64::from(step) * 0.037, 1);
+            assert!(icon.bottom() <= rest.bottom() + 1e-3, "{icon:?}");
+            assert!(icon.bottom() >= rest.bottom() - HOP - 1e-3, "{icon:?}");
+            assert_eq!(icon.center().x, rest.center().x);
+        }
+        let (landed, up) = hop(rest, 0.0, 0);
+        assert!(up == 0.0 && landed.width() > landed.height());
+        let (leaving, _) = hop(rest, PERIOD * f64::from(STRETCH_AT), 0);
+        assert!(leaving.height() > leaving.width());
+        let (top, up) = hop(rest, PERIOD / 2.0, 0);
+        assert!((up - 1.0).abs() < 1e-3 && (top.size() - rest.size()).length() < 1e-3);
+        assert!(hop(rest, PERIOD / 2.0, 1).1 < 1.0);
     }
 
     #[test]

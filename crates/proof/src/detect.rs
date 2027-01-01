@@ -45,6 +45,11 @@ fn detected_command(command: &str) -> Option<(Vec<String>, (CheckKind, Runner))>
         if !is_command_tokens(&segment.tokens) {
             continue;
         }
+        // Real shell calls to the app's own CLI are not checks on Windows; MCP `xade_check`
+        // observations are marked by the observer directly.
+        if cfg!(windows) && xade_cli_check(&segment.tokens).is_some() {
+            continue;
+        }
         let Some(found) = segment_check(&segment.tokens) else {
             continue;
         };

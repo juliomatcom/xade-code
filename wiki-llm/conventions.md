@@ -46,6 +46,7 @@
 
 ## Definition of done
 - Phase acceptance passes; `cargo test --workspace`, clippy and fmt clean.
+- Performance regression gate: before finishing or opening a PR, audit every touched path for slowdowns across any subsystem (UI/render/frame time, GPU/3D/shaders, git/FS/process spawning, I/O, DB queries, allocations, startup/interaction latency, scaling with repo/history size); measure or profile when impact is uncertain (never loop GPU tests; measure once).
 - The e2e tests (`cargo test -p xade --test e2e`, see testing.md) must pass before every commit and in CI (on Linux in `build-and-test` for every PR, on macOS in the `e2e` job after a merge to `main`; release only from a green `main`); a failing flow blocks the commit, and a change to a core flow updates its test in the same commit.
 - New CLI behavior has a fixture and a Translator test.
 - Wiki updated only if a flow, contract, invariant or non-obvious rule changed.
