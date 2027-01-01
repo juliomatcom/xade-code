@@ -535,9 +535,10 @@ func TestExecNonExecutableReturns126(t *testing.T) {
 	dir := t.TempDir()
 	var target string
 	if runtime.GOOS == "windows" {
-		// On Windows, a #! shebang makes a file executable under Git Bash; use a plain file.
-		target = filepath.Join(dir, "noexec.txt")
-		if err := os.WriteFile(target, []byte("not executable\n"), 0o600); err != nil {
+		// On Windows, there are no Unix execute bits and Git Bash executes text files as scripts;
+		// a directory is reliably non-executable and must exit 126.
+		target = filepath.Join(dir, "noexec-dir")
+		if err := os.MkdirAll(target, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	} else {
