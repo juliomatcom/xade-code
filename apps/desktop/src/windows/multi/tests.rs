@@ -847,42 +847,30 @@ fn rate_member(handle: &str, rate: Option<(f32, std::time::Instant)>) -> Session
 }
 
 #[test]
-fn the_team_feed_shows_a_row_for_a_member_with_only_a_live_rate() {
-    let now = std::time::Instant::now();
-    let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, now))));
-    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("@opus-1"), "{texts:?}");
-    assert!(has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
-    assert!(has("~130 tok/s"), "{texts:?}");
-}
-
-#[test]
-fn two_members_writing_at_once_show_separate_live_rates() {
-    let now = std::time::Instant::now();
-    let mut a = rate_member("opus-1", Some((42.0, now)));
-    a.live_text = "writing a".into();
-    let mut b = rate_member("sonnet-1", Some((195.0, now)));
+fn the_team_feed_shows_one_working_line_per_running_member() {
+    let mut a = rate_member("opus-1", None);
+    a.status = SessionStatus::Streaming;
+    a.thinking_tokens = Some(200);
+    let mut b = rate_member("sonnet-1", Some((195.0, std::time::Instant::now())));
+    b.status = SessionStatus::Streaming;
     b.live_text = "writing b".into();
-    let texts = painted_members(MultiTab::Team, vec![a, b], Vec::new());
-    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(has("@opus-1"), "{texts:?}");
-    assert!(has("@sonnet-1"), "{texts:?}");
-    assert!(has("~42 tok/s"), "{texts:?}");
-    assert!(has("~195 tok/s"), "{texts:?}");
-}
-
-#[test]
-fn a_team_feed_member_row_disappears_once_its_rate_is_over_two_seconds_old() {
-    let old = std::time::Instant::now()
-        .checked_sub(std::time::Duration::from_secs(3))
-        .expect("monotonic clock has 3s of history");
-    let texts = painted(MultiTab::Team, rate_member("opus-1", Some((130.0, old))));
-    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
-    assert!(!has("~130 tok/s"), "{texts:?}");
-    assert!(!has(crate::i18n::EN.windows.multi_responding), "{texts:?}");
+    let idle = rate_member("neon", None);
+    let roles = vec![xade_core::MemberRole {
+        handle: "opus-1".into(),
+        role: "Reviewer".into(),
+    }];
+    let texts = painted_roles(MultiTab::Team, vec![a, b, idle], Vec::new(), roles);
+    let has = |needle: &str| texts.iter().any(|(t, _)| t == needle);
+    let t = &crate::i18n::EN.chat;
+    assert!(has("opus-1") && has("Reviewer"), "{texts:?}");
+    assert!(has(t.working_thinking), "{texts:?}");
+    assert!(has("sonnet-1") && has("@sonnet-1"), "{texts:?}");
+    // The idle member is only its tab; the writing one has its text and no line.
+    let named = |name: &str| texts.iter().filter(|(t, _)| t == name).count();
+    assert_eq!((named("neon"), named("sonnet-1")), (1, 1), "{texts:?}");
     assert!(
-        has(crate::i18n::EN.windows.multi_team_ready),
-        "idle team welcome should replace the expired row: {texts:?}"
+        !texts.iter().any(|(t, _)| t.contains("tok")),
+        "no token counts or speed: {texts:?}"
     );
 }
 

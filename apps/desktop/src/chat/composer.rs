@@ -18,7 +18,7 @@ pub use mention_popup::{append_mentions, insert_mentions};
 pub(crate) use mention_popup::{
     show_for as mention_popup_show_for, start_for as mention_popup_start_for,
 };
-pub(crate) use meters::{breakdown, fmt_tokens, format_rate, session_stats};
+pub(crate) use meters::{breakdown, fmt_tokens, session_stats};
 pub(crate) use model_picker::{Choice, ModelPicker, Pick};
 pub(crate) use notes::note_frame;
 pub use notes::set_attach_note;

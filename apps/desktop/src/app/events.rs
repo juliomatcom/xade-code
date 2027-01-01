@@ -660,6 +660,7 @@ impl App {
                     if !was_busy
                         && matches!(&status, SessionStatus::Starting | SessionStatus::Streaming)
                     {
+                        vm.activity = crate::ui::working::Activity::turn_started();
                         vm.turn_clean = None;
                         vm.turn_check_state = Some(vm.check_state.clone());
                     }
@@ -1310,6 +1311,7 @@ impl App {
                     });
                     vm.prints.insert(tool_use_id.clone(), handle);
                 }
+                vm.activity.tool_started(&tool_use_id, &name, &input_json);
                 let starts_turn = std::mem::take(&mut vm.pending_turn_start);
                 let mut m = super::session_vm::new_message_at(
                     vm,
@@ -1329,6 +1331,7 @@ impl App {
                 is_error,
                 structured_json,
             } => {
+                vm.activity.tool_ended(&tool_use_id);
                 let call = vm.messages.iter().rev().find(|c| {
                     c.role == Role::ToolCall
                         && c.tool_use_id.as_deref() == Some(tool_use_id.as_str())
@@ -1570,6 +1573,7 @@ impl App {
                 vm.live_text.clear();
                 vm.pre_steer_assistant.clear();
                 vm.thinking_tokens = None;
+                vm.activity.clear_tools();
                 vm.hold_metrics_at_turn_end();
                 vm.status_text = None;
                 if !vm.sent_model.is_empty() {

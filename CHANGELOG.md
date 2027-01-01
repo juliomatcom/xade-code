@@ -3,6 +3,7 @@
 ## 0.75.2 - 2027-01-01
 
 ### Improvements 🙌
+- **See what each agent is doing while it works**: the jumping icons are replaced by one line per working agent, with its name and role in a team, what it is doing and for how long. It steps aside while the reply is streaming, and its space is kept, so the chat no longer jumps while an agent thinks, runs tools and replies.
 - **A team's Lead can steer a working teammate mid-turn**: with `<broadcast to="@handle" steer="true">`, the Lead can stop or correct work in progress or announce a change even when messages between team agents are set to Queue.
 - **Teammates report back to the Lead**: when a teammate finishes a turn from the Lead without broadcasting, it gets one reminder to send its results or blockers to the Lead. The reminder stays out of the Team feed and does not count as a broadcast round.
 - **Checks through pipes report the real result**: a failing test behind `| tail`, `| grep` or another pipe stays red instead of turning green, and a filtered check that ran no tests no longer passes. This works on Linux, macOS (including `zsh`), and Windows, and tool cards show which shell engine ran each command (`Bash (brush)`, `Bash (mvdan)`, or `Bash (host)`). When Xade cannot verify all checks for a session (an unsupported agent or **Verify checks** turned off in Settings), the result card shows a small info icon explaining why.

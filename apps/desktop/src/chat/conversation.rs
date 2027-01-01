@@ -98,6 +98,11 @@ pub fn show(
             vm.finish_fade();
         }
     }
+    // The reviewer's CLI works too while its review runs.
+    let working_lines: Vec<working::Line> = working::Line::of(vm)
+        .into_iter()
+        .chain(vm.review_running.map(working::Line::reviewer))
+        .collect();
     let SessionVm {
         cwd,
         messages,
@@ -116,8 +121,6 @@ pub fn show(
         run_all,
         turn_models,
         live_text,
-        thinking_tokens,
-        status_text,
         status,
         pending_turn_start,
         background,
@@ -478,16 +481,6 @@ pub fn show(
                             });
                         });
                     }
-                    // What the provider says it is doing wins over the thinking estimate.
-                    let progress = status_text
-                        .clone()
-                        .or_else(|| thinking_tokens.map(t.conversation_thinking));
-                    if let (Some(text), true) = (progress, live_text.is_empty()) {
-                        ui.horizontal(|ui| {
-                            crate::ui::spinner(ui, 12.0);
-                            ui.label(RichText::new(text).color(theme::text_muted()));
-                        });
-                    }
                     // When the model last answered; from the stored timestamp, so it survives a
                     // restart. Hidden while a turn runs.
                     let last_reply = transcript.last_reply.map(|r| &messages[r]);
@@ -506,10 +499,7 @@ pub fn show(
                     if let Some(e) = error {
                         error_block(ui, session_id, e);
                     }
-                    let session = (provider, &*status, live_text.as_str());
-                    // The reviewer's CLI works too while its review runs.
-                    let reviewer = review_running.map(|r| (r, &SessionStatus::Streaming, ""));
-                    working::show(ui, &working::clis(std::iter::once(session).chain(reviewer)));
+                    working::show(ui, session_id, working_lines, false);
                     if *background > 0 {
                         let text = RichText::new((t.chat_agents_running)(*background))
                             .small()

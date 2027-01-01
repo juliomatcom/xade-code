@@ -101,8 +101,6 @@ pub struct Strings {
     pub composer_tip_steer_or_queue: fn(&str) -> String,
     /// When the model last answered (relative time).
     pub conversation_last_reply: fn(&str) -> String,
-    /// Progress line while the model thinks (token estimate).
-    pub conversation_thinking: fn(u64) -> String,
     /// Thinking effort level.
     pub effort_default: &'static str,
     /// Thinking effort level.
@@ -486,6 +484,14 @@ pub struct Strings {
     pub worktree_remove_label: &'static str,
     /// Tooltip of the remove-worktree trash button.
     pub worktree_remove_tip: &'static str,
+    /// Working line: the turn runs and nothing more specific is known.
+    pub working_busy: &'static str,
+    /// Working line of the CLI reviewing a chat's changes.
+    pub working_reviewing: &'static str,
+    /// Working line while the model thinks.
+    pub working_thinking: &'static str,
+    /// Working line while the turn waits for an approval or an answer.
+    pub working_waiting: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -558,7 +564,10 @@ pub const EN: Strings = Strings {
         format!("Steer: sent into the running turn ({other} to queue)")
     },
     conversation_last_reply: |ago| format!("Last reply {ago}"),
-    conversation_thinking: |n| format!("Thinking\u{2026} ~{n} tokens"),
+    working_busy: "Working",
+    working_reviewing: "Reviewing",
+    working_thinking: "Thinking",
+    working_waiting: "Waiting for you",
     effort_default: "Default",
     effort_high: "High",
     effort_low: "Low",

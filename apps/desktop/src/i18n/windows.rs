@@ -741,10 +741,6 @@ pub struct Strings {
     pub multi_team_ready: &'static str,
     /// Greeting of an empty single chat (the CLI's name).
     pub welcome_single: fn(&str) -> String,
-    /// Label of a member that is answering.
-    pub multi_responding: &'static str,
-    /// Live status of a member that is thinking.
-    pub multi_thinking_tokens: fn(u64) -> String,
     /// Feed label of a message sent to everyone.
     pub multi_to_all: &'static str,
     /// Feed label of a message sent to one member.
@@ -1395,8 +1391,6 @@ pub const EN: Strings = Strings {
     multi_member_menu: "Model, thinking and auto mode",
     multi_team_ready: "Your team is ready. Send a prompt to everyone, or address one model with @handle: message.",
     welcome_single: |cli| format!("{cli} is ready. What are we building?"),
-    multi_responding: "responding\u{2026}",
-    multi_thinking_tokens: |n| format!("Thinking\u{2026} ~{n} tokens"),
     multi_to_all: "To: All",
     multi_to_handle: |handle| format!("To: @{handle}"),
     multi_to_team: |handle| format!("@{handle} \u{2192} Team"),

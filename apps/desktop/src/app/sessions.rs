@@ -870,6 +870,7 @@ impl App {
             focus_input: false,
             subagent_msgs: Vec::new(),
             view_subagents: false,
+            activity: Default::default(),
             switching: None,
             handoff: None,
             fork_preparing: false,

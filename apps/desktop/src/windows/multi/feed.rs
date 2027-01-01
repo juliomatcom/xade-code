@@ -381,7 +381,6 @@ pub(super) fn team_feed(
 ) -> Option<ChatLink> {
     let media = env.media;
     let tw = &crate::i18n::t().windows;
-    let now = std::time::Instant::now();
     let entries = combined_feed(vm, members);
     let mut cards = FeedCards::new(&vm.member_ids, members, media);
     let mut card_click = None;
@@ -392,20 +391,28 @@ pub(super) fn team_feed(
         worktree: None,
         team: vm.saved_team.clone(),
     };
-    let any_live = vm.member_ids.iter().any(|sid| {
-        members.get(sid).is_some_and(|m| {
-            !m.live_text.is_empty()
-                || m.thinking_tokens.is_some()
-                || m.status_text.is_some()
-                || m.live_rate(now).is_some()
+    let working_lines: Vec<working::Line> = vm
+        .member_ids
+        .iter()
+        .filter_map(|id| members.get(id))
+        .filter_map(|m| {
+            let handle = m.session.agent_handle.as_deref().unwrap_or("agent");
+            let role = vm
+                .multi
+                .roles
+                .iter()
+                .find(|r| r.handle.eq_ignore_ascii_case(handle) && !r.role.trim().is_empty())
+                .map(|r| {
+                    crate::agents::teams::modal::role_display(&r.role, &crate::i18n::t().agents)
+                });
+            Some(working::Line::of(m)?.member(handle, role))
         })
-    });
-    let working_clis = working::clis(
-        vm.member_ids
+        .collect();
+    let any_live = !working_lines.is_empty()
+        || vm
+            .member_ids
             .iter()
-            .filter_map(|id| members.get(id))
-            .map(|m| (m.session.provider_id, &m.status, m.live_text.as_str())),
-    );
+            .any(|sid| members.get(sid).is_some_and(|m| !m.live_text.is_empty()));
     let mut open_file = None;
     let find_mark = crate::workspace::find::mark(
         ui.ctx(),
@@ -537,16 +544,12 @@ pub(super) fn team_feed(
                             .take()
                             .or(cards.show(ui, &mut rows, at, members, owner, env));
                     }
-                    // Show live streaming output or thinking state for busy members at the bottom.
+                    // The text each member is writing, at the bottom.
                     for sid in &vm.member_ids {
                         let Some(member) = members.get(sid) else {
                             continue;
                         };
-                        if member.live_text.is_empty()
-                            && member.thinking_tokens.is_none()
-                            && member.status_text.is_none()
-                            && member.live_rate(now).is_none()
-                        {
+                        if member.live_text.is_empty() {
                             continue;
                         }
                         let handle = member.session.agent_handle.as_deref().unwrap_or("agent");
@@ -558,64 +561,31 @@ pub(super) fn team_feed(
                                 egui::Image::new(&tex).paint_at(ui, rect);
                             }
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("@{handle}"))
-                                            .small()
-                                            .strong()
-                                            .color(theme::text()),
-                                    );
-                                    ui.label(
-                                        RichText::new(tw.multi_responding)
-                                            .small()
-                                            .color(theme::text_muted()),
-                                    );
-                                    if let Some((rate, remaining)) = member.live_rate(now) {
-                                        ui.ctx().request_repaint_after(remaining);
-                                        ui.label(
-                                            RichText::new("\u{b7}")
-                                                .small()
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.add(egui::Label::new(
-                                            RichText::new(composer::format_rate(rate))
-                                                .small()
-                                                .strong()
-                                                .color(theme::text()),
-                                        ))
-                                        .on_hover_text(crate::i18n::t().chat.meters_rate_tip_live);
-                                    }
+                                ui.label(
+                                    RichText::new(format!("@{handle}"))
+                                        .small()
+                                        .strong()
+                                        .color(theme::text()),
+                                );
+                                let mut view = RichView {
+                                    md_cache: &mut *md_cache,
+                                    links: &mut vm.path_links,
+                                    blocks: &mut vm.rich_blocks,
+                                    media,
+                                    cwd: &member.cwd,
+                                    find: None,
+                                    shader_owner: ShaderOwner::Multi(vm.multi.id),
+                                    skip_media: &[],
+                                    hide_checks: false,
+                                };
+                                background::backed(ui, |ui| {
+                                    view.live(ui, ("team_live", sid.0), &member.live_text);
                                 });
-                                if !member.live_text.is_empty() {
-                                    let mut view = RichView {
-                                        md_cache: &mut *md_cache,
-                                        links: &mut vm.path_links,
-                                        blocks: &mut vm.rich_blocks,
-                                        media,
-                                        cwd: &member.cwd,
-                                        find: None,
-                                        shader_owner: ShaderOwner::Multi(vm.multi.id),
-                                        skip_media: &[],
-                                        hide_checks: false,
-                                    };
-                                    background::backed(ui, |ui| {
-                                        view.live(ui, ("team_live", sid.0), &member.live_text);
-                                    });
-                                } else if let Some(text) =
-                                    member.status_text.clone().or_else(|| {
-                                        member.thinking_tokens.map(tw.multi_thinking_tokens)
-                                    })
-                                {
-                                    ui.horizontal(|ui| {
-                                        crate::ui::spinner(ui, 12.0);
-                                        ui.label(RichText::new(text).color(theme::text_muted()));
-                                    });
-                                }
                             });
                         });
                         ui.add_space(8.0);
                     }
-                    working::show(ui, &working_clis);
+                    working::show(ui, vm.multi.id, working_lines, true);
                     rows.end(ui, jump || nav.top || nav.bottom || vm.scroll_to_end);
                 })
             });

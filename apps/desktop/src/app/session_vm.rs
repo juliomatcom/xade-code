@@ -133,6 +133,8 @@ pub struct SessionVm {
     pub subagent_msgs: Vec<Message>,
     /// The chat area shows `subagent_msgs` instead of the main transcript.
     pub view_subagents: bool,
+    /// The running turn's start and open tool calls, for its working line.
+    pub activity: crate::ui::working::Activity,
     /// The session is moving to another provider.
     pub switching: Option<super::provider_switch::Switching>,
     /// What its provider still has to be told about earlier messages, sent with the next one.
