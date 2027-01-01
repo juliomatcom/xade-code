@@ -140,7 +140,13 @@ fn a_drawn_background_is_previewed_and_saved_as_a_file() {
         ui.query_by_label("Drew a sunset.").is_some()
     });
     // The picture and the switch to the custom theme.
-    x.ui.get_by_label(&(ai().ai_save_changes)(2)).click();
+    let save = (ai().ai_save_changes)(2);
+    // The reply shows before its turn ends, and Save stays disabled until then.
+    x.wait_for("Save to be enabled", |ui| {
+        ui.query_by_label(&save)
+            .is_some_and(|n| !n.accesskit_node().is_disabled())
+    });
+    x.ui.get_by_label(&save).click();
     x.wait_until("settings.json to name the picture", |x| {
         x.read_data("settings.json")
             .is_some_and(|text| text.contains("\"background_image\": \"backgrounds/"))

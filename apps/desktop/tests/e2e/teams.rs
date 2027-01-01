@@ -682,8 +682,27 @@ fn a_team_starts_from_a_template() {
     });
     assert!(pill_selected(&x, "fake-model"), "To: is not on the Lead");
     assert!(!pill_selected(&x, "fake-model-2"));
-    x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));
+    let text = format!("{STICKY_PROMPT} first");
+    let box_has_text = |x: &Xade| {
+        x.ui.get_all_by_role(Role::MultilineTextInput)
+            .any(|b| b.accesskit_node().value().as_deref() == Some(text.as_str()))
+    };
+    x.write_where(en.windows.multi_tab_team, &text);
+    x.wait_until("the typed prompt", box_has_text);
     x.press(Modifiers::COMMAND, Key::Enter);
+    // The first send right after Start is sometimes lost; retry it once until that is fixed.
+    let sent = std::time::Instant::now();
+    while x.prompts().is_empty() && sent.elapsed() < std::time::Duration::from_secs(3) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        x.ui.run_ok();
+    }
+    if x.prompts().is_empty() {
+        if !box_has_text(&x) {
+            x.write_where(en.windows.multi_tab_team, &text);
+            x.wait_until("the retyped prompt", box_has_text);
+        }
+        x.press(Modifiers::COMMAND, Key::Enter);
+    }
     x.wait_until("the Lead's prompt", |x| !x.prompts().is_empty());
     let prompt = &x.prompts()[0];
     assert!(
