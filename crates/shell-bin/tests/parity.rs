@@ -161,6 +161,8 @@ fn handle_connection(
     messages: &Arc<Mutex<Vec<ShellWireMessage>>>,
     stop: &Arc<AtomicBool>,
 ) {
+    // macOS accepted sockets inherit the listener's non-blocking flag.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
@@ -230,19 +232,19 @@ fn output_exit_and_cwd_match_bash() {
 fn background_job_falls_back_to_host_and_survives() {
     let sandbox = Sandbox::new("background");
     let server = Server::start(Mode::Ok);
-    let script = "sh -c 'sleep 0.4; echo done > marker' >/dev/null 2>&1 & echo started";
+    let script = "sh -c 'sleep 2; echo done > marker' >/dev/null 2>&1 & echo started";
     let started = Instant::now();
     let actual = sandbox.run_xade(Some(server.port), Some("secret"), script);
     let elapsed = started.elapsed();
     assert_eq!(actual.status.code(), Some(0));
     assert_eq!(actual.stdout, b"started\n");
     assert!(
-        elapsed < Duration::from_millis(350),
+        elapsed < Duration::from_secs(1),
         "background waited: {elapsed:?}"
     );
 
     let marker = sandbox.dir.join("marker");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(5);
     while !marker.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
