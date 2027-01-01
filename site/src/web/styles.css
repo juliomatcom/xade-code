@@ -340,10 +340,10 @@ textarea::placeholder { color: var(--dim); opacity: 1; }
 .working-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: transparent; background: linear-gradient(90deg, transparent, var(--fg), transparent) no-repeat, var(--mute); background-size: 12ch 100%; -webkit-background-clip: text; background-clip: text; animation: shimmer 2s linear infinite; }
 .working-time { flex: none; }
 /* The icon hops in place over its shadow, squashing as it lands. */
-.hopper { position: relative; display: flex; width: 20px; height: 20px; flex: none; }
+.hopper { position: relative; display: flex; width: 16px; height: 16px; flex: none; }
 .hopper .cli-icon { transform-origin: bottom; animation: hop .6s linear infinite; animation-delay: inherit; }
 .hopper::after { content: ""; position: absolute; left: 2px; right: 2px; bottom: -3px; height: 3px; border-radius: 50%; background: var(--fg); opacity: .3; animation: hop-shadow .6s linear infinite; animation-delay: inherit; }
-@keyframes hop { 0%, 100% { transform: translateY(0) scale(1.25, .75); } 15%, 85% { transform: translateY(-4.6px) scale(.9, 1.12); } 32.5%, 67.5% { transform: translateY(-7.9px) scale(.95, 1.06); } 50% { transform: translateY(-9px) scale(1); } }
+@keyframes hop { 0%, 100% { transform: translateY(0) scale(1.25, .75); } 15%, 85% { transform: translateY(-3.6px) scale(.9, 1.12); } 32.5%, 67.5% { transform: translateY(-6.1px) scale(.95, 1.06); } 50% { transform: translateY(-7px) scale(1); } }
 @keyframes hop-shadow { 0%, 100% { transform: scaleX(1); opacity: .3; } 50% { transform: scaleX(.4); opacity: .12; } }
 @keyframes shimmer { from { background-position: -12ch 0, 0 0; } to { background-position: calc(100% + 12ch) 0, 0 0; } }
 .waiting .hopper .cli-icon, .waiting .hopper::after, .waiting .working-label { animation: none; }

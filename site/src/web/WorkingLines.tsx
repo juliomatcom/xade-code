@@ -52,7 +52,7 @@ function Line({ line, index }: { line: WorkingLine; index: number }) {
     <div className={`working-line${hidden ? " hidden" : ""}${waiting ? " waiting" : ""}`}>
       {/* Each line's hop trails the one above it. */}
       <span className="hopper" style={{ animationDelay: `${(index % 4) * 0.15 - 0.6}s` }}>
-        <CliIcon provider={line.provider} size={20} />
+        <CliIcon provider={line.provider} size={16} />
       </span>
       {line.handle && <strong>{line.handle}</strong>}
       <span className="working-label">{waiting ? text : label}</span>
