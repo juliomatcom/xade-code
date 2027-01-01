@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use brush_builtins::{BuiltinSet, ShellBuilderExt as _};
+use brush_core::builtins::Registration;
 use brush_core::openfiles::{null, OpenFiles};
 use brush_core::{ExecutionResult, ProfileLoadBehavior, RcLoadBehavior, Shell, SourceInfo};
 use xade_core::{ShellPipeWire, ShellStageWire};
@@ -29,6 +30,10 @@ pub async fn run(action: &Action, host_shell: &Path) -> Option<BrushOutcome> {
 async fn build_shell(host_shell: &Path) -> Result<Shell, brush_core::Error> {
     Shell::builder()
         .default_builtins(BuiltinSet::BashMode)
+        .builtin(
+            "exec",
+            Registration::of::<crate::exec::ExecCommand>().special(),
+        )
         .profile(ProfileLoadBehavior::Skip)
         .rc(RcLoadBehavior::Skip)
         .shell_name(host_shell.to_string_lossy().into_owned())

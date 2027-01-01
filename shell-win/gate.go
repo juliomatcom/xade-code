@@ -768,7 +768,8 @@ func classifyInvocationForOS(goos string, args []string, envInfo *shellEnv) (act
 		userUnmapped := !noPathConv && goos == "windows" && userErr == nil &&
 			(usesUnmappedPOSIXPathForOS(goos, userFile, ctx) ||
 				usesUnmappedPOSIXPathInBuiltinForOS(goos, userFile, ctx))
-		if hostAvailable && (userUnsupported || userUnmapped) {
+		snapshotsUnsupported := !scriptSnapshotsSupported(envInfo, ctx, file, userFile)
+		if hostAvailable && (userUnsupported || userUnmapped || snapshotsUnsupported) {
 			return hostAction(env.userCmd), nil
 		}
 		if userFlat || !hostAvailable {
@@ -788,7 +789,8 @@ func classifyInvocationForOS(goos string, args []string, envInfo *shellEnv) (act
 	scriptUnmapped := !noPathConv && goos == "windows" &&
 		(usesUnmappedPOSIXPathForOS(goos, file, ctx) ||
 			usesUnmappedPOSIXPathInBuiltinForOS(goos, file, ctx))
-	if scriptUnsupported || scriptUnmapped {
+	snapshotsUnsupported := !scriptSnapshotsSupported(envInfo, ctx, file)
+	if scriptUnsupported || scriptUnmapped || snapshotsUnsupported {
 		if hostAvailable {
 			return hostAction(script), nil
 		}

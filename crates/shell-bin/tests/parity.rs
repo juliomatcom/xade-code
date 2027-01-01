@@ -703,6 +703,331 @@ fn missing_token_acts_as_plain_shell() {
     assert_eq!(actual.stderr, expected.stderr);
 }
 
+const CLAUDE_SNAPSHOT_TEMPLATE: &str = include_str!("fixtures/claude_snapshot.sh");
+
+fn snapshot_stub() -> &'static str {
+    r#"#!/bin/sh
+mode=""
+case " $* " in
+  *" -S dfs "*) mode=find ;;
+  *" -G "*) mode=grep ;;
+  *) mode=rg ;;
+esac
+if [ "$mode" = find ]; then
+  path=""
+  for a in "$@"; do
+    case "$a" in
+      -S|dfs|-regextype|findutils-default) ;;
+      -*) ;;
+      *) path="$a" ;;
+    esac
+  done
+  if [ -n "$path" ] && [ -e "$path" ]; then
+    printf '%s\n' "$path"
+    exit 0
+  fi
+  echo "find: $path: no such file" >&2
+  exit 1
+fi
+quiet=0
+count=0
+pattern=""
+file=""
+for a in "$@"; do
+  case "$a" in
+    -q|--quiet|--silent) quiet=1 ;;
+    -c|--count) count=1 ;;
+    --) ;;
+    -*) ;;
+    *)
+      if [ -z "$pattern" ]; then pattern="$a"; else file="$a"; fi
+      ;;
+  esac
+done
+if [ -z "$file" ] || [ ! -f "$file" ]; then
+  echo "stub: $file: no such file" >&2
+  exit 2
+fi
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    *"$pattern"*)
+      n=$((n + 1))
+      if [ "$quiet" -ne 1 ] && [ "$count" -ne 1 ]; then
+        printf '%s\n' "$line"
+      fi
+      ;;
+  esac
+done < "$file"
+if [ "$count" -eq 1 ]; then
+  printf '%s\n' "$n"
+fi
+if [ "$n" -gt 0 ]; then exit 0; else exit 1; fi
+"#
+}
+
+struct SnapshotSandbox {
+    sandbox: Sandbox,
+    snapshot: PathBuf,
+    cwd_file: PathBuf,
+}
+
+impl SnapshotSandbox {
+    fn new(name: &str) -> Self {
+        let sandbox = Sandbox::new(name);
+        let stub = sandbox.dir.join("stub");
+        std::fs::write(&stub, snapshot_stub()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let snapshot = sandbox.dir.join("snapshot.sh");
+        let quoted_stub = escape_single(&stub.to_string_lossy());
+        std::fs::write(
+            &snapshot,
+            CLAUDE_SNAPSHOT_TEMPLATE.replace("@STUB@", &quoted_stub),
+        )
+        .unwrap();
+        let cwd_file = sandbox.dir.join("claude-cwd");
+        Self {
+            sandbox,
+            snapshot,
+            cwd_file,
+        }
+    }
+
+    fn script(&self, user_cmd: &str) -> String {
+        format!(
+            "source {} && eval {} < /dev/null && pwd -P >| {}",
+            self.snapshot.display(),
+            escape_single(user_cmd),
+            self.cwd_file.display()
+        )
+    }
+
+    fn run(&self, user_cmd: &str) -> Output {
+        let script = self.script(user_cmd);
+        let server = Server::start(Mode::Ok);
+        let actual = self
+            .sandbox
+            .run_xade(Some(server.port), Some("secret"), &script);
+        let expected = self.sandbox.bash(&script);
+        assert_eq!(
+            actual.status.code(),
+            expected.status.code(),
+            "exit mismatch for {user_cmd:?}: actual stderr {} expected stderr {}",
+            String::from_utf8_lossy(&actual.stderr),
+            String::from_utf8_lossy(&expected.stderr)
+        );
+        assert_eq!(
+            actual.stdout, expected.stdout,
+            "stdout mismatch for {user_cmd:?}"
+        );
+        assert_eq!(
+            actual.stderr, expected.stderr,
+            "stderr mismatch for {user_cmd:?}"
+        );
+        let message = server.wait_message();
+        assert_eq!(message.run.engine, ShellEngine::Brush, "{user_cmd:?}");
+        assert_eq!(message.run.cmd, user_cmd);
+        actual
+    }
+}
+
+#[test]
+fn claude_snapshot_grep_find_rg_functions_match_bash() {
+    let fixture = SnapshotSandbox::new("claude-snapshot");
+    std::fs::write(
+        fixture.sandbox.dir.join("data.txt"),
+        "root here\nother line\nroot again\n",
+    )
+    .unwrap();
+
+    let cases: &[(&str, &str)] = &[
+        ("grep root data.txt", "root here\nroot again\n"),
+        ("find data.txt", "data.txt\n"),
+        ("rg root data.txt", "root here\nroot again\n"),
+        ("grep -q root data.txt || echo WRONG", ""),
+        ("grep -q root data.txt && echo found", "found\n"),
+        ("grep -q missing data.txt || echo not-found", "not-found\n"),
+        ("n=$(grep -c root data.txt); echo n=$n", "n=2\n"),
+        ("grep root data.txt | tail -1", "root again\n"),
+        ("grep -c root data.txt | tail -1", "2\n"),
+        (
+            "grep root data.txt && echo yes",
+            "root here\nroot again\nyes\n",
+        ),
+        ("grep missing data.txt || echo none", "none\n"),
+        ("find data.txt | tail -1", "data.txt\n"),
+        ("rg -c root data.txt", "2\n"),
+    ];
+    for (user_cmd, expected_stdout) in cases {
+        let output = fixture.run(user_cmd);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            *expected_stdout,
+            "unexpected stdout for {user_cmd:?}"
+        );
+        let expected_cwd = std::fs::canonicalize(&fixture.sandbox.dir).unwrap();
+        let cwd = std::fs::read_to_string(&fixture.cwd_file).unwrap();
+        assert_eq!(std::fs::canonicalize(cwd.trim()).unwrap(), expected_cwd);
+    }
+}
+
+#[test]
+fn unsupported_snapshot_falls_back_to_host_before_running() {
+    let sandbox = Sandbox::new("snapshot-unsupported");
+    let snapshot = sandbox.dir.join("snapshot.sh");
+    std::fs::write(&snapshot, "(trap 'exit 0' TERM)\n").unwrap();
+    let cwd_file = sandbox.dir.join("claude-cwd");
+    let user_cmd = "echo ran";
+    let script = format!(
+        "source {} && eval {} < /dev/null && pwd -P >| {}",
+        snapshot.display(),
+        escape_single(user_cmd),
+        cwd_file.display()
+    );
+    let server = Server::start(Mode::Ok);
+    let actual = sandbox.run_xade(Some(server.port), Some("secret"), &script);
+    let expected = sandbox.bash(&script);
+    assert_eq!(actual.status.code(), expected.status.code());
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stdout, b"ran\n");
+    let message = server.wait_message();
+    assert_eq!(message.run.engine, ShellEngine::Host);
+    assert_eq!(message.run.cmd, user_cmd);
+    assert!(message.run.pipes.is_empty());
+}
+
+#[test]
+fn dynamic_source_runs_natively_and_records_pipe_stages() {
+    let sandbox = Sandbox::new("dynamic-source");
+    std::fs::write(sandbox.dir.join("x"), ":\n").unwrap();
+    let server = Server::start(Mode::Ok);
+    let script = "source \"$HOME/x\" && false | tail -1";
+    let mut command = sandbox.command(Some(server.port), Some("secret"));
+    command.env("HOME", &sandbox.dir);
+    command.args(["-c", script]);
+    let actual = command.output().unwrap();
+    assert_eq!(actual.status.code(), Some(0));
+    assert_eq!(actual.stdout, b"");
+    assert_eq!(actual.stderr, b"");
+    let message = server.wait_message();
+    assert_eq!(message.run.engine, ShellEngine::Brush);
+    assert_eq!(message.run.cmd, script);
+    let found = message.run.pipes.iter().any(|pipe| {
+        pipe.stages.len() == 2
+            && pipe.stages[0].cmd == "false"
+            && pipe.stages[0].exit == Some(1)
+            && pipe.stages[1].cmd == "tail -1"
+            && pipe.stages[1].exit == Some(0)
+    });
+    let summary: Vec<String> = message
+        .run
+        .pipes
+        .iter()
+        .map(|pipe| {
+            pipe.stages
+                .iter()
+                .map(|stage| {
+                    format!(
+                        "{}:{}",
+                        stage.cmd,
+                        stage
+                            .exit
+                            .map_or_else(|| "null".to_owned(), |code| code.to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    assert!(found, "missing false | tail -1 stages [1, 0]: {summary:?}");
+}
+
+#[test]
+fn unused_snapshot_function_does_not_force_host() {
+    let sandbox = Sandbox::new("unused-function");
+    let snapshot = sandbox.dir.join("snap.sh");
+    std::fs::write(&snapshot, "bad() { coproc cat; }\n").unwrap();
+    let script = format!(
+        "source {} && echo ok",
+        escape_single(&snapshot.to_string_lossy())
+    );
+    let server = Server::start(Mode::Ok);
+    let actual = sandbox.run_xade(Some(server.port), Some("secret"), &script);
+    let expected = sandbox.bash(&script);
+    assert_eq!(actual.status.code(), expected.status.code());
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    assert_eq!(actual.stdout, b"ok\n");
+    let message = server.wait_message();
+    assert_eq!(message.run.engine, ShellEngine::Brush);
+    assert_eq!(message.run.cmd, script);
+}
+
+#[test]
+fn trap_in_subshell_is_routed_to_host_through_reachable_calls() {
+    let sandbox = Sandbox::new("trap-subshell");
+    let lib = sandbox.dir.join("lib.sh");
+    std::fs::write(&lib, "t(){ trap 'exit 3' EXIT; true; }\nwrap(){ (t); }\n").unwrap();
+    let source = format!("source {}", escape_single(&lib.to_string_lossy()));
+    let cases: &[(&str, &str, ShellEngine)] = &[
+        ("wrap", "wrap", ShellEngine::Host),
+        (
+            "pipefail",
+            "set -o pipefail; t | tail -1",
+            ShellEngine::Host,
+        ),
+        (
+            "pipestatus",
+            "t | cat; echo ${PIPESTATUS[0]}",
+            ShellEngine::Host,
+        ),
+        ("cmdsubst", "x=$(t); echo $?", ShellEngine::Host),
+        ("direct", "t", ShellEngine::Brush),
+        ("unused", "echo ok", ShellEngine::Brush),
+    ];
+    for (name, tail, engine) in cases {
+        let script = format!("{source}; {tail}");
+        let server = Server::start(Mode::Ok);
+        let actual = sandbox.run_xade(Some(server.port), Some("secret"), &script);
+        let expected = sandbox.bash(&script);
+        assert_eq!(
+            actual.status.code(),
+            expected.status.code(),
+            "{name}: status mismatch: actual stderr {} expected stderr {}",
+            String::from_utf8_lossy(&actual.stderr),
+            String::from_utf8_lossy(&expected.stderr)
+        );
+        assert_eq!(actual.stdout, expected.stdout, "{name}: stdout mismatch");
+        assert_eq!(actual.stderr, expected.stderr, "{name}: stderr mismatch");
+        let message = server.wait_message();
+        assert_eq!(message.run.engine, *engine, "{name}");
+    }
+}
+
+#[test]
+fn exec_non_executable_returns_126() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("exec-nonexec");
+    let target = sandbox.dir.join("noexec.sh");
+    std::fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for script in [
+        format!("exec -a foo {}", escape_single(&target.to_string_lossy())),
+        format!("exec {}", escape_single(&target.to_string_lossy())),
+    ] {
+        let server = Server::start(Mode::Ok);
+        let actual = sandbox.run_xade(Some(server.port), Some("secret"), &script);
+        assert_eq!(actual.status.code(), Some(126), "{script}");
+        let message = server.wait_message();
+        assert_eq!(message.run.engine, ShellEngine::Brush);
+        assert_eq!(message.run.exit, 126);
+    }
+}
+
 #[test]
 fn environment_is_cleaned_and_overrides_restored() {
     let sandbox = Sandbox::new("env");

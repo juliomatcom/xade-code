@@ -3,9 +3,11 @@
 
 mod brush;
 mod env;
+mod exec;
 mod gate;
 mod host;
 mod signals;
+mod snapshot;
 mod telemetry;
 
 use std::ffi::OsString;

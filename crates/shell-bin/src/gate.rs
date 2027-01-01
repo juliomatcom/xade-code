@@ -105,13 +105,19 @@ pub fn classify(kind: ShellKind, args: &[OsString]) -> Action {
     if let Some(envelope) = extract_envelope(&program, script) {
         let record_cmd = envelope.user_cmd.clone();
         let flat = parse_program(&envelope.user_cmd).is_ok_and(|program| is_flat(&program));
-        if flat {
+        let mut scripts = Vec::with_capacity(2);
+        if let Some(prefix) = envelope.prefix_stage.as_deref() {
+            scripts.push(prefix);
+        }
+        scripts.push(envelope.user_cmd.as_str());
+        let snapshots_ok = crate::snapshot::scripts_supported(&scripts);
+        if flat && snapshots_ok {
             return Action::BrushEnvelope(envelope);
         }
         return Action::Host { record_cmd };
     }
 
-    if is_flat(&program) {
+    if is_flat(&program) && crate::snapshot::scripts_supported(&[script]) {
         Action::BrushNormal {
             script: script.to_owned(),
         }

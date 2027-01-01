@@ -277,6 +277,8 @@ type shellRun struct {
 	pathext   string
 	funcMu    sync.Mutex
 	functions map[string]bool
+	rewriteMu sync.Mutex
+	rewrites  map[string]string
 }
 
 func (s *shellRun) addFunctionNames(file *syntax.File) {
@@ -483,6 +485,20 @@ func (s *shellRun) middleware(next interp.ExecHandlerFunc) interp.ExecHandlerFun
 				break
 			}
 			name := original[0]
+			if name == "exec" && len(original) > 1 {
+				if handled, execErr := s.tryExec(ctx, original); handled {
+					err = execErr
+					break
+				}
+			}
+			if name == "shopt" {
+				err = s.runShopt(ctx, original)
+				break
+			}
+			if name == "set" {
+				err = s.runSet(ctx, original)
+				break
+			}
 			if name == "cd" || name == "source" || name == "." || name == "test" || name == "[" {
 				for i := 1; i < len(original); i++ {
 					original[i] = s.pathMap.mapPath(original[i])
@@ -508,28 +524,55 @@ func (s *shellRun) middleware(next interp.ExecHandlerFunc) interp.ExecHandlerFun
 				}
 			}
 			innerCtx := ctx
+			var rewriteKey string
+			snapshotSource := false
 			if name == "eval" {
 				for i := 1; i < len(original); i++ {
 					original[i] = rewriteClobberText(original[i])
 				}
 				s.addFunctionsFromText(strings.Join(original[1:], " "))
 			}
-			if (name == "source" || name == ".") && len(original) > 1 {
-				s.learnFunctionsFromSource(original[1], hc.Dir)
+			if name == "source" || name == "." {
+				if len(original) > 1 {
+					rewritten, changed, isSnapshot, key, ok := s.prepareSourceRewrite(original[1], hc.Dir)
+					if ok {
+						rewriteKey = key
+						snapshotSource = isSnapshot
+						if changed {
+							s.storeSourceRewrite(key, rewritten)
+							s.addFunctionsFromText(rewritten)
+						} else {
+							s.learnFunctionsFromSource(original[1], hc.Dir)
+						}
+					} else {
+						snapshotSource = s.looksLikeSnapshotPath(original[1])
+						s.learnFunctionsFromSource(original[1], hc.Dir)
+					}
+				}
 			}
 			if name == "source" || name == "." || name == "eval" {
 				innerCtx = context.WithValue(ctx, recordDisabledKey{}, true)
 			}
+			if snapshotSource {
+				innerCtx = context.WithValue(innerCtx, snapshotSourceKey{}, true)
+			}
 			hc2 := interp.HandlerCtx(innerCtx)
 			err = hc2.Builtin(innerCtx, original)
+			if rewriteKey != "" {
+				s.clearSourceRewrite(rewriteKey)
+			}
 		case len(args) >= 1 && args[0] == sentinelDecl:
 			text := ""
 			if len(args) > 1 {
 				text = args[1]
 			}
+			text = rewriteClobberText(text)
+			if rewritten, changed := rewriteSourceAll(text); changed {
+				text = rewritten
+			}
 			innerCtx := context.WithValue(ctx, recordDisabledKey{}, true)
 			hc2 := interp.HandlerCtx(innerCtx)
-			err = hc2.Builtin(innerCtx, []string{"eval", rewriteClobberText(text)})
+			err = hc2.Builtin(innerCtx, []string{"eval", text})
 		case len(args) >= 1 && args[0] == sentinelFunction:
 			callArgs := args[1:]
 			if len(callArgs) == 0 {
@@ -638,17 +681,26 @@ func shellQuote(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "'\\''") + "'"
 }
 
+type memoryFile struct {
+	io.Reader
+}
+
+func (memoryFile) Write([]byte) (int, error) { return 0, os.ErrInvalid }
+func (memoryFile) Close() error              { return nil }
+
 func (s *shellRun) openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
 	hc := interp.HandlerCtx(ctx)
+	readOnly := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) == 0
+	if readOnly {
+		if content, ok := s.lookupSourceRewrite(s.mappedOpenPath(path, hc.Dir)); ok {
+			return memoryFile{Reader: strings.NewReader(content)}, nil
+		}
+	}
 	if s.goos == "windows" && path == "/dev/null" {
 		path = "NUL"
 		flag &^= os.O_TRUNC
 	} else {
-		path = s.pathMap.mapPath(path)
-		if path != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(hc.Dir, path)
-		}
-		path = s.pathMap.mapPath(path)
+		path = s.mappedOpenPath(path, hc.Dir)
 	}
 	return os.OpenFile(path, flag, perm)
 }
@@ -669,6 +721,42 @@ func (s *shellRun) statHandler(_ context.Context, name string, followSymlinks bo
 		return os.Stat(name)
 	}
 	return os.Lstat(name)
+}
+
+func fileHasShebang(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	var head [2]byte
+	n, err := file.Read(head[:])
+	return (err == nil || n == 2) && n == 2 && head[0] == '#' && head[1] == '!'
+}
+
+func (s *shellRun) accessHandler(ctx context.Context, name string, mode interp.AccessMode) error {
+	name = s.pathMap.mapPath(name)
+	if s.goos != "windows" {
+		return interp.DefaultAccessHandler()(ctx, name, mode)
+	}
+	info, err := os.Stat(name)
+	if err != nil {
+		return err
+	}
+	perm := info.Mode()
+	if mode&interp.AccessRead != 0 && perm&0o400 == 0 {
+		return fmt.Errorf("file is not readable")
+	}
+	if mode&interp.AccessWrite != 0 && perm&0o200 == 0 {
+		return fmt.Errorf("file is not writable")
+	}
+	if mode&interp.AccessExec != 0 {
+		if info.IsDir() || hasWindowsExecutableExtension(s.goos, name, s.pathext) || fileHasShebang(name) {
+			return nil
+		}
+		return fmt.Errorf("file is not executable")
+	}
+	return nil
 }
 
 func exitCodeFromErr(err error) (int, bool) {
@@ -782,8 +870,9 @@ func runMvdan(action action, opts runOptions) nativeResult {
 		shell.addFunctionNames(action.userFile)
 	}
 
+	runnerEnv := withDefaultShellOSType(expand.ListEnviron(env.Cleaned...), goos)
 	runner, err := interp.New(
-		interp.Env(expand.ListEnviron(env.Cleaned...)),
+		interp.Env(runnerEnv),
 		interp.Dir(dir),
 		interp.StdIO(stdin, stdout, stderr),
 		interp.ExecHandlers(shell.middleware),
@@ -791,6 +880,7 @@ func runMvdan(action action, opts runOptions) nativeResult {
 		interp.OpenHandler(shell.openHandler),
 		interp.ReadDirHandler2(shell.readDirHandler),
 		interp.StatHandler(shell.statHandler),
+		interp.AccessHandler(shell.accessHandler),
 	)
 	if err != nil {
 		if stderr != nil {

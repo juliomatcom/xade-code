@@ -29,6 +29,12 @@ jobs:
         run: |
           cd shell-win
           go vet ./...
+      - name: Test shell-win snapshot compatibility
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin;$env:PATH"
+          cd shell-win
+          go test -count=1 -run 'TestClaudeSnapshot|TestSnapshotExecOptions|TestUnsupportedSnapshot|TestDynamicSource|TestUnusedSnapshot|TestSetDashDash|TestSourcePreserves|TestExecNonExecutable|TestRewriteSourceText|TestDeclarePlusX|TestMapfileAndReadarray|TestOSTYPE|TestRunMvdanWindowsOSTYPE' ./...
       - name: Build bash.exe
         shell: pwsh
         run: |
@@ -68,6 +74,12 @@ jobs:
           } finally {
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
           }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Xade-windows-x86_64
+          path: dist/bundle/Xade-windows-x86_64.zip
+          retention-days: 7
+          if-no-files-found: error
 
   macos-shell:
     runs-on: macos-latest
@@ -75,6 +87,15 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: shell-win/go.mod
+          cache-dependency-path: shell-win/go.sum
+      - name: Test shell-win
+        run: |
+          cd shell-win
+          go vet ./...
+          go test -count=1 ./...
       - name: Test shell crates and proof on macOS
         run: cargo test --locked -p xade-core -p xade-shell-bin -p xade-proof -p xade-runtime
       - name: Bundle macOS app and verify codesign
