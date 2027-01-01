@@ -533,9 +533,18 @@ func TestSourcePreservesArgsReturnAndDeclarePlusX(t *testing.T) {
 
 func TestExecNonExecutableReturns126(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "noexec.sh")
-	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
-		t.Fatal(err)
+	var target string
+	if runtime.GOOS == "windows" {
+		// On Windows, a #! shebang makes a file executable under Git Bash; use a plain file.
+		target = filepath.Join(dir, "noexec.txt")
+		if err := os.WriteFile(target, []byte("not executable\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		target = filepath.Join(dir, "noexec.sh")
+		if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	env := snapshotTestEnv(t, dir)
 	for _, script := range []string{
