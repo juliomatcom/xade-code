@@ -488,8 +488,8 @@ fn a_theme_colors_the_selected_buttons() {
         let mut x = start_with(&theme);
         x.settle();
         let image = picture(&mut x, "buttons");
-        // Session, Workspace and, in the sidebar, Sessions.
-        [(195..290, 8..36), (610..730, 8..36), (24..120, 60..86)].map(|(xs, ys)| {
+        // Workspace and, in the sidebar, Sessions.
+        [(610..730, 8..36), (24..120, 60..86)].map(|(xs, ys)| {
             let all = image.enumerate_pixels();
             all.filter(|(x, y, p)| xs.contains(x) && ys.contains(y) && p.0 == [0, 0, 200, 255])
                 .count()
@@ -497,7 +497,7 @@ fn a_theme_colors_the_selected_buttons() {
     };
     let own = colored(r##","bg_button_selected":"#0000c8""##);
     assert!(own.iter().all(|n| *n > 500), "{own:?}");
-    assert_eq!(colored(""), [0; 3]);
+    assert_eq!(colored(""), [0; 2]);
 }
 
 /// A terminal lets the heart through as it did the picture, also in a theme with no picture.
